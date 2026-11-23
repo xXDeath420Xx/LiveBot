@@ -68,8 +68,10 @@
         await stopMic();
         try {
             const constraints = { channelCount: 1, echoCancellation: false, noiseSuppression: true, autoGainControl: true };
-            // 0.2.12: main always names a device (a saved one, or 'communications'); 'default' only from an older main
-            if (req && req.deviceId && req.deviceId !== 'default') constraints.deviceId = { exact: req.deviceId };
+            // 0.2.12: main always names a device (a saved one, or 'communications'). 0.2.15: without one, nothing is opened, so
+            // Windows' default microphone is never used without the person knowing.
+            if (!req || !req.deviceId || req.deviceId === 'default') { bridge.voiceState('error', 'NoDeviceError'); return; }
+            constraints.deviceId = { exact: req.deviceId };
             const stream = await navigator.mediaDevices.getUserMedia({ audio: constraints, video: false });
             const ctx = new AudioContext({ sampleRate: 16000 });
             await ctx.audioWorklet.addModule('voice-worklet.js');

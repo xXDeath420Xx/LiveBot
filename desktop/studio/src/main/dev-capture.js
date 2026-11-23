@@ -7,13 +7,20 @@
 const fs = require('node:fs');
 const path = require('node:path');
 
-async function captureAll(win, dir, { themes = ['dark', 'light', 'sand'], tabs = ['status', 'activity', 'sounds', 'hotkeys', 'lights', 'audio', 'settings'], wait = 700 } = {}) {
+async function captureAll(win, dir, { themes = (process.env.CF_STUDIO_CAPTURE_THEMES || 'dark,light,sand').split(','), tabs = (process.env.CF_STUDIO_CAPTURE_TABS || 'status,activity,sounds,hotkeys,lights,audio,settings').split(','), wait = 700 } = {}) {
     fs.mkdirSync(dir, { recursive: true });
     const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     const files = [];
+    // CF_STUDIO_CAPTURE_CLICK=tab:id,id,...  (0.2.17) open a tab and click elements in order before the screenshots, then wait
+    // CF_STUDIO_CAPTURE_CLICK_WAIT ms (for example the heart-rate scan: heart:heart-all,heart-scan).
+    if (process.env.CF_STUDIO_CAPTURE_CLICK) {
+        const [tab, ids] = process.env.CF_STUDIO_CAPTURE_CLICK.split(':');
+        await win.webContents.executeJavaScript(`document.querySelector('[data-tab=${JSON.stringify(tab)}]').click();${(ids || '').split(',').filter(Boolean).map((id) => `document.getElementById(${JSON.stringify(id)})?.click();`).join('')}`);
+        await sleep(Number(process.env.CF_STUDIO_CAPTURE_CLICK_WAIT || 10000));
+    }
     for (const theme of themes) {
         for (const tab of tabs) {
-            await win.webContents.executeJavaScript(`window.studio.call('app:settings',{theme:${JSON.stringify(theme)}});document.documentElement.dataset.theme=${JSON.stringify(theme)};document.querySelector('[data-tab=${JSON.stringify(tab)}]').click();document.querySelector('.content').scrollTop=0;`);
+            await win.webContents.executeJavaScript(`window.studio.call('app:settings',{theme:${JSON.stringify(theme)}});document.documentElement.dataset.theme=${JSON.stringify(theme)};document.querySelector('[data-tab=${JSON.stringify(tab)}]').click();document.querySelector('.content').scrollTop=${Number(process.env.CF_STUDIO_CAPTURE_SCROLL || 0)};${process.env.CF_STUDIO_CAPTURE_SCROLL_TO ? `document.getElementById(${JSON.stringify(process.env.CF_STUDIO_CAPTURE_SCROLL_TO)})?.scrollIntoView({block:'center'});` : ''}`);
             await sleep(wait);
             const img = await win.webContents.capturePage();
             const f = path.join(dir, `${theme}-${tab}.png`);

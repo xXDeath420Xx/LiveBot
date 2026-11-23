@@ -10,8 +10,9 @@ export function startPollScheduler(pollsManager) {
   // Run every minute
   const task = cron.schedule('* * * * *', async () => {
     // Check for default bot
+    // a REST-only client (custom-bot worker: the main bot) carries RPC proxies, not managers: its own process runs them
     const defaultClient = global.botManager?.getDefaultClient();
-    if (defaultClient && defaultClient.pollsManager) {
+    if (defaultClient && !defaultClient.isRemote && defaultClient.pollsManager) {
       try {
         await defaultClient.pollsManager.checkExpiredPolls(defaultClient);
       } catch (error) {

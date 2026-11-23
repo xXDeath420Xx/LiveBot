@@ -5,12 +5,15 @@
 
 import logger from '../../../utils/logger.js';
 
+// Only for guilds this socket was authorised for by join:guild (audit 2026-11-22 H5).
+const mayRead = (socket, guildId) => !!guildId && socket.authorizedGuilds instanceof Set && socket.authorizedGuilds.has(String(guildId));
+
 export function moderationHandler(io, socket) {
     /**
      * Subscribe to moderation events for a guild
      */
     socket.on('moderation:subscribe', (guildId) => {
-        if (!guildId) return;
+        if (!guildId || !mayRead(socket, guildId)) return;
         socket.moderationSubscription = guildId;
         socket.emit('moderation:subscribed', { guildId });
     });

@@ -366,11 +366,18 @@ export function createVoiceCloneService({
         return { ok: true };
     }
 
+    // Run when a model becomes the voice's live one (both approvals in). legacy.js registers: install it into
+    // piper_models for a voice that lives there. A hook failure is logged and recorded, never undoes the approval.
+    const activateHooks = new Set();
     async function maybeActivate(voiceId) {
         const v = await store.voiceById(voiceId);
         if (v?.status === STATUS.REVIEW && v.user_approved_at && v.admin_approved_at) {
             await store.updateVoice(voiceId, { status: STATUS.ACTIVE, approved_at: 'NOW()' });
             await event({ voiceId, userId: v.owner_user_id, actor: 'system', event: 'voice_active' });
+            const active = await store.voiceById(voiceId);
+            for (const fn of activateHooks) {
+                try { await fn(active); } catch (err) { log('warn', 'activation hook failed', { voiceId, error: err?.message }); }
+            }
             return true;
         }
         return false;
@@ -590,7 +597,7 @@ export function createVoiceCloneService({
         VoiceError, state, signConsent, startChallenge, submitChallengeClip, nextPrompt, addTake, removeTake, startTraining, cancelTraining,
         approve, saveSettings, deleteVoice, deleteOwn, deleteAllForUser, exportFor, invite, revokeInvite, adminOverview, adminApprove,
         adminAllowTraining, suspend, unsuspend, detectClip, onEvict, evict, runJanitor, purgeSamples, setOptIn,
-        onDeleted: (fn) => { deleteHooks.add(fn); return () => deleteHooks.delete(fn); }, onOptIn: (fn) => { optInListeners.add(fn); return () => optInListeners.delete(fn); }, dataKey, consentCentroids, maybeActivate, statusMessage,
+        onDeleted: (fn) => { deleteHooks.add(fn); return () => deleteHooks.delete(fn); }, onActivated: (fn) => { activateHooks.add(fn); return () => activateHooks.delete(fn); }, onOptIn: (fn) => { optInListeners.add(fn); return () => optInListeners.delete(fn); }, dataKey, consentCentroids, maybeActivate, statusMessage,
         thresholds, event, scoresAgainstConsent: (emb, cc) => scores(emb, cc), passesLow: (sc) => bothAtLeast(sc, thresholds(), 'tLo'),
         ownerLive, _challenges: challenges,
     };

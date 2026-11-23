@@ -70,7 +70,9 @@
             h('p', { class: 'cf-row-desc' }, 'Consent: ' + (c.method || '?') + (c.complete ? ', recorded' : ', PENDING') + (c.attested ? ', 18+ and residence (' + c.state + ') attested' : ', 18+ and residence NOT attested') + (c.withdrawn ? ', WITHDRAWN' : '') + (c.evidence?.length ? ', ' + c.evidence.length + ' screenshot(s)' : '')),
             h('div', { class: 'vc-inline' }, text, btn('Play current', play('current')), v.hasModel ? btn('Play new', play('new')) : h('span', { class: 'cf-muted' }, 'No new model yet'), player),
             h('div', { class: 'vc-buttons' }, opt('viewerText', v.viewerText, "Other people's messages"), opt('iSaid', v.iSaid, '"I said"'),
-                btn('Queue retraining', () => act('/voices/' + v.id + '/queue', 'Queue retraining from the stored recordings?'))));
+                btn('Queue retraining', () => act('/voices/' + v.id + '/queue', 'Queue retraining from the stored recordings?')),
+                btn('Go back to the previous model', () => act('/voices/' + v.id + '/rollback-model', 'Put the previous piper_models model back? The one live now is kept, so this can be undone the same way.'))),
+            h('p', { class: 'cf-row-desc' }, 'Approving a new model installs it in piper_models in place of the live one. The previous files are kept in the voice folder under .rollback.'));
     }
 
     async function load() { try { render(await call('', { method: 'GET' })); } catch (err) { say(err.message, true); } }

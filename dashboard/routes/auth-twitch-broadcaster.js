@@ -51,9 +51,15 @@ const SCOPES = [
     'moderator:read:shield_mode',       // channel.shield_mode.{begin,end}
     'moderator:read:guest_star',        // channel.guest_star_session.{begin,end}
     'channel:read:editors',             // /channels/editors
-    // Never requested (owner rule 2026-11-19, H-726): user:read:follows or any revenue scope. Grants made
-    // before then keep user:read:follows until the broadcaster reconnects; nothing calls /channels/followed.
-    // tests/twitch-scope-rules.test.js fails if any Twitch scope list in the repo asks for them again.
+    // ─── 2026-11-23 scope plan (core/stream-bot/scope-plan.js TWITCH_ADDED.analytics) ───────────────────────
+    // With the read scopes above these complete what EventSub channel.moderate v2 needs: every moderator action.
+    'moderator:read:moderators',
+    'moderator:read:vips',
+    'moderator:read:banned_users',
+    'moderator:read:chat_messages',
+    'moderator:read:chat_settings',
+    // user:read:follows is not asked for here: since 2026-11-23 only the Stream bot grant asks for it
+    // (core/stream-bot/scopes.js); tests/twitch-scope-rules.test.js keeps it to that one list.
     'user:read:emotes',                // Available emote context (optional, nice-to-have)
 ].join(' ');
 

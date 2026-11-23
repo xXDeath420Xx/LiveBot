@@ -8,6 +8,9 @@ import { buildFeedContent } from './feed-message.js';
 import { resolveFeedTarget, pingProblem } from './feed-target.js';
 import { pollsGuild } from './guild-presence-logic.js';
 import { resolveYouTubeChannelId } from '../utils/platforms/youtube-resolve.js';
+import { claimPost, markSent, releaseClaim, markSkipped } from './feeds/latency-ledger.js';
+import { reportOk, reportFail } from './feeds/feed-health.js';
+import { announceSocialPost } from './stream-bot/channel-basics/social-chat.js';   // wave A: new posts in stream chat
 
 // Uploads remembered per feed, so a re-ordered or re-listed video is not posted twice.
 const SEEN_KEEP = 60;
@@ -95,6 +98,53 @@ async function checkYouTubeFeeds(client) {
   }
 }
 
+/** The bot client that serves a server's feeds, or null (same rule as the poll: pollsGuild). */
+function feedClientFor(guildId) {
+  const bm = global.botManager;
+  if (!bm?.clients) return null;
+  for (const c of (bm.allClientValues?.() || bm.clients.values())) if (pollsGuild(c, guildId, bm)) return c;
+  return null;
+}
+
+/**
+ * Push path (core/feeds/youtube-websub.js): YouTube's hub says `channelId` published or edited a video.
+ * Runs every feed of that channel now, through the bot that serves each feed's server. What is new is still
+ * decided by the feed's seen ids, so an edited old video posts nothing.
+ */
+export async function checkYouTubeFeedsForChannel(channelId, opts = {}) {
+  const [feeds] = await pool.execute(
+    `SELECT * FROM youtube_feeds WHERE youtube_channel_id = ? AND (suspended_until IS NULL OR suspended_until < NOW())`,
+    [channelId]
+  );
+  let n = 0;
+  for (const feed of feeds) {
+    const client = feedClientFor(feed.guild_id);
+    if (!client) continue;
+    await processYouTubeFeed(feed, client, opts);
+    n++;
+  }
+  return n;
+}
+
+/**
+ * Pure: a pushed video the uploads list does not show yet (the Data API can lag the hub by a minute) is put in
+ * front of it, when it was published in the last 6 hours (an edit of an old video is not a new upload).
+ */
+export function withPushedUpload(uploads, pushed, now = Date.now()) {
+  if (!pushed?.videoId || uploads.some(u => u.id === pushed.videoId)) return uploads;
+  const published = Date.parse(pushed.published || '');
+  if (!Number.isFinite(published) || now - published > 6 * 3600_000) return uploads;
+  return [{
+    id: pushed.videoId,
+    title: pushed.title || 'New video',
+    url: pushed.url || `https://www.youtube.com/watch?v=${pushed.videoId}`,
+    thumbnail: `https://i.ytimg.com/vi/${pushed.videoId}/hqdefault.jpg`,
+    published: pushed.published,
+    description: '',
+    short: /\/shorts\//.test(pushed.url || ''),
+  }, ...uploads];
+}
+
 const parseSeen = raw => {
   if (!raw) return null;
   try { const ids = JSON.parse(raw); return Array.isArray(ids) ? ids : null; } catch { return null; }
@@ -103,9 +153,12 @@ const parseSeen = raw => {
 /**
  * Process a single YouTube feed
  */
-async function processYouTubeFeed(feed, client) {
+async function processYouTubeFeed(feed, client, { path = 'poll', detectedAt = Date.now(), pushed = null } = {}) {
   try {
-    const { uploads, channelName: sourceName, source } = await latestUploads(feed.youtube_channel_id);
+    const got = await latestUploads(feed.youtube_channel_id);
+    const { channelName: sourceName, source } = got;
+    const uploads = withPushedUpload(got.uploads, pushed);
+    reportOk(`youtube:${feed.youtube_channel_id}`, { platform: 'youtube', label: `YouTube ${feed.channel_name || feed.youtube_channel_id}` });
     if (!uploads.length) return;
 
     const seen = parseSeen(feed.seen_video_ids);
@@ -168,12 +221,20 @@ async function processYouTubeFeed(feed, client) {
 
     const posted = [];
     const skipped = [];
+    const failed = new Set();
     for (const video of fresh) {
+      if (failed.size) { failed.add(video.id); continue; } // after a failed send, the rest wait for the next check
       const kind = kinds?.get(video.id);
       const isShort = kind ? kind.short : !!video.short;
+      // Claimed in the feed ledger first, so a push and a poll (or a restart mid-check) never post it twice.
+      const claim = await claimPost({
+        platform: 'youtube', sourceId: video.id, channelId: feed.discord_channel_id, guildId: feed.guild_id, feedId: feed.id,
+        publishedAt: video.published || null, detectedAt, path,
+      });
+      if (!claim.ok) { skipped.push(video.id); continue; }
       if (kinds) {
         const allowed = isShort ? wantShorts : kind?.live ? wantLive : wantVideos;
-        if (!allowed) { skipped.push(video.id); continue; }
+        if (!allowed) { skipped.push(video.id); await markSkipped(claim.ref, 'type filter'); continue; }
       }
       const typeWord = isShort ? 'Short' : 'video';
       const embed = new EmbedBuilder()
@@ -202,22 +263,35 @@ async function processYouTubeFeed(feed, client) {
         content = built.content;
         allowedMentions = built.allowedMentions || { parse: [] };
       }
-      await channel.send({
-        content,
-        embeds: [embed],
-        allowedMentions,
-      });
+      let msg;
+      try {
+        msg = await channel.send({
+          content,
+          embeds: [embed],
+          allowedMentions,
+        });
+      } catch (sendErr) {
+        await releaseClaim(claim.ref);
+        failed.add(video.id);
+        logger.warn(`[YouTubeFeed] Feed ${feed.id}: sending ${video.id} failed, retried next check: ${sendErr.message}`);
+        continue;
+      }
+      await markSent(claim.ref, { messageId: msg?.id });
       posted.push(video.id);
+      for (const handle of [feed.youtube_channel_id, channelName]) announceSocialPost({ kind: 'youtube', handle, name: channelName, url: video.url, title: video.title });
     }
     if (skipped.length) logger.info(`[YouTubeFeed] Feed ${feed.id} skipped ${skipped.length} upload(s) by its type filter: ${skipped.join(', ')}`);
 
-    const nextSeen = [...new Set([...uploads.map(u => u.id), ...seen])].slice(0, SEEN_KEEP);
+    // Everything listed counts as seen (the newest MAX_NEW_PER_CHECK are posted, older backlog is not), except
+    // uploads whose send failed or never ran: those stay unseen so the next check posts them.
+    const nextSeen = [...new Set([...uploads.map(u => u.id).filter(id => !failed.has(id)), ...seen])].slice(0, SEEN_KEEP);
     await pool.execute(
       'UPDATE youtube_feeds SET seen_video_ids = ?, last_video_id = ?, failed_count = 0, last_error = NULL WHERE id = ?',
       [JSON.stringify(nextSeen), uploads[0].id, feed.id]
     );
-    logger.info(`[YouTubeFeed] Feed ${feed.id} posted ${posted.length} upload(s) from ${source}: ${posted.join(', ')}`);
+    logger.info(`[YouTubeFeed] Feed ${feed.id} posted ${posted.length} upload(s) from ${source}${path === 'push' ? ' (push)' : ''}: ${posted.join(', ')}`);
   } catch (error) {
+    reportFail(`youtube:${feed.youtube_channel_id}`, error, { platform: 'youtube', label: `YouTube ${feed.channel_name || feed.youtube_channel_id}` });
     // Circuit breaker: track consecutive failures, suspend after 5 in a row
     // for 24h. Stops "channel doesn't exist" feeds from spamming the logs +
     // burning HTTP requests on every check cycle.

@@ -1,3 +1,4 @@
+import { registerInvalidator, publishInvalidate } from '../core/cache-bus.js';
 import { Events, ActivityType } from 'discord.js';
 import logger from '../utils/logger.js';
 import { shouldIgnoreGuild } from '../utils/custom-bot-check.js';
@@ -38,7 +39,7 @@ async function getAutoTrackConfigs(guildId) {
 /**
  * Invalidate config cache for a guild (called from commands/dashboard on save).
  */
-export function invalidateAutoTrackConfig(guildId) {
+function invalidateAutoTrackConfigInProcess(guildId) {
     autoTrackConfigCache.delete(guildId);
 }
 
@@ -372,3 +373,7 @@ async function autoRegisterStreamer(oldPresence, newPresence) {
         logger.error('[AutoTrack] Error in auto-register streamer:', { error: error.message, category: 'streams' });
     }
 }
+
+// Every process drops its copy when any process invalidates (cache bus (reliability phase 2), core/cache-bus.js).
+export function invalidateAutoTrackConfig(...args) { const r = invalidateAutoTrackConfigInProcess(...args); publishInvalidate('events/presenceUpdate.js#invalidateAutoTrackConfig', args); return r; }
+registerInvalidator('events/presenceUpdate.js#invalidateAutoTrackConfig', invalidateAutoTrackConfigInProcess);

@@ -40,6 +40,7 @@ import { mediaKey, verifyRef, rewritePlaylist, allowedUpstreamPath } from '../..
 import { loadWatchConfig, watchAvailability, memberRights, guildClientFor } from '../../../core/activities/watch/guild-config.js';
 import { setWatchSessions } from '../../../core/activities/watch/registry.js';
 import { cleanDiag, diagLine } from '../../../core/activities/watch/diagnostics.js';
+import { runsSingletonJobs } from '../../../utils/process-role.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, '../../..');
@@ -127,12 +128,16 @@ export default function activitiesRouter({
             await watch.play(s, { item, audioIndex: null, keepQueue: true, queueIndex: index });
         },
     });
-    if (!sessions) {
+    // Sessions live in the process that serves /activity: the bot process (cf-edge sends /activity to the bot pool).
+    // cf-dashboard also builds this router; it must never restore saved sessions or run their clock, or 120 s later it
+    // would "end" a session it has no viewers for, stop that film's Jellyfin transcode and save it as ended.
+    const ownsSessions = runsSingletonJobs();
+    if (!sessions && ownsSessions) {
         setWatchSessions(watch);
         watch.restore().then((n) => { if (n) logger.info(`[activity] restored ${n} Watch Together session(s)`); })
             .catch((e) => logger.warn(`[activity] could not restore Watch Together sessions: ${e.message}`));
     }
-    if (startTicker) setInterval(() => { watch.tick().catch(() => {}); }, 2000).unref();
+    if (startTicker && ownsSessions) setInterval(() => { watch.tick().catch(() => {}); }, 2000).unref();
 
     const tokenLimit = bucket({ burst: 60, perSec: 2 });   // shared: everyone arrives from Discord's proxy
     const userLimit = bucket({ burst: 60, perSec: 10 });

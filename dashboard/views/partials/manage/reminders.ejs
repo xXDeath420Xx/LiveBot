@@ -223,7 +223,7 @@ const rmFmt = (v) => {
 </div>
 
 <script src="/js/cf-msgpreview.js"></script>
-<script type="application/json" id="cfk-rm-names"><%- JSON.stringify(rmNames).replace(/</g, '\\u003c') %></script>
+<script type="application/json" id="cfk-rm-names"><%- (JSON.stringify(rmNames) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %></script>
 <script>
 document.addEventListener('DOMContentLoaded', () => {
     let rmNames = {};

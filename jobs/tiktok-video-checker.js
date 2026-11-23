@@ -3,8 +3,40 @@ import logger from '../utils/logger.js';
 import pool from '../utils/db.js';
 import { getUserVideos, downloadTikTokVideo } from '../utils/platforms/tiktok.js';
 import { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle, AttachmentBuilder } from 'discord.js';
+import { claimPost, markSent, releaseClaim, toMs } from '../core/feeds/latency-ledger.js';
+import { reportOk, reportFail } from '../core/feeds/feed-health.js';
+import { createAdaptivePoller, nextInterval } from '../core/feeds/adaptive-scheduler.js';
+import { renderAnnounceTemplate, firstTodayFor } from '../utils/announce-template.js';
 
 let schedulerTask = null;
+let poller = null;
+
+const SUBS_SQL = `
+            SELECT DISTINCT s.streamer_id, s.username, s.profile_image_url, s.platform,
+                   sub.subscription_id,
+                   sub.guild_id, sub.announcement_channel_id AS video_announcement_channel_id,
+                   sub.tiktok_vod_notifications AS notify_videos,
+                   sub.custom_message, sub.tiktok_embed_video, sub.ping_role_id,
+                   sub.feed_posted_from
+            FROM streamers s
+            JOIN subscriptions sub ON s.streamer_id = sub.streamer_id
+            WHERE s.platform = 'tiktok'
+            AND sub.tiktok_vod_notifications = 1
+            AND sub.announcement_channel_id IS NOT NULL
+            AND sub.paused = 0`;
+
+/** Pure: subscription rows grouped into one source per TikTok account. */
+export function groupTikTokSources(rows) {
+    const map = new Map();
+    for (const sub of rows) {
+        if (!map.has(sub.streamer_id)) map.set(sub.streamer_id, { ...sub, key: `tiktok:${sub.streamer_id}`, subscriptions: [] });
+        map.get(sub.streamer_id).subscriptions.push(sub);
+    }
+    return [...map.values()];
+}
+
+/** Poll intervals per TikTok account (core/feeds/adaptive-scheduler.js nextInterval). */
+export const TIKTOK_INTERVALS = Object.freeze({ min: 90_000, base: 180_000, max: 600_000, hotMs: 48 * 3600_000, coldMs: 14 * 86400_000 });
 
 /**
  * Check for new TikTok videos and announce them
@@ -92,12 +124,17 @@ async function checkStreamerVideos(client, streamerData) {
     logger.info(`[TikTok Video Checker] Checking ${username} for new videos`);
 
     // Fetch recent videos from TikTok (check last 15 to catch up on any missed)
+    const detectedAt = Date.now();
     const videos = await getUserVideos(username, 15);
 
     if (videos.length === 0) {
+        // getUserVideos returns [] when every method failed; an account with no videos is rare.
+        reportFail(`tiktok:${username}`, 'no videos returned', { platform: 'tiktok', label: `TikTok @${username}` });
         logger.info(`[TikTok Video Checker] No videos found for ${username}`);
-        return;
+        throw new Error('no videos returned'); // the adaptive poller backs off; the cron path logs it per account
     }
+    reportOk(`tiktok:${username}`, { platform: 'tiktok', label: `TikTok @${username}` });
+    const newestPost = Math.max(0, ...videos.map(v => toMs(v.posted_at) || 0)) || null;
 
     // Get fresh avatar from video data (TikWM returns author.avatar)
     let freshAvatarUrl = profile_image_url;
@@ -186,6 +223,9 @@ async function checkStreamerVideos(client, streamerData) {
             logger.info(`[TikTok Video Checker] New video from ${username}: ${video.video_id}`);
 
             // Announce to all subscribed guilds - use fresh avatar
+            video._detectedAt = detectedAt;
+            let announceErrors = 0;
+            let announced = 0;
             for (const sub of subscriptions) {
                 try {
                     // The watermark, checked per guild because each one switched the feed
@@ -197,12 +237,21 @@ async function checkStreamerVideos(client, streamerData) {
                         logger.info(`[TikTok Video Checker] ${video.video_id} predates guild ${sub.guild_id}'s watermark — not announced there`);
                         continue;
                     }
-                    await announceVideo(client, sub, video, username, freshAvatarUrl);
+                    const r = await announceVideo(client, sub, video, username, freshAvatarUrl);
+                    if (r) announced++;
                 } catch (error) {
+                    announceErrors++;
                     logger.error(`[TikTok Video Checker] Failed to announce video to guild ${sub.guild_id}:`, {
                         error: error.message
                     });
                 }
+            }
+            // The row above marks the video as seen. When every send failed (Discord down, a rate limit), take
+            // it back so the next check retries instead of the video being missed; the ledger stops doubles in
+            // any channel that did get it.
+            if (announceErrors && !announced) {
+                await pool.execute('DELETE FROM tiktok_video_posts WHERE video_id = ?', [video.video_id]).catch(() => {});
+                logger.warn(`[TikTok Video Checker] ${video.video_id} from ${username}: every announce failed, retried next check`);
             }
         } catch (error) {
             logger.error(`[TikTok Video Checker] Error processing video ${video.video_id}:`, {
@@ -210,6 +259,7 @@ async function checkStreamerVideos(client, streamerData) {
             });
         }
     }
+    return { lastPostAt: newestPost };
 }
 
 /**
@@ -227,7 +277,7 @@ async function announceVideo(client, subscription, video, username, profileImage
 
     // If not found, search through all bot clients (including custom bots)
     if (!guild && global.botManager?.clients) {
-        for (const [botId, botClient] of global.botManager.clients.entries()) {
+        for (const [botId, botClient] of global.botManager.allClientEntries()) {
             const foundGuild = botClient.guilds.cache.get(guild_id);
             if (foundGuild) {
                 guild = foundGuild;
@@ -293,15 +343,23 @@ async function announceVideo(client, subscription, video, username, profileImage
     const escMd = str => str.replace(/([_*~`|\\])/g, '\\$1');
     let pingContent = '';
     if (custom_message) {
-        pingContent = custom_message
-            .replace(/{username}/g, escMd(username))
-            .replace(/{streamer}/g, escMd(username))
-            .replace(/{url}/g, video.url || '')
-            .replace(/{title}/g, escMd(video.title || ''))
-            .replace(/{description}/g, escMd(caption || ''))
-            .replace(/{everyone}/g, '@everyone')
-            .replace(/{here}/g, '@here')
-            .trim();
+        // utils/announce-template.js; the same message is the live-alert text, so {platform} and {game} are filled too.
+        pingContent = renderAnnounceTemplate(custom_message, {
+            username: escMd(username),
+            streamer: escMd(username),
+            platform: 'TikTok',
+            url: video.url || '',
+            title: escMd(video.title || ''),
+            game: '',
+            description: escMd(caption || ''),
+            everyone: '@everyone',
+            here: '@here',
+        }, {
+            onUnknown: (tokens) => {
+                if (!firstTodayFor(`tiktok-video:${guild_id}`)) return;
+                logger.warn(`[TikTok Video] Message template in guild ${guild_id} has unknown placeholders ${tokens.map(t => `{${t}}`).join(' ')}; rendered with the braces dropped (a link becomes {url}). Fix it on the dashboard.`, { guildId: guild_id, category: 'tiktok' });
+            },
+        }).trim();
     }
 
     // Prepend ping role mention if configured
@@ -368,10 +426,27 @@ async function announceVideo(client, subscription, video, username, profileImage
         logger.info(`[TikTok Video Checker] Link-only mode for ${username} in guild ${guild_id}`);
     }
 
-    // Send single message with video + embed + button
-    await channel.send(messagePayload);
+    // Send single message with video + embed + button. Claimed in the feed ledger first, so two checks (or a
+    // restart between the insert and the send) never post it twice in one channel.
+    const claim = await claimPost({
+        platform: 'tiktok', sourceId: video.video_id, channelId: destinationId, guildId: guild_id,
+        feedId: subscription.subscription_id, publishedAt: toMs(video.posted_at), detectedAt: video._detectedAt || Date.now(), path: 'poll',
+    });
+    if (!claim.ok) {
+        logger.info(`[TikTok Video Checker] ${video.video_id} not posted in ${destinationId}: ${claim.reason}`);
+        return 'duplicate';
+    }
+    let sent;
+    try {
+        sent = await channel.send(messagePayload);
+    } catch (err) {
+        await releaseClaim(claim.ref);
+        throw err;
+    }
+    await markSent(claim.ref, { messageId: sent?.id });
 
     logger.info(`[TikTok Video Checker] Announced video ${video.video_id} to guild ${guild_id}`);
+    return 'sent';
 }
 
 /**
@@ -393,46 +468,60 @@ function formatNumber(num) {
  * Runs ONCE globally - announceVideo finds the correct bot for each guild
  */
 export function startTikTokVideoChecker(client) {
-    if (schedulerTask) {
+    if (schedulerTask || poller) {
         logger.debug('[TikTok Video Checker] Scheduler already running'); // expected: index.js calls this again once custom bots load
         return;
     }
 
-    // Run every 5 minutes (yt-dlp primary method takes ~10s per user)
-    schedulerTask = cron.schedule('*/5 * * * *', async () => {
-        logger.info('[TikTok Video Checker] Running scheduled video check');
-
-        // Use any available client - announceVideo will find correct bot per guild
-        const defaultClient = global.botManager?.getDefaultClient() || client;
-        if (defaultClient) {
+    // Per-account adaptive polling (core/feeds/adaptive-scheduler.js) instead of every account every 5 minutes:
+    // 90 s .. 3 min for accounts that posted in the last 2 days, 3 min normally, 10 min after two quiet weeks,
+    // backing off on failures; 3 accounts at a time (the residential resolvers take ~1.5 s each).
+    // TIKTOK_POLL=cron restores the old 5-minute cron.
+    if (process.env.TIKTOK_POLL === 'cron') {
+        schedulerTask = cron.schedule('*/5 * * * *', async () => {
+            const defaultClient = global.botManager?.getDefaultClient() || client;
+            if (defaultClient) await checkTikTokVideos(defaultClient).catch(error => logger.error('[TikTok Video Checker] Error in scheduled check:', { error: error.message }));
+        });
+        logger.info('[TikTok Video Checker] Scheduler started (every 5 minutes)');
+        return;
+    }
+    poller = createAdaptivePoller({
+        name: 'TikTokPoller',
+        log: logger,
+        concurrency: 3,
+        tickMs: 10_000,
+        async list() {
+            const [rows] = await pool.execute(SUBS_SQL);
+            const sources = groupTikTokSources(rows);
+            // last known post per account, so a restart keeps each account's pace
             try {
-                await checkTikTokVideos(defaultClient);
-            } catch (error) {
-                logger.error('[TikTok Video Checker] Error in scheduled check:', {
-                    error: error.message,
-                    stack: error.stack
-                });
-            }
-        }
+                const [last] = await pool.execute('SELECT streamer_id, UNIX_TIMESTAMP(MAX(posted_at)) * 1000 AS t FROM tiktok_video_posts GROUP BY streamer_id');
+                const at = new Map(last.map(r => [String(r.streamer_id), Number(r.t) || null]));
+                for (const src of sources) src.lastPostAt = at.get(String(src.streamer_id)) || null;
+            } catch { /* pace hint only */ }
+            return sources;
+        },
+        async run(src) {
+            const defaultClient = global.botManager?.getDefaultClient() || client;
+            if (!defaultClient) return {};
+            // fresh subscription rows for this account (the listing can be a minute old)
+            const [rows] = await pool.execute(`${SUBS_SQL} AND s.streamer_id = ?`, [src.streamer_id]);
+            const [fresh] = groupTikTokSources(rows);
+            if (!fresh) return {};
+            const r = await checkStreamerVideos(defaultClient, fresh);
+            return { lastPostAt: r?.lastPostAt || null };
+        },
+        interval: (src, st) => nextInterval({ ...TIKTOK_INTERVALS, lastPostAt: st.lastPostAt, failures: st.failures }),
     });
-
-    logger.info('[TikTok Video Checker] Scheduler started (every 5 minutes)');
-
-    // Run initial check after 30 seconds - only ONCE
-    setTimeout(async () => {
-        const defaultClient = global.botManager?.getDefaultClient() || client;
-        if (defaultClient) {
-            checkTikTokVideos(defaultClient).catch(error => {
-                logger.error('[TikTok Video Checker] Error in initial check:', { error: error.message });
-            });
-        }
-    }, 30000);
+    poller.start();
+    logger.info('[TikTok Video Checker] Adaptive scheduler started (per account, 90 s to 10 min)');
 }
 
 /**
  * Stop the TikTok video checker scheduler
  */
 export function stopTikTokVideoChecker() {
+    if (poller) { poller.stop(); poller = null; }
     if (schedulerTask) {
         schedulerTask.stop();
         schedulerTask = null;

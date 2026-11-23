@@ -20,6 +20,7 @@ import * as rumbleApi from '../../utils/platforms/rumble.js';
 import encryption from '../../utils/encryption.js';
 import { accessibleAttachment } from '../../utils/accessible-attachment.js';
 import { themeColor } from '../../core/guild-theme.js';
+import { validateAnnounceTemplate } from '../../utils/announce-template.js';
 
 export const platformChoices = [
     { name: 'Twitch', value: 'twitch' },
@@ -63,6 +64,8 @@ export async function handleSetup(interaction) {
     const channel = interaction.options.getChannel('channel');
     const liveRole = interaction.options.getRole('live-role');
     const message = interaction.options.getString('message');
+    const msgCheck = validateAnnounceTemplate(message);
+    if (!msgCheck.ok) return interaction.editReply(`❌ ${msgCheck.error}\nNothing was saved.`);
 
     let connection;
     try {
@@ -87,7 +90,7 @@ export async function handleSetup(interaction) {
         }
 
         if (message) {
-            updates.push('custom_announcement_message = ?');
+            updates.push('announcement_message = ?');   // was custom_announcement_message, a column guilds never had
             values.push(message);
         }
 
@@ -116,7 +119,7 @@ export async function handleSetup(interaction) {
                 insertValues.push(liveRole.id);
             }
             if (message) {
-                fields.push('custom_announcement_message');
+                fields.push('announcement_message');
                 placeholders.push('?');
                 insertValues.push(message);
             }
@@ -784,6 +787,10 @@ async function handleCustomMessage(interaction, streamer) {
     }
 
     const customMessage = message.content.toLowerCase() === 'clear' ? null : message.content;
+    const msgCheck = validateAnnounceTemplate(customMessage, { tiktok: String(streamer.platform || '').toLowerCase() === 'tiktok' });
+    if (!msgCheck.ok) {
+        return await interaction.editReply({ content: `❌ ${msgCheck.error}\nNothing was saved.`, components: [] });
+    }
 
     let connection;
     try {

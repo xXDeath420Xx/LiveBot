@@ -13,6 +13,7 @@
  * It defeats casual right-click-save and segment-grabbing (segments are encrypted;
  * the key is served only behind a short-lived signed token).
  */
+import { registerInvalidator, publishInvalidate } from './cache-bus.js';
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
 import { displayNameFor } from '../utils/display-name.js';
@@ -51,7 +52,7 @@ export function verifyToken(id, t) {
 
 // ── showcase-channel config (cached) ────────────────────────────────────────
 let channelCache = null;
-export function invalidateShowcaseCache() { channelCache = null; }
+function invalidateShowcaseCacheInProcess() { channelCache = null; }
 async function showcaseChannels() {
   if (channelCache) return channelCache;
   try {
@@ -337,3 +338,7 @@ export async function listShowcaseChannels(guildId) {
   const [rows] = await pool.execute('SELECT channel_id FROM showcase_channels WHERE guild_id = ? AND enabled = 1', [guildId]);
   return rows.map(r => r.channel_id);
 }
+
+// Every process drops its copy when any process invalidates (cache bus (reliability phase 2), core/cache-bus.js).
+export function invalidateShowcaseCache(...args) { const r = invalidateShowcaseCacheInProcess(...args); publishInvalidate('core/showcase-manager.js#invalidateShowcaseCache', args); return r; }
+registerInvalidator('core/showcase-manager.js#invalidateShowcaseCache', invalidateShowcaseCacheInProcess);

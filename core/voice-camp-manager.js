@@ -3,6 +3,7 @@ import logger from '../utils/logger.js';
 import pool from '../utils/db.js';
 import { getMusicConfig } from '../utils/music_helpers.js';
 import { shouldReturnToCamp, isVoiceChannelType } from './voice-camp-helpers.js';
+import { isPinned, restorePins } from './voice-pin.js';
 
 /** Delay before reconnecting after an involuntary disconnect (ms). */
 export const CAMP_REJOIN_DELAY_MS = 3000;
@@ -23,8 +24,16 @@ export const CAMP_REJOIN_DELAY_MS = 3000;
  * Resolving here rather than at the four call sites means a future caller cannot reintroduce it.
  */
 function clientForGuild(fallbackClient, guildId) {
-    const owner = global.botManager?.getClientForGuild?.(guildId);
-    if (owner) return owner;
+    const bm = global.botManager;
+    // Voice needs the gateway session: only a client THIS process runs (reliability phase 3: a custom bot in a worker
+    // is a REST-only client in the bot process; its worker joins camp itself). Never fall back to another bot then.
+    if (bm?.getLocalClientForGuild) {
+        const local = bm.getLocalClientForGuild(guildId);
+        if (local) return local;
+        if (bm.getClientForGuild?.(guildId)?.isRemote) return null;
+    }
+    const owner = bm?.getClientForGuild?.(guildId);
+    if (owner && !owner.isRemote) return owner;
     // No bot manager (tests, or a single-bot deployment) — the caller's client is all there is.
     return fallbackClient;
 }
@@ -49,6 +58,7 @@ export async function getCampChannelId(guildId) {
  * Returns the channel, or null (with a logged reason) if unusable.
  */
 async function resolveCampChannel(client, guildId) {
+    if (!client) return null;   // no bot of this process serves the guild (its session is in another process)
     const campId = await getCampChannelId(guildId);
     if (!campId) return null;
 
@@ -68,6 +78,7 @@ async function resolveCampChannel(client, guildId) {
 
 /** Connect idle to a guild's camp channel (creating a queue if needed). */
 export async function rejoinCamp(client, player, guildId) {
+    if (isPinned(guildId)) return;   // /voice join pinned the bot elsewhere; camp resumes once it is unpinned
     const owner = clientForGuild(client, guildId);
     const channel = await resolveCampChannel(owner, guildId);
     if (!channel) return;
@@ -89,6 +100,8 @@ export async function rejoinCamp(client, player, guildId) {
 
 /** On client ready: join every configured camp channel in this client's own guilds. */
 export async function joinCampChannels(client, player) {
+    // Pins saved before a restart (/voice join, core/voice-pin.js) come first: a pinned guild skips its camp.
+    await restorePins(client).catch(err => logger.warn(`[VoiceCamp] pin restore failed for ${client.user?.id}: ${err.message}`));
     // Each client only sees its own guild subset — iterate this client's cache only.
     for (const [guildId] of client.guilds.cache) {
         await rejoinCamp(client, player, guildId);
@@ -105,6 +118,7 @@ export async function returnToCamp(player, queue) {
     if (!guildId) return false;
     if (queue.isPlaying() || queue.tracks.size > 0) return false; // not idle yet
 
+    if (isPinned(guildId)) return false;            // pinned with /voice join: stay put
     const campId = await getCampChannelId(guildId);
     if (!shouldReturnToCamp(queue.channel?.id, campId)) return false;
 
@@ -159,9 +173,10 @@ export async function reconcileCamps(player) {
     const stats = { checked: 0, rejoined: 0, busy: 0, unreachable: 0 };
 
     for (const { guild_id: guildId, default_voice_channel_id: campId } of guilds) {
-        const client = global.botManager?.getClientForGuild?.(guildId);
+        const client = clientForGuild(null, guildId);    // a bot whose session is in this process, else skip
         const guild = client?.guilds?.cache?.get(guildId);
-        if (!guild) { stats.unreachable++; continue; }   // served by no connected bot right now
+        if (!guild) { stats.unreachable++; continue; }   // served by no connected bot here right now
+        if (isPinned(guildId)) continue;                 // pinned elsewhere with /voice join
         stats.checked++;
 
         const queue = player?.nodes?.get(guildId);

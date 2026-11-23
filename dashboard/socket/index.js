@@ -13,6 +13,32 @@ import { moderationHandler } from './handlers/moderation.js';
 import { streamHandler } from './handlers/stream.js';
 import { cahHandler } from './handlers/cah.js';
 import { initWebAdapter } from '../../core/cah-web-adapter.js';
+import { isSuperAdmin } from '../../utils/constants.js';
+import { liveGuildAccess } from '../services/guild-access.js';
+
+function botGuild(guildId) {
+    const client = global.botManager?.getClientForGuild?.(guildId);
+    return client?.guilds?.cache?.get(guildId) || null;
+}
+
+/**
+ * May this socket's user see guild-scoped data (audit 2026-11-22 H5)? Only a signed-in Discord user (not a CAH
+ * guest, not anonymous) who is a super-admin, or passes the same live Manage Server / bot-manager check as the
+ * dashboard pages (dashboard/services/guild-access.js). A Discord outage (ok: null) counts as no.
+ */
+export async function socketCanManageGuild(user, guildId, { resolveGuild = botGuild, access = liveGuildAccess } = {}) {
+    if (!user?.id || user.kind === 'guest' || !/^\d{17,20}$/.test(String(guildId || ''))) return false;
+    const guild = resolveGuild(guildId);
+    if (!guild) return false;
+    if (isSuperAdmin(user.id)) return true;
+    const r = await access(guild, user.id).catch(() => ({ ok: false }));
+    return r.ok === true;
+}
+
+/** The guild ids this socket was authorised for by join:guild. Handlers check this before reading or sending. */
+export function socketMayRead(socket, guildId) {
+    return !!guildId && socket.authorizedGuilds instanceof Set && socket.authorizedGuilds.has(String(guildId));
+}
 
 let io = null;
 
@@ -66,8 +92,17 @@ export function initializeSocket(httpServer, sessionMiddleware) {
         }
 
         // Room management
-        socket.on('join:guild', (guildId) => {
-            if (!guildId || !/^\d{17,19}$/.test(guildId)) return;
+        socket.authorizedGuilds = new Set();
+        socket.on('join:guild', async (guildId) => {
+            guildId = String(guildId || '');
+            if (!/^\d{17,20}$/.test(guildId)) return;
+            const ok = await socketCanManageGuild(socket.user, guildId).catch(() => false);
+            if (!ok) {
+                socket.emit('guild:denied', { guildId });
+                logger.debug(`[Socket.io] join:guild ${guildId} refused for ${user?.id || 'anonymous'}`);
+                return;
+            }
+            socket.authorizedGuilds.add(guildId);
             socket.join(`guild:${guildId}`);
             socket.currentGuildId = guildId;
             logger.debug(`[Socket.io] ${user?.username} joined guild:${guildId}`);
@@ -76,6 +111,7 @@ export function initializeSocket(httpServer, sessionMiddleware) {
         socket.on('leave:guild', (guildId) => {
             if (!guildId) return;
             socket.leave(`guild:${guildId}`);
+            socket.authorizedGuilds?.delete(String(guildId));
             if (socket.currentGuildId === guildId) {
                 socket.currentGuildId = null;
             }

@@ -1,0 +1,12 @@
+# Grafana datasource for the logging stack (copied to /etc/grafana/provisioning/datasources/ by root-pending/logging.sh)
+apiVersion: 1
+datasources:
+  - name: Loki
+    uid: loki
+    type: loki
+    access: proxy
+    url: http://127.0.0.1:3100
+    editable: false
+    jsonData:
+      maxLines: 1000
+      timeout: 120

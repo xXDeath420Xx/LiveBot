@@ -352,7 +352,7 @@ const thChanOpts = (selected) => thText.map(c => `<option value="${c.id}" data-k
     if (!root) return;
     const guildId = root.dataset.guildId;
     const $ = (id) => document.getElementById(id);
-    const CHANNELS = <%- JSON.stringify(thText.map(c => ({ id: String(c.id), name: c.name }))).replace(/</g, '\\u003c') %>;
+    const CHANNELS = <%- (JSON.stringify(thText.map(c => ({ id: String(c.id), name: c.name }))) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %>;
     const chName = (id) => { const c = CHANNELS.find(x => x.id === String(id)); return c ? '#' + c.name : 'a deleted channel'; };
 
     async function call(method, path, body) {

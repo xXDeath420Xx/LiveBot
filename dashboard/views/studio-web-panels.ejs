@@ -1,0 +1,48 @@
+<%#
+  GET /studio/web/panels (dashboard/routes/studio-web.js), signed in: the pop-outs to use as OBS custom browser docks.
+  Locals: user, urls { activity, chat, live, studio }. Copy buttons are handled by /js/studio-web/panels.js.
+%>
+<!DOCTYPE html>
+<html data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>" lang="en">
+<head>
+<%- include('partials/site-head', { title: 'Docks and pop-outs · Studio Web · CertiFried', description: 'Activity, chat and Studio Web as OBS custom browser docks.', noindex: true }) %>
+    <link rel="stylesheet" href="/css/cf-settings.css">
+    <link rel="stylesheet" href="/css/studio-web.css">
+</head>
+<body class="cfs-body cf-site">
+<%- include('partials/site-header', { user: locals.user || null }) %>
+<main id="main-content" class="cf-main" tabindex="-1">
+<div class="cf-page sw-page">
+<%- include('partials/studio-web-shell-open', { current: 'panels' }) %>
+    <div class="cf-page-head">
+        <div>
+            <h1 class="cf-page-title">Docks and pop-outs</h1>
+            <p class="cf-page-sub">In OBS: Docks, Custom Browser Docks. Give each one a name, paste its address, Apply, and sign in to CertiFried inside the dock once. Each one also works as a pop-out window in your browser.</p>
+        </div>
+    </div>
+    <p class="cf-status-line" id="swp-status" role="status" aria-live="polite"></p>
+    <section class="cf-section" aria-labelledby="swp-title">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="swp-title">Signed in with your CertiFried account</h2>
+            <p class="cf-section-desc">These use your sign-in, like this page, so they can do everything you can: send chat, delete, time out and ban, replay alerts.</p></div></header>
+        <div class="cf-rows">
+            <% [['activity', 'Activity', 'Live events with Replay, newest first.'], ['chat', 'Chat', 'Twitch and Kick chat (and YouTube once set up) with delete, time out and ban, and a box to send as yourself.'], ['live', 'Activity and chat', 'Both side by side, with this stream\'s numbers and a chat poll. Best in a wide dock.'], ['studio', 'Studio Web', 'The OBS connection: lets CertiFried run OBS jobs and add overlays without the desktop app.']].forEach(([k, label, desc]) => { %>
+            <div class="cf-row">
+                <div class="cf-row-text"><label class="cf-row-label" for="swp-<%= k %>"><%= label %></label><p class="cf-row-desc"><%= desc %></p></div>
+                <div class="cf-row-control"><div class="cf-input-group"><input type="text" id="swp-<%= k %>" readonly value="<%= urls[k] %>"><button type="button" class="btn btn-secondary btn-sm" data-copy="swp-<%= k %>" aria-label="Copy the <%= label %> address">Copy</button></div>
+                    <a class="btn btn-secondary btn-sm" href="<%= urls[k] %>" target="_blank" rel="noopener">Open</a></div>
+            </div>
+            <% }) %>
+        </div>
+    </section>
+    <section class="cf-section" aria-labelledby="swp-key-title">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="swp-key-title">With a dock key from the desktop app</h2>
+            <p class="cf-section-desc">CertiFried Studio (the desktop app) can add Activity, Controls and Chat docks to OBS for you. Those use a dock key instead of your sign-in, and chat and title editing are off until you switch them on for that key on <a href="/stream/bot/devices">Devices</a>.</p></div></header>
+    </section>
+<%- include('partials/studio-web-shell-close') %>
+</div>
+</main>
+<%- include('partials/site-footer') %>
+<script src="/js/csrf.js"></script>
+<script src="/js/studio-web/panels.js" defer></script>
+</body>
+</html>

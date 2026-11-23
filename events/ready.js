@@ -187,12 +187,14 @@ export default {
       logger.error(`[GuildSync] Unhandled error: ${err.message}`);
     });
 
-    // Seed the message cache with recent messages from all channels
-    // Only run for the default bot — custom bots share the same DB and don't need duplicate seeding
+    // Seed the message cache with the last 100 messages of every channel, every author (utils/message-cache.js).
+    // Every bot seeds its own servers: a custom bot's server often has no default bot in it (it used to be
+    // default-bot only, so those servers were never seeded). The default bot skips servers a custom bot serves.
+    seedMessageCache(client).catch(err => {
+      logger.error(`[MessageCache Seed] Unhandled error: ${err.message}`);
+    });
+
     if (client.isDefaultBot) {
-      seedMessageCache(client).catch(err => {
-        logger.error(`[MessageCache Seed] Unhandled error: ${err.message}`);
-      });
       setPrimaryClient(client);
       startMusicHealthMonitor(client);
 

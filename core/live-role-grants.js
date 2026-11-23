@@ -12,7 +12,7 @@
  */
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
-import { leftoverAction, isGoneError } from '../utils/live-role-logic.js';
+import { leftoverAction, isGoneError, trackedForRole } from '../utils/live-role-logic.js';
 
 export async function recordLiveRoleGrant(guildId, userId, roleId) {
     await pool.execute(
@@ -42,11 +42,19 @@ export async function cleanupLeftoverLiveRoles(client) {
             const guild = guildClient?.guilds?.cache?.get(guildId);
             if (!guild) continue; // not reachable right now: keep the records for a later sweep
 
+            // Each member's subscriptions here with the live role each one gives (sub, else team, else server role).
             const [tracked] = await pool.query(
-                `SELECT DISTINCT s.discord_user_id AS id FROM streamers s
+                `SELECT s.discord_user_id AS id, sub.live_role_id AS subRoleId, t.live_role_id AS teamRoleId, gd.live_role_id AS guildRoleId
+                   FROM streamers s
                    JOIN subscriptions sub ON sub.streamer_id = s.streamer_id AND sub.guild_id = ?
+                   LEFT JOIN twitch_teams t ON t.id = sub.team_subscription_id
+                   LEFT JOIN guilds gd ON gd.guild_id = sub.guild_id
                   WHERE s.discord_user_id IN (?)`, [guildId, [...new Set(list.map(g => g.user_id))]]);
-            const trackedIds = new Set(tracked.map(r => r.id));
+            const subsOf = new Map();
+            for (const r of tracked) {
+                if (!subsOf.has(r.id)) subsOf.set(r.id, []);
+                subsOf.get(r.id).push(r);
+            }
 
             for (const g of list) {
                 let fetchError = null;
@@ -55,14 +63,14 @@ export async function cleanupLeftoverLiveRoles(client) {
                 if (!member && !isGoneError(fetchError)) continue; // a hiccup, not an answer: retry later
 
                 const action = leftoverAction({
-                    inServer: !!member, hasRole: !!member?.roles.cache.has(g.role_id), tracked: trackedIds.has(g.user_id) });
+                    inServer: !!member, hasRole: !!member?.roles.cache.has(g.role_id), tracked: trackedForRole(g.role_id, subsOf.get(g.user_id)) });
                 if (action === 'keep') continue;
                 if (action === 'remove') {
                     try {
-                        await member.roles.remove(g.role_id, 'Live role left behind: this streamer is no longer tracked in this server');
+                        await member.roles.remove(g.role_id, 'Live role left behind: no subscription in this server gives this role any more');
                         removed++;
                         logger.info(`[LiveRoles] Took back leftover live role ${g.role_id} from ${member.user.tag} in ${guild.name} `
-                            + `(${guildId}): no longer tracked there`, { category: 'streams', guildId, userId: g.user_id });
+                            + `(${guildId}): no subscription there gives this role any more`, { category: 'streams', guildId, userId: g.user_id });
                     } catch (err) {
                         if (!isGoneError(err)) {
                             logger.warn(`[LiveRoles] Could not take back live role ${g.role_id} from ${g.user_id} in ${guildId}: ${err.message}`,

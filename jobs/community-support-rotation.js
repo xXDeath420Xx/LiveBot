@@ -17,7 +17,7 @@ async function postLeaderboardSummary(client, guildId, shoutoutChannelId, entrie
 
         // Search through all bot clients if not found
         if (!guild && global.botManager?.clients) {
-            for (const [, botClient] of global.botManager.clients.entries()) {
+            for (const [, botClient] of global.botManager.allClientEntries()) {
                 guild = botClient.guilds.cache.get(guildId);
                 if (guild) break;
             }

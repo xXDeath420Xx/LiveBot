@@ -3,6 +3,7 @@
 <head>
 <%- include('partials/site-head', { title: 'Stream team signup · CertiFried', description: 'Apply to join the Against_The_Tide Twitch stream team. Your application opens a private Discord ticket that the server owner reviews.', path: '/stream-team', noindex: true }) %>
     <script src="/js/csrf.js"></script>
+    <% if (locals.turnstileSiteKey) { %><script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script><% } %>
     <style>
         .st-panel { padding: var(--cf-5); margin-bottom: var(--cf-4); background: var(--cf-surface); border: 1px solid var(--cf-border); border-radius: var(--cf-radius-lg); }
         .st-panel > h2 { margin: 0 0 var(--cf-2); font-size: var(--cf-text-lg); font-weight: 600; }
@@ -63,6 +64,9 @@
                 <input type="text" id="website" name="website" tabindex="-1" autocomplete="off">
             </div>
 
+            <% if (locals.turnstileSiteKey) { %>
+            <div class="cf-turnstile" id="st-turnstile" data-sitekey="<%= locals.turnstileSiteKey %>" data-theme="auto" data-size="flexible" data-action="stream-team-apply" style="margin-bottom: var(--cf-3);"></div>
+            <% } %>
             <div class="st-actions">
                 <button id="submit-btn" class="btn btn-primary" type="button">Send application</button>
                 <span id="status-msg" class="status-msg" role="status" aria-live="polite"></span>
@@ -180,7 +184,8 @@
                         body: JSON.stringify({
                             answers,
                             discord_username: (discordEl && discordEl.value || '').trim(),
-                            website: (honeypotEl && honeypotEl.value || '')
+                            website: (honeypotEl && honeypotEl.value || ''),
+                            'cf-turnstile-response': (document.querySelector('#st-turnstile [name="cf-turnstile-response"]') || {}).value || ''
                         })
                     }).then(x => x.json());
                     if (r.ok) {
@@ -198,6 +203,7 @@
                     } else {
                         setMsg(r.error || 'Could not send your application.', 'err');
                         btn.disabled = false;
+                        try { if (window.turnstile && document.getElementById('st-turnstile')) window.turnstile.reset('#st-turnstile'); } catch (_) { /* widget gone */ }
                     }
                 } catch (e) {
                     setMsg('Could not reach the server. Try again in a minute.', 'err');

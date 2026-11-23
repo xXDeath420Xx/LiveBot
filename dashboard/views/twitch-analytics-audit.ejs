@@ -71,7 +71,7 @@
 <% if (rows.length) { %>
 <script>
 (function () {
-    var data = <%- JSON.stringify(rows.map(r => [r.created_at, r.triggered_by_discord_username || '', r.action, r.http_verb, r.helix_path, r.response_status, r.ok ? 'yes' : 'no', r.duration_ms, r.error_message || ''])).replace(/</g, '\\u003c') %>;
+    var data = <%- (JSON.stringify(rows.map(r => [r.created_at, r.triggered_by_discord_username || '', r.action, r.http_verb, r.helix_path, r.response_status, r.ok ? 'yes' : 'no', r.duration_ms, r.error_message || ''])) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %>;
     function cell(v) {
         if (v === null || v === undefined) return '';
         var s = String(v);

@@ -20,6 +20,7 @@
  *     `CURATED` shortcuts (`p` → `music play`) and auto-derives unambiguous bare-subcommand
  *     shortcuts. These are built in and cannot be changed per-server.
  */
+import { registerInvalidator, publishInvalidate } from './cache-bus.js';
 import { readFileSync, existsSync } from 'node:fs';
 import { dirname, resolve as resolvePath } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -281,4 +282,8 @@ export function getCatalog(client) {
     cachedFor = client?.commands ?? null;
     return cache;
 }
-export function invalidateCatalog() { cache = null; cachedFor = null; }
+function invalidateCatalogInProcess() { cache = null; cachedFor = null; }
+
+// Every process drops its copy when any process invalidates (cache bus (reliability phase 2), core/cache-bus.js).
+export function invalidateCatalog(...args) { const r = invalidateCatalogInProcess(...args); publishInvalidate('core/command-catalog.js#invalidateCatalog', args); return r; }
+registerInvalidator('core/command-catalog.js#invalidateCatalog', invalidateCatalogInProcess);

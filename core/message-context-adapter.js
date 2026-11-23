@@ -216,6 +216,12 @@ class PrefixOptionsResolver {
         return this._args[name] ?? null;
     }
 
+    /** Typed commands only: the words given for an option, before any lookup (null when none were typed). */
+    getRaw(name) {
+        const v = this._args[name];
+        return v == null || v === '' ? null : String(v);
+    }
+
     getInteger(name) {
         const val = this._args[name];
         if (val == null) return null;

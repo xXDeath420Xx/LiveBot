@@ -1,7 +1,8 @@
 /*
  * Stream bot: the opt-in "Stream bot" Twitch grant and what each grant enables (design §2.1). Pure.
  *
- * Owner rule (2026-11-19): never request user:read:follows or any revenue scope. Existing grants are reused:
+ * Owner rule (2026-11-19, LIFTED 2026-11-23): user:read:follows is now requested for the following list / follow-back check
+ * (core/stream-bot/scope-plan.js); revenue scopes bits:read and channel:read:subscriptions were always fine. Existing grants are reused:
  * the server analytics grant (twitch_role_sync_config.token_scopes) and the server write grant
  * (tier_b_scopes). This grant adds what a streamer without those needs. scopeSatisfied() mirrors
  * core/twitch-eventsub-manager.js: a manage scope satisfies the matching read scope.
@@ -52,6 +53,25 @@ export const STREAM_BOT_SCOPES = Object.freeze([
     'moderator:manage:warnings',           // Warn a viewer; EventSub channel.warning.send
     'channel:read:goals',                  // EventSub channel.goal.*: the Creator goal triggers
     'channel:manage:ads',                  // Snooze the next ad break (POST /helix/channels/ads/schedule/snooze)
+    // Added 2026-11-21 (wave 3, core/stream-bot/extras). Neither reads follows or the streamer's revenue: charity campaign
+    // totals go to the charity, and whispers are messages to the streamer (never stored in the event log).
+    'channel:read:charity',                // EventSub channel.charity_campaign.*: the Charity campaign started / progress / ended triggers
+    'user:read:whispers',                  // EventSub user.whisper.message: the Whisper received trigger
+    // Added 2026-11-21 (Highlights, core/highlights): "Create Clip From VOD" (POST /helix/videos/clips) clips a moment of a past
+    // stream; clips:edit only clips the live stream. Manages the streamer's own clips; reads no follows or revenue.
+    'channel:manage:clips',
+    // Added 2026-11-23 (wave A, core/stream-bot/channel-basics). None reads follows or revenue.
+    'channel:manage:schedule',             // The stream schedule editor in Studio Web (POST / PATCH / DELETE /helix/schedule/segment)
+    'user:manage:whispers',                // The "Whisper a viewer" step (POST /helix/whispers, from the streamer's own account)
+    'channel:bot',                         // Lets the streamer's own bot account (or CertiFried's) post in this channel with the bot badge
+    // Added 2026-11-23 (scope plan, core/stream-bot/scope-plan.js TWITCH_ADDED.streamBot; owner lifted the follows ban).
+    'user:read:follows',                   // Following list and follow-back check (GET /helix/channels/followed)
+    'moderator:manage:unban_requests',     // Unban requests in Studio Web (GET / PATCH /helix/moderation/unban_requests)
+    'moderator:read:moderators',           // With the scopes above: EventSub channel.moderate v2 (every moderator action)
+    'moderator:read:vips',                 // channel.moderate v2 (same)
+    'moderator:manage:automod_settings',   // Lockdown raises the AutoMod level and restores it (PUT /helix/moderation/automod/settings)
+    'moderator:manage:suspicious_users',   // Mark or clear suspicious users (POST / DELETE /helix/moderation/suspicious_users)
+    'channel:read:editors',                // Suggest the streamer's Twitch editors as Studio Web editors (GET /helix/channels/editors)
 ]);
 
 /** Scopes added after the first grants: what each turns on, for the Connections page's "Re-approve to enable". */
@@ -73,16 +93,30 @@ export const REAPPROVE = Object.freeze([
     { scope: 'moderator:manage:warnings', label: 'Warn viewers' },
     { scope: 'channel:read:goals', label: 'Creator goal triggers' },
     { scope: 'channel:manage:ads', label: 'Snooze ads' },
+    { scope: 'channel:read:charity', label: 'Charity campaign triggers' },
+    { scope: 'user:read:whispers', label: 'Whisper received trigger' },
+    { scope: 'channel:manage:clips', label: 'Clips from past streams (Highlights)' },
+    { scope: 'channel:manage:schedule', label: 'Edit your stream schedule' },
+    { scope: 'user:manage:whispers', label: 'Send whispers from automations' },
+    { scope: 'channel:bot', label: 'Your own bot account posts with the bot badge' },
+    // 2026-11-23 scope plan (labels match scope-plan.js PLAN_LABELS).
+    { scope: 'user:read:follows', label: 'Following list and follow-back check' },
+    { scope: 'moderator:manage:unban_requests', label: 'Unban requests in Studio Web' },
+    { scope: 'moderator:read:moderators', label: 'Full moderation history from Twitch' },
+    { scope: 'moderator:read:vips', label: 'Full moderation history from Twitch' },
+    { scope: 'moderator:manage:automod_settings', label: 'AutoMod level changes (Lockdown)' },
+    { scope: 'moderator:manage:suspicious_users', label: 'Mark or clear suspicious users' },
+    { scope: 'channel:read:editors', label: 'Suggest your Twitch editors as Studio Web editors' },
 ]);
 
 /** Labels of what a stored grant cannot do yet because it predates a scope (empty when nothing is missing). */
 export function reapproveNeeded(grantScopes) {
     const have = new Set(grantScopes || []);
-    return REAPPROVE.filter((r) => !have.has(r.scope)).map((r) => r.label);
+    return [...new Set(REAPPROVE.filter((r) => !have.has(r.scope)).map((r) => r.label))];
 }
 
-/** Never requested by this grant (tests assert it). */
-export const FORBIDDEN_SCOPES = Object.freeze(['user:read:follows', 'analytics:read:extensions', 'analytics:read:games', 'user:read:subscriptions', 'user:read:email']);
+/** Never requested by this grant (tests assert it). user:read:follows left this list on 2026-11-23 (owner ruling). */
+export const FORBIDDEN_SCOPES = Object.freeze(['analytics:read:extensions', 'analytics:read:games', 'user:read:subscriptions', 'user:read:email']);
 
 /**
  * What a Twitch grant can enable. `need` is a list of alternatives; each alternative is a list of scopes
@@ -90,7 +124,7 @@ export const FORBIDDEN_SCOPES = Object.freeze(['user:read:follows', 'analytics:r
  */
 export const TWITCH_FEATURES = Object.freeze([
     { key: 'online', label: 'Live and offline', events: ['stream.online', 'stream.offline'], none: true },
-    { key: 'raid', label: 'Raids', events: ['raid'], none: true },
+    { key: 'raid', label: 'Raids', events: ['raid', 'raid.sent'], none: true },   // wave 3: you raided someone (the outgoing raid sub)
     { key: 'follow', label: 'Follows', events: ['follow'], need: [['moderator:read:followers']] },
     { key: 'subs', label: 'Subs, resubs and gift subs', events: ['sub', 'resub', 'gift_sub'], need: [['channel:read:subscriptions']] },
     { key: 'cheer', label: 'Bits and power-ups', events: ['cheer', 'bits.used'], need: [['bits:read']] },
@@ -100,7 +134,9 @@ export const TWITCH_FEATURES = Object.freeze([
     { key: 'prediction', label: 'Predictions', events: ['prediction.begin', 'prediction.progress', 'prediction.lock', 'prediction.end'], need: [['channel:read:predictions']] },
     { key: 'ads', label: 'Ad breaks', events: ['ad_break'], need: [['channel:read:ads']] },
     // Watch streaks and charity donations arrive as chat notices (channel.chat.notification), on the same scopes as chat.
-    { key: 'chat', label: 'Chat messages', events: ['chat', 'watch_streak', 'charity'], need: [['user:read:chat', 'user:bot']] },
+    // Wave 3: the other chat notices (sub upgrades, gifts paid forward, Bits badges, announcements, cancelled raids) and shared chat.
+    { key: 'chat', label: 'Chat messages', events: ['chat', 'watch_streak', 'charity', 'sub.upgrade', 'sub.pay_forward', 'bits.badge', 'chat.announcement', 'raid.cancelled',
+        'shared_chat.begin', 'shared_chat.update', 'shared_chat.end'], need: [['user:read:chat', 'user:bot']] },
     { key: 'manage', label: 'Title, category, raids, ads, clips and announcements', events: [],
         need: [['channel:manage:broadcast', 'channel:manage:raids', 'channel:edit:commercial', 'clips:edit', 'moderator:manage:announcements']] },
     { key: 'chatmod', label: 'Clear chat and delete messages', events: [], need: [['moderator:manage:chat_messages']] },
@@ -121,6 +157,15 @@ export const TWITCH_FEATURES = Object.freeze([
     { key: 'chatmodes', label: 'Change chat modes', events: [], need: [['moderator:manage:chat_settings']] },
     { key: 'vipmod', label: 'Add or remove VIPs and moderators', events: [], need: [['channel:manage:vips', 'channel:manage:moderators']] },
     { key: 'snooze', label: 'Snooze ads', events: [], need: [['channel:manage:ads']] },
+    // Wave 3 (core/stream-bot/extras).
+    { key: 'autoreward', label: 'Automatic rewards (highlight a message, unlock an emote)', events: ['redemption.automatic'], need: [['channel:read:redemptions']] },
+    { key: 'shoutouts', label: 'Shoutout sent or received', events: ['shoutout.sent', 'shoutout.received'], need: [['moderator:read:shoutouts']] },
+    { key: 'charitycamp', label: 'Charity campaigns', events: ['charity.start', 'charity.progress', 'charity.stop'], need: [['channel:read:charity']] },
+    { key: 'whispers', label: 'Whispers', events: ['whisper'], need: [['user:read:whispers']] },
+    // Wave A (core/stream-bot/channel-basics).
+    { key: 'schedule', label: 'Edit the stream schedule', events: [], need: [['channel:manage:schedule']] },
+    { key: 'whispersend', label: 'Send whispers', events: [], need: [['user:manage:whispers']] },
+    { key: 'channelbot', label: 'Own bot account with the bot badge', events: [], need: [['channel:bot']] },
 ]);
 
 export function scopeSatisfied(have, need) {

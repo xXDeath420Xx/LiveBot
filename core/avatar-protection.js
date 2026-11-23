@@ -38,6 +38,7 @@
  * their current avatar are never touched. Off until a server switches it on; the action defaults to
  * log-only. Unable to act, or unable to download an avatar, fails open and says so.
  */
+import { registerInvalidator, publishInvalidate } from './cache-bus.js';
 import { EmbedBuilder, PermissionFlagsBits } from 'discord.js';
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
@@ -173,7 +174,7 @@ export async function saveSettings(guild, patch, by = null) {
 
 const entryCache = new Map();   // guildId -> { at, protected, scam, protectedUsers }
 
-export function invalidate(guildId) {
+function invalidateInProcess(guildId) {
     if (guildId) entryCache.delete(guildId);
     else entryCache.clear();
 }
@@ -1324,3 +1325,7 @@ export default {
     listProtected, listScam, testAvatar, startCleanse, cleanseStatus, listReviews, reviewCounts, decideReviews, recentHits,
     scheduleAutoPilot, syncAutoPilot, overview, askAiAboutReview, exportProtected, importProtected,
 };
+
+// Every process drops its copy when any process invalidates (cache bus (reliability phase 2), core/cache-bus.js).
+export function invalidate(...args) { const r = invalidateInProcess(...args); publishInvalidate('core/avatar-protection.js#invalidate', args); return r; }
+registerInvalidator('core/avatar-protection.js#invalidate', invalidateInProcess);

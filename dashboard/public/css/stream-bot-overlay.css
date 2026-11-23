@@ -18,10 +18,11 @@ body.sbo {
 .sbo-stage { position: fixed; inset: 0; pointer-events: none; }
 .sbo-gone { margin: 24px; padding: 12px 14px; max-width: 520px; border-radius: 10px; background: rgba(17, 18, 22, 0.88); color: #f4f4f5; font: 15px/1.45 "Segoe UI", system-ui, sans-serif; }
 
-/* Plates: none (text shadow only), soft and solid dark panels */
-.sbo-plate--soft { --sbo-plate: rgba(14, 15, 18, 0.62); }
-.sbo-plate--solid { --sbo-plate: rgba(14, 15, 18, 0.92); }
-.sbo-plate--none { --sbo-plate: transparent; }
+/* Plates: none (text shadow only), soft and solid dark panels. body.sbo sets the default, so these need body.sbo too:
+   with a lone class the default (0,1,1) won and every soft or solid panel was see-through (found by the wave 4b headless check). */
+body.sbo.sbo-plate--soft { --sbo-plate: rgba(14, 15, 18, 0.62); }
+body.sbo.sbo-plate--solid { --sbo-plate: rgba(14, 15, 18, 0.92); }
+body.sbo.sbo-plate--none { --sbo-plate: transparent; }
 .sbo-panel { background: var(--sbo-plate); border-radius: 14px; }
 .sbo-plate--none .sbo-panel { text-shadow: var(--sbo-shadow); }
 .sbo-plate--soft .sbo-panel, .sbo-plate--solid .sbo-panel { box-shadow: 0 10px 30px rgba(0, 0, 0, 0.28); border: 1px solid rgba(255, 255, 255, 0.06); }
@@ -50,6 +51,16 @@ body.sbo {
 .sbo-in--slide { animation: sbo-slide 520ms cubic-bezier(0.2, 0.8, 0.2, 1) both; }
 .sbo-in--none { animation: none; }
 .sbo-out { animation: sbo-out 360ms ease-in both; }
+/* how an alert leaves (Studio Web 2026-11-22; .sbo-out alone is "Fade upwards") */
+@keyframes sbo-out-fade { from { opacity: 1; } to { opacity: 0; } }
+@keyframes sbo-out-sink { from { opacity: 1; } to { opacity: 0; transform: translateY(28px); } }
+@keyframes sbo-out-shrink { from { opacity: 1; } to { opacity: 0; transform: scale(0.88); } }
+@keyframes sbo-out-slide { from { opacity: 1; } to { opacity: 0; transform: translateX(56px); } }
+.sbo-out.sbo-out--fade { animation: sbo-out-fade 360ms ease-in both; }
+.sbo-out.sbo-out--sink { animation: sbo-out-sink 380ms ease-in both; }
+.sbo-out.sbo-out--shrink { animation: sbo-out-shrink 360ms ease-in both; }
+.sbo-out.sbo-out--slide { animation: sbo-out-slide 380ms ease-in both; }
+@media (prefers-reduced-motion: reduce) { .sbo-out.sbo-out--sink, .sbo-out.sbo-out--shrink, .sbo-out.sbo-out--slide { animation: sbo-out-fade 300ms ease-in both; } }
 @media (prefers-reduced-motion: reduce) { .sbo-in--rise, .sbo-in--pop, .sbo-in--slide { animation: sbo-fade 300ms ease-out both; } }
 
 /* ── Alert box ── */
@@ -303,4 +314,32 @@ body.sbo {
 .sbo-heart-stat { display: inline-flex; gap: 0.4em; }
 .sbo-heart-stat-label { letter-spacing: 0.06em; text-transform: uppercase; opacity: 0.75; }
 .sbo-heart-stat-num { font-variant-numeric: tabular-nums; }
+/* Studio 0.2.19: the watch link is being restored; the last number stays, dimmed, and says so */
+.sbo-heart-status { align-self: center; font-size: 0.28em; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; opacity: 0.8; }
+.sbo-heart-status[hidden] { display: none; }
+.sbo-heart.is-reconnecting .sbo-heart-num { opacity: 0.6; }
+.sbo-heart.is-stale .sbo-heart-num { opacity: 0.45; }
 @media (prefers-reduced-motion: reduce) { .sbo-wall-emote { animation-name: sbo-float; } .sbo-heart-icon.is-beating { animation: none; } }
+
+/* Wave 3: Stream Boss, Sponsors, Clock */
+.sbo-boss { padding: 14px 20px 16px; font-size: var(--sbo-size); line-height: 1.2; }
+.sbo-boss-title { margin: 0 0 2px; font-size: 0.62em; letter-spacing: 0.08em; text-transform: uppercase; opacity: 0.8; }
+.sbo-boss-name { margin: 0 0 8px; font-weight: 700; color: var(--sbo-accent); }
+.sbo-boss-track { height: 0.7em; border-radius: 999px; background: rgba(255, 255, 255, 0.16); overflow: hidden; }
+.sbo-boss-bar { height: 100%; width: 100%; background: var(--sbo-bar); transition: width 600ms ease-out; }
+.sbo-boss-hp { margin: 6px 0 0; font-size: 0.66em; font-variant-numeric: tabular-nums; opacity: 0.85; }
+.sbo-boss-hit { margin: 2px 0 0; min-height: 1.2em; font-size: 0.66em; }
+.sbo-boss.is-hit .sbo-boss-track { animation: sbo-boss-shake 360ms ease-in-out; }
+@keyframes sbo-boss-shake { 0%, 100% { transform: translateX(0); } 25% { transform: translateX(-4px); } 75% { transform: translateX(4px); } }
+.sbo-sponsor { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 12px 20px; font-size: var(--sbo-size); text-align: center; }
+.sbo-sponsor[hidden] { display: none; }
+.sbo-sponsor-logo { display: block; max-width: 520px; object-fit: contain; }
+.sbo-sponsor-text { margin: 0; }
+.sbo-sponsor.is-in { animation: sbo-sponsor-in 500ms ease-out; }
+@keyframes sbo-sponsor-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+.sbo-clock { display: inline-flex; flex-direction: column; align-items: flex-end; padding: 8px 16px; font-size: var(--sbo-size); line-height: 1.1; font-variant-numeric: tabular-nums; }
+.sbo-clock-label, .sbo-clock-date { font-size: 0.5em; opacity: 0.85; }
+@media (prefers-reduced-motion: reduce) { .sbo-boss.is-hit .sbo-boss-track, .sbo-sponsor.is-in { animation: none; } .sbo-boss-bar { transition: none; } }
+
+/* Studio Web hub: a layout draws each of its boxes as a frame of another overlay page at its place on the canvas. */
+.sbo-layout-box { position: absolute; display: block; margin: 0; padding: 0; border: 0; background: transparent; overflow: hidden; color-scheme: normal; }

@@ -1,6 +1,12 @@
 import cron from 'node-cron';
 import logger from '../utils/logger.js';
 import { checkTeams } from '../core/stream-checker.js';
+import { hourlyMinute } from '../utils/stagger.js';
+
+// Not at :00 (other hourly jobs start there) and with a pause between bots, so the hourly sync no longer stalls the
+// main bot's event loop for ~0.9 s (ops audit 2026-11-22). TEAM_SYNC_BOT_GAP_MS overrides the pause.
+export const TEAM_SYNC_MINUTE = hourlyMinute('team-sync');
+const BOT_GAP_MS = () => Math.max(0, Number(process.env.TEAM_SYNC_BOT_GAP_MS ?? 1000));
 
 let schedulerTask = null;
 let isSyncing = false;
@@ -34,7 +40,7 @@ export async function syncAllTeams() {
 
         // Add all custom bots
         if (global.botManager?.clients) {
-            for (const [botId, botClient] of global.botManager.clients.entries()) {
+            for (const [botId, botClient] of global.botManager.allClientEntries()) {
                 if (botId !== 'default' && !botsToSync.has(botId)) {
                     botsToSync.set(botId, botClient);
                 }
@@ -44,7 +50,9 @@ export async function syncAllTeams() {
         logger.info(`[Team Sync] Syncing teams for ${botsToSync.size} bot(s)`, { category: 'team-sync' });
 
         // Sync each bot
+        let n = 0;
         for (const [botId, botClient] of botsToSync.entries()) {
+            if (n++ > 0) await new Promise(r => setTimeout(r, BOT_GAP_MS()));
             try {
                 logger.info(`[Team Sync] Starting sync for bot ${botId}`, { category: 'team-sync' });
                 await checkTeams(botClient);
@@ -84,13 +92,13 @@ export function startTeamSyncScheduler(client) {
         return;
     }
 
-    // Run every hour (at minute 0)
-    schedulerTask = cron.schedule('0 * * * *', async () => {
+    // Run every hour at TEAM_SYNC_MINUTE past
+    schedulerTask = cron.schedule(`${TEAM_SYNC_MINUTE} * * * *`, async () => {
         logger.info('[Team Sync Scheduler] Running scheduled team sync for all bots', { category: 'team-sync' });
         await syncAllTeams();
     });
 
-    logger.info('[Team Sync Scheduler] Scheduler started (every hour at :00, multi-bot support enabled)', { category: 'team-sync' });
+    logger.info(`[Team Sync Scheduler] Scheduler started (every hour at :${String(TEAM_SYNC_MINUTE).padStart(2, '0')}, multi-bot support enabled)`, { category: 'team-sync' });
 
     // Live boards (one self-updating "who is live" message per team that has a board channel).
     import('../core/team-live-board.js')

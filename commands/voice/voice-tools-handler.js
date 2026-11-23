@@ -1,4 +1,5 @@
 /*
+ * /voice join | leave | disconnect — pin the bot to a voice channel (core/voice-pin.js) and make it leave.
  * /voice reader | transcribe | privacy — chat-to-voice and live transcription.
  * The managers do the work (core/voice-reader-manager.js, core/voice-transcription-manager.js);
  * this file is argument handling and the replies people see.
@@ -14,6 +15,7 @@ import {
     startSession, stopSession, getSession, setOptOut, isOptedOut, canControl, getTranscriptionConfig,
 } from '../../core/voice-transcription-manager.js';
 import { whisperAvailable } from '../../utils/whisper-stt.js';
+import { getPin, canPin, canUnpin, pinChannel, unpin, EMPTY_GRACE_MS, matchVoiceChannel, VOICE_CHANNEL_TYPES } from '../../core/voice-pin.js';
 import { handleAutocomplete as ttsVoiceAutocomplete } from '../tools/tools-tts-handler.js';
 
 const EPHEMERAL = 64;
@@ -114,13 +116,101 @@ async function describeReader(guild) {
     return lines.join('\n');
 }
 
+const PIN_RULES = 'Anyone in a voice channel can pin me to it; staff (**Manage Server** or **Move Members**) can pin me to any channel. '
+    + 'Only the person who pinned me, or staff, can unpin me.';
+
+const MAX_LISTED = 5;
+/**
+ * The channel /voice join was given: the slash option, or for the typed form a #mention, an ID or a name.
+ * A typed name (spaces allowed: `/voice join Chill Lounge`) is looked up among voice and stage channels: the
+ * exact name, then the same name in any case, then the one channel whose name starts with it (matchVoiceChannel).
+ * Returns { channel } (null: none given, use the caller's channel) or { reply } when the typed words name no
+ * voice channel, several, or a channel that is not a voice channel.
+ */
+function pickJoinChannel(interaction) {
+    const raw = typeof interaction.options.getRaw === 'function' ? interaction.options.getRaw('channel') : null;
+    const isRef = raw != null && /^(<#\d+>|\d{17,20})$/.test(raw.trim());
+    if (raw != null && !isRef) {
+        const { channel, matches } = matchVoiceChannel(interaction.guild?.channels?.cache, raw);
+        if (channel) return { channel };
+        const shown = raw.trim().replace(/`/g, '').slice(0, 100);
+        if (matches.length) {
+            const list = matches.slice(0, MAX_LISTED).map((c) => `<#${c.id}>`).join(', ');
+            return { reply: `More than one voice channel matches \`${shown}\`: ${list}${matches.length > MAX_LISTED ? ', ...' : ''}. Type more of the name, or pick it with \`#\`.` };
+        }
+        return { reply: `I can't find a voice channel called \`${shown}\`. Type its name as it appears in the channel list, or pick it with \`#\`.` };
+    }
+    const picked = interaction.options.getChannel('channel');
+    if (picked && !(typeof picked.isVoiceBased === 'function' ? picked.isVoiceBased() : VOICE_CHANNEL_TYPES.includes(picked.type))) {
+        return { reply: `<#${picked.id}> isn't a voice channel. Name a voice or stage channel, or leave it out to use the one you're in.` };
+    }
+    return { channel: picked ?? null };
+}
+
+/**
+ * /voice join [channel] (and /joinvc): pin the bot to a voice channel. It stays there (no idle leave, no
+ * following the reader's authors, music from other channels turned down) until /voice leave by the pinner or
+ * staff, or until nobody is left in the channel for EMPTY_GRACE_MS.
+ */
+async function join(interaction) {
+    const guild = interaction.guild;
+    const found = pickJoinChannel(interaction);
+    if (found.reply) return interaction.reply({ content: found.reply, flags: EPHEMERAL, allowedMentions: { parse: [] } });
+    const picked = found.channel;
+    const channel = picked ? (guild.channels.cache.get(picked.id) ?? picked) : interaction.member?.voice?.channel;
+    if (!channel) {
+        return interaction.reply({ content: 'Join a voice channel first, or name one: `/voice join channel:#room`.', flags: EPHEMERAL });
+    }
+    const allowed = canPin(interaction.member, channel, interaction.memberPermissions);
+    if (!allowed.ok) return interaction.reply({ content: allowed.reason, flags: EPHEMERAL, allowedMentions: { parse: [] } });
+
+    const current = getPin(guild.id);
+    if (current?.channelId === channel.id) {
+        return interaction.reply({
+            content: `📌 I'm already pinned in <#${channel.id}> (by <@${current.pinnedBy}>). \`/voice leave\` unpins me.`,
+            flags: EPHEMERAL, allowedMentions: { parse: [] },
+        });
+    }
+    if (current && !canUnpin(interaction.member, current, interaction.memberPermissions)) {
+        return interaction.reply({
+            content: `📌 I'm pinned in <#${current.channelId}> by <@${current.pinnedBy}>. Only they or staff (**Manage Server** or **Move Members**) can move or unpin me.`,
+            flags: EPHEMERAL, allowedMentions: { parse: [] },
+        });
+    }
+
+    await interaction.deferReply({ flags: EPHEMERAL });
+    try {
+        const { previous, empty } = await pinChannel({ client: interaction.client, channel, member: interaction.member });
+        const grace = Math.round(EMPTY_GRACE_MS / 1000);
+        const lines = [
+            `📌 Pinned to <#${channel.id}>${previous && previous !== channel.id ? ` (moved from <#${previous}>)` : ''}.`,
+            `I'll stay until you or staff run \`/voice leave\`, or everyone leaves the channel (I wait ${grace} seconds in case someone is just rejoining).`,
+            'While I\'m pinned, music and the chat reader only use this channel, and requests from other voice channels are turned down.',
+            empty ? `-# Nobody is in <#${channel.id}> yet, so I'll leave in ${grace} seconds unless someone joins.` : null,
+            `-# ${PIN_RULES}`,
+        ];
+        return interaction.editReply({ content: lines.filter(Boolean).join('\n'), allowedMentions: { parse: [] } });
+    } catch (err) {
+        logger.warn(`[VoicePin] /voice join failed in ${guild.id}: ${err.message}`);
+        return interaction.editReply({ content: `❌ ${err.message}`, allowedMentions: { parse: [] } });
+    }
+}
+
+/** /voice leave and /voice disconnect: unpin (pinner or staff) and leave. */
 async function disconnect(interaction) {
     const guild = interaction.guild;
+    const pin = getPin(guild.id);
     const botChannel = guild.members.me?.voice?.channel;
-    if (!botChannel) return interaction.reply({ content: 'I\'m not in a voice channel here.', flags: EPHEMERAL });
+    if (!botChannel && !pin) return interaction.reply({ content: 'I\'m not in a voice channel here.', flags: EPHEMERAL });
 
-    const sameRoom = interaction.member?.voice?.channelId === botChannel.id;
-    if (!sameRoom && !isManager(interaction)) {
+    if (pin && !canUnpin(interaction.member, pin, interaction.memberPermissions)) {
+        return interaction.reply({
+            content: `📌 I'm pinned in <#${pin.channelId}> by <@${pin.pinnedBy}>. Only they or staff (**Manage Server** or **Move Members**) can unpin me.`,
+            flags: EPHEMERAL, allowedMentions: { parse: [] },
+        });
+    }
+    const sameRoom = botChannel && interaction.member?.voice?.channelId === botChannel.id;
+    if (!pin && !sameRoom && !isManager(interaction)) {
         return interaction.reply({ content: `Join ${botChannel} to disconnect me, or ask someone with **Manage Server**.`, flags: EPHEMERAL });
     }
     const queue = getGuildQueue(interaction.client, guild.id);
@@ -129,11 +219,14 @@ async function disconnect(interaction) {
     }
 
     await interaction.deferReply({ flags: EPHEMERAL });
+    // Unpin first, so the pin does not read our own leave as a dropped connection and rejoin.
+    if (pin) await unpin(guild.id, `/voice leave by ${interaction.user.id}`);
+    if (!botChannel) return interaction.editReply(`📌 Unpinned from <#${pin.channelId}>.`);
     const hadSession = await stopSession(guild.id, 'disconnected');
     skipReader(guild.id);
     try { queue?.delete(); } catch { guild.members.me?.voice?.disconnect().catch(() => {}); }
     if (!queue) await guild.members.me?.voice?.disconnect().catch(() => {});
-    return interaction.editReply(`👋 Disconnected from ${botChannel}.${hadSession ? ' Transcription stopped and the transcript was posted.' : ''}`);
+    return interaction.editReply(`👋 ${pin ? 'Unpinned and disconnected' : 'Disconnected'} from ${botChannel}.${hadSession ? ' Transcription stopped and the transcript was posted.' : ''}`);
 }
 
 async function readerStatus(interaction) {
@@ -282,8 +375,12 @@ async function privacy(interaction, sub) {
 export async function handleVoiceTools(interaction) {
     const group = interaction.options.getSubcommandGroup(false);
     const sub = interaction.options.getSubcommand();
-    if (!group && sub === 'disconnect') {
+    if (!group && (sub === 'disconnect' || sub === 'leave')) {
         await disconnect(interaction);
+        return true;
+    }
+    if (!group && sub === 'join') {
+        await join(interaction);
         return true;
     }
     if (!['reader', 'transcribe', 'privacy'].includes(group)) return false;
@@ -310,6 +407,10 @@ export function addVoiceToolGroups(builder) {
     const voiceTypes = [ChannelType.GuildVoice, ChannelType.GuildStageVoice];
     const textTypes = [ChannelType.GuildText, ChannelType.GuildAnnouncement, ChannelType.GuildVoice];
     return builder
+        .addSubcommand(s => s
+            .setName('join').setDescription('Pin the bot to a voice channel: it stays until /voice leave or everyone leaves.')
+            .addChannelOption(o => o.setName('channel').setDescription('Voice channel (default: the one you\'re in).').addChannelTypes(...voiceTypes)))
+        .addSubcommand(s => s.setName('leave').setDescription('Unpin the bot and make it leave voice (same as /voice disconnect).'))
         .addSubcommand(s => s.setName('disconnect').setDescription('Make the bot leave voice (stops the reader and any transcription).'))
         .addSubcommandGroup(g => g
             .setName('reader').setDescription('Read a text channel aloud in voice.')

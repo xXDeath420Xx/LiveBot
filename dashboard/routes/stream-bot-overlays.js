@@ -3,6 +3,8 @@
  *
  *   Pages  GET /stream/bot/overlays                          your overlays (state, URL, preview), add one, media library
  *          GET /stream/bot/overlays/:id                      one overlay's settings, its URL, a live preview, Test buttons
+ *          GET /studio/web/alerts/:id, /studio/web/layout/:id   the same page inside the Studio Web hub (its navigation
+ *                                                            instead of the stream bot tabs; dashboard/routes/studio-web.js)
  *   API    (session, the signed-in user's own profile only; CSRF on writes)
  *          GET    /stream/bot/api/overlays                   list with online state
  *          GET    /stream/bot/api/overlays/choices           overlays and media names for the automation editor
@@ -13,6 +15,11 @@
  *          PUT    /stream/bot/api/overlays/:id               { name, config } (open pages restyle at once)
  *          POST   /stream/bot/api/overlays/:id/key           a new URL; the old one stops at once
  *          POST   /stream/bot/api/overlays/:id/test          { alert, amount } an alert box Test button; any other type: invented frames
+ *          POST   /stream/bot/api/overlays/:id/preview-alert { config, alert, amount } the alert built from UNSAVED settings, returned
+ *                                                            to the editor for its own preview frame only (60 a minute per user);
+ *                                                            { code: true } also returns codeDoc, the sandboxed frame document of the
+ *                                                            UNSAVED custom code, and codedAlert, what that code is handed ("Preview
+ *                                                            my code", Studio Web gaps part 3). Nothing is saved or sent to OBS.
  *          POST   /stream/bot/api/overlays/:id/goal          { mode: add|set, value } a goal's progress
  *          POST   /stream/bot/api/overlays/:id/chat-poll     { action: start|end, title, options, durationSec } a chat poll (Poll widget)
  *          POST   /stream/bot/api/overlays/:id/tipjar        { mode: 'reset' } empty a tip jar
@@ -31,30 +38,41 @@
  *
  * /stream/bot/overlay/music/<key> belongs to dashboard/routes/stream-bot-music.js: these routes pass any type that is not
  * an overlay type on with next(). Literal paths come before /:param paths.
+ * Wave 4b: a Custom widget's page gets the address of its sandboxed frame (core/stream-bot/wave4b/widgets.js; the frame and its
+ * media are served by dashboard/routes/stream-bot-wave4b.js) and may frame it; the settings page may frame its own preview.
  */
 import express from 'express';
 import rateLimit from 'express-rate-limit';
 import logger from '../../utils/logger.js';
 import { getStreamBot } from '../../core/stream-bot/index.js';
 import {
-    OVERLAY_TYPES, ALERT_KINDS, ALERT_KEYS, POSITIONS, POSITION_LABEL, FONTS, LAYOUTS, LAYOUT_LABEL, ANIMATIONS, ANIMATION_LABEL, PLATES, PLATE_LABEL,
+    OVERLAY_TYPES, ALERT_KINDS, ALERT_KEYS, POSITIONS, POSITION_LABEL, FONTS, LAYOUTS, LAYOUT_LABEL, ANIMATIONS, ANIMATION_LABEL, EXIT_ANIMATIONS, EXIT_ANIMATION_LABEL, PLATES, PLATE_LABEL,
     GOAL_METRICS, GOAL_LABEL, EVENT_LIST_TYPES, LIMITS, overlayType, isOverlayType, validateConfig,
     TITLE_STYLES, TITLE_STYLE_LABEL, GLOW_STYLES, GLOW_STYLE_LABEL, SCENE_LIMITS, NOWPLAYING_BACKGROUNDS, NOWPLAYING_BACKGROUND_LABEL,
-    LABEL_KEYS, LABEL_TITLE, TIPJAR_SOURCES, TIPJAR_SOURCE_LABEL, CREDIT_SECTIONS, CREDIT_TITLE, WIDGET_LIMITS,
+    LABEL_KEYS, LABEL_TITLE, TIPJAR_SOURCES, TIPJAR_SOURCE_LABEL, CREDIT_SECTIONS, CREDIT_TITLE, WIDGET_LIMITS, LAYOUT_LIMITS, ALERT_CODE_EXAMPLE,
 } from '../../core/stream-bot/overlays/config.js';
 import { isOverlayKeyShape, keyHash, setOverlayHeaders, openSse } from '../../core/stream-bot/overlays/http.js';
 import { MEDIA_LIMITS } from '../../core/stream-bot/overlays/media.js';
+import { looksFor } from '../../core/stream-bot/overlays/gallery.js';
 import { eventType } from '../../core/stream-bot/events.js';
 import { youtubeBotConfig } from '../../core/stream-bot/youtube/config.js';
+import { frameToken, framePath, frameOrigin, mediaPath, widgetRow, codePreviewDocument, codedAlertView } from '../../core/stream-bot/wave4b/widgets.js';
+import pool from '../../utils/db.js';
+import { LB_METRIC_LABEL, LB_PERIOD_LABEL, LB_ALL_TIME_ONLY } from '../../core/stream-bot/overlays/types-wave4b.js';
 
 const router = express.Router();
 const LOG = '[StreamBotOverlays]';
 const DASHBOARD_URL = (process.env.DASHBOARD_URL || 'https://certifriedmultitool.com').replace(/\/+$/, '');
 const signedIn = (req) => !!(req.isAuthenticated?.() && req.user?.id);
+/** Let this page frame same-origin pages (and the widget frame host when it has its own): helmet's frame-src lists only video hosts. */
+export function allowSelfFrames(res, extra = '') {
+    const csp = res.getHeader('Content-Security-Policy');
+    if (typeof csp === 'string' && /(^|;)\s*frame-src /.test(csp)) res.setHeader('Content-Security-Policy', csp.replace(/(^|;)(\s*)frame-src /, `$1$2frame-src 'self' ${extra ? `${extra} ` : ''}`));
+}
 
 function needPage(req, res, next) {
     if (signedIn(req)) return next();
-    const back = /^\/stream\/bot\/overlays(\/\d{1,15})?$/.test(req.path) ? req.path : '/stream/bot/overlays';
+    const back = /^\/stream\/bot\/overlays(\/\d{1,15})?$/.test(req.path) || /^\/studio\/web\/(alerts|layout)\/\d{1,15}$/.test(req.path) ? req.path : '/stream/bot/overlays';
     return res.redirect('/auth/discord?returnTo=' + encodeURIComponent(back));
 }
 function needApi(req, res, next) {
@@ -97,7 +115,7 @@ export function overlayView(o, status = {}) {
 function summaryOf(o) {
     const c = o.config || {};
     switch (o.type) {
-        case 'alerts': return `${ALERT_KEYS.filter((k) => c.alerts?.[k]?.enabled).length} of ${ALERT_KEYS.length} alerts on`;
+        case 'alerts': return `${ALERT_KEYS.filter((k) => c.alerts?.[k]?.enabled).length} of ${ALERT_KEYS.length} alerts on${c.general?.code?.enabled ? ', your own code' : ''}`;
         case 'chat': return `${andList((c.platforms || []).map(platformName))}, up to ${c.maxMessages} lines`;
         case 'events': return `The last ${c.max} events`;
         case 'goal': return `${c.title}: ${Number(o.state?.current) || 0} of ${c.target}`;
@@ -112,6 +130,12 @@ function summaryOf(o) {
         case 'labels': return andList(c.items.map((k) => LABEL_TITLE[k].toLowerCase())).replace(/^./, (x) => x.toUpperCase());
         case 'viewers': return `${c.mode === 'each' ? 'One by one' : 'Added up'}: ${andList((c.platforms || []).map(platformName))}`;
         case 'heartrate': return andList(['the number', c.showHeart ? 'a beating heart' : '', c.showGraph ? `a ${c.graphSec}-second graph` : '', c.showStats ? "this stream's low, average and high" : ''].filter(Boolean)).replace(/^./, (x) => x.toUpperCase());
+        case 'boss': return `${o.state?.boss?.name || c.startName}: ${Math.max(0, Math.round(Number(o.state?.boss?.hp ?? c.baseHp)))} of ${o.state?.boss?.maxHp || c.baseHp} health`;
+        case 'sponsors': return `${(c.items || []).length} sponsor${(c.items || []).length === 1 ? '' : 's'}, ${c.intervalSec} s each`;
+        case 'clock': return `${c.hour12 ? '12-hour' : '24-hour'} clock${c.timeZone ? `, ${c.timeZone}` : ''}${c.showDate ? ', with the date' : ''}`;
+        case 'leaderboard': return `${andList((c.metrics || []).map((m) => (LB_METRIC_LABEL[m] || m).replace(/ \(.*\)$/, '').toLowerCase())).replace(/^./, (x) => x.toUpperCase())}, top ${c.count}${(c.metrics || []).some((m) => !LB_ALL_TIME_ONLY.includes(m)) ? `, ${String(LB_PERIOD_LABEL[c.period] || '').toLowerCase()}` : ''}`;
+        case 'layout': return `${(c.items || []).length} overlay${(c.items || []).length === 1 ? '' : 's'} on one canvas`;
+        case 'widget': { const kb = Math.max(1, Math.round((Buffer.byteLength(c.html || '') + Buffer.byteLength(c.css || '') + Buffer.byteLength(c.js || '')) / 1024)); return `Your own code (${kb} KB)${c.chat ? ', with chat' : ''}`; }
         default: return 'Text and images from automations';
     }
 }
@@ -127,6 +151,7 @@ export const FORM = Object.freeze({
     fonts: Object.entries(FONTS).map(([value, f]) => ({ value, label: f.label })),
     layouts: LAYOUTS.map((v) => ({ value: v, label: LAYOUT_LABEL[v] })),
     animations: ANIMATIONS.map((v) => ({ value: v, label: ANIMATION_LABEL[v] })),
+    exitAnimations: EXIT_ANIMATIONS.map((v) => ({ value: v, label: EXIT_ANIMATION_LABEL[v] })),
     plates: PLATES.map((v) => ({ value: v, label: PLATE_LABEL[v] })),
     goalMetrics: GOAL_METRICS.map((v) => ({ value: v, label: GOAL_LABEL[v] })),
     // kicks.gifted is registered by core/stream-bot/control after this file loads, so it has its label here.
@@ -140,6 +165,7 @@ export const FORM = Object.freeze({
     jarSources: TIPJAR_SOURCES.map((v) => ({ value: v, label: TIPJAR_SOURCE_LABEL[v] })),
     creditSections: CREDIT_SECTIONS.map((v) => ({ value: v, label: CREDIT_TITLE[v] })),
     widgetLimits: WIDGET_LIMITS,
+    layoutLimits: LAYOUT_LIMITS,
 });
 
 /** FORM for this server: the YouTube alerts and the YouTube chat choice only once YouTube is set up (§13.1, §13.10). */
@@ -181,18 +207,31 @@ router.get('/stream/bot/overlays', needPage, pageRoute(async (req, res) => {
     });
 }));
 
-router.get('/stream/bot/overlays/:id', needPage, pageRoute(async (req, res) => {
+/** The other overlays a layout's boxes may show (never a layout: no nesting). */
+export const layoutChoices = (list, selfId = null) => list.filter((x) => x.type !== 'layout' && x.id !== selfId)
+    .map((x) => ({ id: x.id, name: x.name, type: x.type, typeLabel: overlayType(x.type)?.label || x.type }));
+
+// The Studio Web hub shows the same editor with its own navigation: Alerts for an alert box, Layout for a layout.
+router.get(['/stream/bot/overlays/:id', '/studio/web/alerts/:id', '/studio/web/layout/:id'], needPage, pageRoute(async (req, res) => {
     const { sb, profile, ov } = await load(req);
     const id = idOf(req.params.id);
-    if (!ov) return res.redirect('/stream/bot/overlays');
+    const hub = req.path.startsWith('/studio/web/alerts/') ? 'alerts' : req.path.startsWith('/studio/web/layout/') ? 'layout' : null;
+    if (!ov) return res.redirect(hub ? `/studio/web/${hub}` : '/stream/bot/overlays');
     const o = id ? await ov.ostore.get(profile.id, id) : null;
     if (!o) return res.status(404).render('error-tailwind', { user: req.user, error: 'That overlay does not exist. It may have been deleted.' });
+    // In the hub, Alerts edits alert boxes and Layout edits layouts; any other overlay opens on its usual page.
+    if (hub && ((hub === 'alerts' && o.type !== 'alerts') || (hub === 'layout' && o.type !== 'layout'))) return res.redirect(`/stream/bot/overlays/${o.id}`);
     const [key, mediaList, soundList, voices] = await Promise.all([ov.ostore.keyOf(profile.id, o.id), ov.media.list(profile.id), sb.sounds.list(profile.id).catch(() => []), o.type === 'alerts' ? ttsVoices(profile.ownerDiscordId) : []]);
     const status = ov.service.status(profile.id);
+    allowSelfFrames(res, frameOrigin());   // the live preview below frames the overlay page (and a widget's own frame)
     res.render('stream-bot/overlay-edit', {
         user: req.user, profile, overlay: overlayView(o, status), config: o.config, state: o.state || {}, url: key ? overlayUrl(o.type, key) : null, form: formFor(),
         media: mediaList.map(mediaView), sounds: soundList.map((s) => ({ id: s.id, name: s.name })), voices,
-        editData: JSON.stringify({ id: o.id, type: o.type, config: o.config }).replace(/</g, '\\u003c'),
+        editData: JSON.stringify({ id: o.id, type: o.type, config: o.config, ...(o.type === 'layout' ? { choices: layoutChoices(await ov.ostore.list(profile.id), o.id) } : {}) }).replace(/</g, '\\u003c'),
+        looks: looksFor(o.type),   // wave 3: ready-made looks (core/stream-bot/overlays/gallery.js; applied by stream-bot-extras.js)
+        hub, codeExample: ALERT_CODE_EXAMPLE,
+        // Stream labels: the Goal overlays its "Goal" label may follow (Studio Web, 2026-11-22)
+        goalChoices: o.type === 'labels' ? (await ov.ostore.list(profile.id)).filter((x) => x.type === 'goal').map((x) => ({ value: x.id, label: x.name })) : [],
     });
 }));
 
@@ -256,6 +295,37 @@ router.delete('/stream/bot/api/overlays/media/:fileId', needApi, apiRoute(async 
     res.status(ok ? 200 : 404).json(ok ? { ok: true } : { ok: false, error: 'That file does not exist.' });
 }));
 
+/** What a save may point at: the profile's media, sounds and (for a layout) its other overlays. */
+async function idsFor(sb, ov, profile, o) {
+    const [mediaList, soundList, overlays] = await Promise.all([ov.media.list(profile.id), sb.sounds.list(profile.id).catch(() => []), o.type === 'layout' ? ov.ostore.list(profile.id) : []]);
+    return { mediaIds: new Set(mediaList.map((m) => m.id)), soundIds: new Set(soundList.map((s) => s.id)), overlayIds: new Set(layoutChoices(overlays, o.id).map((x) => x.id)) };
+}
+
+const previewLimiter = rateLimit({ windowMs: 60_000, max: 60, standardHeaders: true, legacyHeaders: false, keyGenerator: (req) => `sbo-prev:${req.user?.id || 'anon'}`,
+    message: { ok: false, error: 'Too many previews. Wait a minute.' } });
+router.post('/stream/bot/api/overlays/:id/preview-alert', needApi, previewLimiter, apiRoute(async (req, res) => {
+    const { sb, profile, ov } = await load(req);
+    if (!ov) return notReady(res);
+    const o = await ov.ostore.get(profile.id, idOf(req.params.id) || 0);
+    if (!o || o.type !== 'alerts') return res.status(404).json({ ok: false, error: 'That alert box does not exist.' });
+    const key = String(req.body?.alert || '');
+    if (!ALERT_KINDS[key]) return res.status(400).json({ ok: false, error: 'Unknown alert.' });
+    const v = validateConfig('alerts', req.body?.config, await idsFor(sb, ov, profile, o));
+    if (!v.ok) return res.status(400).json({ ok: false, error: v.errors.join(' ') });
+    const amount = req.body?.amount === '' || req.body?.amount == null ? null : Number(req.body.amount);
+    const out = await ov.service.previewAlert(o, v.value, key, Number.isFinite(amount) ? amount : null);
+    if (!out?.alert) return res.status(400).json({ ok: false, error: 'That alert has nothing to show.' });
+    if (req.body?.code !== true) return res.json({ ok: true, alert: out.alert, general: out.general });
+    // The custom code as typed (saved or not, on or off), in the same frame document the overlay uses, for a srcdoc frame on
+    // the editor page. Its uploads load through the overlay's own widget media path.
+    const row = await widgetRow(pool, o.id).catch(() => null);
+    const self = `${req.protocol}://${req.get('host')}`;
+    const mediaBase = row ? `${frameOrigin() || self}${mediaPath(o.id, row.token)}` : '';
+    const codeDoc = codePreviewDocument(v.value.general?.code || {}, { mediaBase, hostOrigins: [...new Set([DASHBOARD_URL, self])] });
+    const media = (await ov.media.list(profile.id).catch(() => [])).slice(0, 200).map((m) => ({ name: m.name, id: m.id, kind: m.kind }));
+    res.json({ ok: true, alert: out.alert, general: out.general, codedAlert: codedAlertView(out.alert), codeDoc, media });
+}));
+
 router.put('/stream/bot/api/overlays/:id', needApi, apiRoute(async (req, res) => {
     const { sb, profile, ov } = await load(req);
     if (!ov) return notReady(res);
@@ -265,8 +335,7 @@ router.put('/stream/bot/api/overlays/:id', needApi, apiRoute(async (req, res) =>
     if (name !== undefined && !name) return res.status(400).json({ ok: false, error: 'Give the overlay a name.' });
     let config;
     if (req.body?.config !== undefined) {
-        const [mediaList, soundList] = await Promise.all([ov.media.list(profile.id), sb.sounds.list(profile.id).catch(() => [])]);
-        const v = validateConfig(o.type, req.body.config, { mediaIds: new Set(mediaList.map((m) => m.id)), soundIds: new Set(soundList.map((s) => s.id)) });
+        const v = validateConfig(o.type, req.body.config, await idsFor(sb, ov, profile, o));
         if (!v.ok) return res.status(400).json({ ok: false, error: v.errors.join(' ') });
         config = v.value;
     }
@@ -379,13 +448,45 @@ async function overlayFor(req, { fresh = false } = {}) {
 }
 const skipOther = (req, res, next) => (isOverlayType(req.params.type) ? next() : next('route'));
 
+/**
+ * A layout's boxes as frames of the profile's own overlay pages (same origin): their addresses carry each overlay's own key,
+ * which the layout page may show because it belongs to the same streamer (the Overlays tab shows the same addresses).
+ * ?fit=1 makes a page use its box as its canvas (no edge margin) and ?pos= places its widget inside it. A dashboard preview
+ * of the layout previews its overlays too; sounds follow the layout's own ?sound=1.
+ */
+async function layoutChildren(hit, query = {}) {
+    const preview = query.preview === '1';
+    const items = Array.isArray(hit.overlay.config?.items) ? hit.overlay.config.items.slice(0, LAYOUT_LIMITS.items) : [];
+    const out = [];
+    for (const it of items) {
+        const child = await hit.ov.ostore.get(hit.overlay.profileId, Number(it.overlayId)).catch(() => null);
+        if (!child || child.type === 'layout') continue;
+        const key = await hit.ov.ostore.keyOf(hit.overlay.profileId, child.id).catch(() => null);
+        if (!key || !isOverlayKeyShape(key)) continue;
+        const q = new URLSearchParams({ fit: '1', pos: POSITIONS.includes(it.pos) ? it.pos : 'center' });
+        if (preview) q.set('preview', '1');
+        if (preview && query.sound === '1') q.set('sound', '1');
+        out.push({ src: `/stream/bot/overlay/${child.type}/${key}?${q}`, x: it.x, y: it.y, w: it.w, h: it.h, name: child.name, audio: !!overlayType(child.type)?.audio });
+    }
+    return out;
+}
+
 router.get('/stream/bot/overlay/:type/:key', skipOther, pageLimiter, async (req, res) => {
     try {
         const hit = await overlayFor(req, { fresh: true });
         setOverlayHeaders(res);
+        // Wave 4b: a Custom widget's sandboxed frame (its token is derived from this key's hash, so the frame cannot learn the key).
+        // Studio Web hub: an alert box with its own code switched on uses the same frame (not while a super admin has it off).
+        const t = hit?.overlay.type;
+        const codeOn = t === 'alerts' && !!hit.overlay.config?.general?.code?.enabled && !hit.sb.wave4?.wave4b?.moderation?.blockedNow?.(hit.overlay.id);
+        const frame = t === 'widget' || codeOn ? `${frameOrigin()}${framePath(hit.overlay.id, frameToken(keyHash(req.params.key)))}` : null;
+        const children = t === 'layout' ? await layoutChildren(hit, req.query) : null;
+        if (frame || children) allowSelfFrames(res, frameOrigin());
+        const fit = req.query.fit === '1';
         res.status(hit ? 200 : 404).render('stream-bot/overlay', {
             ok: !!hit, type: req.params.type,
-            pageData: hit ? JSON.stringify({ type: hit.overlay.type, base: `/stream/bot/overlay/${hit.overlay.type}/${req.params.key}`, preview: req.query.preview === '1', sound: req.query.preview !== '1' || req.query.sound === '1',
+            pageData: hit ? JSON.stringify({ type: hit.overlay.type, base: `/stream/bot/overlay/${hit.overlay.type}/${req.params.key}`, preview: req.query.preview === '1', sound: req.query.preview !== '1' || req.query.sound === '1', frame,
+                ...(children ? { children } : {}), ...(fit ? { fit: true, pos: POSITIONS.includes(String(req.query.pos)) ? String(req.query.pos) : null } : {}),
                 only: hit.overlay.type === 'labels' && LABEL_KEYS.includes(String(req.query.label || '')) ? String(req.query.label) : null }).replace(/</g, '\\u003c') : null,
         });
     } catch (err) {
@@ -486,7 +587,9 @@ router.get('/stream/bot/overlay/:type/:key/text/:label', skipOther, fileLimiter,
 
 router.get('/stream/bot/overlay/:type/:key/img/:kind/:a/:b?', skipOther, imgLimiter, async (req, res) => {
     try {
-        if (req.params.type !== 'chat' && req.params.type !== 'emotewall') return res.status(404).end();
+        // Wave 4: the shoutout card's picture (tw-pic) on the Text and media overlay and the alert box.
+        const fxPic = req.params.kind === 'tw-pic' && (req.params.type === 'canvas' || req.params.type === 'alerts');
+        if (req.params.type !== 'chat' && req.params.type !== 'emotewall' && !fxPic) return res.status(404).end();
         const hit = await overlayFor(req);
         if (!hit) return res.status(404).end();
         let channelId = null;

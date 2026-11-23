@@ -109,7 +109,7 @@
         th.addEventListener('click', sort);
         th.addEventListener('keydown', function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); sort(); } });
     });
-    var data = <%- JSON.stringify(rows.map(r => [r.login, r.guild_id, r.has_tier_b ? 'read_write' : 'read_only', Number(r.follower_count || 0), Number(r.subscriber_count || 0), Number(r.bits_total_period || 0), Number(r.all_time_peak || 0), Number(r.sessions_30d || 0), Number(r.clips || 0), Number(r.anomalies_30d || 0), r.last_run_at || ''])).replace(/</g, '\\u003c') %>;
+    var data = <%- (JSON.stringify(rows.map(r => [r.login, r.guild_id, r.has_tier_b ? 'read_write' : 'read_only', Number(r.follower_count || 0), Number(r.subscriber_count || 0), Number(r.bits_total_period || 0), Number(r.all_time_peak || 0), Number(r.sessions_30d || 0), Number(r.clips || 0), Number(r.anomalies_30d || 0), r.last_run_at || ''])) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %>;
     document.getElementById('csvBtn').addEventListener('click', function () {
         function cell(v) { var s = v == null ? '' : String(v); if (/^[=+\-@\t\r]/.test(s)) s = "'" + s; s = s.replace(/"/g, '""'); return /[",\n\r]/.test(s) ? '"' + s + '"' : s; }
         var lines = [['channel', 'guild_id', 'access', 'followers', 'subs', 'bits', 'best_peak', 'streams_30d', 'clips', 'alerts_30d', 'last_backfill_utc']].concat(data);

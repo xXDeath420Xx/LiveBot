@@ -327,7 +327,7 @@ const ceId = (i, emb, field) => i === 0 ? `f-custom-embeds-${field}` : `cfk-ce-$
 </div>
 
 <script src="/js/cf-msgpreview.js"></script>
-<script type="application/json" id="cfk-ce-names"><%- JSON.stringify(ceNames).replace(/</g, '\\u003c') %></script>
+<script type="application/json" id="cfk-ce-names"><%- (JSON.stringify(ceNames) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %></script>
 <script>
 (function() {
     var guildId = '<%= guild.id %>';

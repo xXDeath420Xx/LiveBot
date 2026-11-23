@@ -13,6 +13,7 @@
  * per member (whoever ran the command) or server-wide. Stored values are cleaned like API text and get
  * the same allowedMentions, so they cannot ping either. The dashboard Test reads real values but saves nothing.
  */
+import { registerInvalidator, publishInvalidate } from './cache-bus.js';
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
 import { safeFetch } from '../utils/safe-fetch.js';
@@ -361,8 +362,12 @@ export async function handleCustomPrefixCommand(message, commandName, argTokens 
  * @param {string} guildId - Guild ID
  * @param {string} commandName - Command name
  */
-export function invalidateCommandCache(guildId, commandName) {
+function invalidateCommandCacheInProcess(guildId, commandName) {
   const cacheKey = `${guildId}:${String(commandName || '').toLowerCase()}`;
   commandCache.delete(cacheKey);
   missCache.delete(cacheKey);
 }
+
+// Every process drops its copy when any process invalidates (cache bus (reliability phase 2), core/cache-bus.js).
+export function invalidateCommandCache(...args) { const r = invalidateCommandCacheInProcess(...args); publishInvalidate('core/custom-command-handler.js#invalidateCommandCache', args); return r; }
+registerInvalidator('core/custom-command-handler.js#invalidateCommandCache', invalidateCommandCacheInProcess);

@@ -8,11 +8,14 @@
 import { Events } from 'discord.js';
 import { shouldIgnoreGuild } from '../utils/custom-bot-check.js';
 import { handleReaderMessage } from '../core/voice-reader-manager.js';
+import { containsSecret } from '../core/secret-scan-logic.js';
 
 export default {
     name: Events.MessageCreate,
     async execute(message) {
         if (!message.guild || message.author.bot) return;
+        // A pasted token or API key is never read aloud or sent to text-to-speech (core/secret-scanner.js removes it).
+        if (containsSecret(message.content)) return;
         if (message.client.isDefaultBot && await shouldIgnoreGuild(message.guild.id)) return;
         await handleReaderMessage(message);
     },

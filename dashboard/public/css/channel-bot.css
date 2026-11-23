@@ -24,3 +24,10 @@ code { overflow-wrap: anywhere; }
 @media (max-width: 640px) {
   .kick-search { max-width: none; }
 }
+/* chat filter punishments on the Kick channel page (Studio Web gaps part 3) */
+.kick-status.is-warn { color: var(--cf-warning-ink, var(--cf-warning)); }
+.kick-pun-tools { display: flex; flex-wrap: wrap; gap: var(--cf-2); align-items: center; }
+.kick-pun-tools select { width: auto; min-width: 11rem; }
+.kick-pun-tools .cf-input-unit { width: auto; flex: 0 0 auto; }
+.kick-pun-tools .cf-input-unit > input { width: 5.5rem; flex: 0 0 auto; }
+.kick-pun-tools [hidden] { display: none; }

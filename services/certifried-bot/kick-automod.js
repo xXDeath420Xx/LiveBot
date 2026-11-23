@@ -7,10 +7,18 @@
  * Settings live in tokes_channels.features_enabled (JSON), under an `automod`
  * key, e.g. { automod: { caps:true, caps_pct:70, links:true, symbols:true,
  * max_len:0, min_len_for_caps:8 } }. Absent/false = rule off (no behavior change).
+ *
+ * Studio Web chat filters (2026-11-22): the same rules run on Twitch too (services/certifried-bot/automod.js), with
+ * `repeats` (repeat_chars, repeat_words), `warn` (false: delete without a chat line) and `exempt` { mod, vip, sub }
+ * (isExempt; the broadcaster is always skipped). cleanAutomodSettings checks a dashboard save. Tested in
+ * tests/studio-web-gaps.test.js.
+ * Studio Web gaps part 3 (2026-11-22): `punish` per rule (filter-punish.js): delete, timeout, or delete first and time out a
+ * repeat; Kick timeouts use the channel bot sign-in (moderation:ban). Tested in tests/studio-web-gaps-3.test.js.
  */
 import realPool from '../../utils/db.js';
 import logger from '../../utils/logger.js';
 import { parsePermit, grantPermit, hasPermit, permitReply } from './link-permits.js';
+import { cleanPunish, punishFor, offences as liveOffences, punishText, kickFilterTimeout } from './filter-punish.js';
 
 const URL_RE = /(https?:\/\/|www\.|\b[a-z0-9-]+\.(com|net|org|io|gg|tv|xyz|live|co|me|link|store|shop)\b)/i;
 const SYMBOL_RE = /[^\p{L}\p{N}\s]/gu;
@@ -76,12 +84,81 @@ export function evaluateMessage(text, settings = {}) {
         }
     }
 
+    // Repeats (Studio Web chat filters, 2026-11-22): one character N or more times in a row ("aaaaaaaaaa", "!!!!!!!!!!"),
+    // or one word N or more times in the same message ("spam spam spam spam spam").
+    if (settings.repeats) {
+        const runAt = clampInt(settings.repeat_chars, 4, 50, 10);
+        if (new RegExp(`(\\S)\\1{${runAt - 1},}`, 'u').test(msg)) return { rule: 'repeats', reason: 'too many repeated characters' };
+        const wordsAt = clampInt(settings.repeat_words, 3, 50, 5);
+        const seen = new Map();
+        for (const w of msg.toLowerCase().split(/[^\p{L}\p{N}]+/u)) {
+            if (w.length < 2) continue;
+            const n = (seen.get(w) || 0) + 1;
+            if (n >= wordsAt) return { rule: 'repeats', reason: 'too many repeated words' };
+            seen.set(w, n);
+        }
+    }
+
     // Max length — block over a configured character count (0 = off).
     if (settings.max_len && Number(settings.max_len) > 0 && msg.length > Number(settings.max_len)) {
         return { rule: 'max_len', reason: `message too long (max ${settings.max_len})` };
     }
 
     return null;
+}
+
+function clampInt(v, lo, hi, d) {
+    const n = Math.round(Number(v));
+    return v === '' || v == null || !Number.isFinite(n) ? d : Math.min(hi, Math.max(lo, n));
+}
+
+/**
+ * Who the filters skip (Studio Web chat filters, 2026-11-22; StreamElements / Streamlabs "exclude" levels). The broadcaster is
+ * always skipped. `exempt` is { mod, vip, sub } from features_enabled.automod.exempt; a key left out keeps the platform's old
+ * behaviour: on Twitch moderators and VIPs were always skipped, on Kick moderators only.
+ *   roles: { broadcaster, mod, vip, sub }
+ */
+export const EXEMPT_DEFAULTS = Object.freeze({ twitch: Object.freeze({ mod: true, vip: true, sub: false }), kick: Object.freeze({ mod: true, vip: false, sub: false }) });
+export function isExempt(roles = {}, exempt = null, platform = 'twitch') {
+    if (roles.broadcaster) return true;
+    const d = EXEMPT_DEFAULTS[platform] || EXEMPT_DEFAULTS.twitch;
+    const e = exempt && typeof exempt === 'object' ? exempt : {};
+    const on = (k) => (typeof e[k] === 'boolean' ? e[k] : d[k]);
+    return (!!roles.mod && on('mod')) || (!!roles.vip && on('vip')) || (!!roles.sub && on('sub'));
+}
+
+/** The filter settings a dashboard save may write (features_enabled.automod), every value checked. Unknown keys are dropped
+ *  except ai_mode, which the Kick page owns and a Twitch save keeps. Returns { ok, errors[], value }. */
+export const AUTOMOD_LIMITS = Object.freeze({ words: 4000, capsPct: [10, 100], capsMin: [1, 100], symbolsPct: [10, 100], maxLen: [0, 500], repeatChars: [4, 50], repeatWords: [3, 50] });
+export function cleanAutomodSettings(input = {}, previous = {}, { platform = 'twitch' } = {}) {
+    const r = input && typeof input === 'object' ? input : {};
+    const p = previous && typeof previous === 'object' ? previous : {};
+    const errors = [];
+    const bool = (v) => v === true || v === 'true' || v === 1 || v === '1' || v === 'on';
+    const L = AUTOMOD_LIMITS;
+    const words = (Array.isArray(r.words) ? r.words.join(',') : String(r.words ?? ''))
+        .replace(/[\u0000-\u001f\u007f]/g, ' ');
+    if (words.length > L.words) errors.push(`Banned words: at most ${L.words.toLocaleString('en-US')} characters.`);
+    const terms = words.slice(0, L.words).split(',').map((t) => t.trim()).filter(Boolean);
+    const bad = terms.filter((t) => t.replace(/\*/g, '').length < 2);
+    if (bad.length) errors.push('Banned words: each word or phrase needs at least 2 letters besides *.');
+    const ex = r.exempt && typeof r.exempt === 'object' ? r.exempt : {};
+    const value = {
+        links: bool(r.links),
+        caps: bool(r.caps), caps_pct: clampInt(r.caps_pct, ...L.capsPct, 70), min_len_for_caps: clampInt(r.min_len_for_caps, ...L.capsMin, 8),
+        symbols: bool(r.symbols), symbols_pct: clampInt(r.symbols_pct, ...L.symbolsPct, 60),
+        repeats: bool(r.repeats), repeat_chars: clampInt(r.repeat_chars, ...L.repeatChars, 10), repeat_words: clampInt(r.repeat_words, ...L.repeatWords, 5),
+        max_len: clampInt(r.max_len, ...L.maxLen, 0),
+        words: [...new Set(terms.filter((t) => !bad.includes(t)))].join(', '),
+        warn: r.warn === undefined ? true : bool(r.warn),
+        exempt: { mod: ex.mod === undefined ? true : bool(ex.mod), vip: ex.vip === undefined ? true : bool(ex.vip), sub: bool(ex.sub) },
+    };
+    // Punishments (filter-punish.js): delete (the default), timeout, or delete first and time out a repeat.
+    const pun = cleanPunish(r.punish, { platform });
+    errors.push(...pun.errors);
+    value.punish = pun.value;
+    if (['off', 'detect', 'enforce'].includes(p.ai_mode)) value.ai_mode = p.ai_mode;
+    return { ok: !errors.length, errors, value };
 }
 
 // ── Live runtime ────────────────────────────────────────────────────────────
@@ -125,7 +202,8 @@ export function clearKickAutomodCache(channelPk) {
  * actioned (deleted + optional warn). Mods/broadcaster are exempt. Best-effort:
  * never throws into the chat pipeline. `deleteMessage` is the bot's delete fn.
  */
-export async function runKickAutomod({ channelPk, messageId, message, username, isMod, isBroadcaster, reply, deleteMessage }) {
+export async function runKickAutomod({ channelPk, channelId = null, userId = null, messageId, message, username, isMod, isBroadcaster, isVip = false, isSubscriber = false, reply, deleteMessage,
+    timeout = kickFilterTimeout, offenceLog = liveOffences }) {
     try {
         if (channelPk == null) return false;
         // !permit @name (moderators and the broadcaster, only while the link filter is on): links allowed for 60 seconds.
@@ -137,19 +215,30 @@ export async function runKickAutomod({ channelPk, messageId, message, username, 
             if (typeof reply === 'function') { try { reply(permitReply(permitFor)); } catch (_) { /* ignore */ } }
             return true;
         }
-        if (isMod || isBroadcaster) return false;
+        if (isBroadcaster) return false;
         const settings = await loadAutomod(channelPk);
         if (!settings) return false;
+        if (isExempt({ mod: !!isMod, vip: !!isVip, sub: !!isSubscriber }, settings.exempt, 'kick')) return false;
         let hit = evaluateMessage(message, settings);
         // A permitted viewer's link passes; the other rules still apply to the same message.
         if (hit?.rule === 'links' && hasPermit(`kick:${channelPk}`, username)) hit = evaluateMessage(message, { ...settings, links: false });
         if (!hit) return await kickAiCheck({ channelPk, messageId, message, username, settings, deleteMessage });
 
+        // Punishment (filter-punish.js): the broadcaster and moderators are never timed out.
+        const roles = { broadcaster: !!isBroadcaster, mod: !!isMod, vip: !!isVip, sub: !!isSubscriber };
+        let p = punishFor({ rule: hit.rule, settings, roles, platform: 'kick', channel: channelPk, user: userId || username, offenceLog });
+        if (p.action === 'timeout' && !(channelId && /^\d{1,20}$/.test(String(userId || '')))) p = { ...p, action: 'delete', seconds: null };
+
         if (messageId && typeof deleteMessage === 'function') {
             try { await deleteMessage(messageId); } catch (_) { /* best effort */ }
         }
-        if (typeof reply === 'function') {
-            try { reply(`@${username} ${hit.reason}.`); } catch (_) { /* ignore */ }
+        let timedOut = false;
+        if (p.action === 'timeout') {
+            const r = await timeout({ channelId, user: { id: userId, login: username, name: username }, seconds: p.seconds, rule: hit.rule, offence: p.offence, logger });
+            timedOut = !!r?.ok;
+        }
+        if (typeof reply === 'function' && settings.warn !== false) {
+            try { reply(`@${username} ${hit.reason}${timedOut ? `, ${punishText(p)}` : ''}.`); } catch (_) { /* ignore */ }
         }
         return true;
     } catch {

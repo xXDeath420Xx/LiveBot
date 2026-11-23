@@ -12,6 +12,7 @@ import logger from '../utils/logger.js';
 import pool from '../utils/db.js';
 import { getLeaveOptions } from '../utils/music_helpers.js';
 import { voiceToolHolding } from './music-leave-policy.js';
+import { pinnedRefusalForMember } from './voice-pin.js';
 
 class MusicPanel {
     constructor(client, guildId) {
@@ -255,6 +256,13 @@ class MusicPanel {
         if (!interaction.guildId) return;
 
         if (interaction.isButton()) {
+            // Pinned (/voice join): only someone in the pinned channel may use the controls; everyone else is told
+            // where the bot is pinned and how to unpin it (the same reply /music gives).
+            const pinned = pinnedRefusalForMember(interaction.guildId, interaction.member, 'the music controls');
+            if (pinned) {
+                try { await interaction.reply({ content: pinned, ephemeral: true, allowedMentions: { parse: [] } }); } catch { /* already handled */ }
+                return;
+            }
             // Check that user is in a voice channel before allowing control
             if (!interaction.member?.voice?.channel) {
                 try {
@@ -394,6 +402,12 @@ class MusicPanel {
             await this.updatePanel((this.client.player || global.player).nodes.get(interaction.guildId));
 
         } else if (interaction.isStringSelectMenu() && interaction.customId === 'music-add-song') {
+            // Pinned elsewhere: say so now instead of after the form (the form's submit refuses too).
+            const pinned = pinnedRefusalForMember(interaction.guildId, interaction.member, 'music');
+            if (pinned) {
+                try { await interaction.reply({ content: pinned, ephemeral: true, allowedMentions: { parse: [] } }); } catch { /* already handled */ }
+                return;
+            }
             if (interaction.values[0] === 'add_song_modal') {
                 try {
                     const modal = new ModalBuilder().setCustomId('add-song-modal').setTitle('Add Song or Playlist');

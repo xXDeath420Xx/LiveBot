@@ -1,0 +1,23 @@
+# Migrations that fail when every migration runs in order on an EMPTY database (CI job "db", 2026-11-21).
+# All of them ran in production long ago; they fail only from scratch, for the reason given. The list may only
+# shrink: scripts/ci/migrate-from-scratch.mjs fails CI when a NEW migration fails, and also when one listed here
+# starts to pass (then delete its line). Format: <file> <reason>
+#
+# Added a column that tests/db/baseline-schema.sql already has. The baseline is the current shape of the tables
+# no migration creates (they were made by runtime code or before migrations/037), so these older ALTERs repeat.
+039_subscription_permanent_flag.js duplicate column permanent (baseline table already has it)
+040_generalize_guild_systems.js duplicate column edit_on_end (baseline table already has it)
+045_ticket_alert_channel.js duplicate column alert_channel_id (baseline table already has it)
+057_stream_ignored_roles.js duplicate column stream_ignored_roles (baseline table already has it)
+061_self_service_bot_flag.js duplicate column self_service (baseline table already has it)
+074_instagram_facebook_feeds.js duplicate column feed_channel_id (baseline table already has it)
+075_backup_restore_rejoin.js duplicate column backup_restore_data (baseline table already has it)
+079_announcement_ping_message.js duplicate column ping_message_id (baseline table already has it)
+171_live_announcement_last_state.js duplicate column last_title (baseline table already has it)
+# ALTER of a table that production has since dropped (2026-11 DB audit; Meta platforms removed; CFX v1 retired),
+# so it is in neither the baseline nor any migration.
+064_anti_raid_alert_channel.js anti_raid_config was dropped in production
+205_credential_relink_state.js instagram_links was dropped in production (no Meta platforms)
+274_cfx_tournament_prize_amount.js cfx_tournament_participants was dropped with CFX v1
+# Refuses by design outside production: it drops CFX v1 only after checking the v1 archive in backups/ (not in git).
+438_drop_cfx_v1_tables.js needs backups/cfx-v1-archive/*.sql.gz, which is production data and not in git

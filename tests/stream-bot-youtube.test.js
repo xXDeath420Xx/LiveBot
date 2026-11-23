@@ -494,10 +494,10 @@ test('privacy: the YouTube tables export and delete with the profile; the sign-i
     // The sign-in row (a throwaway copy of stream_platform_accounts): kept while multicast uses it, else revoked and removed.
     const acc = `${T.prefix}accounts`;
     const dest = `${T.prefix}destinations`;
-    await pool.query(`CREATE TABLE \`${acc}\` (id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY, owner_discord_id VARCHAR(32), platform VARCHAR(40), access_token TEXT, refresh_token TEXT)`);
+    await pool.query(`CREATE TABLE \`${acc}\` (id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY, owner_discord_id VARCHAR(32), platform VARCHAR(40), platform_user_id VARCHAR(64), access_token TEXT, refresh_token TEXT)`);
     await pool.query(`CREATE TABLE \`${dest}\` (id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY, account_id BIGINT UNSIGNED)`);
     try {
-        const [ins] = await pool.query(`INSERT INTO \`${acc}\` (owner_discord_id, platform, access_token, refresh_token) VALUES ('555', 'youtube', ?, ?)`, [enc('AT'), enc('RT-9')]);
+        const [ins] = await pool.query(`INSERT INTO \`${acc}\` (owner_discord_id, platform, platform_user_id, access_token, refresh_token) VALUES ('555', 'youtube', ?, ?, ?)`, [CH, enc('AT'), enc('RT-9')]);
         await pool.query(`INSERT INTO \`${dest}\` (account_id) VALUES (?)`, [ins.insertId]);
         const revoked = [];
         const fetchImpl = async (url, init) => { revoked.push(String(init.body)); return new Response(null, { status: 200 }); };
@@ -505,6 +505,12 @@ test('privacy: the YouTube tables export and delete with the profile; the sign-i
         await pool.query(`DELETE FROM \`${dest}\``);
         assert.deepEqual(await youtubeAccountDelete(pool, '555', { onlyUnused: true, revoke: true, encryption: fakeEncryption, fetchImpl, table: acc, destinations: dest }), { [acc]: 1 });
         assert.deepEqual(revoked, ['token=RT-9']);
+        // Another CertiFried account linked the same channel: a Google revoke would end their link too, so only our row goes.
+        await pool.query(`INSERT INTO \`${acc}\` (owner_discord_id, platform, platform_user_id, access_token, refresh_token) VALUES ('555', 'youtube', ?, ?, ?), ('666', 'youtube', ?, ?, ?)`, [CH, enc('AT'), enc('RT-10'), CH, enc('AT2'), enc('RT-11')]);
+        assert.deepEqual(await youtubeAccountDelete(pool, '555', { onlyUnused: true, revoke: true, encryption: fakeEncryption, fetchImpl, table: acc, destinations: dest }), { [acc]: 1 });
+        assert.deepEqual(revoked, ['token=RT-9'], 'not revoked while 666 still uses the channel');
+        assert.deepEqual(await youtubeAccountDelete(pool, '666', { revoke: true, encryption: fakeEncryption, fetchImpl, table: acc, destinations: dest }), { [acc]: 1 });
+        assert.deepEqual(revoked, ['token=RT-9', 'token=RT-11'], 'the last link is revoked');
     } finally {
         await pool.query(`DROP TABLE IF EXISTS \`${acc}\``);
         await pool.query(`DROP TABLE IF EXISTS \`${dest}\``);
@@ -516,7 +522,7 @@ test('privacy: the YouTube tables export and delete with the profile; the sign-i
     assert.match(mig, /if \(!\(await tableExists\(db, 'stream_bot_profiles'\)\)\) return;/, 'does nothing without the stream bot');
 });
 
-test('/privacy/viewer: the YouTube sign-in asks youtube.readonly, reads the channel, revokes the token; sessions accept channel ids', async () => {
+test('/privacy/viewer: the YouTube sign-in asks youtube.readonly, reads the channel, never revokes the token; sessions accept channel ids', async () => {
     const calls = [];
     const fetchImpl = async (url, init = {}) => {
         calls.push({ url: String(url), init });
@@ -535,8 +541,9 @@ test('/privacy/viewer: the YouTube sign-in asks youtube.readonly, reads the chan
     assert.deepEqual(who, { platform: 'youtube', id: FAN, login: 'maplefan88', name: 'Maple Fan' });
     assert.match(String(calls[0].init.body), /code_verifier=/);
     assert.equal(calls[1].init.headers.Authorization, 'Bearer VIEWER-AT');
-    assert.equal(String(calls[2].url), 'https://oauth2.googleapis.com/revoke');
-    assert.equal(String(calls[2].init.body), 'token=VIEWER-AT');
+    // Never revoked: a Google revoke ends the whole grant for this client, which is also the streamer's stream bot link.
+    assert.equal(calls.length, 2, 'token exchange and channels.list only');
+    assert.ok(!calls.some((c) => /\/revoke/.test(c.url)), 'no call to Google\'s revoke endpoint');
     const now = Date.now();
     const sess = { privacyViewer: { accounts: [{ platform: 'youtube', id: FAN, at: now }, { platform: 'youtube', id: '12345', at: now }, { platform: 'twitch', id: '12345', at: now }] } };
     assert.deepEqual(sessionAccounts(sess, now).map((a) => `${a.platform}:${a.id}`), [`youtube:${FAN}`, 'twitch:12345']);

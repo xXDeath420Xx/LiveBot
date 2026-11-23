@@ -1,0 +1,59 @@
+<%#
+  GET /stream/bot/deck/app (dashboard/routes/stream-bot-wave4b.js): the phone deck, installable (its own manifest, scope
+  /stream/bot/deck/). Locals: theme ('dark' | 'light' | 'sand'). No session and no site chrome. The deck key comes in the
+  address's #k= fragment (browsers never send it to the server) and is kept on this phone; /js/stream-bot-deck-app.js loads the
+  deck from /stream/bot/hook/api/deck/state and presses buttons with X-Dock-Key. Colours from the cf-ui.css tokens.
+%>
+<!DOCTYPE html>
+<html lang="en" data-theme="<%= theme %>">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+    <meta name="robots" content="noindex, nofollow">
+    <meta name="referrer" content="no-referrer">
+    <meta name="theme-color" content="#0e0f11">
+    <meta name="mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <meta name="apple-mobile-web-app-title" content="Deck">
+    <title>Deck · CertiFried</title>
+    <link rel="manifest" href="/stream/bot/deck/manifest.webmanifest">
+    <link rel="icon" href="/icons/icon-192.png">
+    <link rel="apple-touch-icon" href="/icons/apple-touch-icon-180.png">
+    <link rel="stylesheet" href="/css/cf-ui.css">
+    <link rel="stylesheet" href="/css/stream-bot-deck-app.css">
+</head>
+<body class="deck">
+<header class="deck-head">
+    <div class="deck-head-main">
+        <h1 class="deck-title" id="deck-title">Deck</h1>
+        <p class="deck-sub" id="deck-sub" role="status" aria-live="polite">Loading…</p>
+    </div>
+    <div class="deck-head-actions">
+        <label class="sr-only" for="deck-pick">Deck</label>
+        <select class="deck-pick" id="deck-pick" hidden></select>
+        <button type="button" class="deck-menu-btn" id="deck-menu-btn" aria-expanded="false" aria-controls="deck-menu">More</button>
+    </div>
+</header>
+<div class="deck-menu" id="deck-menu" hidden>
+    <label class="deck-menu-row"><span>Theme</span>
+        <select id="deck-theme"><option value="dark">Dark</option><option value="light">Light</option><option value="sand">Sand</option></select></label>
+    <button type="button" class="deck-menu-row deck-forget" id="deck-forget">Forget this deck on this phone</button>
+</div>
+<main class="deck-main">
+    <div class="deck-grid" id="deck-grid" aria-label="Buttons"></div>
+    <div class="deck-state" id="deck-state" hidden>
+        <p class="deck-state-title" id="deck-state-title"></p>
+        <p class="deck-state-text" id="deck-state-text"></p>
+        <form class="deck-paste" id="deck-paste" hidden novalidate>
+            <label class="deck-state-text" for="deck-paste-input">Or paste the deck link here (an app added to the home screen on an iPhone keeps its own storage, so it asks once).</label>
+            <input type="text" id="deck-paste-input" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="https://…/stream/bot/deck/app#k=…">
+            <button type="submit" class="deck-menu-btn">Open</button>
+        </form>
+    </div>
+</main>
+<p class="deck-toast" id="deck-toast" role="status" aria-live="polite" hidden></p>
+<script src="/js/stream-bot-deck-app.js" defer></script>
+<script src="/js/pwa.js" defer></script>
+</body>
+</html>

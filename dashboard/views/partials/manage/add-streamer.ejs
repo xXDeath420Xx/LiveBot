@@ -62,8 +62,8 @@
                         </div>
                         <div class="col-12">
                             <label class="form-label" for="f-add-streamer-custom_message">Announcement message</label>
-                            <textarea id="f-add-streamer-custom_message" class="form-control" name="custom_message" rows="3" maxlength="2000" placeholder="{streamer} is live playing {game}: {url}"></textarea>
-                            <small class="form-text">Variables: {streamer}, {platform}, {game}, {title}, {url}. Leave empty to use the server default message. You can preview and test it with Edit once the streamer is added.</small>
+                            <textarea id="f-add-streamer-custom_message" data-announce-template data-announce-platform="f-add-streamer-platform" data-announce-preview="text" class="form-control" name="custom_message" rows="3" maxlength="2000" placeholder="{streamer} is live playing {game}: {url}"></textarea>
+                            <small class="form-text">Variables: {streamer}, {platform}, {game}, {title}, {url}, {everyone}. Leave empty to use the server default message. You can preview and test it with Edit once the streamer is added.</small>
                         </div>
                         <%
                             // Seeded from the server-wide default (Streamers tab -> "When a stream ends"). Both boxes post explicitly, so changing them here

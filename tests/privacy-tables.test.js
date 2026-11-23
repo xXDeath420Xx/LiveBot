@@ -5,6 +5,10 @@ import {
     fitExportToBudget, USER_ID_COLUMNS, PAIR_ID_COLUMNS, EXPORT_EXTRA,
 } from '../core/privacy-tables.js';
 import { PER_USER_COLUMNS } from '../core/critters/privacy.js';
+import { TABLE_MAP } from '../core/privacy-map.js';
+
+// Entries merged from the table map (core/privacy-map.js, 2026-11-22) name their own member columns.
+const mapped = (table, column) => (TABLE_MAP[table]?.columns || []).includes(column);
 
 /*
  * /privacy delete must never remove moderation records, and /privacy export must never hand
@@ -32,7 +36,7 @@ test('safety and secret tables are classified as such, including by name shape',
 test('plans use only member-id columns and fixed conditions', () => {
     for (const p of DELETE_PLAN) {
         // Two-party critters rows (duels, marriages, proposals, prayers) name a member in user1/user2/sender/receiver.
-        assert.ok(USER_ID_COLUMNS.includes(p.column) || (p.table.startsWith('critter_') && PAIR_ID_COLUMNS.includes(p.column)), `${p.table}.${p.column}`);
+        assert.ok(USER_ID_COLUMNS.includes(p.column) || (p.table.startsWith('critter_') && PAIR_ID_COLUMNS.includes(p.column)) || mapped(p.table, p.column), `${p.table}.${p.column}`);
         assert.match(p.table, /^[a-z0-9_]+$/);
         if (p.where) assert.equal(p.where, 'event_type IS NULL');
     }
@@ -75,6 +79,6 @@ test('every critters per-member column is deleted or anonymised, and pair tables
     const planned = new Set([...DELETE_PLAN, ...ANONYMISE_PLAN].map(p => `${p.table}.${p.column}`));
     for (const c of PER_USER_COLUMNS) assert.ok(planned.has(`${c.table}.${c.column}`), `${c.table}.${c.column}`);
     for (const e of EXPORT_EXTRA) {
-        for (const c of e.columns) assert.ok(PAIR_ID_COLUMNS.includes(c) || c === 'last_winner', `${e.table}.${c}`);
+        for (const c of e.columns) assert.ok(PAIR_ID_COLUMNS.includes(c) || c === 'last_winner' || mapped(e.table, c), `${e.table}.${c}`);
     }
 });

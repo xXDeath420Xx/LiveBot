@@ -28,6 +28,7 @@
  * Managed by `/protection allowlist|managers|pause|resume|status` (commands/admin/protection/core.js)
  * and the dashboard's Protection Settings page (dashboard/routes/api/features/protection-settings.js).
  */
+import { registerInvalidator, publishInvalidate } from './cache-bus.js';
 import { PermissionFlagsBits } from 'discord.js';
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
@@ -75,7 +76,7 @@ export async function getState(guildId) {
     return state;
 }
 
-export function invalidate(guildId) { cache.delete(guildId); }
+function invalidateInProcess(guildId) { cache.delete(guildId); }
 
 function subjectOf(target) {
     const guild = target?.guild;
@@ -618,3 +619,7 @@ export default {
     globalBanKindAvailable, isGlobalBanAllowed, listGlobalBanAllowed, allowGlobalBan,
     pause, resume, protectionsOverview, isIgnoredChannel, listIgnored, addIgnored, removeIgnored,
 };
+
+// Every process drops its copy when any process invalidates (cache bus (reliability phase 2), core/cache-bus.js).
+export function invalidate(...args) { const r = invalidateInProcess(...args); publishInvalidate('core/protection-exempt.js#invalidate', args); return r; }
+registerInvalidator('core/protection-exempt.js#invalidate', invalidateInProcess);

@@ -1,3 +1,4 @@
+import { registerInvalidator, publishInvalidate } from './cache-bus.js';
 import { PermissionFlagsBits } from 'discord.js';
 import logger from '../utils/logger.js';
 import pool from '../utils/db.js';
@@ -45,7 +46,7 @@ export async function getGuildPatterns(guildId) {
     return patterns;
 }
 
-export function invalidateGuildPatterns(guildId) {
+function invalidateGuildPatternsInProcess(guildId) {
     if (guildId) patternCache.delete(guildId);
     else patternCache.clear();
 }
@@ -581,3 +582,7 @@ class AdvancedAutomodManager {
 }
 
 export default AdvancedAutomodManager;
+
+// Every process drops its copy when any process invalidates (cache bus (reliability phase 2), core/cache-bus.js).
+export function invalidateGuildPatterns(...args) { const r = invalidateGuildPatternsInProcess(...args); publishInvalidate('core/advanced-automod-manager.js#invalidateGuildPatterns', args); return r; }
+registerInvalidator('core/advanced-automod-manager.js#invalidateGuildPatterns', invalidateGuildPatternsInProcess);

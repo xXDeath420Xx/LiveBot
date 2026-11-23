@@ -13,6 +13,7 @@
  *   staff_live_forward_roles(guild_id, role_id, live_channel_id, ping_role_id, priority)
  * A member's highest-priority matching role decides the destination + ping.
  */
+import { registerInvalidator, publishInvalidate } from './cache-bus.js';
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
 
@@ -51,7 +52,7 @@ async function loadConfig(guildId) {
 }
 
 /** Invalidate the cache for a guild after a config change. */
-export function invalidateStaffForwardCache(guildId) { CACHE.delete(guildId); }
+function invalidateStaffForwardCacheInProcess(guildId) { CACHE.delete(guildId); }
 
 // "inked_babe27" / "inked-babe27" → "Inked_babe" (strip trailing digits,
 // separators→_, capitalize). Prefer the streamer's own handle over the Discord name.
@@ -119,3 +120,7 @@ export async function handleStaffLiveForward(message) {
 }
 
 export default handleStaffLiveForward;
+
+// Every process drops its copy when any process invalidates (cache bus (reliability phase 2), core/cache-bus.js).
+export function invalidateStaffForwardCache(...args) { const r = invalidateStaffForwardCacheInProcess(...args); publishInvalidate('core/staff-live-forward.js#invalidateStaffForwardCache', args); return r; }
+registerInvalidator('core/staff-live-forward.js#invalidateStaffForwardCache', invalidateStaffForwardCacheInProcess);

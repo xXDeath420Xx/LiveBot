@@ -197,10 +197,68 @@
             if (cid) b('Not a command', function () { teach(e, '/stream/bot/api/voice/learn', { automationId: cid, kind: 'negative', text: e.heard }, 'Learned: this is not ' + cmdName(cid) + '.'); }, true);
             return td;
         }
+        // 2026-11-22: a page at a time from the server (core/stream-bot/voice-log-page.js). The first page is live; on a later
+        // page `until` pins the rows to the newest line there was when the viewer left the first page, and the server
+        // counts the lines since then for the "N new, back to newest" link. A new filter or page size goes back to page 1.
+        var view = { offset: 0, limit: 25, outcome: '', q: '', until: null };
+        var newestT = null;
+        var loadSeq = 0;
+        var filters = document.getElementById('sb-voice-log-filters');
+        var outcomeSel = document.getElementById('sb-voice-log-outcome');
+        var qInput = document.getElementById('sb-voice-log-q');
+        var newerBox = document.getElementById('sb-voice-log-newer');
+        var newestBtn = document.getElementById('sb-voice-log-newest');
+        var pager = document.getElementById('sb-voice-log-pager');
+        var countNode = document.getElementById('sb-voice-log-count');
+        var pageNode = document.getElementById('sb-voice-log-page');
+        var prevBtn = document.getElementById('sb-voice-log-prev');
+        var nextBtn = document.getElementById('sb-voice-log-next');
+        var perSel = document.getElementById('sb-voice-log-per');
+        function logUrl() {
+            var p = ['limit=' + view.limit, 'offset=' + view.offset];
+            if (view.outcome) p.push('outcome=' + encodeURIComponent(view.outcome));
+            if (view.q) p.push('q=' + encodeURIComponent(view.q));
+            if (view.offset > 0 && view.until) p.push('until=' + view.until);
+            return '/stream/bot/api/voice/log?' + p.join('&');
+        }
+        function go(offset) {
+            if (offset <= 0) { view.offset = 0; view.until = null; }
+            else { if (!view.offset || !view.until) view.until = newestT; view.offset = offset; }
+            load();
+        }
+        function refilter(key, value) { view[key] = value; view.offset = 0; view.until = null; load(); }
+        function entriesText(n) { return n + (n === 1 ? ' entry' : ' entries'); }
+        function showPager(pg, filtered) {
+            var pages = Math.max(1, Math.ceil(pg.total / pg.limit));
+            var at = Math.floor(pg.offset / pg.limit) + 1;
+            pager.hidden = !pg.total;
+            countNode.textContent = filtered ? pg.total + ' of ' + entriesText(pg.all) : entriesText(pg.total);
+            pageNode.textContent = 'Page ' + at + ' of ' + pages;
+            prevBtn.disabled = at <= 1;
+            nextBtn.disabled = at >= pages;
+            if (document.activeElement !== perSel) perSel.value = String(pg.limit);
+            newerBox.hidden = !(pg.newer > 0);
+            newestBtn.textContent = pg.newer > 0 ? pg.newer + ' new, back to newest' : '';
+        }
+        if (filters) filters.addEventListener('submit', function (ev) { ev.preventDefault(); });
+        if (outcomeSel) outcomeSel.addEventListener('change', function () { refilter('outcome', outcomeSel.value); });
+        var qTimer = null;
+        if (qInput) qInput.addEventListener('input', function () { clearTimeout(qTimer); qTimer = setTimeout(function () { refilter('q', qInput.value.trim()); }, 250); });
+        if (perSel) perSel.addEventListener('change', function () { refilter('limit', Number(perSel.value) || 25); });
+        if (prevBtn) prevBtn.addEventListener('click', function () { go(view.offset - view.limit); });
+        if (nextBtn) nextBtn.addEventListener('click', function () { go(view.offset + view.limit); });
+        if (newestBtn) newestBtn.addEventListener('click', function () { go(0); });
         function load() {
-            call('GET', '/stream/bot/api/voice/log').then(function (r) {
+            var mine = ++loadSeq;
+            call('GET', logUrl()).then(function (r) {
+                if (mine !== loadSeq) return;   // an older answer after the viewer moved on
                 if (!r.ok) { setStatus(st, errorText(r, 'Could not load the voice log.'), 'bad'); return; }
                 var d = r.data;
+                var pg = d.page || { total: (d.entries || []).length, all: (d.entries || []).length, offset: 0, limit: view.limit, newer: 0, newestT: null, until: null };
+                view.offset = pg.offset;
+                view.until = pg.until || null;
+                newestT = pg.newestT;
+                var filtered = !!(view.outcome || view.q);
                 names = d.names || {};
                 clear(body);
                 (d.entries || []).forEach(function (e) {
@@ -219,6 +277,9 @@
                 var n = (d.entries || []).length;
                 table.hidden = !n;
                 empty.hidden = !!n;
+                empty.textContent = pg.all ? 'Nothing here matches.' : 'Nothing heard yet.';
+                if (filters) filters.hidden = !pg.all && !filtered;
+                if (pager) showPager(pg, filtered);
                 note.textContent = d.studio && d.studio.connected
                     ? (d.studio.voiceLog ? 'CertiFried Studio ' + (d.studio.version || '') + ' is connected' + (d.studio.threshold != null ? ', set to ' + pct(d.studio.threshold) + ' sure' : '') + '.' : 'Update CertiFried Studio to 0.2.10 or later to see what it heard here.')
                     : 'CertiFried Studio is not connected. The list fills while it is open and listening.';
@@ -227,7 +288,7 @@
         var clearBtn = document.getElementById('sb-voice-log-clear');
         if (clearBtn) clearBtn.addEventListener('click', function () {
             call('DELETE', '/stream/bot/api/voice/log').then(function (r) {
-                if (r.ok) { setStatus(st, 'Cleared here. Studio keeps its own list until you clear it there.', 'ok'); load(); }
+                if (r.ok) { setStatus(st, 'Cleared here. Studio keeps its own list until you clear it there.', 'ok'); view.offset = 0; view.until = null; load(); }
                 else setStatus(st, errorText(r, 'Could not clear it.'), 'bad');
             });
         });
@@ -236,7 +297,7 @@
     }
 
     // ── editor ─────────────────────────────────────────────────────────────────────────────
-    var PLATFORM = { twitch: 'Twitch', kick: 'Kick', youtube: 'YouTube', streamelements: 'StreamElements', streamlabs: 'Streamlabs', kofi: 'Ko-fi', bmac: 'Buy Me a Coffee', throne: 'Throne', fourthwall: 'Fourthwall', studio: 'CertiFried Studio', bot: 'Stream bot', test: 'Test' };
+    var PLATFORM = { twitch: 'Twitch', kick: 'Kick', youtube: 'YouTube', streamelements: 'StreamElements', streamlabs: 'Streamlabs', kofi: 'Ko-fi', bmac: 'Buy Me a Coffee', throne: 'Throne', fourthwall: 'Fourthwall', tipeee: 'Tipeee', patreon: 'Patreon', shopify: 'Shopify', donordrive: 'DonorDrive', studio: 'CertiFried Studio', bot: 'Stream bot', test: 'Test' };
     // Power-up or Bits trigger, Counter changed trigger, If checks (2026-11-19 stream actions).
     var BITS_KIND = { any: 'Any use of Bits', cheer: 'Cheers only', power_up: 'Any power-up', custom_power_up: 'Your own (custom) power-ups', combo: 'Combos', message_effect: 'Power-up: message effect', celebration: 'Power-up: celebration', gigantify_an_emote: 'Power-up: giant emote' };
     var CHECK_LABEL = { role: 'The viewer\'s role', amount: 'The amount', text: 'The message, name or reward', metadata: 'An event detail or argument' };
@@ -523,7 +584,7 @@
                 renderActions();
             });
             var linked = (D.linkedPlatforms || []).filter(function (p) { return def.platforms.indexOf(p) >= 0; });
-            var TIPS = ['streamelements', 'streamlabs', 'kofi', 'bmac', 'throne', 'fourthwall'];
+            var TIPS = ['streamelements', 'streamlabs', 'kofi', 'bmac', 'throne', 'fourthwall', 'tipeee', 'patreon', 'shopify', 'donordrive'];
             var tip = def.platforms.every(function (p) { return TIPS.indexOf(p) >= 0; });
             var hint = tip ? 'Comes from the tip services you add on the Connections page.'
                 : def.platforms.indexOf('studio') >= 0 ? 'Comes from CertiFried Studio on your PC.'
@@ -580,6 +641,46 @@
                     field('Name', vk, { hint: 'Such as deaths. Empty: any value. Changes made by this kind of automation count up to three in a row, then stop, so a loop cannot run away.' }),
                     field('Which values', vs),
                 ])]));
+            }
+            // Wave 3: "Webhook received": this automation's own address, and an optional signing secret.
+            if (S.trigger === 'webhook.in') {
+                var hookKey = function () {
+                    var b = new Uint8Array(24);
+                    window.crypto.getRandomValues(b);
+                    return btoa(String.fromCharCode.apply(null, Array.prototype.slice.call(b))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+                };
+                if (!S.extra.hook || !S.extra.hook.key) { S.extra.hook = { key: hookKey() }; dirty = true; }
+                var hk = S.extra.hook;
+                var hookUrl = window.location.origin + '/stream/bot/hook/' + hk.key;
+                var hookStatus = el('span', { className: 'cf-status-line', attrs: { role: 'status', 'aria-live': 'polite' } });
+                var copyBtn = el('button', { className: 'btn btn-secondary btn-sm', text: 'Copy', attrs: { type: 'button', 'aria-label': 'Copy the webhook address' } });
+                copyBtn.addEventListener('click', function () {
+                    (navigator.clipboard ? navigator.clipboard.writeText(hookUrl) : Promise.reject()).then(function () { setStatus(hookStatus, 'Copied', 'ok'); }, function () { setStatus(hookStatus, 'Select the address and copy it.', 'warn'); });
+                });
+                var newBtn = el('button', { className: 'btn btn-secondary btn-sm', text: 'New address', attrs: { type: 'button' } });
+                newBtn.addEventListener('click', function () {
+                    if (!window.confirm('Make a new address? The old one stops working once you save.')) return;
+                    S.extra.hook = { key: hookKey(), secret: hk.secret };
+                    dirty = true; focusKey = 'trigger'; renderTrigger();
+                });
+                var signCb = el('input', { id: uid('c'), attrs: { type: 'checkbox' } });
+                signCb.checked = !!hk.secret;
+                signCb.addEventListener('change', function () {
+                    S.extra.hook = { key: hk.key };
+                    if (signCb.checked) S.extra.hook.secret = hookKey();
+                    dirty = true; renderTrigger();
+                });
+                var hookFields = [
+                    el('div', { className: 'sb-field is-wide' }, [el('span', { className: 'sb-field-label', text: 'Address' }), el('code', { className: 'sb-hook-url', text: hookUrl }),
+                        el('div', { className: 'sb-hook-tools' }, [copyBtn, newBtn, hookStatus]),
+                        el('p', { className: 'sb-field-hint', text: 'Send a POST with JSON, form fields or text. Top-level JSON fields become {args.name}, the whole body {webhook.body}. Save the automation before you use a new address.' })]),
+                    el('div', { className: 'sb-field' }, [el('span', { className: 'sb-field-label', text: 'Signature' }), el('label', { className: 'sb-check', attrs: { for: signCb.id } }, [signCb, 'Only accept signed requests'])]),
+                ];
+                if (hk.secret) {
+                    hookFields.push(el('div', { className: 'sb-field is-wide' }, [el('span', { className: 'sb-field-label', text: 'Signing secret' }), el('code', { className: 'sb-hook-url', text: hk.secret }),
+                        el('p', { className: 'sb-field-hint', text: 'The sender adds the header X-CertiFried-Signature: sha256= and the hex HMAC-SHA256 of the raw body with this secret. Unsigned or wrongly signed requests are refused.' })]));
+                }
+                trigBox.appendChild(el('div', { className: 'sb-block' }, [el('div', { className: 'sb-fields' }, hookFields)]));
             }
             // Trigger settings from the catalogue (core/stream-bot/control): number, select and text fields.
             if (def.config && def.config.length) {
@@ -719,6 +820,8 @@
                 n += 1;
                 if (s && s.type === 'random') (s.branches || []).forEach(function (b) { n += countSteps(b.actions); });
                 if (s && s.type === 'if') n += countSteps(s.then) + countSteps(s.else);
+                if (s && s.type === 'loop') n += countSteps(s.do);
+                if (s && s.type === 'switch') { (s.cases || []).forEach(function (c) { n += countSteps(c.actions); }); n += countSteps(s.otherwise); }
             });
             return n;
         }
@@ -728,6 +831,8 @@
             (def.fields || []).forEach(function (f) {
                 if (f.kind === 'check') { s.check = { type: 'metadata', path: '', op: 'eq', value: '' }; return; }
                 if (f.kind === 'ifbranches') { s.then = []; s.else = []; return; }
+                if (f.kind === 'loopbody') { s.do = []; return; }
+                if (f.kind === 'cases') { s.cases = [{ match: '', actions: [] }]; s.otherwise = []; return; }
                 if (f.kind === 'branches') s.branches = [{ weight: 1, actions: [] }, { weight: 1, actions: [] }];
                 else if (f.default !== undefined) s[f.name] = f.default;
                 else s[f.name] = '';
@@ -759,6 +864,12 @@
             var wantsObs = false;
             (def.fields || []).forEach(function (f) {
                 var set = function (v) { step[f.name] = v; };
+                // Wave 3: fields shown only for some values of another field (Repeat: count, check or list by mode).
+                if (f.showWhen && Object.keys(f.showWhen).some(function (k) {
+                    var other = (def.fields.filter(function (x) { return x.name === k; })[0] || {});
+                    return f.showWhen[k].indexOf(step[k] || other.default) < 0;
+                })) return;
+                if (f.rerender) set = function (v) { step[f.name] = v; dirty = true; renderActions(); };
                 if (f.suggest && f.kind === 'text') {
                     var sg = suggestInput(step, f, set);
                     var empty = !suggestions(f.suggest, step).length;
@@ -900,6 +1011,8 @@
                         break;
                     }
                     case 'ifbranches':
+                    case 'loopbody':
+                    case 'cases':
                         break;
                     case 'branches':
                         break;
@@ -919,7 +1032,7 @@
             return out;
         }
 
-        function renderBranches(step, depth, label, pathKey) {
+        function renderBranches(step, depth, label, pathKey, inLoop) {
             var box = el('div', { className: 'sb-branches' });
             (step.branches || []).forEach(function (b, bi) {
                 var bLabel = label + ', choice ' + (bi + 1);
@@ -932,7 +1045,7 @@
                     renderActions();
                 });
                 var steps = el('div', { className: 'sb-steps' });
-                renderStepList(b.actions, steps, depth + 1, bLabel, pathKey + '.' + bi);
+                renderStepList(b.actions, steps, depth + 1, bLabel, pathKey + '.' + bi, inLoop);
                 var branch = el('div', { className: 'sb-branch' }, [
                     el('div', { className: 'sb-branch-head' }, [
                         el(headingTag(depth, 1), { className: 'sb-branch-title', text: 'Choice ' + (bi + 1) }),
@@ -942,7 +1055,7 @@
                     steps,
                 ]);
                 if (!b.actions.length) branch.appendChild(el('p', { className: 'sb-empty', text: 'No actions in this choice: picking it does nothing.' }));
-                branch.appendChild(addBar(b.actions, depth + 1, pathKey + '.' + bi));
+                branch.appendChild(addBar(b.actions, depth + 1, pathKey + '.' + bi, inLoop));
                 box.appendChild(branch);
             });
             if ((step.branches || []).length < MAX_BRANCHES) {
@@ -959,25 +1072,81 @@
         }
 
         /** The two step lists of an If step: Then and Otherwise. */
-        function renderIf(step, depth, label, pathKey) {
+        function renderIf(step, depth, label, pathKey, inLoop) {
             var box = el('div', { className: 'sb-branches' });
             [['then', 'Then', 'When the check passes'], ['else', 'Otherwise', 'When it does not']].forEach(function (part, bi) {
                 if (!Array.isArray(step[part[0]])) step[part[0]] = [];
                 var list = step[part[0]];
                 var steps = el('div', { className: 'sb-steps' });
-                renderStepList(list, steps, depth + 1, label + ', ' + part[1].toLowerCase(), pathKey + '.' + bi);
+                renderStepList(list, steps, depth + 1, label + ', ' + part[1].toLowerCase(), pathKey + '.' + bi, inLoop);
                 var branch = el('div', { className: 'sb-branch' }, [
                     el('div', { className: 'sb-branch-head' }, [el(headingTag(depth, 1), { className: 'sb-branch-title', text: part[1] }), el('p', { className: 'sb-field-hint', text: part[2] })]),
                     steps,
                 ]);
                 if (!list.length) branch.appendChild(el('p', { className: 'sb-empty', text: 'Nothing: this part does nothing.' }));
-                branch.appendChild(addBar(list, depth + 1, pathKey + '.' + bi));
+                branch.appendChild(addBar(list, depth + 1, pathKey + '.' + bi, inLoop));
                 box.appendChild(branch);
             });
             return box;
         }
 
-        function renderStepList(list, container, depth, parentLabel, pathKey) {
+        /** The steps a Repeat step runs each round. */
+        function renderLoop(step, depth, label, pathKey) {
+            if (!Array.isArray(step.do)) step.do = [];
+            var steps = el('div', { className: 'sb-steps' });
+            renderStepList(step.do, steps, depth + 1, label + ', each round', pathKey + '.0', true);
+            var branch = el('div', { className: 'sb-branch' }, [
+                el('div', { className: 'sb-branch-head' }, [el(headingTag(depth, 1), { className: 'sb-branch-title', text: 'Each round' })]),
+                steps,
+            ]);
+            if (!step.do.length) branch.appendChild(el('p', { className: 'sb-empty', text: 'Nothing to repeat yet.' }));
+            branch.appendChild(addBar(step.do, depth + 1, pathKey + '.0', true));
+            return el('div', { className: 'sb-branches' }, [branch]);
+        }
+
+        /** The cases of a switch step, each with the value it matches, and Otherwise. */
+        function renderCases(step, depth, label, pathKey, inLoop) {
+            if (!Array.isArray(step.cases)) step.cases = [];
+            if (!Array.isArray(step.otherwise)) step.otherwise = [];
+            var box = el('div', { className: 'sb-branches' });
+            step.cases.forEach(function (c, ci) {
+                if (!Array.isArray(c.actions)) c.actions = [];
+                var cLabel = label + ', case ' + (ci + 1);
+                var match = textInput(c.match, function (v) { c.match = v; }, { maxlength: 200, spellcheck: 'false' });
+                var rm = el('button', { className: 'btn btn-secondary btn-sm', text: 'Remove case', attrs: { type: 'button', 'aria-label': 'Remove ' + cLabel } });
+                rm.addEventListener('click', function () { step.cases.splice(ci, 1); dirty = true; focusKey = pathKey; renderActions(); });
+                var steps = el('div', { className: 'sb-steps' });
+                renderStepList(c.actions, steps, depth + 1, cLabel, pathKey + '.' + ci, inLoop);
+                var branch = el('div', { className: 'sb-branch' }, [
+                    el('div', { className: 'sb-branch-head' }, [
+                        el(headingTag(depth, 1), { className: 'sb-branch-title', text: 'Case ' + (ci + 1) }),
+                        field('When the value is', match, { hint: 'Several values: red|blue' }),
+                        rm,
+                    ]),
+                    steps,
+                ]);
+                if (!c.actions.length) branch.appendChild(el('p', { className: 'sb-empty', text: 'No actions: this case does nothing.' }));
+                branch.appendChild(addBar(c.actions, depth + 1, pathKey + '.' + ci, inLoop));
+                box.appendChild(branch);
+            });
+            if (step.cases.length < MAX_BRANCHES) {
+                var more = el('button', { className: 'btn btn-secondary btn-sm', text: 'Add case', attrs: { type: 'button' } });
+                more.addEventListener('click', function () { step.cases.push({ match: '', actions: [] }); dirty = true; focusKey = pathKey; renderActions(); });
+                box.appendChild(el('div', {}, [more]));
+            }
+            var oSteps = el('div', { className: 'sb-steps' });
+            renderStepList(step.otherwise, oSteps, depth + 1, label + ', otherwise', pathKey + '.o', inLoop);
+            var other = el('div', { className: 'sb-branch' }, [
+                el('div', { className: 'sb-branch-head' }, [el(headingTag(depth, 1), { className: 'sb-branch-title', text: 'Otherwise' }), el('p', { className: 'sb-field-hint', text: 'When no case matches' })]),
+                oSteps,
+            ]);
+            if (!step.otherwise.length) other.appendChild(el('p', { className: 'sb-empty', text: 'Nothing: no match does nothing.' }));
+            other.appendChild(addBar(step.otherwise, depth + 1, pathKey + '.o', inLoop));
+            box.appendChild(other);
+            return box;
+        }
+
+        function renderStepList(list, container, depth, parentLabel, pathKey, inLoop) {
             list.forEach(function (step, i) {
                 var def = ACT[step.type];
                 var key = pathKey + ':' + i;
@@ -1022,13 +1191,15 @@
                 var block = el('div', { className: 'sb-block' }, [head]);
                 var fields = stepFields(step, depth, label);
                 if (fields.length) block.appendChild(el('div', { className: 'sb-fields' }, fields));
-                if (step.type === 'random') block.appendChild(renderBranches(step, depth, label, key));
-                if (step.type === 'if') block.appendChild(renderIf(step, depth, label, key));
+                if (step.type === 'random') block.appendChild(renderBranches(step, depth, label, key, inLoop));
+                if (step.type === 'if') block.appendChild(renderIf(step, depth, label, key, inLoop));
+                if (step.type === 'loop') block.appendChild(renderLoop(step, depth, label, key));
+                if (step.type === 'switch') block.appendChild(renderCases(step, depth, label, key, inLoop));
                 container.appendChild(block);
             });
         }
 
-        function addBar(list, depth, pathKey) {
+        function addBar(list, depth, pathKey, inLoop) {
             var used = countSteps(S.actions);
             var bar = el('div', { className: 'sb-add' });
             if (used >= MAX_STEPS) {
@@ -1039,7 +1210,8 @@
             var groups = [];
             var byGroup = {};
             C.actions.forEach(function (a) {
-                if ((a.type === 'random' || a.type === 'if') && depth >= MAX_DEPTH) return;
+                if (['random', 'if', 'loop', 'switch'].indexOf(a.type) >= 0 && depth >= MAX_DEPTH) return;
+                if (a.type === 'flow.continue' && !inLoop) return;   // only inside a Repeat step
                 if (!byGroup[a.group]) { byGroup[a.group] = []; groups.push(a.group); }
                 byGroup[a.group].push(a);
             });
@@ -1102,6 +1274,7 @@
                 if (S.extra[fd.name] !== undefined && S.extra[fd.name] !== '') trigger_config[fd.name] = fd.kind === 'number' ? Number(S.extra[fd.name]) : S.extra[fd.name];
             });
             if (String(S.queueName).trim()) trigger_config.queue = { name: String(S.queueName).trim(), blocking: !!S.queueBlocking };
+            if (S.trigger === 'webhook.in' && S.extra.hook && S.extra.hook.key) trigger_config.hook = S.extra.hook.secret ? { key: S.extra.hook.key, secret: S.extra.hook.secret } : { key: S.extra.hook.key };
             return { name: S.name.trim(), enabled: S.enabled, trigger_type: S.trigger, trigger_config: trigger_config, conditions: S.conditions, actions: S.actions };
         }
         var saving = false;
@@ -1292,9 +1465,10 @@
                 e.preventDefault();
                 var v = tipSource.value;
                 var body = { source: v };
-                if (v === 'streamelements' || v === 'streamlabs') body.token = document.getElementById('sb-tip-token').value;
+                if (['streamelements', 'streamlabs', 'tipeee', 'patreon', 'shopify'].indexOf(v) >= 0) body.token = document.getElementById('sb-tip-token').value;
                 var refSel = document.getElementById('sb-tip-' + v);
-                if (refSel && refSel.tagName === 'SELECT') body.ref = refSel.value;
+                if (refSel && (refSel.tagName === 'SELECT' || refSel.tagName === 'INPUT')) body.ref = refSel.value;
+                if (v === 'tipeee') body.ref = document.getElementById('sb-tip-tipeee-user').value;
                 setStatus(tipStatus, 'Adding', 'busy');
                 call('POST', '/stream/bot/api/tip-sources', body).then(function (r) {
                     if (r.ok) window.location.assign('/stream/bot/connections?ok=tip_added#sb-tips-title');

@@ -73,7 +73,7 @@ export function createLinkRequests({ now = () => Date.now(), ttlMs = LINK_TTL_MS
             if (byId.size >= maxPending) { const e = new Error('too many open sign-in requests'); e.code = 'busy'; throw e; }
             const id = crypto.randomBytes(16).toString('base64url');
             const secret = crypto.randomBytes(32).toString('base64url');
-            const caps = [...new Set((Array.isArray(capabilities) ? capabilities : []).map((c) => String(c).toLowerCase()).filter((c) => /^[a-z0-9_.-]{1,20}$/.test(c)))].slice(0, 20);
+            const caps = [...new Set((Array.isArray(capabilities) ? capabilities : []).map((c) => String(c).toLowerCase()).filter((c) => /^[a-z0-9_.-]{1,20}$/.test(c)))].slice(0, 48);   // realtime.js MAX_CAPABILITIES
             const r = { id, secretHash: sha(secret), check: checkCode(), name: cleanDeviceName(name), capabilities: caps, ip: ip ? String(ip).slice(0, 64) : null,
                 status: 'pending', profileId: null, failures: 0, expiresAt: now() + ttlMs };
             byId.set(id, r);

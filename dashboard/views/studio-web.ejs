@@ -1,0 +1,151 @@
+<%#
+  GET /studio/web (dashboard/routes/studio-web.js), signed in. Locals: user, dock (true for ?dock=1: no site header or
+  footer, for an OBS custom browser dock), page { version, wsUrl, userKey, dock, dockUrl, site } for /js/studio-web/app.js.
+  Everything live (CertiFried connection, OBS, overlays, heart rate, activity) is filled in by app.js; the sections render
+  with their signed-out-of-OBS state first, so the page reads correctly before the script runs.
+%>
+<!DOCTYPE html>
+<html data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>" lang="en">
+<head>
+<%- include('partials/site-head', { title: 'Studio Web · CertiFried', description: 'CertiFried Studio in your browser: OBS jobs over obs-websocket, overlays and heart rate, with nothing to install.', noindex: true }) %>
+    <link rel="stylesheet" href="/css/cf-settings.css">
+    <link rel="stylesheet" href="/css/studio-web.css">
+</head>
+<body class="cfs-body cf-site<%= dock ? ' sw-dock' : '' %>">
+<% if (!dock) { %><%- include('partials/site-header', { user: locals.user || null }) %><% } %>
+<main id="main-content" class="cf-main" tabindex="-1">
+<div class="cf-page sw-page">
+<% if (!dock) { %><%- include('partials/studio-web-shell-open', { current: 'obs' }) %><% } %>
+    <div class="cf-page-head">
+        <div>
+            <h1 class="cf-page-title">Studio Web</h1>
+            <p class="cf-page-sub">CertiFried Studio's OBS side in this browser: the jobs CertiFried sends to Studio, your overlays in OBS with one click, and heart rate from a Bluetooth watch. Nothing to install. Keep this page open while you want it to work.</p>
+        </div>
+        <% if (!dock) { %><div class="cf-page-actions"><a class="btn btn-secondary btn-sm" href="/stream/bot/devices">Devices</a> <a class="btn btn-secondary btn-sm" href="/downloads/studio">Desktop app</a></div><% } %>
+    </div>
+
+    <p class="sw-banner" id="sw-desktop" role="status" hidden>CertiFried Studio (the desktop app) is connected to your account, so it does the work. Studio Web is standing by and takes over by itself when the desktop app closes.</p>
+    <noscript><p class="sw-banner">Studio Web needs JavaScript.</p></noscript>
+
+    <section class="cf-section" aria-labelledby="sw-cf-title">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="sw-cf-title">CertiFried</h2>
+            <p class="cf-section-desc">This browser gets its own Studio device key, kept only in this browser. It shows on the Devices page, where you can revoke it.</p></div>
+            <div class="cf-section-actions"><span class="cf-pill" id="sw-cf-pill">Off</span></div></header>
+        <div class="cf-rows">
+            <div class="cf-row">
+                <div class="cf-row-text"><span class="cf-row-label">Studio Web in this browser</span>
+                    <p class="cf-row-desc" id="sw-cf-text">Turn it on to let CertiFried send OBS jobs here.</p></div>
+                <div class="cf-row-control"><div class="cf-inline">
+                    <button type="button" class="btn btn-primary btn-sm" id="sw-cf-on">Turn on</button>
+                    <button type="button" class="btn btn-secondary btn-sm" id="sw-cf-off" hidden>Turn off</button>
+                </div></div>
+            </div>
+        </div>
+    </section>
+
+    <section class="cf-section" aria-labelledby="sw-obs-title">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="sw-obs-title">OBS</h2>
+            <p class="cf-section-desc">In OBS: Tools, WebSocket Server Settings, Enable WebSocket server. The password stays in this browser and is never sent to CertiFried.</p></div>
+            <div class="cf-section-actions"><span class="cf-pill" id="sw-obs-pill">Not connected</span></div></header>
+        <form class="cf-rows" id="sw-obs-form" autocomplete="off">
+            <div class="cf-row">
+                <div class="cf-row-text"><label class="cf-row-label" for="sw-obs-host">Address</label>
+                    <p class="cf-row-desc">OBS on this PC. A browser page can only reach 127.0.0.1.</p></div>
+                <div class="cf-row-control"><div class="sw-hostport"><input type="text" id="sw-obs-host" value="127.0.0.1" maxlength="40" spellcheck="false" inputmode="url" aria-label="Address">
+                    <input type="number" id="sw-obs-port" value="4455" min="1" max="65535" inputmode="numeric" aria-label="Port" title="Port"></div></div>
+            </div>
+            <div class="cf-row">
+                <div class="cf-row-text"><label class="cf-row-label" for="sw-obs-pass">Password</label>
+                    <p class="cf-row-desc">Show Connect Info in OBS's WebSocket settings shows it.</p></div>
+                <div class="cf-row-control"><input type="password" id="sw-obs-pass" maxlength="200" autocomplete="off" spellcheck="false"></div>
+            </div>
+            <div class="cf-row">
+                <div class="cf-row-text"><label class="cf-row-label" for="sw-obs-remember">Remember the password in this browser</label></div>
+                <div class="cf-row-control"><input type="checkbox" class="cf-switch" role="switch" id="sw-obs-remember" checked></div>
+            </div>
+            <div class="cf-row">
+                <div class="cf-row-text"><p class="cf-row-desc" id="sw-obs-text">Chrome and Edge ask once whether this site may use devices on your local network: allow it, or OBS cannot be reached.</p></div>
+                <div class="cf-row-control"><div class="cf-inline">
+                    <button type="submit" class="btn btn-primary btn-sm" id="sw-obs-connect">Connect</button>
+                    <button type="button" class="btn btn-secondary btn-sm" id="sw-obs-disconnect" hidden>Disconnect</button>
+                </div></div>
+            </div>
+        </form>
+    </section>
+
+    <section class="cf-section" aria-labelledby="sw-ov-title">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="sw-ov-title">Overlays</h2>
+            <p class="cf-section-desc">Add to OBS puts the overlay into the scene on air as a browser source (not while OBS is streaming or recording). Without OBS connected, copy the address into a browser source yourself.</p></div>
+            <div class="cf-section-actions"><button type="button" class="btn btn-secondary btn-sm" id="sw-ov-refresh" disabled>Refresh</button> <a class="btn btn-secondary btn-sm" href="/stream/bot/overlays">Manage overlays</a></div></header>
+        <div class="cf-rows" id="sw-ov-list">
+            <div class="cf-state cf-state--compact" id="sw-ov-empty"><p class="cf-state-title">Turn on Studio Web to list your overlays.</p></div>
+        </div>
+        <p class="cf-status-line" id="sw-ov-status" role="status" aria-live="polite"></p>
+    </section>
+
+    <section class="cf-section" aria-labelledby="sw-hr-title">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="sw-hr-title">Heart rate</h2>
+            <p class="cf-section-desc">A watch or strap that broadcasts heart rate over Bluetooth (for example Heart for Bluetooth on a Galaxy Watch, or a Garmin's Broadcast heart rate). Readings go to CertiFried as the desktop app sends them and are kept in memory only.</p></div>
+            <div class="cf-section-actions"><span class="cf-pill" id="sw-hr-pill">Off</span></div></header>
+        <div class="cf-rows">
+            <div class="cf-row">
+                <div class="cf-row-text"><span class="cf-row-label" id="sw-hr-name">No watch chosen</span>
+                    <p class="cf-row-desc" id="sw-hr-text">Needs Chrome or Edge in a normal tab. An OBS dock cannot use Bluetooth: open this page in a tab for heart rate.</p></div>
+                <div class="cf-row-control sw-bpm"><span id="sw-hr-bpm" aria-live="off">--</span><small>BPM</small></div>
+            </div>
+            <div class="cf-row">
+                <div class="cf-row-text"><p class="cf-row-desc">A pause on the watch is normal: the last number is kept for 60 seconds. Studio Web asks the watch again after 20 seconds and reconnects after 60.</p></div>
+                <div class="cf-row-control"><div class="cf-inline">
+                    <button type="button" class="btn btn-primary btn-sm" id="sw-hr-pick" disabled>Choose watch</button>
+                    <button type="button" class="btn btn-secondary btn-sm" id="sw-hr-reconnect" hidden>Reconnect</button>
+                    <button type="button" class="btn btn-secondary btn-sm" id="sw-hr-stop" hidden>Stop</button>
+                </div></div>
+            </div>
+        </div>
+    </section>
+
+    <section class="cf-section" aria-labelledby="sw-act-title">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="sw-act-title">Activity</h2>
+            <p class="cf-section-desc">What CertiFried asked Studio Web to do while this page was open. A screenshot shows here; nothing is saved unless you save it.</p></div></header>
+        <figure class="sw-shot" id="sw-shot" hidden><img id="sw-shot-img" alt=""><figcaption><span id="sw-shot-cap"></span> <a id="sw-shot-save" download>Save picture</a></figcaption></figure>
+        <ul class="sw-activity" id="sw-activity"><li class="sw-activity-empty">Nothing yet.</li></ul>
+    </section>
+
+    <% if (!dock) { %>
+    <section class="cf-section" aria-labelledby="sw-dock-title">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="sw-dock-title">Use it inside OBS</h2>
+            <p class="cf-section-desc">In OBS: Docks, Custom Browser Docks. Give it a name (Studio Web), paste this address, Apply, then sign in to CertiFried inside the dock once. The dock keeps working while OBS is open; heart rate still needs a browser tab.</p></div></header>
+        <div class="cf-rows">
+            <div class="cf-row">
+                <div class="cf-row-text"><label class="cf-row-label" for="sw-dock-url">Dock address</label></div>
+                <div class="cf-row-control"><div class="cf-input-group"><input type="text" id="sw-dock-url" readonly value="<%= page.dockUrl %>"><button type="button" class="btn btn-secondary btn-sm" data-copy="sw-dock-url">Copy</button></div></div>
+            </div>
+        </div>
+    </section>
+    <% } %>
+
+    <section class="cf-section" aria-labelledby="sw-gap-title">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="sw-gap-title">What needs the desktop app</h2>
+            <p class="cf-section-desc">A browser page cannot reach these, so CertiFried does not send them to Studio Web. They wait for the desktop app (or expire), as they do when no Studio is connected.</p></div></header>
+        <div class="cf-rows sw-gaps">
+            <div class="cf-row"><div class="cf-row-text"><span class="cf-row-label">Hotkeys and key presses</span><p class="cf-row-desc">Global hotkeys and "press keys" steps need Windows.</p></div></div>
+            <div class="cf-row"><div class="cf-row-text"><span class="cf-row-label">Sounds on your PC</span><p class="cf-row-desc">Library sounds, output devices and Sound Alerts or Blerp audio control. Use an Alerts overlay in OBS for sound instead.</p></div></div>
+            <div class="cf-row"><div class="cf-row-text"><span class="cf-row-label">Voice commands</span><p class="cf-row-desc">The microphone recogniser runs in the desktop app.</p></div></div>
+            <div class="cf-row"><div class="cf-row-text"><span class="cf-row-label">VOD-safe music</span><p class="cf-row-desc">Checking and changing OBS audio tracks for song requests.</p></div></div>
+            <div class="cf-row"><div class="cf-row-text"><span class="cf-row-label">Lights, Voicemeeter, MIDI, Stream Deck, gamepads</span><p class="cf-row-desc">Devices on the PC and the local network. Cloud lights still work from CertiFried itself.</p></div></div>
+            <div class="cf-row"><div class="cf-row-text"><span class="cf-row-label">Files, folders and programs</span><p class="cf-row-desc">Showing a file from a folder in OBS, watching files, running programs, closing Firebot or Streamer.bot for the switchover.</p></div></div>
+            <div class="cf-row"><div class="cf-row-text"><span class="cf-row-label">Saving screenshots to a folder</span><p class="cf-row-desc">Studio Web shows the picture here with a Save button instead.</p></div></div>
+            <div class="cf-row"><div class="cf-row-text"><span class="cf-row-label">Raw OBS requests</span><p class="cf-row-desc">Always off in Studio Web.</p></div></div>
+            <div class="cf-row"><div class="cf-row-text"><span class="cf-row-label">OBS docks keys, tray, start with Windows, updates</span><p class="cf-row-desc">Desktop app only. Studio Web itself can run as an OBS custom browser dock.</p></div></div>
+        </div>
+    </section>
+
+    <% if (!dock) { %><%- include('partials/studio-web-shell-close') %><% } %>
+    <script type="application/json" id="sw-data"><%- (JSON.stringify(page) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %></script>
+</div>
+</main>
+<% if (!dock) { %><%- include('partials/site-footer') %><% } %>
+<script src="/js/csrf.js"></script>
+<script type="module" src="/js/studio-web/app.js"></script>
+</body>
+</html>

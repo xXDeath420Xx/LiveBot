@@ -45,9 +45,9 @@ async function cloudDenied(guildId) {
 }
 
 const MODEL = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
-const apiKey = () => process.env.GOOGLE_API_KEY || process.env.GOOGLE_AI_KEY;
+// Free key first, paid key only on quota errors, monthly cap on the paid key (utils/gemini-client.js).
+const gemini = () => import('../utils/gemini-client.js');
 const PER_MINUTE = Math.max(1, Number(process.env.AI_JUDGE_PER_MINUTE) || DEFAULT_PER_MINUTE);
-const ENDPOINT = `https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent`;
 const CACHE_TTL_MS = 24 * 3600_000;
 const CACHE_MAX = 5000;
 const FLUSH_MS = 60_000;
@@ -55,7 +55,10 @@ const MAX_IMAGE_BYTES = 4 * 1024 * 1024;
 const SURFACE_COLUMN = { avatar: 'ai_avatar_calls', text: 'ai_text_calls', nsfw: 'ai_nsfw_calls' };
 const SURFACE_LABEL = { avatar: 'Avatar impersonation', text: 'Scam text', nsfw: 'NSFW third opinion' };
 
-export function isConfigured() { return !!apiKey(); }
+export function isConfigured() {
+    const env = process.env;
+    return !!(env.GOOGLE_AI_KEY || env.GOOGLE_AI_KEY_2 || env.GOOGLE_API_KEY);
+}
 export const model = () => MODEL;
 
 // ── settings (phishing_config ai_*) ──────────────────────────────────────────
@@ -185,20 +188,22 @@ async function ask(guildId, surface, { system, parts, cacheKey }) {
         const generationConfig = { temperature: 0, maxOutputTokens: /flash/i.test(MODEL) ? 300 : 1024, responseMimeType: 'application/json' };
         // 2.5 Flash thinks by default, which spends the output budget before the JSON; a yes/no needs none.
         if (/2\.5-flash/i.test(MODEL)) generationConfig.thinkingConfig = { thinkingBudget: 0 };
-        const res = await fetch(ENDPOINT, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey() },
-            body: JSON.stringify({ system_instruction: { parts: [{ text: system }] }, contents: [{ role: 'user', parts }], generationConfig }),
-            signal: AbortSignal.timeout(TIMEOUT_MS),
-        });
-        m.used++;
-        count(m, SURFACE_COLUMN[surface]);
-        const json = await res.json().catch(() => null);
-        if (!res.ok) {
+        let json = null;
+        try {
+            ({ json } = await (await gemini()).geminiGenerate({
+                model: MODEL, feature: `ai_judge_${surface}`, timeoutMs: TIMEOUT_MS,
+                body: { system_instruction: { parts: [{ text: system }] }, contents: [{ role: 'user', parts }], generationConfig },
+            }));
+        } catch (err) {
+            if (!err?.status) throw err;   // no HTTP answer (timeout, network): the catch below
+            m.used++;
+            count(m, SURFACE_COLUMN[surface]);
             count(m, 'ai_failed');
-            logger.warn(`[AIJudge] ${surface} request failed in ${guildId}: HTTP ${res.status} ${String(json?.error?.status ?? '').slice(0, 40)}`);
+            logger.warn(`[AIJudge] ${surface} request failed in ${guildId}: HTTP ${err.status} ${String(err.googleStatus ?? '').slice(0, 40)}`);
             return { verdict: null, status: 'failed' };
         }
+        m.used++;
+        count(m, SURFACE_COLUMN[surface]);
         const verdict = parseVerdict(replyText(json), surface);
         if (!verdict) {
             count(m, 'ai_failed');
@@ -247,7 +252,7 @@ export async function judgeScamText(guildId, { text, authorName = null, detector
         const local = await (await aiModeration()).classifyScam(guildId, { text, context: (context || []).map(c => ({ author: !!c.author, text: c.text })), signals });
         if (local) return { verdict: local, status: 'ok' };
     } catch (err) { logger.debug(`[AIJudge] local check failed: ${err.message}`); }
-    logger.debug(`[AIJudge] text check in ${guildId}: ${payload.slice(0, 500)}`);
+    logger.debug(`[AIJudge] text check in ${guildId}: ${payload.length} chars`);
     // Cached on the flagged text alone: the same scam pasted in a new channel gets the same answer.
     return ask(guildId, 'text', { system: TEXT_PROMPT, parts: [{ text: payload }], cacheKey: textKey(text) });
 }

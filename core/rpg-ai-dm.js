@@ -4,7 +4,7 @@
  * Handles narrative generation, NPC interactions, combat management, and world simulation
  */
 
-import { GoogleGenerativeAI } from '@google/generative-ai';
+import { geminiModel } from '../utils/gemini-client.js';
 import { pool } from '../utils/db.js';
 import logger from '../utils/logger.js';
 import RPGDiceEngine from './rpg-dice-engine.js';
@@ -13,9 +13,8 @@ import RPGWorldMemory from './rpg-world-memory.js';
 import RPGLeaderboardManager from './rpg-leaderboard-manager.js';
 import { parseQuestTag, renderQuestEvent, buildWorldPromptSection, isRealLocation } from './rpg-world-tags.js';
 
-// Initialize Gemini client
-const genAI = new GoogleGenerativeAI(process.env.GOOGLE_API_KEY || '');
-const model = genAI.getGenerativeModel({ model: 'gemini-2.5-flash' });
+// Gemini through the shared client: free key first, paid key only on quota errors (utils/gemini-client.js).
+const model = geminiModel({ model: 'gemini-2.5-flash' }, { feature: 'rpg_dm' });
 
 // DM Personality templates
 const DM_PERSONALITIES = {

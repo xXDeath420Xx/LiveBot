@@ -59,8 +59,9 @@ export function stepsOf(actions, out = []) {
     for (const s of Array.isArray(actions) ? actions : []) {
         if (!s || typeof s !== 'object') continue;
         if (s.type) out.push(s);
-        for (const k of ['actions', 'then', 'else', 'steps']) if (Array.isArray(s[k])) stepsOf(s[k], out);
+        for (const k of ['actions', 'then', 'else', 'steps', 'do', 'otherwise']) if (Array.isArray(s[k])) stepsOf(s[k], out);
         if (Array.isArray(s.branches)) for (const b of s.branches) stepsOf(b?.actions, out);
+        if (Array.isArray(s.cases)) for (const c of s.cases) stepsOf(c?.actions, out);   // switch steps (wave 3)
     }
     return out;
 }

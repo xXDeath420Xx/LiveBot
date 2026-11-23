@@ -352,9 +352,9 @@ test('rebuilt pages keep every id, field name, data attribute, route, handler an
         assert.deepEqual(now.urls, before.urls, `${partial}: script API paths unchanged`);
         // Fields the overview search opens by id (headings it lists as text:<heading> are reworded).
         assert.deepEqual(lost('search').filter((x) => !x.startsWith('text:')), [], `${partial}: settings the overview search finds`);
-        // New ids are only the kit's own (descriptions, section titles, empty states).
+        // New ids are only the kit's own (descriptions, section titles, empty states), or a feature's ping-role selector (-ping).
         for (const x of now.ids.filter((i) => !before.ids.includes(i))) {
-            assert.match(x, /(-desc|-title|-head|-error|-empty|-rows)$|^cfk-/, `${partial}: unexpected new id #${x}`);
+            assert.match(x, /(-desc|-title|-head|-error|-empty|-rows|-ping)$|^cfk-/, `${partial}: unexpected new id #${x}`);
         }
     }
 });

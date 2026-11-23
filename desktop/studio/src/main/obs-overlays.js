@@ -15,7 +15,8 @@
  *                                       of the same name gets the new address (after a new key) or is only put in the scene.
  *                                       Nothing else in OBS is touched.
  */
-const OVERLAY_PATH = /^\/stream\/bot\/overlay\/(alerts|chat|events|goal|counter|nowplaying|canvas|scene)\/sbo_[A-Za-z0-9_-]{32}$/;
+// 0.2.19: every overlay type the server offers (waves 3 to 4b added the widgets), not only the first eight
+const OVERLAY_PATH = /^\/stream\/bot\/overlay\/(alerts|chat|events|goal|counter|nowplaying|canvas|scene|train|tipjar|credits|emotewall|poll|labels|viewers|heartrate|boss|sponsors|clock|leaderboard|widget)\/sbo_[A-Za-z0-9_-]{32}$/;
 const MONITOR = 'OBS_MONITORING_TYPE_MONITOR_AND_OUTPUT';
 
 function err(code, message) { const e = new Error(message); e.code = code; return e; }

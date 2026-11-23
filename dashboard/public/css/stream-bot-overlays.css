@@ -46,3 +46,36 @@
     .sbo-preview { margin-left: var(--cf-4); margin-right: var(--cf-4); }
     .sbo-tests, .sbo-vars { padding-left: var(--cf-4); padding-right: var(--cf-4); }
 }
+
+/* Studio Web hub: the alert box's own code, and the layout canvas (/js/stream-bot-layout-editor.js) */
+.sbo-code-row .cf-row-control { width: 100%; }
+.sbo-code { width: 100%; min-height: 9rem; font: 13px/1.5 var(--cf-mono); tab-size: 2; white-space: pre; overflow: auto; resize: vertical; }
+.sbo-lay-wrap { padding: var(--cf-4) var(--cf-5); }
+.sbo-lay-canvas {
+    position: relative; width: 100%; aspect-ratio: 16 / 9; overflow: hidden; touch-action: none; user-select: none;
+    border: 1px solid var(--cf-border); border-radius: var(--cf-radius); background-color: var(--cf-surface-2);
+    background-image: linear-gradient(to right, var(--cf-border) 1px, transparent 1px), linear-gradient(to bottom, var(--cf-border) 1px, transparent 1px);
+    background-size: 10% 10%, 10% 10%;
+}
+.sbo-lay-box {
+    position: absolute; box-sizing: border-box; min-width: 12px; min-height: 12px; padding: 4px 6px; overflow: hidden; cursor: move;
+    border: 1px solid var(--cf-border-strong); border-radius: var(--cf-radius-sm); background: color-mix(in srgb, var(--cf-surface) 82%, transparent);
+    color: var(--cf-text); font-size: var(--cf-text-xs); line-height: 1.3;
+}
+.sbo-lay-box.is-on { border: 2px solid var(--cf-accent); background: color-mix(in srgb, var(--cf-accent-soft) 70%, var(--cf-surface)); }
+.sbo-lay-box:focus-visible { outline: 2px solid var(--cf-accent); outline-offset: 2px; }
+.sbo-lay-label { display: block; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sbo-lay-size { display: block; color: var(--cf-text-3); font-variant-numeric: tabular-nums; }
+.sbo-lay-grip { position: absolute; right: 0; bottom: 0; width: 14px; height: 14px; cursor: nwse-resize; background: linear-gradient(135deg, transparent 50%, var(--cf-text-3) 50%); }
+.sbo-lay-props.is-off .cf-row-control { opacity: 0.6; }
+.sbo-lay-props .sb-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--cf-2) var(--cf-3); }
+.sbo-lay-props .sb-field.is-wide { grid-column: 1 / -1; }
+.sbo-lay-tools { display: flex; flex-wrap: wrap; gap: var(--cf-2); }
+@media (max-width: 640px) { .sbo-lay-wrap { padding-left: var(--cf-4); padding-right: var(--cf-4); } }
+
+/* "Preview my code" (alert box custom code; Studio Web gaps part 3) */
+.sbo-code-tools { display: flex; flex-wrap: wrap; gap: var(--cf-2); align-items: center; }
+.sbo-code-tools select { width: auto; min-width: 9rem; }
+.sbo-code-status { margin: 0 var(--cf-5); min-height: 1.2em; }
+.sbo-code-stage[hidden] { display: none; }
+@media (max-width: 640px) { .sbo-code-status { margin-left: var(--cf-4); margin-right: var(--cf-4); } }

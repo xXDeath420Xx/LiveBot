@@ -42,6 +42,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta name="darkreader-lock">
     <meta name="csrf-token" content="<%= typeof csrfToken !== 'undefined' ? csrfToken : '' %>">
+    <script src="/js/csrf.js"></script>
     <title><%= _siteTitle %></title>
     <meta name="description" content="<%= _siteDesc %>">
     <% if (typeof noindex !== 'undefined' && noindex) { %><meta name="robots" content="noindex"><% } %>
@@ -54,6 +55,13 @@
     <% const _tcMeta = { light: '#f6f7f8', sand: '#faf6ef' }[locals.uiTheme] || '#0e0f11'; %>
     <% if (locals.uiTheme === 'auto') { %><meta name="theme-color" media="(prefers-color-scheme: light)" content="#f6f7f8"><meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0e0f11"><% } else { %><meta name="theme-color" content="<%= _tcMeta %>"><% } %>
     <link rel="icon" type="image/png" href="/images/CertiFried.png">
+    <link rel="manifest" href="/manifest.webmanifest">
+    <link rel="apple-touch-icon" href="/icons/apple-touch-icon-180.png">
+    <meta name="mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-title" content="CertiFried">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <script src="/js/pwa.js" defer></script>
     <link rel="stylesheet" href="/css/a11y.css">
     <link rel="stylesheet" href="/css/themes.css">
     <% if (locals.uiCustomCss) { %><style id="custom-theme"><%- uiCustomCss %></style><% } %>

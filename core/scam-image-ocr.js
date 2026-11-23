@@ -40,6 +40,7 @@ import sharp from 'sharp';
 import { createWorker } from 'tesseract.js';
 import logger from '../utils/logger.js';
 import { isImageAttachment, fetchImageBytes } from './message-images.js';
+import { ocrQueue, HeavySkip } from './heavy-queue.js';
 
 const MAX_IMAGES = 4;               // Scam posts in this family carry four screenshots.
 const MAX_BYTES = 16 * 1024 * 1024; // Hard download ceiling (memory), not a "looks innocent" test.
@@ -60,12 +61,11 @@ async function getWorker() {
     return workerPromise;
 }
 
-// Serialize OCR jobs: chain every call onto the previous so only one runs at once.
-let queue = Promise.resolve();
-function runExclusive(fn) {
-    const result = queue.then(fn, fn);
-    queue = result.then(() => {}, () => {});
-    return result;
+// One OCR job at a time per process (one tesseract worker), through the bounded queue in core/heavy-queue.js: it used
+// to be an unbounded promise chain, so a burst of images queued minutes of OCR. Low-priority scans (the AI screen's)
+// are shed first when the queue is deep; a shed or stale job is an OCR failure for that image (fails open, logged).
+function runExclusive(fn, { low = false } = {}) {
+    return ocrQueue.run(fn, { low });
 }
 
 function withTimeout(promise, ms, label) {
@@ -180,10 +180,11 @@ async function ocrOneBuffer(buffer) {
 /**
  * Read every image of a message once: OCR text and/or QR codes.
  * @param {Iterable<object>} attachments
- * @param {{ ocr?: boolean, qr?: boolean, qrDecoder?: Function }} [opts]  qrDecoder: injected for tests
+ * @param {{ ocr?: boolean, qr?: boolean, qrDecoder?: Function, low?: boolean }} [opts]  qrDecoder: injected for tests;
+ *        low: low priority in the OCR queue (shed first under load)
  * @returns {Promise<{ text:string, qr:{ available:boolean, codes:number, payloads:string[] }, images:number, failures:number }>}
  */
-export async function scanImages(attachments, { ocr = true, qr = false, qrDecoder = null } = {}) {
+export async function scanImages(attachments, { ocr = true, qr = false, qrDecoder = null, low = false } = {}) {
     const all = [...attachments].filter(isImageAttachment);
     const images = all.slice(0, MAX_IMAGES);
     const decode = qr ? (qrDecoder || await loadJsQr()) : null;
@@ -230,11 +231,15 @@ export async function scanImages(attachments, { ocr = true, qr = false, qrDecode
                 continue;
             }
 
-            const text = await runExclusive(() => withTimeout(ocrOneBuffer(buf), OCR_TIMEOUT_MS, 'ocr'));
+            const text = await runExclusive(() => withTimeout(ocrOneBuffer(buf), OCR_TIMEOUT_MS, 'ocr'), { low });
             cacheSet(key, text);
             if (text) texts.push(text);
         } catch (err) {
             failures++;
+            if (err instanceof HeavySkip) {
+                logger.warn(`[HeavyQueue] OCR skipped for an attachment (${err.reason}); queue depth ${ocrQueue.depth}`, { name: att.name, low });
+                continue;
+            }
             logger.warn('[ScamImageOCR] OCR failed for attachment', {
                 url: att.url, name: att.name, size: att.size, error: err.message,
             });

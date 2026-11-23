@@ -60,7 +60,8 @@ test.after(async () => {
 // ── settings ───────────────────────────────────────────────────────────────────────────────
 
 test('every overlay type has defaults that validate, an OBS source name, and the alert box covers every requested event', () => {
-    assert.deepEqual(OVERLAY_TYPES.map((t) => t.type), ['alerts', 'chat', 'events', 'goal', 'counter', 'nowplaying', 'canvas', 'scene', 'train', 'tipjar', 'credits', 'emotewall', 'poll', 'labels', 'viewers', 'heartrate']);
+    assert.deepEqual(OVERLAY_TYPES.map((t) => t.type), ['alerts', 'chat', 'events', 'goal', 'counter', 'nowplaying', 'canvas', 'scene', 'train', 'tipjar', 'credits', 'emotewall', 'poll', 'labels', 'viewers', 'heartrate',
+        'boss', 'sponsors', 'clock', 'leaderboard', 'widget', 'layout']);   // wave 3, wave 4b, Studio Web hub
     for (const t of OVERLAY_TYPES) {
         assert.match(t.sourceName, /^CertiFried /);
         const v = validateConfig(t.type, defaultConfig(t.type));

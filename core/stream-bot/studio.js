@@ -77,6 +77,22 @@ export function sanitiseVoiceLogEntry(e, nowMs = Date.now()) {
     return out;
 }
 
+/**
+ * Wave 4: the values a Studio trigger passes with automations.run (a MIDI note, a file line, a program name …) → run arguments
+ * ({args.<name>}). At most 20, names 1 to 32 of a-z 0-9 _, values text up to 500 characters without control characters.
+ */
+export const RUN_ARG = /^[a-z0-9_]{1,32}$/;
+export function cleanRunArgs(args) {
+    const vars = {};
+    if (!args || typeof args !== 'object' || Array.isArray(args)) return vars;
+    for (const [k, v] of Object.entries(args).slice(0, 20)) {
+        const n = String(k).toLowerCase();
+        if (!RUN_ARG.test(n) || v == null || typeof v === 'object') continue;
+        vars[`args.${n}`] = String(v).replace(/[\u0000-\u001f\u007f]/g, ' ').slice(0, 500);
+    }
+    return vars;
+}
+
 export class RequestError extends Error {
     constructor(code, message) { super(message || code); this.code = code; }
 }
@@ -195,6 +211,8 @@ const sameState = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 export function usesStep(list, type, depth = 0) {
     if (!Array.isArray(list) || depth > 5) return false;
     return list.some((s) => s?.type === type || usesStep(s?.then, type, depth + 1) || usesStep(s?.else, type, depth + 1)
+        || usesStep(s?.do, type, depth + 1) || usesStep(s?.otherwise, type, depth + 1)   // Repeat and switch steps (wave 3)
+        || (Array.isArray(s?.cases) && s.cases.some((c) => usesStep(c?.actions, type, depth + 1)))
         || (Array.isArray(s?.branches) && s.branches.some((b) => usesStep(b?.actions, type, depth + 1))));
 }
 
@@ -309,7 +327,9 @@ export function createStudioServices({ store, engine, ingest, sounds = null, log
                     if (!a.enabled) throw new RequestError('disabled', 'That automation is turned off');
                     const ev = { platform: 'studio', type: a.trigger_type, channelId: null, user: null, amount: null, currency: null, message: null,
                         metadata: { via: 'studio', device: conn.name || null }, raw: null, occurredAt: new Date(now()), dedupeKey: null };
-                    const running = engine.runAutomation(profile, a, ev, { source: 'studio', manual: true });
+                    // Wave 4: Studio 0.2.18 sends a trigger's values (params.args); older Studios send none.
+                    const vars = cleanRunArgs(params?.args);
+                    const running = engine.runAutomation(profile, a, ev, { source: 'studio', manual: true, ...(Object.keys(vars).length ? { vars } : {}) });
                     running.catch((e) => log('warn', 'studio run failed', { error: e?.message }));
                     let timer;
                     const r = await Promise.race([running, new Promise((res) => { timer = setTimeout(() => res(null), L.runWaitMs); timer.unref?.(); })]);

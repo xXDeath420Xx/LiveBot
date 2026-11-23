@@ -10,11 +10,12 @@
 import express from 'express';
 import rateLimit from 'express-rate-limit';
 import { query } from '../../utils/db.js';
+import { sealSecret, lookupHash } from '../../utils/secret-field.js';
 import logger from '../../utils/logger.js';
 import { PLATFORMS } from '../services/stream-platforms.js';
 import {
-  getOrCreateDiscordKey, createGuestKey, listDestinations,
-  validateDestinationInput, generateStreamKey, listRecentSessions
+  getOrCreateDiscordKey, createGuestKey, listDestinations, openKeyRow,
+  validateDestinationInput, checkRtmpDestination, generateStreamKey, listRecentSessions
 } from '../services/stream-store.js';
 import { getRelayStatus } from '../services/relay-client.js';
 import { listConnectable } from '../services/platforms/registry.js';
@@ -40,7 +41,7 @@ async function resolveKey(req) {
       'SELECT * FROM stream_keys WHERE id = ? AND enabled = 1 AND (expires_at IS NULL OR expires_at > NOW())',
       [req.session.guestStreamKeyId]
     );
-    return rows[0] || null;
+    return rows[0] ? openKeyRow(rows[0]) : null;
   }
   return null;
 }
@@ -69,7 +70,7 @@ router.get('/stream/quick', guestLimiter, async (req, res) => {
   let key;
   if (req.session?.guestStreamKeyId) {
     const rows = await db.query('SELECT * FROM stream_keys WHERE id = ? AND enabled = 1 AND (expires_at IS NULL OR expires_at > NOW())', [req.session.guestStreamKeyId]);
-    key = rows[0];
+    key = rows[0] ? await openKeyRow(rows[0]) : null;
   }
   if (!key) {
     key = await createGuestKey(db, 6);
@@ -102,9 +103,11 @@ router.post('/stream/api/destinations', async (req, res) => {
   const current = await listDestinations(db, key.id);
   const v = validateDestinationInput(req.body, current.length);
   if (!v.ok) return res.status(400).json({ error: v.error });
+  const reach = await checkRtmpDestination(v.value.rtmp_url);
+  if (!reach.ok) return res.status(400).json({ error: reach.error });
   await db.query(
     'INSERT INTO stream_destinations (stream_key_id, platform, name, rtmp_url, dest_stream_key, enabled, priority) VALUES (?, ?, ?, ?, ?, 1, ?)',
-    [key.id, v.value.platform, v.value.name, v.value.rtmp_url, v.value.dest_stream_key, current.length + 1]
+    [key.id, v.value.platform, v.value.name, v.value.rtmp_url, await sealSecret(v.value.dest_stream_key), current.length + 1]
   );
   res.json({ ok: true });
 });
@@ -115,7 +118,7 @@ router.patch('/stream/api/destinations/:id', async (req, res) => {
   // Partial update: enable toggle, stream key, and/or label. Scoped to caller's key.
   const sets = [], params = [];
   if (typeof req.body.enabled !== 'undefined') { sets.push('enabled = ?'); params.push(req.body.enabled ? 1 : 0); }
-  if (typeof req.body.dest_stream_key === 'string') { sets.push('dest_stream_key = ?'); params.push(req.body.dest_stream_key.trim().slice(0, 500)); }
+  if (typeof req.body.dest_stream_key === 'string') { sets.push('dest_stream_key = ?'); params.push(await sealSecret(req.body.dest_stream_key.trim().slice(0, 500))); }
   if (typeof req.body.name === 'string' && req.body.name.trim()) { sets.push('name = ?'); params.push(req.body.name.trim().slice(0, 120)); }
   if (!sets.length) return res.status(400).json({ error: 'nothing to update' });
   params.push(req.params.id, key.id);
@@ -132,7 +135,7 @@ router.delete('/stream/api/destinations/:id', async (req, res) => {
 
 router.post('/stream/api/key/regenerate', ensureDiscordAuthed, async (req, res) => {
   const newKey = generateStreamKey();
-  await db.query('UPDATE stream_keys SET stream_key = ? WHERE owner_type = "discord" AND owner_id = ?', [newKey, req.user.id]);
+  await db.query('UPDATE stream_keys SET stream_key = ?, stream_key_hash = ? WHERE owner_type = "discord" AND owner_id = ?', [await sealSecret(newKey), lookupHash(newKey), req.user.id]);
   res.json({ ok: true, streamKey: newKey, ingestUrl: `rtmp://${PUBLIC_HOST}:${RTMP_PORT}/live/${newKey}` });
 });
 

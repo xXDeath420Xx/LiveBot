@@ -26,8 +26,9 @@ import { spawnDigimon } from '../commands/games/digimon.js';
 import { handleRPGReply, handleRPGMentionOrChannel, getUserActiveChannel } from '../core/rpg-reply-handler.js';
 import pool from '../utils/db.js';
 import { getRequestChannel, getLeaveOptions } from '../utils/music_helpers.js';
+import { pinnedRefusalForMember, isPinnedError } from '../core/voice-pin.js';
 import configCache from '../utils/configCache.js';
-import { saveMessage } from '../utils/message-cache.js';
+import { queueMessage } from '../utils/message-cache.js';
 import { isWhitelisted } from '../utils/automod-whitelist.js';
 import { markActivity as markTempAccessActivity } from '../core/temp-access-manager.js';
 import { noteMessage as noteActivityMessage } from '../core/member-activity.js';
@@ -41,6 +42,7 @@ import { foldConfusables } from '../utils/text-fold.js';
 import { checkEveryone } from '../core/message-threats.js';
 import { handleCountdownUrlInMessage } from '../core/holiday-auto-reply.js';
 import { recordNetworkMessage } from '../core/network-intel.js';
+import { scanMessage as scanSecrets } from '../core/secret-scanner.js';
 
 // Fancy channel names (small caps, bold maths letters, lookalikes) are folded to plain ASCII by the
 // shared folder in utils/text-fold.js before the self-promo keyword check.
@@ -161,6 +163,12 @@ export default {
       // Ignore DMs
       if (!message.guild) return;
 
+      // Store EVERY guild message (members, bots, webhooks, our own posts, commands) before any handler below can
+      // consume or delete it, so a delete log can always say what it said (utils/message-cache.js; fire-and-forget,
+      // opted-out members excluded inside). Every bot of ours in the guild saves it; the unique message_id keeps one row.
+      // Through the write-behind buffer: one multi-row INSERT per second (or per 200 messages) per process.
+      queueMessage(message);
+
       // Auto-delete channels: delete any message posted after the configured message ID
       await loadAutoDeleteConfig();
       const afterMessageId = autoDeleteChannels.get(message.channel.id);
@@ -186,6 +194,10 @@ export default {
 
       // Only the default bot should ignore guilds with custom bots
       if (message.client.isDefaultBot && await shouldIgnoreGuild(message.guild.id)) return;
+
+      // Leaked secrets (core/secret-scanner.js): a bot token, webhook URL or API key is deleted and its author told to
+      // reset it. First, and the message stops here, so a secret never reaches AI moderation, link checks or anything below.
+      if (await scanSecrets(message)) return;
 
       // Network Intel (core/network-intel.js): mark "this user has posted somewhere in the network".
       // Debounced in-module to one DB write per user per hour, so this is cheap on hot guilds.
@@ -317,8 +329,7 @@ export default {
         .catch(err => logger.warn('[DailyChallenges] messages progress failed', { error: err.message }));
       noteActivityMinute(message.guild.id, message.author.id);
 
-      // Save message to DB for enriched deletion logs (fire-and-forget)
-      saveMessage(message);
+      // (The message was stored for delete logs at the top of this handler.)
 
       // Handle auto-publisher for announcement channels
       await handleAutoPublisher(message);
@@ -331,6 +342,18 @@ export default {
           const query = message.content.trim();
           if (query && message.client.player) {
             logger.info(`[Request Channel] Song request from ${message.author.tag}: ${query}`);
+
+            // Pinned (/voice join): only requests from someone in the pinned channel are taken; anyone else is
+            // told where the bot is pinned and how to unpin it (the same reply /music play gives).
+            const pinned = pinnedRefusalForMember(message.guild.id, message.member, 'music');
+            if (pinned) {
+              const pinnedMsg = await message.channel.send({ content: `${message.author} ${pinned}`, allowedMentions: { users: [message.author.id] } });
+              setTimeout(async () => {
+                try { await message.delete(); } catch (e) {}
+                try { await pinnedMsg.delete(); } catch (e) {}
+              }, 15000);
+              return;
+            }
 
             // Check if user is in a voice channel
             const voiceChannel = message.member?.voice?.channel;
@@ -421,8 +444,12 @@ export default {
               return; // Don't process message further
             } catch (playerError) {
               logger.error(`[Request Channel] Error adding song: ${playerError.message}`);
+              // A PinnedError (the pin changed while searching) is the whole reply, not a failure.
               const errorMsg = await message.channel.send({
-                content: `${message.author}, failed to add song: ${playerError.message}`
+                content: isPinnedError(playerError)
+                  ? `${message.author} ${playerError.message}`
+                  : `${message.author}, failed to add song: ${playerError.message}`,
+                allowedMentions: { users: [message.author.id] }
               });
               setTimeout(async () => {
                 try { await message.delete(); } catch (e) {}
@@ -560,6 +587,15 @@ export default {
       }
 
       if (!isAdmin && !isOwner && !isAutomodWhitelisted && !isExemptChannel) {
+        // Automatic escalation (core/auto-escalation.js; off unless the server switched it on): remembers this post, and
+        // acts at once on a copy of a post a detector just flagged in another channel, or of a confirmed scam.
+        try {
+          const { onMessage: autoEscalate } = await import('../core/auto-escalation.js');
+          if (await autoEscalate(message)) return;
+        } catch (error) {
+          logger.error('[MessageCreate] Error in automatic escalation', { error: error.message, guildId: message.guild?.id });
+        }
+
         // Filtered words: deleted and flagged for the moderators. First, so a repeated word reaches them
         // rather than the spam filters, which would time the member out on their own.
         try {
@@ -600,9 +636,8 @@ export default {
                 logger.info('[MessageCreate] Deleted live promotion message from non-moderator', {
                   guildId: message.guild.id,
                   userId: message.author.id,
-                  userTag: message.author.tag,
                   channelId: message.channel.id,
-                  content: message.content.substring(0, 200)
+                  contentLength: message.content.length
                 });
 
                 // Log to mod log channel
@@ -805,9 +840,10 @@ export default {
 
         // Get user's total message count for chatterbox achievements
         const [[stats]] = await pool.execute(
-          `SELECT SUM(message_count) as total FROM message_stats
-           WHERE user_id = ? AND guild_id = ?`,
-          [message.author.id, message.guild.id]
+          // All-time: rows in the 180-day window plus the rolled-up totals (member_activity_totals, retention 2026-11-22).
+          `SELECT COALESCE((SELECT SUM(message_count) FROM message_stats WHERE user_id = ? AND guild_id = ?), 0)
+                + COALESCE((SELECT messages FROM member_activity_totals WHERE user_id = ? AND guild_id = ?), 0) AS total`,
+          [message.author.id, message.guild.id, message.author.id, message.guild.id]
         );
 
         const totalMessages = stats?.total || 0;

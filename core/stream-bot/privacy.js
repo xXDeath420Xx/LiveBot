@@ -31,9 +31,13 @@ import { overlaysExport, overlaysDelete } from './overlays/privacy.js';
 import { devicesExport, devicesDelete } from './devices/privacy.js';
 import { viewersExport, viewersDelete } from './viewers/privacy.js';
 import { communityExport, communityDelete } from './community/privacy.js';
+import { extrasExport, extrasDelete } from './extras/privacy.js';
+import { wave4Export, wave4Delete } from './wave4/privacy.js';
+import { wave4bExport, wave4bDelete } from './wave4b/privacy.js';
 import { youtubeExport, youtubeDelete, youtubeAccountExport, youtubeAccountDelete } from './youtube/privacy.js';
 import { createTimerStore } from './timers.js';
 import { platformAccountsExport, platformAccountsDelete } from './platform-accounts-privacy.js';
+import { highlightsExport } from '../highlights/privacy.js';
 
 export function createStreamBotPrivacy({ store, db, rowLimit = 1000, soundsDir = null, timersTable = null, mediaDir = null, encryption = null, fetchImpl = undefined, signInTables = null } = {}) {
     // H-820: platform sign-ins live in shared real tables; throwaway test tables only when a test names them.
@@ -94,14 +98,20 @@ export function createStreamBotPrivacy({ store, db, rowLimit = 1000, soundsDir =
         for (const [name, rows] of Object.entries((await viewersExport(db, { accounts, prefix: store.prefix, rowLimit })).tables)) tables[name] = { total: rows.length, rows };
         // Community (migration 475): their store redemptions and media share requests, and quotes they added.
         for (const [name, rows] of Object.entries((await communityExport(db, { accounts, prefix: store.prefix, rowLimit })).tables)) tables[name] = { total: rows.length, rows };
+        // Wave 3 (migration 483): their balances of a streamer's extra currencies.
+        for (const [name, rows] of Object.entries((await extrasExport(db, { accounts, prefix: store.prefix })).tables)) tables[name] = { total: rows.length, rows };
+        // Wave 4 (migration 484): the groups a streamer put them in.
+        for (const [name, rows] of Object.entries((await wave4Export(db, { accounts, prefix: store.prefix })).tables)) tables[name] = { total: rows.length, rows };
         return { tables, note: `Stream bot data keyed to your Twitch or Kick account in every streamer's channel, and other people's events that name you (without who wrote them) (the newest ${rowLimit} rows per table).` };
     }
     async function deleteForAccounts(accounts) {
         const deleted = {};
         await withRedaction(accounts, deleted, async () => {
             Object.assign(deleted, await store.deleteViewer(accounts));
+            for (const [t, n] of Object.entries(await wave4Delete(db, { accounts, prefix: store.prefix }))) deleted[t] = (deleted[t] || 0) + n;   // group memberships (migration 484)
             for (const [t, n] of Object.entries(await viewersDelete(db, { accounts, prefix: store.prefix }))) deleted[t] = (deleted[t] || 0) + n;   // viewer records (migration 464)
             for (const [t, n] of Object.entries(await communityDelete(db, { accounts, prefix: store.prefix }))) deleted[t] = (deleted[t] || 0) + n;   // community (migration 475)
+            for (const [t, n] of Object.entries(await extrasDelete(db, { accounts, prefix: store.prefix }))) deleted[t] = (deleted[t] || 0) + n;   // extra currencies (migration 483)
             const music = await musicDelete(db, { profileId: null, accounts, prefix: store.prefix, ...(store.prefix === 'stream_bot_' ? {} : { playLogTable: `${store.prefix}play_log` }) });
             for (const [t, n] of Object.entries(music)) deleted[t] = (deleted[t] || 0) + n;
         });
@@ -147,6 +157,10 @@ export function createStreamBotPrivacy({ store, db, rowLimit = 1000, soundsDir =
                 for (const [name, rows] of Object.entries(await devicesExport(db, own.profile.id, store.prefix))) add(name, rows);
                 // YouTube Live (migration 470): live state and quota use. Real tables only: the YouTube sign-in without its tokens.
                 for (const [name, rows] of Object.entries(await youtubeExport(db, own.profile.id, store.prefix))) add(name, rows);
+                // Highlights (migration 485): broadcasts, ranked moments and per-minute chat counts; deleted with the profile (FK cascade).
+                if (store.prefix === 'stream_bot_') for (const [name, rows] of Object.entries(await highlightsExport(db, own.profile.id))) add(name, rows);
+                // Wave 4b (migration 486): phone decks and their keys (never the key or its hash), running countdowns.
+                for (const [name, rows] of Object.entries(await wave4bExport(db, own.profile.id, store.prefix))) add(name, rows);
             }
             if (youtubeSignIn.length) tables.stream_platform_accounts_youtube = { total: youtubeSignIn.length, rows: youtubeSignIn };
             if (signInRows.accounts) tables.stream_platform_accounts = { total: signInRows.accounts.length, rows: signInRows.accounts };
@@ -172,7 +186,8 @@ export function createStreamBotPrivacy({ store, db, rowLimit = 1000, soundsDir =
             let timerRows = 0;
             if (own?.id && timers) { try { timerRows = await timers.deleteProfile(own.id); } catch { /* table not migrated */ } }
             // Overlays (migration 459): counted before the profile goes (FK cascade), and the uploaded image and video files.
-            const overlayRows = own?.id ? await overlaysDelete(db, own.id, store.prefix, { mediaDir }) : {};
+            const wave4bRows = own?.id ? await wave4bDelete(db, own.id, store.prefix) : {};   // custom widget kill-switch rows (before the overlays go)
+            const overlayRows = own?.id ? { ...wave4bRows, ...(await overlaysDelete(db, own.id, store.prefix, { mediaDir })) } : {};
             const deviceRows = own?.id ? await devicesDelete(db, own.id, store.prefix) : {};   // cloud light keys (migration 461)
             const viewerRows = own?.id ? await viewersDelete(db, { profileId: own.id, prefix: store.prefix }) : {};   // the profile's viewer records (migration 464)
             Object.assign(viewerRows, own?.id ? await communityDelete(db, { profileId: own.id, prefix: store.prefix }) : {});   // quotes, store, media share (migration 475)

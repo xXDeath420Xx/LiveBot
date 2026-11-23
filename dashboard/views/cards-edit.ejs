@@ -135,7 +135,7 @@
     <%- include('partials/site-footer') %>
 
     <script>
-    const slug = <%- JSON.stringify(cardLink).replace(/</g, '\\u003c') %>;
+    const slug = <%- (JSON.stringify(cardLink) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %>;
     const picker = document.getElementById('board_bg_color_picker');
     const colorText = document.getElementById('f-cards-edit-board_bg_color');
     picker.addEventListener('input', () => { colorText.value = picker.value; });

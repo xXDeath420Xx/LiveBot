@@ -12,6 +12,9 @@
  *     moderate(profileId, ev, { seconds, dryRun })        → { status, detail }   timeout (seconds) or ban (null), 200 units
  *     streamInfo({ profileId, channelId })                → { live, title, category, viewers, startedAt } | null (no API call)
  *     status(profileId)                                   → { channels: [...], quota }  for Connections
+ *     broadcastFor(profileId, channelId)                  → { live, broadcastId, title } | null  the one channel's broadcast (no API
+ *                                                           call), for steps that act on it ("Change the YouTube title"). status()
+ *                                                           is the Connections view: an object, not a list, and no broadcast id
  *
  * Going live. A channel that is not live is checked with liveBroadcasts.list (broadcastStatus=active, the streamer's own token,
  * 1 unit): every 10 minutes when nothing hints otherwise (20 when quota is "slow", 40 when "critical"), and every minute for
@@ -467,6 +470,10 @@ export function createYouTubeService({
         if (!ch) return null;
         return { live: !!ch.live, title: ch.title || '', category: '', viewers: ch.live ? Number(ch.viewers) || 0 : 0, startedAt: ch.live && ch.startedAt ? new Date(ch.startedAt).toISOString() : null };
     }
+    function broadcastFor(profileId, channelId) {
+        const ch = channels.get(key(profileId, channelId));
+        return ch ? { live: !!ch.live, broadcastId: ch.live ? ch.broadcastId || null : null, title: ch.title || null } : null;
+    }
     function status(profileId) {
         const list = [...channels.values()].filter((c) => c.profileId === Number(profileId)).map((c) => ({
             channelId: c.channelId, login: c.login, live: !!c.live, title: c.title, transport: c.live ? (c.transportNote === 'paused' ? 'paused' : c.transport) : null,
@@ -484,7 +491,7 @@ export function createYouTubeService({
     }
 
     return {
-        tick, hint, checkNow, sendChat, deleteMessage, moderate, streamInfo, status, reload,
+        tick, hint, checkNow, sendChat, deleteMessage, moderate, streamInfo, status, broadcastFor, reload,
         start() {
             if (timer) return;
             quota.load?.().catch?.(() => {});

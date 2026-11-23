@@ -89,6 +89,9 @@ const gwSample = JSON.stringify({ host: String(gwHost) }).replace(/</g, '\\u003c
                             <td data-label="Status">
                                 <% if (giveaway.is_active) { %>
                                     <span class="cf-pill is-ok">Running</span>
+                                <% } else if (giveaway.end_reason) { %>
+                                    <span class="cf-pill is-warn">Closed, no draw</span>
+                                    <p class="cf-cell-muted" style="margin: 0.25rem 0 0; font-size: 0.8rem;"><%= giveaway.end_reason %> Start it again if you still want to give the prize away.</p>
                                 <% } else { %>
                                     <span class="cf-pill">Ended</span>
                                 <% } %>

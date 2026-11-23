@@ -187,6 +187,86 @@ export async function avatarFingerprint(buffer) {
     };
 }
 
+/* ───────────── picture matching for automatic escalation (core/auto-escalation.js) ─────────────
+ *
+ * The same two fingerprints, as one 112-hex-character key: 16 hex of the 64-bit dHash, then 96 hex of the
+ * 4x4 RGB grid. It is what ai_mod_signatures kind 'image' stores for a scam image staff confirmed, and what a
+ * detection's evidence keeps (evidence.image_hashes) for the images of a flagged message. Only the key is kept,
+ * never the picture. Two keys are the same picture under exactly the blocklist's rule above: dHash Hamming
+ * <= DHASH_MATCH (10) AND colour <= COLOUR_MATCH (14), both sides informative. A re-upload under another file
+ * name, a resize or a re-encode (Discord serves WebP) stays inside it; tests/moderation-enhancements.test.js
+ * measures it.
+ */
+export const IMAGE_KEY_RE = /^[0-9a-f]{16}[0-9a-f]{96}$/;
+
+/** fingerprint() → its key, or null when the hash is degenerate (a flat image matches everything). */
+export function imageKey(fp) {
+    if (!fp?.usable) return null;
+    return fp.dhash.toString(16).padStart(16, '0') + sigToHex(fp.colourSig);
+}
+
+/** A key → { dhash, bitsSet, colourSig, usable }, or null when it is not a key. */
+export function fromImageKey(key) {
+    const k = String(key || '').toLowerCase();
+    if (!IMAGE_KEY_RE.test(k)) return null;
+    const dhash = BigInt('0x' + k.slice(0, 16));
+    const bitsSet = popcount(dhash);
+    return { dhash, bitsSet, colourSig: sigFromHex(k.slice(16)), usable: bitsSet >= MIN_BITS && bitsSet <= MAX_BITS };
+}
+
+/**
+ * Are these the same picture? Fingerprints or keys. @returns {{distance:number, colour:number}|null}
+ */
+export function sameImage(a, b) {
+    const x = typeof a === 'string' ? fromImageKey(a) : a;
+    const y = typeof b === 'string' ? fromImageKey(b) : b;
+    if (!x?.usable || !y?.usable) return null;
+    const distance = hamming(x.dhash, y.dhash);
+    if (distance > DHASH_MATCH) return null;
+    const colour = colourDistance(x.colourSig, y.colourSig);
+    if (colour > COLOUR_MATCH) return null;
+    return { distance, colour: Number(colour.toFixed(1)) };
+}
+
+/** Any pair of the two lists the same picture? The first pair found, or null. */
+export function anySameImage(listA, listB) {
+    for (const a of listA || []) for (const b of listB || []) { const m = sameImage(a, b); if (m) return m; }
+    return null;
+}
+
+// Fingerprints of attachments, by URL, so the blocklist, escalation and enforce() share one decode. Only the
+// fingerprint is kept (never the bytes; the shared download in core/message-images.js lives for a minute).
+const FP_TTL_MS = 15 * 60_000;
+const FP_MAX = 500;
+const fpCache = new Map();   // url -> { at, promise }
+
+/**
+ * The informative fingerprints of a message's images (at most `max`), for the callers that may fingerprint it:
+ * a message a detector flagged, a copy of one, or one compared with confirmed scam pictures. Never throws.
+ * @returns {Promise<Array<{dhash:bigint,bitsSet:number,colourSig:Uint8Array,usable:true,key:string}>>}
+ */
+export async function messageImageFingerprints(message, { max = 4, timeoutMs = 6000 } = {}) {
+    let atts;
+    try { atts = (await import('./message-images.js')).imageAttachments(message).slice(0, max); } catch { return []; }
+    if (!atts.length) return [];
+    const { fetchImageBytes } = await import('./message-images.js');
+    const now = Date.now();
+    for (const [k, v] of fpCache) if (now - v.at > FP_TTL_MS) fpCache.delete(k);
+    const one = (url) => {
+        let e = fpCache.get(url);
+        if (!e) {
+            const promise = fetchImageBytes(url, { maxBytes: 8 * 1024 * 1024, timeoutMs })
+                .then(buf => fingerprint(buf)).then(fp => (fp.usable ? { ...fp, key: imageKey(fp) } : null)).catch(() => null);
+            e = { at: now, promise };
+            if (fpCache.size >= FP_MAX) fpCache.delete(fpCache.keys().next().value);
+            fpCache.set(url, e);
+        }
+        return e.promise;
+    };
+    const out = await Promise.all(atts.map(a => (a?.url ? one(a.url) : null)));
+    return out.filter(Boolean);
+}
+
 /**
  * Does this fingerprint match a blocklist entry? Both signals must agree, and both sides must carry
  * a usable (non-degenerate) hash.

@@ -158,11 +158,12 @@ async function handleDelete(interaction) {
             '• your birthday, timezone, AI-assistant memory, mood/productivity entries and other preferences',
             '• links to Steam, Spotify, Last.fm, Twitch and similar accounts',
             '• your Greenhouse Tycoon save, including the Twitch and Kick sign-ins linked to it, and anything left from the old CertiFried Tycoon game',
+            '• Twitch analytics and Tokes chat bot records about the Twitch and Kick accounts you linked',
             'Songs you requested stay in music history without your name.',
             '',
             '**This cannot be undone.** Level roles or perks tied to your progress may be lost, and servers that prune inactive members may then see you as inactive.',
         ].join('\n'))
-        .addFields({ name: 'Kept', value: KEPT_CATEGORIES.map(k => `• ${k}`).join('\n').slice(0, 1024) })
+        .addFields(...keptFields(KEPT_CATEGORIES))
         .setFooter({ text: 'Want a copy first? Cancel and run /privacy export. This prompt expires in 10 minutes.' });
 
     const row = new ActionRowBuilder().addComponents(
@@ -170,6 +171,17 @@ async function handleDelete(interaction) {
         new ButtonBuilder().setCustomId(`privdel:no:${userId}:${issued}`).setLabel('Cancel').setStyle(ButtonStyle.Secondary),
     );
     return interaction.reply({ embeds: [embed], components: [row], ephemeral: true });
+}
+
+/** The kept categories as embed fields of whole lines, each under Discord's 1024-character field limit. */
+export function keptFields(categories) {
+    const fields = [];
+    let cur = '';
+    for (const line of categories.map((k) => `• ${k}`.slice(0, 1024))) {
+        if (cur && cur.length + 1 + line.length > 1024) { fields.push(cur); cur = line; } else cur = cur ? `${cur}\n${line}` : line;
+    }
+    if (cur) fields.push(cur);
+    return fields.map((value, i) => ({ name: i === 0 ? 'Kept' : 'Kept (continued)', value }));
 }
 
 async function handleOpt(interaction, optOut) {

@@ -7,7 +7,8 @@
  *   stream_platform_accounts  the YouTube sign-in row (platform 'youtube'): exported without its tokens; deleted on /privacy
  *                             delete (which also removes a YouTube multicast destination that used it, by its FK), and on
  *                             "Unlink" of the YouTube channel when no multicast destination uses it (youtubeAccountDelete
- *                             with onlyUnused). The refresh token is revoked at Google first when encryption is given.
+ *                             with onlyUnused). The refresh token is revoked at Google first when encryption is given,
+ *                             unless another profile linked the same channel (a Google revoke ends the whole grant).
  *
  * YouTube viewers' own data (events, viewer records, {db:} values) lives in the shared stream bot tables under platform
  * 'youtube' and is covered there (store.exportViewer / deleteViewer, viewers/privacy.js) for a YouTube account linked to
@@ -59,12 +60,17 @@ export async function youtubeAccountExport(db, ownerId, { table = 'stream_platfo
 /**
  * Remove the YouTube sign-in. onlyUnused: leave it when a multicast destination still uses it. revoke: tell Google first
  * (best effort; needs `encryption` to read the stored token and `fetchImpl`).
+ *
+ * A Google revoke is not per token: it withdraws everything that Google account granted CertiFried's OAuth client.
+ * The caller is removing their own link, so that is what they asked for, with one exception: when another CertiFried
+ * profile has linked the same YouTube channel (same platform_user_id), revoking would silently unlink them as well, so
+ * only our row is deleted and Google is not told. (The /privacy/viewer sign-in never revokes; viewer-signin.js.)
  * → { stream_platform_accounts: n } (empty when nothing was removed)
  */
 export async function youtubeAccountDelete(db, ownerId, { onlyUnused = false, revoke = false, encryption = null, fetchImpl = (...a) => globalThis.fetch(...a), table = 'stream_platform_accounts', destinations = 'stream_destinations' } = {}) {
     let rows;
     try {
-        [rows] = await db.query(`SELECT id, access_token, refresh_token FROM \`${table}\` WHERE owner_discord_id = ? AND platform = 'youtube'`, [String(ownerId)]);
+        [rows] = await db.query(`SELECT id, platform_user_id, access_token, refresh_token FROM \`${table}\` WHERE owner_discord_id = ? AND platform = 'youtube'`, [String(ownerId)]);
     } catch (err) {
         if (missing(err)) return {};
         throw err;
@@ -77,7 +83,12 @@ export async function youtubeAccountDelete(db, ownerId, { onlyUnused = false, re
             if (Number(d[0]?.n) > 0) return {};
         } catch (err) { if (!missing(err)) throw err; }
     }
-    if (revoke && encryption) {
+    let shared = false;
+    if (revoke && encryption && row.platform_user_id) {
+        const [o] = await db.query(`SELECT COUNT(*) AS n FROM \`${table}\` WHERE platform = 'youtube' AND platform_user_id = ? AND id <> ?`, [String(row.platform_user_id), row.id]);
+        shared = Number(o[0]?.n) > 0;
+    }
+    if (revoke && encryption && !shared) {
         let token = null;
         for (const v of [row.refresh_token, row.access_token]) {
             if (token || !v) continue;

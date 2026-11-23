@@ -623,7 +623,7 @@ function cleanupTempFiles(maxAge = 5 * 60 * 1000) {
 }
 
 // Auto-cleanup every 5 minutes
-setInterval(() => cleanupTempFiles(), 5 * 60 * 1000);
+setInterval(() => cleanupTempFiles(), 5 * 60 * 1000).unref(); // never keeps the process (or a test) alive
 
 /**
  * Picker options for the dashboard, grouped by engine then language (Piper first, it is the

@@ -3,6 +3,8 @@
   1920×1080 on a transparent page. Locals: ok (false when the link is not valid), type, pageData (JSON: type, base, preview, sound).
   A fixed look (theme: fixed, like the music player): it is seen by viewers over any scene, so it does not follow the site
   theme. Everything is drawn by /js/stream-bot-overlay.js with createElement and textContent; nothing loads from another site.
+  Wave 4b: the Leaderboard and Custom widget types add /js/stream-bot-overlay-ext.js (a custom widget's own code runs only in
+  its sandboxed frame, core/stream-bot/wave4b/widgets.js).
 %>
 <!DOCTYPE html>
 <html lang="en">
@@ -14,6 +16,8 @@
 <title>CertiFried overlay</title>
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="/css/stream-bot-overlay.css">
+<link rel="stylesheet" href="/css/stream-bot-overlay-fx.css">
+<% if (type === 'leaderboard' || type === 'widget' || type === 'alerts') { %><link rel="stylesheet" href="/css/stream-bot-overlay-ext.css"><% } %>
 <% if (type === 'nowplaying') { %><link rel="stylesheet" href="/css/stream-bot-music-overlay.css"><% } %>
 </head>
 <body class="sbo sbo--<%= String(type).replace(/[^a-z]/g, '') %>">
@@ -23,7 +27,9 @@
     <div class="sbo-layer" id="sbo-layer"></div>
 </div>
 <script type="application/json" id="sbo-data"><%- pageData %></script>
+<% if (type === 'leaderboard' || type === 'widget' || type === 'alerts') { %><script src="/js/stream-bot-overlay-ext.js" defer></script><% } %>
 <script src="/js/stream-bot-overlay.js" defer></script>
+<script src="/js/stream-bot-overlay-fx.js" defer></script>
 <% } else { %>
 <p class="sbo-gone">This overlay link is not valid any more. Copy the current one from the Overlays tab on the CertiFried dashboard.</p>
 <% } %>

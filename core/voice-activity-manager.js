@@ -142,10 +142,20 @@ class VoiceActivityManager {
 
       const [rows] = await pool.execute(query, params);
       const stats = rows[0];
+      let total = Number(stats.total_time) || 0;
+      let sessions = Number(stats.session_count) || 0;
+      // All-time includes what the retention sweep rolled up before deleting sessions older than 365 days.
+      if (period === 'all') {
+        const [[t]] = await pool.execute(
+          `SELECT COALESCE(SUM(voice_seconds), 0) AS s, COALESCE(SUM(voice_sessions), 0) AS c FROM member_activity_totals WHERE guild_id = ?${userId ? ' AND user_id = ?' : ''}`,
+          userId ? [guildId, userId] : [guildId]).catch(() => [[{ s: 0, c: 0 }]]);
+        total += Number(t?.s) || 0;
+        sessions += Number(t?.c) || 0;
+      }
 
       return {
-        total_time: stats.total_time || 0,
-        session_count: stats.session_count || 0
+        total_time: total,
+        session_count: sessions
       };
     } catch (error) {
       logger.error(`[VoiceActivityManager] Stats error: ${error.message}`, { guildId, userId });
@@ -164,6 +174,15 @@ class VoiceActivityManager {
         WHERE guild_id = ?
       `;
       const params = [guildId];
+      if (period === 'all') {
+        // All-time: sessions in the window plus the rolled-up totals (member_activity_totals, retention 2026-11-22).
+        const [users] = await pool.execute(
+          `SELECT user_id, SUM(t) AS total_time, SUM(n) AS sessions FROM (
+             SELECT user_id, SUM(duration) AS t, COUNT(*) AS n FROM voice_activity WHERE guild_id = ? AND user_id IS NOT NULL GROUP BY user_id
+             UNION ALL SELECT user_id, voice_seconds AS t, voice_sessions AS n FROM member_activity_totals WHERE guild_id = ? AND voice_seconds > 0
+           ) x GROUP BY user_id ORDER BY total_time DESC LIMIT ?`, [guildId, guildId, limit]);
+        return users;
+      }
 
       // Add period filtering
       if (period === 'daily') {

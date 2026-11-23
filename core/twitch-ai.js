@@ -2,10 +2,10 @@
  * Twitch analytics AI — provider abstraction + feature functions.
  *
  * PROVIDERS:
- *   - gemini : existing CertiFried integration (@google/generative-ai, GOOGLE_API_KEY env)
- *   - ollama : local LLM endpoint (default http://localhost:11434), user picks model
+ *   - gemini : existing CertiFried integration (utils/gemini-client.js: free GOOGLE_AI_KEY first, paid GOOGLE_API_KEY on quota errors, capped monthly)
+ *   - ollama : local LLM endpoint (default DEFAULT_LOCAL_CHAIN: the owner's PC, then server2), user picks model
  *              (Qwen 2.5 7B / 14B / 32B all work; 14B is a nice balance on a workstation)
- *   - fallback_chain : try ollama first (free, local), fall back to gemini if ollama is unreachable
+ *   - fallback_chain : try ollama first (free, local); Gemini only with the broadcaster's ai_cloud_consent
  *
  * EACH FEATURE FUNCTION:
  *   generateSessionRecap(sessionId)       — narrative summary of one stream
@@ -32,16 +32,59 @@ import { sqlNotBot } from '../utils/twitch-chat-bots.js';
 
 const LOG = '[TwitchAI]';
 const GEMINI_MODEL = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
-const GEMINI_KEY_ENV = () => process.env.GOOGLE_API_KEY || process.env.GOOGLE_AI_KEY;
+// Free key first, paid key only on quota errors, monthly cap on the paid key: utils/gemini-client.js.
+import { geminiModel, geminiConfigured } from '../utils/gemini-client.js';
+
+/**
+ * The local chain used when a broadcaster saved no Ollama URL: the owner's PC (5080) first, then server2 (3050) through
+ * its tunnel. Both are the owner's own hardware: nothing leaves it and nothing is billed.
+ */
+export const DEFAULT_LOCAL_CHAIN = process.env.TWITCH_AI_OLLAMA_URL
+    || 'http://127.0.0.1:11434#qwen3.6:35b-a3b,http://127.0.0.1:11435#qwen2.5:7b';
 
 /** Load the first alerts_config row for this broadcaster so provider preference / caps apply. */
 async function configForBroadcaster(broadcasterId) {
-    const [[row]] = await pool.execute(
+    const select = (consent) => pool.execute(
         `SELECT guild_id, ai_enabled, ai_provider_preference, ai_ollama_url, ai_ollama_model,
-                ai_daily_call_cap
+                ai_daily_call_cap${consent ? ', ai_cloud_consent' : ''}
            FROM twitch_analytics_alerts_config WHERE broadcaster_id = ? LIMIT 1`,
         [String(broadcasterId)]);
-    return row || null;
+    let rows;
+    try {
+        [rows] = await select(true);
+    } catch (e) {
+        // Before the consent migration the column does not exist: no column means no consent.
+        if (e?.code !== 'ER_BAD_FIELD_ERROR') throw e;
+        [rows] = await select(false);
+    }
+    return rows[0] || null;
+}
+
+/**
+ * Which providers a call may use (pure, tested in tests/twitch-ai-consent.test.js).
+ *
+ * Chat text and stream data go to Google only when the broadcaster turned "Allow Google Gemini" on
+ * (ai_cloud_consent = 1, off by default, migration 500). Without it every preference runs on the local
+ * Ollama chain only, and a call with no local model answering is skipped (logged, never sent to the cloud).
+ * The code default is 'ollama', not 'gemini'.
+ * @returns {{ local: boolean, cloud: boolean, cloudFirst: boolean }}
+ */
+export function providerPlan(cfg) {
+    const consent = Number(cfg?.ai_cloud_consent) === 1;
+    const pref = ['gemini', 'ollama', 'fallback_chain'].includes(cfg?.ai_provider_preference) ? cfg.ai_provider_preference : 'ollama';
+    if (pref === 'gemini' && consent) return { local: false, cloud: true, cloudFirst: true };
+    if (pref === 'fallback_chain' && consent) return { local: true, cloud: true, cloudFirst: false };
+    return { local: true, cloud: false, cloudFirst: false };
+}
+
+// One skip line per broadcaster + feature per 10 minutes: a sentiment batch runs every minute while live.
+const skipLogged = new Map();
+function logSkip(broadcasterId, feature, why) {
+    const key = `${broadcasterId}:${feature}`;
+    const last = skipLogged.get(key) || 0;
+    if (Date.now() - last < 10 * 60_000) return;
+    skipLogged.set(key, Date.now());
+    logger.info(`${LOG} skipped ${feature} for broadcaster ${broadcasterId}: ${why}`, { category: 'twitch', broadcasterId, feature });
 }
 
 /** Did this broadcaster hit the daily AI call cap? */
@@ -68,19 +111,16 @@ async function logCall(broadcasterId, guildId, provider, model, feature, promptC
 // ─── Provider implementations ────────────────────────────────────────────────
 
 async function callGemini(prompt, { feature, broadcasterId, guildId, schema, temperature }) {
-    const key = GEMINI_KEY_ENV();
-    if (!key) return { ok: false, error: 'GOOGLE_API_KEY not set' };
+    if (!geminiConfigured()) return { ok: false, error: 'no Google AI key set' };
     const started = Date.now();
     try {
-        const { GoogleGenerativeAI } = await import('@google/generative-ai');
-        const genAI = new GoogleGenerativeAI(key);
-        const model = genAI.getGenerativeModel({ model: GEMINI_MODEL,
+        const model = geminiModel({ model: GEMINI_MODEL,
             // Response schema for structured output when the caller provided one.
             generationConfig: (schema || temperature !== undefined) ? {
                 ...(schema ? { responseMimeType: 'application/json', responseSchema: schema } : {}),
                 ...(temperature !== undefined ? { temperature } : {}),
             } : undefined,
-        });
+        }, { feature: `twitch_${feature || 'ai'}` });
         const result = await model.generateContent(prompt);
         const text = result.response.text();
         const duration = Date.now() - started;
@@ -171,18 +211,17 @@ async function callAI(promptOrBuilder, { feature, broadcasterId, schema, maxToke
     if (await overCap(broadcasterId, cfg.ai_daily_call_cap || 200)) {
         return { ok: false, error: `daily cap of ${cfg.ai_daily_call_cap} AI calls reached` };
     }
-    const pref = cfg.ai_provider_preference || 'gemini';
-    const ollamaOpts = { feature, broadcasterId, guildId: cfg.guild_id, url: cfg.ai_ollama_url, model: cfg.ai_ollama_model, schema, maxTokens, temperature };
+    const plan = providerPlan(cfg);
+    const ollamaOpts = { feature, broadcasterId, guildId: cfg.guild_id, url: cfg.ai_ollama_url || DEFAULT_LOCAL_CHAIN, model: cfg.ai_ollama_model, schema, maxTokens, temperature };
     const geminiOpts = { feature, broadcasterId, guildId: cfg.guild_id, schema, temperature };
 
-    if (pref === 'gemini') return callGemini(promptFor('gemini'), geminiOpts);
-    if (pref === 'ollama') return callOllama(promptFor('ollama'), ollamaOpts);
-    // fallback_chain: if Ollama is configured, try it first (free + private); otherwise go straight to Gemini.
-    if (cfg.ai_ollama_url) {
-        const ollamaRes = await callOllama(promptFor('ollama'), ollamaOpts);
-        if (ollamaRes.ok) return ollamaRes;
-    }
-    return callGemini(promptFor('gemini'), geminiOpts);
+    if (plan.cloudFirst) return callGemini(promptFor('gemini'), geminiOpts);
+    const ollamaRes = await callOllama(promptFor('ollama'), ollamaOpts);
+    if (ollamaRes.ok) return ollamaRes;
+    // Only with the broadcaster's explicit consent (ai_cloud_consent): otherwise nothing goes to Google.
+    if (plan.cloud) return callGemini(promptFor('gemini'), geminiOpts);
+    logSkip(broadcasterId, feature, `no local model answered (${String(ollamaRes.error || '').slice(0, 200)}) and Gemini is not allowed for this broadcaster`);
+    return { ok: false, skipped: true, error: 'local AI unavailable; Gemini not allowed (no consent)', provider: 'none' };
 }
 
 // ─── Feature functions ───────────────────────────────────────────────────────
@@ -1155,7 +1194,7 @@ export async function embedTexts(broadcasterId, texts) {
     if (!texts?.length) return [];
     const cfg = await configForBroadcaster(broadcasterId);
     const model = process.env.OLLAMA_EMBED_MODEL || 'nomic-embed-text';
-    const endpoints = parseOllamaEndpoints(cfg?.ai_ollama_url || process.env.OLLAMA_URL || 'http://localhost:11434', model);
+    const endpoints = parseOllamaEndpoints(cfg?.ai_ollama_url || process.env.OLLAMA_URL || DEFAULT_LOCAL_CHAIN, model);
     if (!endpoints.length) return texts.map(() => null);
     let start = 0;
     const out = [];

@@ -16,7 +16,8 @@ const BASE_URL = (process.env.DASHBOARD_URL || 'https://certifriedmultitool.com'
 const TWITCH_CLIENT_ID = process.env.TWITCH_BOT_CLIENT_ID || process.env.TWITCH_CLIENT_ID;
 const TWITCH_CLIENT_SECRET = process.env.TWITCH_BOT_CLIENT_SECRET || process.env.TWITCH_CLIENT_SECRET;
 const TWITCH_REDIRECT_URI = `${BASE_URL}/tokes-bot/auth/twitch/callback`;
-const TWITCH_SCOPES = ['user:read:email', 'chat:read', 'chat:edit'].join(' ');
+// No user:read:email (privacy 2026-11-22): nothing uses the address, so it is neither requested nor stored.
+const TWITCH_SCOPES = ['chat:read', 'chat:edit'].join(' ');
 
 // Kick OAuth config (PKCE)
 const KICK_CLIENT_ID = process.env.KICK_BOT_CLIENT_ID || process.env.KICK_CLIENT_ID;
@@ -266,6 +267,13 @@ router.get('/tokes-bot/auth/kick', (req, res) => {
  */
 router.get('/tokes-bot/auth/kick/callback', async (req, res) => {
     const { code, error, state } = req.query;
+
+    // Wave A: a streamer's own Kick bot account signs in through this registered callback too (started at
+    // /auth/kick/streambot/bot, dashboard/routes/studio-web-basics.js); its own session state tells it apart.
+    if (state && req.session?.kickOwnBotState && state === req.session.kickOwnBotState) {
+        const { handleKickOwnBotCallback } = await import('./studio-web-basics.js');
+        return handleKickOwnBotCallback(req, res);
+    }
 
     // Auth errors go back to /kick, or to Stream bot > Connections when the sign-in started there (its "Kick channel
     // bot" row; dashboard/services/stream-bot-view.js CONNECTION_MESSAGES explains these codes there).
@@ -641,7 +649,6 @@ async function upsertUser(platform, platformUser, tokenData, expiresAt, linkToUs
         const platformId = platform === 'twitch' ? platformUser.id : platformUser.user_id;
         const platformName = platform === 'twitch' ? platformUser.display_name : platformUser.name;
         const platformAvatar = platform === 'twitch' ? platformUser.profile_image_url : platformUser.profile_picture;
-        const email = platformUser.email || null;
 
         // Normalize scopes
         let scopesStr = null;
@@ -705,8 +712,9 @@ async function upsertUser(platform, platformUser, tokenData, expiresAt, linkToUs
                 await connection.query('UPDATE tokes_users SET last_seen = NOW() WHERE id = ?', [userId]);
             } else {
                 const [userResult] = await connection.query(
-                    'INSERT INTO tokes_users (primary_name, email) VALUES (?, ?)',
-                    [platformName || 'Unknown', email || null]
+                    // No e-mail stored (privacy 2026-11-22); the column stays NULL.
+                    'INSERT INTO tokes_users (primary_name) VALUES (?)',
+                    [platformName || 'Unknown']
                 );
                 userId = userResult.insertId;
             }

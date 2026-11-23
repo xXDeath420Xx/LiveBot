@@ -52,9 +52,9 @@ const cprRoles = (typeof roles !== 'undefined' ? roles : []).map(r => ({ id: r.i
 
 <script>
 (function () {
-    const GID = <%- JSON.stringify(String(guild.id)).replace(/</g, '\\u003c') %>;
-    const CHANNELS = <%- JSON.stringify(cprChannels).replace(/</g, '\\u003c') %>;
-    const ROLES = <%- JSON.stringify(cprRoles).replace(/</g, '\\u003c') %>;
+    const GID = <%- (JSON.stringify(String(guild.id)) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %>;
+    const CHANNELS = <%- (JSON.stringify(cprChannels) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %>;
+    const ROLES = <%- (JSON.stringify(cprRoles) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %>;
     const API = `/api/guilds/${GID}/channel-post-rules`;
     const list = document.getElementById('cpr-list');
     const add = document.getElementById('cpr-add');

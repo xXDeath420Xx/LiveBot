@@ -43,8 +43,13 @@ export const CATEGORY_LABEL = Object.freeze({
     evasion: 'Filter evasion',
 });
 
-export const ACTIONS = Object.freeze(['off', 'log', 'delete', 'timeout', 'ban']);
-export const ACTION_LABEL = Object.freeze({ off: 'Ignore', log: 'Log + mod card', delete: 'Delete + card', timeout: 'Delete + timeout', ban: 'Ban' });
+// 'ban_or_alert' (migration 492): ban only when the ban bar below is met; under it, a mod card with the message left up
+// (never the timeout / delete that 'ban' falls to). Ranked under 'ban' so only categories whose maximum is ban offer it.
+export const ACTIONS = Object.freeze(['off', 'log', 'delete', 'timeout', 'ban_or_alert', 'ban']);
+export const ACTION_LABEL = Object.freeze({
+    off: 'Ignore', log: 'Log + mod card', delete: 'Delete + card', timeout: 'Delete + timeout',
+    ban_or_alert: 'Ban when certain, otherwise alert', ban: 'Ban',
+});
 
 // The harshest action a server may pick per category. Self-harm is a welfare signal: a card for staff,
 // never a punishment. Words alone (harassment, sexual, evasion) never get an automatic ban.
@@ -110,7 +115,10 @@ export function configFrom(row) {
         actions: parseActions(r.ai_mod_actions),
         cloudSetting,
         cloudAllowed: cloudSetting === 'allow' || (cloudSetting === 'inherit' && inherited),
-        shareNetwork: !!Number(r.ai_mod_share_network ?? 0),
+        // Sharing confirmed scam signatures with our other servers is on by default (migration 492); a server that
+        // switched it off keeps it off (ai_mod_share_chosen marks an explicit choice).
+        shareNetwork: !!Number(r.ai_mod_share_network ?? 1),
+        shareChosen: !!Number(r.ai_mod_share_chosen ?? 0),
         useNetwork: r.ai_mod_use_network == null ? true : !!Number(r.ai_mod_use_network),
         scanImages: r.ai_mod_images == null ? true : !!Number(r.ai_mod_images),
         dailyCap: clamp(Math.round(Number(r.ai_mod_daily_cap) || DEFAULT_DAILY_CAP), 10, 5000),
@@ -577,7 +585,8 @@ export function shouldEscalate(triage, score) {
  * @param {object} p.config                configFrom()
  * @param {boolean} [p.known]              an exact confirmed signature matched
  * @param {string|null} [p.knownCategory]
- * @returns {{ catch:boolean, category:string|null, confidence:number, action:'log'|'delete'|'timeout'|'ban'|null, why:string }}
+ * @returns {{ catch:boolean, category:string|null, confidence:number, action:'log'|'delete'|'timeout'|'ban'|null, why:string, belowBanGate?:boolean }}
+ *   A category set to 'ban_or_alert' becomes 'ban' when the ban bar is met and 'log' (a card) otherwise.
  */
 export function decideAction({ classification, score, signals = [], config, known = false, knownCategory = null }) {
     const cfg = config || configFrom(null);
@@ -594,7 +603,15 @@ export function decideAction({ classification, score, signals = [], config, know
     // Only the small model answered (the strong one was unavailable): a card for a human, never an action.
     if (!known && classification?.weak) return { catch: true, category, confidence, action: 'log', why: 'small model only (strong model unavailable)' };
     // Independent evidence gates: the model can confirm, never start, a punishment.
-    if (action === 'ban' && !(known || (confidence >= BAN_MIN_CONFIDENCE && score >= BAN_MIN_SCORE))) action = score >= TIMEOUT_MIN_SCORE ? 'timeout' : 'delete';
+    const banGate = known || (confidence >= BAN_MIN_CONFIDENCE && score >= BAN_MIN_SCORE);
+    if (action === 'ban_or_alert') {
+        if (banGate) return { catch: true, category, confidence, action: 'ban', why: known ? 'confirmed signature' : 'model + signals (ban bar met)' };
+        return {
+            catch: true, category, confidence, action: 'log', belowBanGate: true,
+            why: `below the ban bar (needs ${Math.round(BAN_MIN_CONFIDENCE * 100)}% and score ${BAN_MIN_SCORE}; this was ${Math.round(confidence * 100)}% and score ${Math.round(score)}), so a card with the message left up`,
+        };
+    }
+    if (action === 'ban' && !banGate) action = score >= TIMEOUT_MIN_SCORE ? 'timeout' : 'delete';
     if (action === 'ban' && !MAX_ACTION[category]) action = 'log';
     if (action === 'timeout' && !known && score < TIMEOUT_MIN_SCORE) action = 'delete';
     return { catch: true, category, confidence, action, why: known ? 'confirmed signature' : 'model + signals' };

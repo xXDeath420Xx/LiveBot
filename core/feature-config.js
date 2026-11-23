@@ -13,6 +13,7 @@
  * Any write through this module invalidates the entry, so the dashboard never shows stale state.
  */
 
+import { registerInvalidator, publishInvalidate } from './cache-bus.js';
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
 import { getSpec, defaultsFor } from './feature-config-spec.js';
@@ -24,11 +25,11 @@ function cacheKey(feature, guildId) {
     return `${feature}:${guildId}`;
 }
 
-export function invalidate(feature, guildId) {
+function invalidateInProcess(feature, guildId) {
     cache.delete(cacheKey(feature, guildId));
 }
 
-export function invalidateGuild(guildId) {
+function invalidateGuildInProcess(guildId) {
     for (const k of cache.keys()) {
         if (k.endsWith(`:${guildId}`)) cache.delete(k);
     }
@@ -190,3 +191,9 @@ export function normaliseIdList(v) {
 }
 
 export default { getConfig, setConfig, checkAccess, invalidate, invalidateGuild, normaliseIdList };
+
+// Every process drops its copy when any process invalidates (cache bus (reliability phase 2), core/cache-bus.js).
+export function invalidate(...args) { const r = invalidateInProcess(...args); publishInvalidate('core/feature-config.js#invalidate', args); return r; }
+registerInvalidator('core/feature-config.js#invalidate', invalidateInProcess);
+export function invalidateGuild(...args) { const r = invalidateGuildInProcess(...args); publishInvalidate('core/feature-config.js#invalidateGuild', args); return r; }
+registerInvalidator('core/feature-config.js#invalidateGuild', invalidateGuildInProcess);

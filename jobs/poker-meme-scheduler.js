@@ -29,7 +29,7 @@ export function startPokerMemeScheduler(client) {
 
   // Initialize generators for all custom bots
   if (global.botManager?.clients) {
-    for (const [botId, botClient] of global.botManager.clients.entries()) {
+    for (const [botId, botClient] of (global.botManager.allClientEntries?.() || global.botManager.clients.entries())) {
       if (botId === 'default') continue;
       if (!generators.has(botId)) {
         generators.set(botId, new PokerMemeGenerator(botClient));
@@ -62,6 +62,10 @@ export function startPokerMemeScheduler(client) {
  * Post poker memes to all configured guilds
  */
 async function postPokerMemes() {
+  // bots that loaded after start-up, and bots in custom-bot workers (their REST clients here), get a generator too
+  for (const [botId, botClient] of global.botManager?.allClientEntries?.() || []) {
+    if (botId !== 'default' && !generators.has(botId)) generators.set(botId, new PokerMemeGenerator(botClient));
+  }
   for (const [guildId, config] of POKER_MEME_CONFIG.entries()) {
     if (!config.enabled) continue;
 
@@ -139,6 +143,11 @@ export async function triggerPokerMeme(guildId, channelId) {
  * Get generator instance for a specific bot
  */
 export function getPokerMemeGenerator(botId = 'default') {
+  // a process where the scheduler never started (custom-bot worker, reliability phase 3): build one for the command
+  if (!generators.has(botId) && global.botManager) {
+    const c = botId === 'default' ? global.botManager.getDefaultClient?.() : global.botManager.getClient?.(botId);
+    if (c) generators.set(botId, new PokerMemeGenerator(c));
+  }
   return generators.get(botId);
 }
 

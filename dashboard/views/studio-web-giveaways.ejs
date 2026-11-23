@@ -1,0 +1,88 @@
+<%#
+  GET /studio/web/giveaways (dashboard/routes/studio-web.js), signed in: the StreamElements / Streamlabs keyword giveaway on
+  Twitch. Viewers type !<keyword>; CertiFried's chat bot enters them (services/certifried-bot/giveaway.js). /js/studio-web/giveaways.js
+  uses /stream/bot/api/giveaways* (dashboard/routes/studio-web-tools.js). Points raffles with tickets stay on Raffles and games.
+%>
+<!DOCTYPE html>
+<html data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>" lang="en">
+<head>
+<%- include('partials/site-head', { title: 'Giveaways · Studio Web · CertiFried', description: 'Keyword giveaways in your Twitch chat: open, close, draw, entry rules and past winners.', noindex: true }) %>
+    <link rel="stylesheet" href="/css/cf-settings.css">
+    <link rel="stylesheet" href="/css/studio-web.css">
+</head>
+<%- include('partials/studio-web-page-open', { current: 'giveaways', swTitle: 'Giveaways',
+
+    swSub: 'Open a giveaway and viewers enter by typing a keyword such as !join in your Twitch chat; CertiFried\'s chat bot answers each one once. Close entries, then draw. Draw again picks someone new. For a raffle that costs points, use Raffles and games.' }) %>
+
+    <section class="cf-section" aria-labelledby="swg-ch-title" id="swg-pick" hidden>
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="swg-ch-title">Channel</h2></div></header>
+        <div class="cf-rows">
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="swg-channel">Twitch channel</label></div>
+                <div class="cf-row-control"><select id="swg-channel"></select></div></div>
+        </div>
+    </section>
+    <div id="swg-empty" class="cf-rows"><div class="cf-state cf-state--compact"><p class="cf-state-title">Loading…</p></div></div>
+
+    <section class="cf-section" aria-labelledby="swg-now-title" id="swg-now" hidden>
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="swg-now-title">Giveaway</h2>
+            <p class="cf-section-desc" id="swg-now-desc"></p></div>
+            <div class="cf-section-actions"><span class="cf-pill" id="swg-now-state"></span></div></header>
+        <dl class="sw-kpis">
+            <div class="sw-kpi"><dt>Entries</dt><dd id="swg-n-entries">0</dd></div>
+            <div class="sw-kpi"><dt>Tickets</dt><dd id="swg-n-tickets">0</dd></div>
+            <div class="sw-kpi"><dt>Subscribers</dt><dd id="swg-n-subs">0</dd></div>
+            <div class="sw-kpi"><dt>Winners</dt><dd id="swg-n-winners">0</dd></div>
+        </dl>
+        <div class="cf-rows">
+            <div class="cf-row"><div class="cf-row-text"><p class="cf-row-label">Winners</p></div>
+                <div class="cf-row-control"><p class="sw-winners" id="swg-winners">None yet.</p></div></div>
+            <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="swg-announce">Post the winner in chat as you</label><p class="cf-row-desc">Needs CertiFried to be allowed to send chat as you (Connections).</p></div>
+                <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="swg-announce"></div></div>
+        </div>
+        <div class="cf-section-foot">
+            <span class="cf-status-line" id="swg-status" role="status" aria-live="polite"></span>
+            <button type="button" class="btn btn-secondary" id="swg-close">Close entries</button>
+            <button type="button" class="btn btn-primary" id="swg-draw">Draw a winner</button>
+        </div>
+        <details class="cf-expand sw-entrants">
+            <summary>Who entered (newest first)</summary>
+            <ul class="sw-list" id="swg-entrants"></ul>
+        </details>
+    </section>
+
+    <form class="cf-section" aria-labelledby="swg-open-title" id="swg-open" novalidate hidden>
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="swg-open-title">Open a giveaway</h2>
+            <p class="cf-section-desc">One giveaway at a time per channel.</p></div></header>
+        <div class="cf-rows">
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="swg-title">What it is for</label><p class="cf-row-desc">Shown here and in the winner's line in chat.</p></div>
+                <div class="cf-row-control"><input type="text" id="swg-title" maxlength="200" placeholder="A copy of Lantern Hollow"></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="swg-keyword">Keyword</label><p class="cf-row-desc">Viewers type it after your command prefix.</p></div>
+                <div class="cf-row-control"><div class="cf-input-unit sw-prefixed"><span class="cf-unit">!</span><input type="text" id="swg-keyword" maxlength="30" value="join" spellcheck="false" autocomplete="off"></div></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="swg-eligible">Who can enter</label></div>
+                <div class="cf-row-control"><select id="swg-eligible"><option value="everyone">Everyone</option><option value="subscribers">Subscribers, VIPs and moderators</option></select></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="swg-luck">Subscriber luck</label><p class="cf-row-desc">Tickets each subscriber gets. Everyone else has 1.</p></div>
+                <div class="cf-row-control"><div class="cf-input-unit"><input type="number" id="swg-luck" min="1" max="10" value="1"><span class="cf-unit">tickets</span></div></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="swg-skip">Skip recent winners</label><p class="cf-row-desc">Viewers who won a giveaway here in this many days cannot enter. 0 lets everyone in.</p></div>
+                <div class="cf-row-control"><div class="cf-input-unit"><input type="number" id="swg-skip" min="0" max="90" value="0"><span class="cf-unit">days</span></div></div></div>
+            <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="swg-follow">Followers only</label><p class="cf-row-desc">Checked once for each viewer when they type the keyword. If Twitch cannot answer, the viewer is asked to try again rather than let in.</p>
+                    <p class="cf-status-line is-warn sw-gate-note" id="swg-follow-note" hidden><span id="swg-follow-text"></span> <a id="swg-follow-link" href="/stream/bot/connections">Open Connections</a></p></div>
+                <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="swg-follow"></div></div>
+            <div class="cf-row cf-row--sub"><div class="cf-row-text"><label class="cf-row-label" for="swg-follow-days">Followed for at least</label><p class="cf-row-desc">0 lets in anyone who follows, even if they just did.</p></div>
+                <div class="cf-row-control"><div class="cf-input-unit"><input type="number" id="swg-follow-days" min="0" max="365" value="0"><span class="cf-unit">days</span></div></div></div>
+        </div>
+        <div class="cf-section-foot">
+            <span class="cf-status-line" id="swg-open-status" role="status" aria-live="polite"></span>
+            <button type="submit" class="btn btn-primary">Open giveaway</button>
+        </div>
+    </form>
+
+    <section class="cf-section" aria-labelledby="swg-hist-title" id="swg-history-box" hidden>
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="swg-hist-title">Past giveaways</h2>
+            <p class="cf-section-desc">The last 25 on this channel, newest first.</p></div></header>
+        <div class="sw-table-wrap"><table class="sw-table">
+            <thead><tr><th scope="col">Giveaway</th><th scope="col">Keyword</th><th scope="col" class="is-num">Entries</th><th scope="col">Winners</th><th scope="col">Opened</th></tr></thead>
+            <tbody id="swg-history"></tbody>
+        </table></div>
+    </section>
+
+<%- include('partials/studio-web-page-close', { swScript: 'giveaways.js' }) %>

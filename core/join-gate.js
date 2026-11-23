@@ -15,6 +15,7 @@
  * guild exists, so kicking first produces a silent removal — exactly the "the bot ate my join with
  * no explanation" experience this feature is supposed to prevent.
  */
+import { registerInvalidator, publishInvalidate } from './cache-bus.js';
 import {
   ActionRowBuilder, ButtonBuilder, ButtonStyle, EmbedBuilder, ModalBuilder,
   PermissionFlagsBits, TextInputBuilder, TextInputStyle,
@@ -49,7 +50,7 @@ export async function getConfig(guildId) {
   return cfg;
 }
 
-export function invalidate(guildId) { cache.delete(guildId); }
+function invalidateInProcess(guildId) { cache.delete(guildId); }
 
 export async function setConfig(guildId, patch) {
   // `is_enabled` / `verification_*` deliberately absent: they were a second verification config that
@@ -596,3 +597,7 @@ export default {
   getConfig, setConfig, invalidate, checkJoin, isRemoval, overRejoinLimit, rejoinStatus, tierFor, latestApplication,
   buildApplicationModal, reviewEmbed, reviewButtons, inviteTarget, humanAge,
 };
+
+// Every process drops its copy when any process invalidates (cache bus (reliability phase 2), core/cache-bus.js).
+export function invalidate(...args) { const r = invalidateInProcess(...args); publishInvalidate('core/join-gate.js#invalidate', args); return r; }
+registerInvalidator('core/join-gate.js#invalidate', invalidateInProcess);

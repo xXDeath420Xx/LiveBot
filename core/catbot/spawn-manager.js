@@ -561,14 +561,19 @@ export function stopSpawnEngine() {
 async function reviveDue() {
   // Refresh the in-memory set the message hook checks, so a newly-enabled channel starts counting
   // activity without a restart (and a disabled one stops).
-  const [all] = await pool.execute('SELECT channel_id FROM catbot_channels WHERE enabled = 1');
+  // Only channels of guilds whose bot has its gateway session in THIS process (reliability phase 3): a custom-bot
+  // worker spawns for its own bots and sees their messages; the bot process does the rest. Never both.
+  const { ownedGuildPredicate } = await import('../bot-workers.js');
+  const owns = await ownedGuildPredicate({ db: pool });
+  const [all] = await pool.execute('SELECT channel_id, guild_id FROM catbot_channels WHERE enabled = 1');
   catChannelIds.clear();
-  for (const r of all) catChannelIds.add(r.channel_id);
+  for (const r of all) if (owns(r.guild_id)) catChannelIds.add(r.channel_id);
 
   const [rows] = await pool.execute(
-    'SELECT channel_id, yet_to_spawn FROM catbot_channels WHERE enabled = 1 AND cat_message_id IS NULL');
+    'SELECT channel_id, guild_id, yet_to_spawn FROM catbot_channels WHERE enabled = 1 AND cat_message_id IS NULL');
   const now = nowSec();
   for (const r of rows) {
+    if (!owns(r.guild_id)) { if (timers.has(r.channel_id)) clearTimer(r.channel_id); continue; }
     if (timers.has(r.channel_id)) continue;
     const due = Number(r.yet_to_spawn || 0);
     if (due <= now) await spawnCat(r.channel_id).catch(() => {});

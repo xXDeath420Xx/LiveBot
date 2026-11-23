@@ -1,10 +1,14 @@
 import { Events, EmbedBuilder } from 'discord.js';
 import { shouldIgnoreGuild } from '../utils/custom-bot-check.js';
 import logger from '../utils/logger.js';
-import { sendLogEmbed, saveAuditLog, resolveLogTarget } from '../core/log-manager.js';
-import { getMessagesByIds, markMessagesDeleted } from '../utils/message-cache.js';
+import { sendLogEmbed, saveAuditLog, resolveLogTarget, notStoredReason, isOwnLogPost, deletionForRow } from '../core/log-manager.js';
+import { getMessagesByIds, markMessagesDeleted, withheldAuthor, saveMessage } from '../utils/message-cache.js';
+import { attributeDeletion } from '../core/delete-attribution-live.js';
+import { describeDeleter } from '../core/delete-attribution.js';
+import { renderEmbedSummary, summarizeEmbeds } from '../utils/embed-summary.js';
 import { themeColor } from '../core/guild-theme.js';
 import { getEvidenceConfig, preserveBulkDeletedAttachments } from '../core/evidence-capture.js';
+import { redactSecrets } from '../core/secret-scan-logic.js';
 
 export default {
   name: Events.MessageBulkDelete,
@@ -21,16 +25,52 @@ export default {
       const messageIds = [...messages.keys()];
       const cachedMessages = await getMessagesByIds(messageIds);
 
+      // Who wrote them (live copy, else the stored one), and whether they are all our own log posts in the
+      // delete-log channel (a cleanup of log posts must not become more log posts).
+      const authorIds = new Set();
+      let allBots = true;
+      let anyKnown = false;
+      for (const [id, message] of messages) {
+        const dbMsg = cachedMessages.get(id);
+        const aid = message.author?.id ?? dbMsg?.author_id ?? withheldAuthor(id);
+        if (aid) { authorIds.add(aid); anyKnown = true; }
+        if (!message.author && !dbMsg) continue;   // nothing known about this one either way
+        const bot = message.author ? (message.author.bot || !!message.webhookId) : !!(dbMsg?.is_bot || dbMsg?.webhook_id);
+        if (!bot) allBots = false;
+      }
+      if ((allBots || !anyKnown) && await isOwnLogPost(channel.guild, channel.id, null, { isBot: allBots, authorKnown: anyKnown })) {
+        logger.debug(`[MessageBulkDelete] Skipped a bulk delete of our own log posts in ${channel.id}`);
+        await markMessagesDeleted(messageIds, 'BULK_DELETE');
+        return;
+      }
+
+      // Who deleted them: one of our bots (REST hook), the audit log, or a ban.
+      let attribution = null;
+      try {
+        attribution = await attributeDeletion(channel.guild, { messageIds, channelId: channel.id, authorIds: [...authorIds], kind: 'bulk' });
+      } catch (error) {
+        attribution = { source: 'unknown', why: `attribution failed: ${error.message}` };
+      }
+
       // Create a sample of deleted messages (up to 10)
       const messageSample = [];
+      let notStored = 0;
+      let firstNotStoredId = null;
       let count = 0;
       for (const [id, message] of messages) {
-        if (count >= 10) break;
         const dbMsg = cachedMessages.get(id);
+        if (!message.author && !dbMsg) { notStored++; firstNotStoredId ??= id; }
+        if (count >= 10) continue;
         const author = message.author ? message.author.tag : (dbMsg ? dbMsg.author_tag : 'Unknown');
-        const rawContent = message.content || (dbMsg ? dbMsg.content : null);
-        const content = rawContent ? rawContent.substring(0, 100) : '[No content]';
-        messageSample.push(`**${author}**: ${content}`);
+        let text;
+        if (!message.author && !dbMsg) {
+          text = withheldAuthor(id) ? '[withheld: author opted out]' : '[not stored]';
+        } else {
+          const rawContent = redactSecrets(message.author ? message.content : dbMsg.content);   // never a pasted secret
+          const embed = message.author ? renderEmbedSummary(summarizeEmbeds(message), 100) : renderEmbedSummary(dbMsg.embeds_json, 100);
+          text = rawContent ? rawContent.substring(0, 100) : (embed ? `[embed] ${embed.replace(/\n/g, ' ')}` : '[No content]');
+        }
+        messageSample.push(`**${author}**: ${text}`);
         count++;
       }
 
@@ -77,7 +117,9 @@ export default {
         .addFields(
           { name: 'Channel', value: `${channel.name}`, inline: true },
           { name: 'Message Count', value: `${messageCount}`, inline: true },
-          { name: 'Channel ID', value: `\`${channel.id}\``, inline: true }
+          { name: 'Channel ID', value: `\`${channel.id}\``, inline: true },
+          { name: 'Deleted', value: `<t:${Math.floor(Date.now() / 1000)}:f>`, inline: true },
+          { name: 'Deleted by', value: describeDeleter(attribution).slice(0, 1024), inline: false }
         );
 
       // Add sample messages if available
@@ -87,6 +129,11 @@ export default {
           value: messageSample.join('\n').substring(0, 1024),
           inline: false
         });
+      }
+
+      if (notStored > 0) {
+        const why = await notStoredReason(channel.guild, channel, firstNotStoredId).catch(() => null);
+        embed.addFields({ name: 'Not stored', value: `${notStored} of ${messageCount} had no stored copy.${why ? ` First: ${why}` : ''}`.substring(0, 1024), inline: false });
       }
 
       if (withAttachments.length > 0) {
@@ -106,7 +153,7 @@ export default {
 
       embed.setTimestamp();
 
-      await sendLogEmbed(channel.guild, 'messageDelete', embed, 'messageDelete', { channel });
+      await sendLogEmbed(channel.guild, 'messageDelete', embed, 'messageDelete', { channel, bot: allBots && anyKnown });
 
       await saveAuditLog(
         channel.guild.id,
@@ -118,16 +165,21 @@ export default {
         `${messageCount} messages bulk deleted`,
         null,
         null,
-        JSON.stringify({ messageCount, channelId: channel.id })
+        JSON.stringify({ messageCount, channelId: channel.id, deletedBy: attribution?.byId || null, deleteSource: attribution?.source || 'unknown', deleteFeature: attribution?.label || null })
       );
 
-      // Cached copies of purged messages become evidence rather than plain cache.
-      await markMessagesDeleted(messageIds, 'BULK_DELETE');
+      // Cached copies of purged messages become evidence rather than plain cache. Messages only discord.js held are
+      // stored first, so each deleted message has its record.
+      for (const [id, message] of messages) {
+        if (message.author && !cachedMessages.has(id)) await saveMessage(message);
+      }
+      await markMessagesDeleted(messageIds, 'BULK_DELETE', deletionForRow(attribution));
 
       logger.info('[MessageBulkDelete] Bulk message deletion logged', {
         guildId: channel.guild.id,
         channelId: channel.id,
         messageCount,
+        deletedBy: describeDeleter(attribution).replace(/\n/g, ' '),
         preservedImages: evidence?.rehosted ?? 0
       });
     } catch (error) {

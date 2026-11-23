@@ -1,0 +1,130 @@
+<%#
+  GET /studio/web/channel (dashboard/routes/studio-web-basics.js), signed in. Wave A: Twitch stream tags, the stream schedule
+  editor, automatic ads (aware of Twitch's ad schedule and snoozes), first-wave VIPs and new posts in chat. Title and category
+  stay on the Overview editor. /js/studio-web/channel.js reads and saves /stream/bot/api/basics/*.
+%>
+<!DOCTYPE html>
+<html data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>" lang="en">
+<head>
+<%- include('partials/site-head', { title: 'Channel and schedule · Studio Web · CertiFried', description: 'Stream tags, your Twitch schedule, automatic ads, first-wave VIPs and social posts in chat.', noindex: true }) %>
+    <link rel="stylesheet" href="/css/cf-settings.css">
+    <link rel="stylesheet" href="/css/studio-web.css">
+    <link rel="stylesheet" href="/css/studio-web-basics.css">
+</head>
+<%- include('partials/studio-web-page-open', { current: 'channel', swTitle: 'Channel and schedule',
+
+    swSub: 'Tags and the stream schedule on Twitch, ad breaks that run themselves, VIP for the first viewers of a stream, and your new posts in chat. Title and category are on the Overview page.' }) %>
+
+    <div id="swh-none" hidden><div class="cf-state cf-state--compact"><p class="cf-state-title">Link a Twitch channel on <a href="/stream/bot/connections">Connections</a> to use this page.</p></div></div>
+
+    <form id="swh-tags-form" novalidate>
+    <section class="cf-section" aria-labelledby="swh-tags-title">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="swh-tags-title">Stream tags</h2>
+            <p class="cf-section-desc">Up to 10, each one word of letters and numbers (25 at most), separated by spaces.</p></div></header>
+        <div class="cf-notice swb-warn" id="swh-tags-grant" hidden><div class="cf-notice-body" id="swh-tags-grant-text"></div></div>
+        <div class="cf-rows">
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="swh-tags">Tags</label></div>
+                <div class="cf-row-control"><input type="text" id="swh-tags" maxlength="300" spellcheck="false" placeholder="English Cozy Chatting"></div></div>
+        </div>
+        <div class="cf-section-foot"><span class="cf-status-line" id="swh-tags-status" role="status" aria-live="polite"></span><button type="submit" class="btn btn-primary">Save tags</button></div>
+    </section>
+    </form>
+
+    <section class="cf-section" aria-labelledby="swh-sch-title">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="swh-sch-title">Stream schedule</h2>
+            <p class="cf-section-desc">What viewers see on your Twitch schedule. Times are in the time zone you pick.</p></div></header>
+        <div class="cf-notice swb-warn" id="swh-sch-grant" hidden><div class="cf-notice-body" id="swh-sch-grant-text"></div></div>
+        <div class="cf-rows" id="swh-segments"><div class="cf-state cf-state--compact"><p class="cf-state-title">Loading…</p></div></div>
+        <form id="swh-seg-form" novalidate>
+        <div class="cf-rows">
+            <div class="cf-row swb-stack"><div class="cf-row-text"><p class="cf-row-label" id="swh-seg-head">Add a stream</p></div>
+                <div class="sb-fields">
+                    <div class="sb-field"><label for="swh-seg-start">Starts</label><input type="datetime-local" id="swh-seg-start" required></div>
+                    <div class="sb-field"><label for="swh-seg-zone">Time zone</label><input type="text" id="swh-seg-zone" maxlength="64" spellcheck="false"></div>
+                    <div class="sb-field"><label for="swh-seg-len">Length (minutes)</label><input type="number" id="swh-seg-len" min="30" max="1380" value="180"></div>
+                    <div class="sb-field"><label for="swh-seg-repeat">Repeats</label><select id="swh-seg-repeat"><option value="false">Once</option><option value="true">Every week</option></select></div>
+                    <div class="sb-field is-wide"><label for="swh-seg-title">Title (optional)</label><input type="text" id="swh-seg-title" maxlength="140"></div>
+                    <div class="sb-field is-wide"><label for="swh-seg-cat">Category (optional)</label><input type="text" id="swh-seg-cat" maxlength="100" list="swh-cat-list" autocomplete="off"><datalist id="swh-cat-list"></datalist></div>
+                </div></div>
+        </div>
+        <div class="cf-section-foot"><span class="cf-status-line" id="swh-seg-status" role="status" aria-live="polite"></span>
+            <button type="button" class="btn btn-secondary" id="swh-seg-cancel" hidden>Stop editing</button><button type="submit" class="btn btn-primary" id="swh-seg-save">Add to the schedule</button></div>
+        </form>
+        <form id="swh-brk-form" novalidate>
+        <div class="cf-rows">
+            <div class="cf-row swb-stack"><div class="cf-row-text"><p class="cf-row-label">A break</p><p class="cf-row-desc" id="swh-brk-now">Hides the streams on your schedule while you are away.</p></div>
+                <div class="sb-fields">
+                    <div class="sb-field"><label for="swh-brk-start">From</label><input type="datetime-local" id="swh-brk-start"></div>
+                    <div class="sb-field"><label for="swh-brk-end">Until</label><input type="datetime-local" id="swh-brk-end"></div>
+                </div></div>
+        </div>
+        <div class="cf-section-foot"><span class="cf-status-line" id="swh-brk-status" role="status" aria-live="polite"></span>
+            <button type="button" class="btn btn-secondary" id="swh-brk-off">Remove the break</button><button type="submit" class="btn btn-primary">Save the break</button></div>
+        </form>
+    </section>
+
+    <form id="swh-ads-form" novalidate>
+    <section class="cf-section" aria-labelledby="swh-ads-title">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="swh-ads-title">Automatic ads</h2>
+            <p class="cf-section-desc">Runs a Twitch ad break on a fixed rhythm while you are live, so you choose when ads land. It waits when Twitch's own break is due soon, after someone snoozes the next break, and (if you like) during a hype train or raid.</p></div></header>
+        <div class="cf-notice swb-warn" id="swh-ads-grant" hidden><div class="cf-notice-body" id="swh-ads-grant-text"></div></div>
+        <div class="cf-rows">
+            <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="swh-ads-on">Automatic ads</label><p class="cf-row-desc" id="swh-ads-state"></p></div>
+                <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="swh-ads-on"></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="swh-ads-every">Every</label></div>
+                <div class="cf-row-control"><div class="cf-input-unit"><input type="number" id="swh-ads-every" min="15" max="240" value="60"><span class="cf-unit">minutes</span></div></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="swh-ads-len">Break length</label></div>
+                <div class="cf-row-control"><select id="swh-ads-len"></select></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="swh-ads-start">Not in the first</label></div>
+                <div class="cf-row-control"><div class="cf-input-unit"><input type="number" id="swh-ads-start" min="0" max="120" value="15"><span class="cf-unit">minutes</span></div></div></div>
+            <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="swh-ads-warn">Tell chat a minute before</label></div>
+                <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="swh-ads-warn" checked></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="swh-ads-text">What it says</label></div>
+                <div class="cf-row-control"><input type="text" id="swh-ads-text" maxlength="300"></div></div>
+            <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="swh-ads-hype">Wait during a hype train or raid</label></div>
+                <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="swh-ads-hype" checked></div></div>
+            <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="swh-ads-snooze">Snooze Twitch's break during a hype train or raid</label><p class="cf-row-desc">Uses one of your snoozes when Twitch's own break is two minutes away.</p></div>
+                <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="swh-ads-snooze"></div></div>
+        </div>
+        <div class="cf-section-foot"><span class="cf-status-line" id="swh-ads-status" role="status" aria-live="polite"></span><button type="submit" class="btn btn-primary">Save</button></div>
+    </section>
+    </form>
+
+    <form id="swh-vip-form" novalidate>
+    <section class="cf-section" aria-labelledby="swh-vip-title">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="swh-vip-title">First-wave VIPs</h2>
+            <p class="cf-section-desc">The first viewers to chat in a stream get VIP until it ends; CertiFried removes the ones it added when you go offline. Moderators and existing VIPs are skipped. Twitch limits VIP slots, so it stops when none are free.</p></div></header>
+        <div class="cf-notice swb-warn" id="swh-vip-grant" hidden><div class="cf-notice-body" id="swh-vip-grant-text"></div></div>
+        <div class="cf-rows">
+            <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="swh-vip-on">First-wave VIPs</label><p class="cf-row-desc" id="swh-vip-now"></p></div>
+                <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="swh-vip-on"></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="swh-vip-count">How many</label></div>
+                <div class="cf-row-control"><input type="number" id="swh-vip-count" min="1" max="10" value="3"></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="swh-vip-msg">What chat sees</label><p class="cf-row-desc"><code>{name}</code> is the viewer. Empty: nothing is said.</p></div>
+                <div class="cf-row-control"><input type="text" id="swh-vip-msg" maxlength="300"></div></div>
+        </div>
+        <div class="cf-section-foot"><span class="cf-status-line" id="swh-vip-status" role="status" aria-live="polite"></span><button type="submit" class="btn btn-primary">Save</button></div>
+    </section>
+    </form>
+
+    <form id="swh-soc-form" novalidate>
+    <section class="cf-section" aria-labelledby="swh-soc-title">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="swh-soc-title">New posts in chat</h2>
+            <p class="cf-section-desc">When one of these accounts posts, chat hears about it. CertiFried learns about posts from the X, Bluesky and YouTube feeds of your Discord servers, so the account needs a feed there.</p></div>
+            <div class="cf-section-actions"><button type="button" class="btn btn-secondary btn-sm" id="swh-soc-add">Add an account</button></div></header>
+        <div class="cf-rows">
+            <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="swh-soc-on">Posts in chat</label></div>
+                <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="swh-soc-on"></div></div>
+            <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="swh-soc-live">Only while live</label></div>
+                <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="swh-soc-live" checked></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="swh-soc-where">Where</label></div>
+                <div class="cf-row-control"><select id="swh-soc-where"><option value="all">Twitch and Kick</option><option value="twitch">Twitch</option><option value="kick">Kick</option></select></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="swh-soc-tpl">What chat sees</label><p class="cf-row-desc"><code>{name}</code>, <code>{url}</code>, <code>{title}</code> (YouTube).</p></div>
+                <div class="cf-row-control"><input type="text" id="swh-soc-tpl" maxlength="300"></div></div>
+        </div>
+        <div class="cf-rows" id="swh-soc-list"></div>
+        <div class="cf-section-foot"><span class="cf-status-line" id="swh-soc-status" role="status" aria-live="polite"></span><button type="submit" class="btn btn-primary">Save</button></div>
+    </section>
+    </form>
+
+<%- include('partials/studio-web-page-close', { swScript: 'channel.js' }) %>

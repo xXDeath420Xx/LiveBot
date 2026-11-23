@@ -40,13 +40,15 @@ import { newPairingCode, newDeviceToken, hashSecret, tokenHint, normaliseCode, i
 import { SOUND_LIMITS } from '../../core/stream-bot/sounds.js';
 import { closeDockStreams } from '../../core/stream-bot/dock.js';
 import { teachFromDashboard, VoiceLearnError } from '../../core/stream-bot/voice-learn.js';
+import { pageVoiceLog } from '../../core/stream-bot/voice-log-page.js';
 
 /** Phase 2c: connected Studios refresh their automation list and voice phrases. */
 const automationsChanged = (sb, profileId) => { try { sb.hub.notify(profileId, 'studio', { type: 'automations_changed' }); } catch { /* not attached */ } };
 import fs from 'node:fs';
+import crypto from 'node:crypto';
 import {
     PLATFORM_LABEL, TIP_LABEL, managedGuilds, eventView, catalog, guildIdsIn, automationSummary, runView, dispatchView, deviceView,
-    tipSourceView, connectionNotice, scopeRows, studioView, soundView, youtubePanel,
+    tipSourceView, throneHookStatus, connectionNotice, scopeRows, studioView, soundView, youtubePanel,
 } from '../services/stream-bot-view.js';
 import { youtubeGate } from '../../core/stream-bot/youtube/gate.js';
 
@@ -152,7 +154,10 @@ async function liveState(store, profileId, channels) {
     for (const e of [...on, ...off]) {
         const k = `${e.platform}:${e.channelId}`;
         const prev = latest.get(k);
-        if (!prev || e.id > prev.id) latest.set(k, e);
+        // Newest by time, then id: backfilled history (core/stream-bot/backfill.js) is older than its ids suggest.
+        const t = new Date(e.occurredAt).getTime();
+        const pt = prev ? new Date(prev.occurredAt).getTime() : null;
+        if (!prev || t > pt || (t === pt && e.id > prev.id)) latest.set(k, e);
     }
     return channels.map((c) => {
         const e = latest.get(`${c.platform}:${c.platform_user_id}`);
@@ -180,6 +185,10 @@ function startOfTodayUtc() {
 // ── tip sources ─────────────────────────────────────────────────────────────────────────────
 
 const JWT = /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/;
+// Wave 3 tip services: Tipeee API key and username, Patreon / Shopify webhook signing secrets.
+const TIPEEE_KEY = /^[A-Za-z0-9_-]{16,200}$/;
+const TIPEEE_USER = /^[A-Za-z0-9_.-]{2,60}$/;
+const HOOK_SECRET = /^[A-Za-z0-9_+/=.-]{16,300}$/;
 const SOCKET_TOKEN = /^[A-Za-z0-9._-]{20,2000}$/;
 
 /** What the user can add as each tip source (servers with Ko-fi / Fourthwall, their Throne and BMC links). */
@@ -367,11 +376,27 @@ router.get('/stream/bot/runs/:id', needPage, pageRoute(async (req, res) => {
     });
 }));
 
+async function refreshThroneSources(store, sources) {
+    for (const t of sources) {
+        if (t.source !== 'throne' || !['new', 'setup', 'listening'].includes(t.status)) continue;
+        try {
+            const next = await throneHookStatus(pool, t.ref);
+            if (next.status !== t.status || (next.error || null) !== (t.last_error || null)) {
+                await store.setTipSourceStatus(t.id, next.status, next.error);
+                t.status = next.status;
+                t.last_error = next.error;
+            }
+        } catch { /* table missing or DB hiccup: leave it as it was */ }
+    }
+    return sources;
+}
+
 router.get('/stream/bot/connections', needPage, pageRoute(async (req, res) => {
     const { sb, profile } = await load(req);
     const { store } = sb;
     const [linkable, grant, tipSources, options, health] = await Promise.all([
-        linkableChannels(pool, req.user.id, profile.id, store), store.getTwitchGrant(profile.id), store.listTipSources(profile.id),
+        linkableChannels(pool, req.user.id, profile.id, store), store.getTwitchGrant(profile.id),
+        store.listTipSources(profile.id).then((list) => refreshThroneSources(store, list)),
         tipOptions(req.user), within(8000, connectionHealth(pool, store, profile)),
     ]);
     const linked = await store.listChannels(profile.id);
@@ -411,7 +436,7 @@ router.get('/stream/bot/connections', needPage, pageRoute(async (req, res) => {
 router.get('/stream/bot/devices', needPage, pageRoute(async (req, res) => {
     const { sb, profile } = await load(req);
     const devices = await sb.store.listDevices(profile.id);
-    const connected = sb.hub.connected(profile.id);
+    const connected = sb.hub.connected(profile.id, { includeStandby: true });   // Studio Web on standby shows as online, marked
     const onlineIds = new Set(connected.map((d) => d.deviceId));
     const live = new Map(connected.map((d) => [d.deviceId, d]));
     // Phase 5: Lights, Audio (Voicemeeter) and Stream Deck sections (core/stream-bot/devices; API in stream-bot-devices.js).
@@ -562,14 +587,15 @@ router.delete('/stream/bot/api/automations/:id', needApi, apiRoute(async (req, r
 }));
 
 // ── voice log (Studio 0.2.10): what Studio heard, kept in memory by core/stream-bot/studio.js ──
+// 2026-11-22: one page at a time (limit/offset/outcome/q/until, core/stream-bot/voice-log-page.js), not all 200.
 router.get('/stream/bot/api/voice/log', needApi, apiRoute(async (req, res) => {
     const { sb, profile } = await load(req);
-    const entries = sb.studio?.voiceLog ? sb.studio.voiceLog(profile.id) : [];
+    const { entries, ...page } = pageVoiceLog(sb.studio?.voiceLog ? sb.studio.voiceLog(profile.id) : [], req.query);
     const list = await sb.store.listAutomations(profile.id);
     const names = Object.fromEntries(list.filter((a) => a.trigger_type === 'voice.phrase').map((a) => [a.id, a.name]));
     const st = sb.hub.connected(profile.id).filter((c) => c.kind === 'studio').sort((a, b) => b.connectedAt - a.connectedAt)[0];
     const v = st?.state?.voice || null;
-    res.json({ ok: true, entries, names,
+    res.json({ ok: true, entries, names, page,
         studio: { connected: !!st, version: st?.client?.version ? String(st.client.version).slice(0, 20) : null, voiceLog: !!v?.voiceLog, threshold: v?.threshold ?? null, enabled: v ? !!v.enabled : null, state: v?.state || null } });
 }));
 
@@ -772,11 +798,31 @@ router.post('/stream/bot/api/tip-sources', needApi, apiRoute(async (req, res) =>
         const options = await tipOptions(req.user);
         if (!options.bmac) return res.status(400).json({ ok: false, error: 'Link your Buy Me a Coffee account first on the Buy Me a Coffee page or with /creator buymeacoffee link.' });
         ref = String(req.user.id);
+    } else if (source === 'tipeee') {
+        // Wave 3: Tipeee's socket needs the API key and the username it belongs to.
+        if (!TIPEEE_KEY.test(token)) return res.status(400).json({ ok: false, error: 'Paste your Tipeee API key (in Tipeee, Settings, API).' });
+        if (!TIPEEE_USER.test(wantRef)) return res.status(400).json({ ok: false, error: 'Enter your Tipeee username.' });
+        secret = token;
+        ref = wantRef;
+    } else if (source === 'donordrive') {
+        const { parseDonorDriveRef } = await import('../../core/stream-bot/extras/tips.js');
+        const p = parseDonorDriveRef(wantRef);
+        if (!p) return res.status(400).json({ ok: false, error: 'Paste the link of your Extra Life (or other DonorDrive) participant or team page.' });
+        ref = p.ref;
+    } else if (source === 'patreon' || source === 'shopify') {
+        // Wave 3: a webhook address of its own (a random key as the ref) and the signing secret the service shows.
+        if (!HOOK_SECRET.test(token)) return res.status(400).json({ ok: false, error: source === 'patreon' ? 'Paste the secret Patreon shows for the webhook (Patreon, Developer portal, My Webhooks).' : 'Paste the webhook signing secret from Shopify (Settings, Notifications, Webhooks).' });
+        secret = token;
+        ref = crypto.randomBytes(16).toString('hex');
     }
     const id = await sb.store.addTipSource(profile.id, { source, ref: ref.toLowerCase(), secret });
-    if (source === 'streamelements' || source === 'streamlabs') sb.tipFeeds?.refresh?.()?.catch?.(() => {});
+    if (source === 'throne' && id) {
+        const st = await throneHookStatus(pool, ref).catch(() => null);
+        if (st) await sb.store.setTipSourceStatus(id, st.status, st.error).catch(() => {});
+    }
+    if (source === 'streamelements' || source === 'streamlabs' || source === 'tipeee') sb.tipFeeds?.refresh?.()?.catch?.(() => {});
     logger.info(`${LOG} tip source added`, { profileId: profile.id, source });
-    res.json({ ok: true, id });
+    res.json({ ok: true, id, ...(source === 'patreon' || source === 'shopify' ? { hookUrl: `${(process.env.DASHBOARD_URL || 'https://certifriedmultitool.com').replace(/\/+$/, '')}/stream/bot/tips/${source}/${ref}` } : {}) });
 }));
 
 // ── heart rate: the optional Pulsoid token (Studio 0.2.14) ──
@@ -808,7 +854,7 @@ router.post('/stream/bot/api/tip-sources/:id/toggle', needApi, apiRoute(async (r
     const row = id ? await tipSourceRow(sb.store, profile.id, id) : null;
     if (!row) return res.status(404).json({ ok: false, error: 'That tip source does not exist.' });
     await sb.store.setTipSourceEnabled(profile.id, id, !!req.body?.enabled);
-    if (row.source === 'streamelements' || row.source === 'streamlabs') sb.tipFeeds?.refresh?.()?.catch?.(() => {});
+    if (['streamelements', 'streamlabs', 'tipeee'].includes(row.source)) sb.tipFeeds?.refresh?.()?.catch?.(() => {});
     res.json({ ok: true, enabled: !!req.body?.enabled });
 }));
 
@@ -818,7 +864,7 @@ router.delete('/stream/bot/api/tip-sources/:id', needApi, apiRoute(async (req, r
     const row = id ? await tipSourceRow(sb.store, profile.id, id) : null;
     if (!row) return res.status(404).json({ ok: false, error: 'That tip source does not exist.' });
     await sb.store.deleteTipSource(profile.id, id);
-    if (row.source === 'streamelements' || row.source === 'streamlabs') sb.tipFeeds?.refresh?.()?.catch?.(() => {});
+    if (['streamelements', 'streamlabs', 'tipeee'].includes(row.source)) sb.tipFeeds?.refresh?.()?.catch?.(() => {});
     res.json({ ok: true });
 }));
 
@@ -890,7 +936,7 @@ function sendSound(res, file, sound) {
 // ── devices ──
 router.get('/stream/bot/api/devices', needApi, apiRoute(async (req, res) => {
     const { sb, profile } = await load(req);
-    const onlineIds = new Set(sb.hub.connected(profile.id).map((d) => d.deviceId));
+    const onlineIds = new Set(sb.hub.connected(profile.id, { includeStandby: true }).map((d) => d.deviceId));
     res.json({ ok: true, devices: (await sb.store.listDevices(profile.id)).map((d) => deviceView(d, onlineIds)) });
 }));
 
@@ -1005,7 +1051,7 @@ router.post('/stream/bot/api/pair', pairLimiter, async (req, res) => {
             pairFailures.push(Date.now());
             return res.status(400).json({ error: 'invalid_code' });
         }
-        const caps = [...new Set((Array.isArray(req.body?.capabilities) ? req.body.capabilities : []).map((c) => String(c).toLowerCase()).filter((c) => CAPABILITY.test(c)))].slice(0, 20);
+        const caps = [...new Set((Array.isArray(req.body?.capabilities) ? req.body.capabilities : []).map((c) => String(c).toLowerCase()).filter((c) => CAPABILITY.test(c)))].slice(0, 48);   // core/stream-bot/realtime.js MAX_CAPABILITIES
         const kind = row.kind === 'overlay' ? 'overlay' : 'studio';
         const name = str(req.body?.name, 100) || row.name || (kind === 'overlay' ? 'Overlay' : 'CertiFried Studio');
         const token = newDeviceToken();

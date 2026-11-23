@@ -20,7 +20,7 @@
   var cid = channel.channel_id;
   var customData = customCommands.map(function (cc) { return { id: cc.id, response: cc.response || '', cooldown: cc.cooldown, mod_only: cc.mod_only === 1, is_enabled: cc.is_enabled !== 0 }; });
 %>
-  <script type="application/json" id="custom-json"><%- JSON.stringify(customData).replace(/</g, '\\u003c') %></script>
+  <script type="application/json" id="custom-json"><%- (JSON.stringify(customData) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %></script>
 
   <dl class="cf-kpis">
     <div class="cf-kpi"><dt>Built-in commands</dt><dd><%= commands.length %></dd></div>
@@ -207,7 +207,7 @@
   <script>
   (function () {
     var K = window.KickDash;
-    var base = <%- JSON.stringify(String(locals.apiBase || ('/kick/api/channel/' + encodeURIComponent(String(cid))))).replace(/</g, '\\u003c') %>;
+    var base = <%- (JSON.stringify(String(locals.apiBase || ('/kick/api/channel/' + encodeURIComponent(String(cid))))) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %>;
     var $ = function (id) { return document.getElementById(id); };
     var byKey = function (cls, k) { return document.querySelector('.' + cls + '[data-key="' + k + '"]'); };
 

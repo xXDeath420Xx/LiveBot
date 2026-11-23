@@ -19,7 +19,8 @@
 import { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle } from 'discord.js';
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
-import { resolveBotIdForGuild } from '../utils/bot-resolver.js';
+import { resolveBotIdForGuild, getMainBotId } from '../utils/bot-resolver.js';
+import { processOwnsBot } from '../core/bot-workers.js';
 
 const GUILD_ID = '927416865112870923';
 // The acting bot comes from guild_bot_mapping — never pinned here.
@@ -270,8 +271,15 @@ export async function runChibiPanelRepair() {
         }
 
         const chibiBotId = await resolveBotIdForGuild(GUILD_ID, { db: pool });
+        // Runs where Chibi's gateway session is (audit B-7): since the custom bots moved to the cf-bots workers the
+        // bot process only has a REST view of them, and this used to abort there on every boot. index.js runs it in
+        // the bot process AND at the end of every worker's startup; only the process that owns the bot goes on.
+        if (!processOwnsBot(chibiBotId === getMainBotId() ? null : chibiBotId)) {
+            logger.debug(`${LOG} Chibi's bot (${chibiBotId}) runs in another process; the repair runs there`);
+            return;
+        }
         const chibiClient = botManager.clients.get(chibiBotId);
-        if (!chibiClient || !chibiClient.isReady?.()) {
+        if (!chibiClient || chibiClient.isRemote || !chibiClient.isReady?.()) {
             logger.warn(`${LOG} Chibi Bot not ready, aborting (will retry next restart)`);
             return;
         }

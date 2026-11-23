@@ -15,6 +15,9 @@ const pool = mysql.createPool({
   password: process.env.DB_PASSWORD,
   database: process.env.DB_NAME,
   charset: 'utf8mb4',
+  // MariaDB JSON columns come back as strings, as before mysql2 3.23 (which parses them; the code JSON.parses them
+  // itself). Checked on staging 2026-11-22: 3.24.6 with this option returns all 182 JSON columns as strings, query and execute.
+  jsonStrings: true,
   waitForConnections: true,
   connectionLimit: 20,
   queueLimit: 200,   // was 0 (unbounded); matches utils/db.js

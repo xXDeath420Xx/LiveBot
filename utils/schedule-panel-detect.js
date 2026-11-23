@@ -12,14 +12,10 @@
  * second pass of validation. Keys and types match drawExact() in schedule-art.
  */
 import logger from './logger.js';
+// Free key first, paid key only on quota errors, monthly cap on the paid key.
+import { geminiGenerate, geminiConfigured } from './gemini-client.js';
 
 const CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days — image URL is cache key
-
-const KEYS = () => [
-    process.env.GOOGLE_API_KEY,
-    process.env.GOOGLE_AI_KEY,
-    process.env.GOOGLE_AI_KEY_2,
-].filter(Boolean);
 
 const MODELS = ['gemini-2.5-flash', 'gemini-2.5-pro'];
 
@@ -51,10 +47,9 @@ Rules:
 
 /** Call Gemini Vision with the image bytes and get structured panel data. */
 export async function detectPanels(imageBuffer, { contentType = 'image/png' } = {}) {
-    const keys = KEYS();
-    if (!keys.length) throw new Error('no Google API key available for panel detection');
+    if (!geminiConfigured()) throw new Error('no Google API key available for panel detection');
 
-    const body = JSON.stringify({
+    const body = {
         contents: [{
             parts: [
                 { inlineData: { mimeType: contentType, data: imageBuffer.toString('base64') } },
@@ -65,39 +60,23 @@ export async function detectPanels(imageBuffer, { contentType = 'image/png' } = 
             responseMimeType: 'application/json',
             temperature: 0.1,
         },
-    });
+    };
 
+    const textOf = (data) => data?.candidates?.[0]?.content?.parts?.[0]?.text;
     let lastErr = '';
-    for (const key of keys) {
-        for (const model of MODELS) {
-            try {
-                const res = await fetch(
-                    `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${key}`,
-                    {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body,
-                        signal: AbortSignal.timeout(60_000),
-                    });
-                if (res.status === 429 || res.status === 403) {
-                    lastErr = `${model}: HTTP ${res.status}`;
-                    break; // this key is out — try next key
-                }
-                if (!res.ok) {
-                    lastErr = `${model}: HTTP ${res.status}`;
-                    continue;
-                }
-                const data = await res.json();
-                const text = data?.candidates?.[0]?.content?.parts?.[0]?.text;
-                if (!text) { lastErr = `${model}: no text`; continue; }
-                const parsed = parseResponse(text);
-                if (!parsed) { lastErr = `${model}: unparseable JSON`; continue; }
-                parsed._provider = `${model}`;
-                return parsed;
-            } catch (e) {
-                lastErr = `${model}: ${e.message}`;
-            }
+    try {
+        const r = await geminiGenerate({
+            models: MODELS, body, feature: 'schedule_panel_detect', timeoutMs: 60_000,
+            accept: (data) => !!parseResponse(textOf(data) || ''),
+        });
+        const parsed = r.accepted ? parseResponse(textOf(r.json)) : null;
+        if (parsed) {
+            parsed._provider = `${r.model}`;
+            return parsed;
         }
+        lastErr = `${r.model}: ${textOf(r.json) ? 'unparseable JSON' : 'no text'}`;
+    } catch (e) {
+        lastErr = e.message;
     }
     throw new Error(`panel detection failed (${lastErr || 'unknown'})`);
 }

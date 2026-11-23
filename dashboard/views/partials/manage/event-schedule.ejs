@@ -162,7 +162,7 @@ try { esBotName = guild.members.me.displayName || esBotName; esBotAvatar = guild
 
 <script src="/js/cf-msgpreview.js"></script>
 <script>
-const ES_BOT = <%- JSON.stringify({ name: esBotName, avatar: esBotAvatar }).replace(/</g, '\\u003c') %>;
+const ES_BOT = <%- (JSON.stringify({ name: esBotName, avatar: esBotAvatar }) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %>;
 function esEl(tag, cls, text) {
     const e = document.createElement(tag);
     if (cls) e.className = cls;

@@ -6,6 +6,7 @@ import { isSnowflake } from '../../core/streamer-departure.js';
 import logger from '../../utils/logger.js';
 import encryption from '../../utils/encryption.js';
 import * as rumbleApi from '../../utils/platforms/rumble.js';
+import { validateAnnounceTemplate } from '../../utils/announce-template.js';
 
 // Ensure the key-store table exists (idempotent; harmless if already there).
 async function ensureTable() {
@@ -92,6 +93,8 @@ export default {
             const message = interaction.options.getString('message');
             const discordUser = interaction.options.getUser('discord-user');
             await interaction.deferReply({ ephemeral: true });
+            const msgCheck = validateAnnounceTemplate(message);
+            if (!msgCheck.ok) return interaction.editReply(`❌ ${msgCheck.error}\nNothing was added.`);
 
             // No API key needed: the channel page (via Rumble's frontend hosts) tells us
             // whether the channel exists and whether it's live.

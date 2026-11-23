@@ -8,6 +8,7 @@ import { CONDITION_TYPES, MATCH_MODES, BITS_KINDS, METADATA_OPS } from '../../co
 import { ACTION_TYPES, TARGET_LABEL, IF_CHECKS, actionType, isClientAction, childLists } from '../../core/stream-bot/actions.js';
 import { STREAM_VARS } from '../../core/stream-bot/render.js';
 import { STREAM_BOT_SCOPES, TWITCH_FEATURES } from '../../core/stream-bot/scopes.js';
+import { TWITCH_ADDED, PLAN_LABELS } from '../../core/stream-bot/scope-plan.js';
 import { DISABLED_TEXT as YOUTUBE_OFF_TEXT } from '../../core/stream-bot/youtube/config.js';
 import { IN_REVIEW_TEXT } from '../../core/stream-bot/youtube/gate.js';
 
@@ -15,7 +16,7 @@ const SNOWFLAKE = /^\d{17,20}$/;
 
 export const PLATFORM_LABEL = Object.freeze({
     twitch: 'Twitch', kick: 'Kick', youtube: 'YouTube', streamelements: 'StreamElements', streamlabs: 'Streamlabs', kofi: 'Ko-fi',
-    bmac: 'Buy Me a Coffee', throne: 'Throne', fourthwall: 'Fourthwall', studio: 'CertiFried Studio', bot: 'Stream bot', test: 'Test',
+    bmac: 'Buy Me a Coffee', throne: 'Throne', fourthwall: 'Fourthwall', tipeee: 'Tipeee', patreon: 'Patreon', shopify: 'Shopify', donordrive: 'DonorDrive', studio: 'CertiFried Studio', bot: 'Stream bot', test: 'Test',
 });
 
 /** Servers where the user has Manage Server (permission bit 0x20) or is the owner, from the OAuth session. */
@@ -121,8 +122,11 @@ export function studioView(conn) {
     if (!conn || conn.kind !== 'studio') return null;
     const obs = conn.state?.obs || null;
     const version = /^certifried-studio\s+(\S+)/.exec(String(conn.client || ''))?.[1] || null;
+    // Studio Web (/studio/web): a browser page, no app version; on standby while the desktop app is connected
+    const web = /^certifried-studio-web(\s|$)/.test(String(conn.client || ''));
     return {
         appVersion: version,
+        web, standby: web && !!conn.standby,
         reported: !!conn.state,
         obs: obs ? { connected: !!obs.connected, version: obs.version || null, currentScene: obs.currentScene || null, scenes: (obs.scenes || []).length } : null,
         sounds: (conn.state?.sounds || []).length,
@@ -137,16 +141,37 @@ export function soundView(s) {
 /** JSON for a page <script>: written raw, every "<" escaped so text can never close the tag. */
 export const pageJson = (v) => JSON.stringify(v ?? null).replace(/</g, '\\u003c');
 
-export const TIP_LABEL = Object.freeze({ streamelements: 'StreamElements', streamlabs: 'Streamlabs', kofi: 'Ko-fi', fourthwall: 'Fourthwall', throne: 'Throne', bmac: 'Buy Me a Coffee' });
+export const TIP_LABEL = Object.freeze({ streamelements: 'StreamElements', streamlabs: 'Streamlabs', kofi: 'Ko-fi', fourthwall: 'Fourthwall', throne: 'Throne', bmac: 'Buy Me a Coffee',
+    tipeee: 'Tipeee', patreon: 'Patreon', shopify: 'Shopify', donordrive: 'Extra Life / DonorDrive' });
 
-export function tipSourceView(s, guildNames) {
+/**
+ * Throne gifts reach the stream bot only through Throne's webhook (dashboard/routes/webhooks/throne.js, a production
+ * subscription for the creator's Throne username). A Throne tip source used to sit at "Waiting for the first event"
+ * with no way to tell whether that webhook exists (audit D-5, 2026-11-22). A working subscription = 'listening'
+ * (Connected); none = 'setup' with the step to take. `db` is the mysql2 pool (or a fake in tests).
+ */
+export async function throneHookStatus(db, username) {
+    const [rows] = await db.query(
+        `SELECT id FROM throne_webhook_subscriptions WHERE LOWER(throne_username) = ? AND enabled = 1 AND purpose = 'production' LIMIT 1`,
+        [String(username || '').toLowerCase()]);
+    return rows.length
+        ? { status: 'listening', error: null }
+        : { status: 'setup', error: 'Throne does not send gifts here yet. Ask the CertiFried team for your Throne webhook address, then add it on Throne under Settings, Integrations, Webhooks.' };
+}
+
+export function tipSourceView(s, guildNames, baseUrl = (process.env.DASHBOARD_URL || 'https://certifriedmultitool.com').replace(/\/+$/, '')) {
     let refLabel = '';
+    let hookUrl = null;
     if (s.source === 'kofi' || s.source === 'fourthwall') refLabel = guildNames.get(String(s.ref)) || `Server ${s.ref}`;
     else if (s.source === 'throne') refLabel = `throne.com/${s.ref}`;
     else if (s.source === 'bmac') refLabel = 'Your linked account';
+    // Wave 3: Tipeee (username), DonorDrive (the participant or team), Patreon and Shopify (their webhook address).
+    else if (s.source === 'tipeee') refLabel = `${s.ref || 'Tipeee'}${s.has_secret ? ', API key saved' : ''}`;
+    else if (s.source === 'donordrive') refLabel = String(s.ref || '').replace(/\/(participants|teams)\//, (m, k) => (k === 'teams' ? ', team ' : ', participant '));
+    else if (s.source === 'patreon' || s.source === 'shopify') { hookUrl = `${baseUrl}/stream/bot/tips/${s.source}/${s.ref}`; refLabel = s.has_secret ? 'Signing secret saved' : 'No signing secret'; }
     else refLabel = s.has_secret ? 'Token saved' : 'No token';
     return {
-        id: s.id, source: s.source, label: TIP_LABEL[s.source] || s.source, refLabel, enabled: s.enabled, status: s.status,
+        id: s.id, source: s.source, label: TIP_LABEL[s.source] || s.source, refLabel, hookUrl, enabled: s.enabled, status: s.status,
         lastError: s.last_error || null, lastEventAt: s.last_event_at ? new Date(s.last_event_at).toISOString() : null,
     };
 }
@@ -226,7 +251,8 @@ export const ACTION_SCOPES = Object.freeze({
 });
 
 /** Scopes nothing uses yet, with what they will do. */
-export const LATER_SCOPES = Object.freeze({});
+// The 2026-11-23 scope plan's additions: asked for now, the features they turn on are on the gap list (marked "Used later").
+export const LATER_SCOPES = Object.freeze(Object.fromEntries(TWITCH_ADDED.streamBot.map((s) => [s, PLAN_LABELS[s]])));
 
 /** What each Stream bot grant scope enables (scopes.js TWITCH_FEATURES); the Phase 4 manage scopes are marked "later". */
 export function scopeRows() {

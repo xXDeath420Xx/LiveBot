@@ -134,12 +134,12 @@ const fmt = (n) => Number(n || 0).toLocaleString('en-US');
     <% } %>
 </div>
 
-<script type="application/json" id="cfk-an-data"><%- JSON.stringify(stats.map(s => ({
+<script type="application/json" id="cfk-an-data"><%- (JSON.stringify(stats.map(s => ({
     date: s.date, total_members: s.total_members || 0, online_members: s.online_members || 0, message_count: s.message_count || 0,
     joins: s.joins || 0, leaves: s.leaves || 0, commands: s.commands || 0, voice_minutes: s.voice_minutes || 0,
     prev_date: s.prev_date || null, prev_total_members: s.prev_total_members || 0, prev_message_count: s.prev_message_count || 0,
     prev_joins: s.prev_joins || 0, prev_leaves: s.prev_leaves || 0, prev_commands: s.prev_commands || 0, prev_voice_minutes: s.prev_voice_minutes || 0,
-}))).replace(/</g, '\\u003c') %></script>
+}))) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %></script>
 <% if (stats.length > 0 && hasActivity) { %>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
 <% } %>
@@ -148,7 +148,7 @@ const fmt = (n) => Number(n || 0).toLocaleString('en-US');
     var dataEl = document.getElementById('cfk-an-data');
     var rows = [];
     try { rows = JSON.parse(dataEl ? dataEl.textContent : '[]') || []; } catch (e) { rows = []; }
-    var guildName = <%- JSON.stringify(String((guild && guild.id) || 'server')).replace(/</g, '\\u003c') %>;
+    var guildName = <%- (JSON.stringify(String((guild && guild.id) || 'server')) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %>;
 
     // One 60-day series, oldest first: the previous 30 days (prev_*) then the 30 shown.
     var hasPrev = rows.some(function (r) { return r.prev_date; });

@@ -2,6 +2,50 @@ import { EmbedBuilder } from 'discord.js';
 import axios from 'axios';
 import { themeColor } from '../../../core/guild-theme.js';
 
+/*
+ * Google Books answers 429 to keyless requests from this server's address (2026-11-22 command smoke test: every
+ * /media book subcommand failed), so the request carries GOOGLE_BOOKS_API_KEY when one is set and, when Google says
+ * no (429 / 403 / 5xx / timeout), the same query goes to Open Library (free, no key). Open Library results are shaped
+ * like Google Books volumes so the embeds below work unchanged. Exported for tests.
+ */
+const OL_UA = { 'User-Agent': 'CertiFriedBot/1.0 (+https://certifriedmultitool.com)' };
+export function openLibraryUrl(googleUrl) {
+    const u = new URL(googleUrl);
+    const q = u.searchParams.get('q') || '';
+    const max = Math.min(40, Number(u.searchParams.get('maxResults')) || 10);
+    const subject = q.match(/^subject:(.+)$/);
+    if (subject) return `https://openlibrary.org/search.json?subject=${encodeURIComponent(subject[1])}&limit=${max}${u.searchParams.get('orderBy') === 'newest' ? '&sort=new' : ''}`;
+    return `https://openlibrary.org/search.json?q=${encodeURIComponent(q)}&limit=${max}`;
+}
+export function openLibraryVolume(d) {
+    return {
+        volumeInfo: {
+            title: d.title || 'Unknown title',
+            authors: Array.isArray(d.author_name) && d.author_name.length ? d.author_name.slice(0, 5) : undefined,
+            publishedDate: d.first_publish_year ? String(d.first_publish_year) : undefined,
+            description: Array.isArray(d.first_sentence) ? d.first_sentence[0] : (typeof d.first_sentence === 'string' ? d.first_sentence : undefined),
+            pageCount: d.number_of_pages_median || undefined,
+            categories: Array.isArray(d.subject) ? d.subject.slice(0, 3) : undefined,
+            publisher: Array.isArray(d.publisher) ? d.publisher[0] : undefined,
+            averageRating: typeof d.ratings_average === 'number' ? Math.round(d.ratings_average * 10) / 10 : undefined,
+            ratingsCount: d.ratings_count || undefined,
+            imageLinks: d.cover_i ? { thumbnail: `https://covers.openlibrary.org/b/id/${d.cover_i}-M.jpg` } : undefined,
+            infoLink: d.key ? `https://openlibrary.org${d.key}` : undefined,
+            previewLink: d.key ? `https://openlibrary.org${d.key}` : undefined,
+        },
+    };
+}
+export async function getBooks(url, { get = axios.get, key = process.env.GOOGLE_BOOKS_API_KEY } = {}) {
+    try {
+        return await get(key ? `${url}&key=${encodeURIComponent(key)}` : url, { timeout: 10000 });
+    } catch (err) {
+        const status = err.response?.status;
+        if (!(status === 429 || status === 403 || status >= 500 || ['ECONNABORTED', 'ETIMEDOUT', 'ECONNRESET'].includes(err.code))) throw err;
+    }
+    const r = await get(openLibraryUrl(url), { timeout: 10000, headers: OL_UA });
+    return { data: { items: (r.data?.docs || []).map(openLibraryVolume) } };
+}
+
 export async function execute(interaction) {
     const subcommand = interaction.options.getSubcommand();
 
@@ -33,7 +77,7 @@ async function handleSearch(interaction) {
 
     try {
         const url = `https://www.googleapis.com/books/v1/volumes?q=${encodeURIComponent(query)}&maxResults=5&orderBy=relevance`;
-        const response = await axios.get(url, { timeout: 10000 });
+        const response = await getBooks(url);
 
         if (!response.data.items || response.data.items.length === 0) {
             return interaction.editReply({
@@ -58,7 +102,7 @@ async function handleSearch(interaction) {
     } catch (error) {
         console.error('[Books Search Error]', error);
         return interaction.editReply({
-            content: '❌ Failed to search books. Google Books API may be temporarily unavailable.',
+            content: '❌ Failed to search books. Google Books and Open Library did not answer; try again in a moment.',
             ephemeral: true
         });
     }
@@ -71,7 +115,7 @@ async function handleByGenre(interaction) {
 
     try {
         const url = `https://www.googleapis.com/books/v1/volumes?q=subject:${genre}&maxResults=10&orderBy=relevance`;
-        const response = await axios.get(url, { timeout: 10000 });
+        const response = await getBooks(url);
 
         if (!response.data.items || response.data.items.length === 0) {
             return interaction.editReply({ content: `❌ No books found in the ${genre} genre.` });
@@ -107,7 +151,7 @@ async function handleBestsellers(interaction) {
 
     try {
         const url = `https://www.googleapis.com/books/v1/volumes?q=subject:fiction&orderBy=newest&maxResults=10&printType=books`;
-        const response = await axios.get(url, { timeout: 10000 });
+        const response = await getBooks(url);
 
         if (!response.data.items || response.data.items.length === 0) {
             return interaction.editReply({ content: '❌ Failed to fetch bestsellers.' });
@@ -153,7 +197,7 @@ async function handleRandom(interaction) {
         const randomGenre = genres[Math.floor(Math.random() * genres.length)];
 
         const url = `https://www.googleapis.com/books/v1/volumes?q=subject:${randomGenre}&maxResults=40&orderBy=relevance`;
-        const response = await axios.get(url, { timeout: 10000 });
+        const response = await getBooks(url);
 
         if (!response.data.items || response.data.items.length === 0) {
             return interaction.editReply({ content: '❌ Failed to find a random book. Please try again.' });
@@ -211,7 +255,7 @@ function createBookEmbed(book) {
         embed.setThumbnail(book.imageLinks.thumbnail);
     }
     if (book.infoLink) {
-        embed.addFields({ name: '🔗 More Info', value: `[View on Google Books](${book.infoLink})`, inline: false });
+        embed.addFields({ name: '🔗 More Info', value: `[View the book](${book.infoLink})`, inline: false });
     }
 
     return embed;

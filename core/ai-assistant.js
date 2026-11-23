@@ -32,7 +32,7 @@
  * CHANNEL PERSONA (chatgpt_persona): an admin-set name/voice/style for one channel, validated by
  *   validatePersona() and appended BELOW the fixed rules — it cannot change tools or permissions.
  */
-import { GoogleGenerativeAI } from '@google/generative-ai';
+import { geminiGenerate, geminiModel, geminiConfigured } from '../utils/gemini-client.js';
 import { PermissionFlagsBits } from 'discord.js';
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
@@ -48,12 +48,11 @@ import {
 } from './ai-memory-utils.js';
 
 const MODEL = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
-const apiKey = () => process.env.GOOGLE_API_KEY || process.env.GOOGLE_AI_KEY;
 const USER_COOLDOWN_MS = 8000;
 const MAX_PROMPT = 800;
 const lastUse = new Map(); // `${guild}:${user}` -> ts
 
-export function isConfigured() { return !!apiKey(); }
+export function isConfigured() { return geminiConfigured(); }
 
 // ── config ───────────────────────────────────────────────────────────────────
 export async function getConfig(guildId) {
@@ -381,20 +380,16 @@ const SEARCH_TOOL = {
 
 /** Run a grounded Google-Search request and return the answer plus its sources. */
 async function groundedSearch(query) {
-  const r = await fetch(
-    `https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent?key=${apiKey()}`,
-    {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        contents: [{ role: 'user', parts: [{ text: query }] }],
-        tools: [{ google_search: {} }],
-      }),
-    });
-  const j = await r.json();
-  if (!r.ok) throw new Error(j.error?.message || `search failed (${r.status})`);
+  const { json: j } = await geminiGenerate({
+    model: MODEL,
+    feature: 'ai_assistant_search',
+    body: {
+      contents: [{ role: 'user', parts: [{ text: query }] }],
+      tools: [{ google_search: {} }],
+    },
+  });
   const cand = j.candidates?.[0];
-  const answer = (cand?.content?.parts || []).map(p => p.text).filter(Boolean).join(' ').trim();
+  const answer = (cand?.content?.parts || []).filter(p => !p.thought).map(p => p.text).filter(Boolean).join(' ').trim();
   const sources = (cand?.groundingMetadata?.groundingChunks || [])
     .map(c => c.web?.title).filter(Boolean).slice(0, 3);
   return { answer: answer || 'No result found.', sources };
@@ -485,7 +480,7 @@ export async function handleMention(message, prompt) {
   const userTurn = memory.mode === 'channel' ? `${speaker}: ${text}` : text;
 
   try {
-    const model = new GoogleGenerativeAI(apiKey()).getGenerativeModel({
+    const model = geminiModel({
       model: MODEL,
       tools: [{ functionDeclarations: declarationsFor(allowActions) }],
       systemInstruction:
@@ -505,7 +500,7 @@ export async function handleMention(message, prompt) {
         + 'If a tool reports an error, explain it plainly and say what the user should do next.'
         + (history.length ? memoryInstruction(memory.mode) : '')
         + personaInstruction(persona),
-    });
+    }, { feature: 'ai_assistant' });
 
     const chat = model.startChat(history.length ? { history } : undefined);
     let res = await chat.sendMessage(userTurn);

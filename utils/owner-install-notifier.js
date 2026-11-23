@@ -200,7 +200,7 @@ export function ownerSignalLines(owner, ownerCreatedTs) {
 export function collectMemberOverlap(guild) {
     const empty = { overlapCount: 0, otherGuildCount: 0, totalChecked: 0, sampled: [] };
     if (!global.botManager?.getAllClients) return empty;
-    const clients = global.botManager.getAllClients() || [];
+    const clients = (global.botManager.allClientValues?.() || global.botManager.getAllClients()) || [];
     if (!clients.length) return empty;
 
     // Build the user-id set we care about — humans only (bot overlap is
@@ -278,7 +278,7 @@ export async function collectMutualGuilds(ownerId, excludeGuildId, {
     maxConcurrent = 25,
 } = {}) {
     if (!ownerId || !global.botManager?.getAllClients) return [];
-    const clients = global.botManager.getAllClients() || [];
+    const clients = (global.botManager.allClientValues?.() || global.botManager.getAllClients()) || [];
     if (!clients.length) return [];
 
     // Flatten (bot, guild) pairs across the network. The same guildId can be
@@ -617,7 +617,7 @@ export async function backfillInstallDm({ messageId, guildId, previousLeftAt = n
 
     let joinedClient = null;
     let guild = null;
-    for (const c of global.botManager.getAllClients()) {
+    for (const c of (global.botManager.allClientValues?.() || global.botManager.getAllClients())) {
         const g = c.guilds.cache.get(guildId);
         if (g) { joinedClient = c; guild = g; break; }
     }

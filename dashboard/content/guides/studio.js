@@ -1,7 +1,7 @@
 // Checked against: dashboard/views/studio-overview.ejs, studio-how-it-works.ejs (pairing, offline behaviour, updates, SmartScreen),
 // studio-download.ejs, dashboard/routes/downloads.js (/downloads/studio, installer and portable builds), dashboard/routes/legal-pages.js
 // (/studio, /studio/how-it-works, /studio/privacy, /studio/faq), dashboard/content/legal/data-inventory.js (STUDIO_FACTS: Windows 10 or 11
-// 64-bit, OBS 28 / 30 / 30.2, updates every 6 hours), dashboard/views/stream-bot/devices.ejs (Your devices, Pair CertiFried Studio),
+// 64-bit, OBS 28 / 30 / 30.2, updates every 2 hours), dashboard/views/stream-bot/devices.ejs (Your devices, Pair CertiFried Studio),
 // dashboard/services/stream-bot-view.js (deviceView, studioView), dashboard/content/guides/stream-bot.js (Studio steps, not repeated here).
 export default {
     slug: 'studio',
@@ -20,7 +20,7 @@ export default {
         {
             title: 'Download and install it',
             text: [
-                'Get it from [Download CertiFried Studio](/downloads/studio). The installer keeps itself up to date: it checks shortly after it starts and then every 6 hours, and installs a new version when you quit Studio or choose **Restart to update**. The portable app runs from any folder and tells you when a newer version is on the download page.',
+                'Get it from [Download CertiFried Studio](/downloads/studio). The installer keeps itself up to date: it checks shortly after it starts and then every 2 hours (sooner again if a check fails), and installs a new version when you quit Studio or choose **Restart and update**. **Settings, Updates** shows the last check, and **Check for updates** there or in the tray menu checks at once. The portable app runs from any folder and tells you when a newer version is on the download page.',
                 'Studio is not code-signed, so the first time you open it Windows SmartScreen shows **Windows protected your PC**. Click **More info**, then **Run anyway**. The download page lists the SHA-256 of each file if you want to check it first.',
             ],
         },

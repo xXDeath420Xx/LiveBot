@@ -1,9 +1,24 @@
 import { Events } from 'discord.js';
+
+/**
+ * Is this MESSAGE_UPDATE a real edit (the author changed it), rather than Discord unfurling a link, pinning or
+ * re-signing attachment URLs? Those non-edits were about 90% of message_logs writes (data-handling report,
+ * 2026-11-22). A real edit carries an edited timestamp that differs from the one we already had.
+ */
+export function isRealEdit(oldMessage, newMessage) {
+    if (!newMessage?.editedTimestamp) return false;
+    if (oldMessage && !oldMessage.partial && oldMessage.editedTimestamp === newMessage.editedTimestamp) return false;
+    return true;
+}
 import { shouldIgnoreGuild } from '../utils/custom-bot-check.js';
 import logger from '../utils/logger.js';
 import { logMessageUpdate } from '../core/log-manager.js';
-import { updateMessageContent } from '../utils/message-cache.js';
+import { saveMessage, queueMessage, getMessageById } from '../utils/message-cache.js';
+import { recordEdit } from '../core/message-revisions.js';
+import { isMessageLoggingOptedOut } from '../core/privacy-settings.js';
 import { checkMessage as checkWordFilter } from '../core/word-filter.js';
+import { scanMessage as scanSecrets } from '../core/secret-scanner.js';
+import { containsSecret } from '../core/secret-scan-logic.js';
 
 export default {
   name: Events.MessageUpdate,
@@ -25,11 +40,33 @@ export default {
         }
       }
 
-      await logMessageUpdate(oldMessage, newMessage);
+      // An edit that adds a bot token, webhook URL or API key (core/secret-scanner.js): the message is removed and
+      // nothing below sees it (no edit log with the secret, no AI moderation). The stored copy is redacted either way.
+      if (newMessage.guild && !newMessage.author?.bot && containsSecret(newMessage.content)
+        && !(newMessage.client.isDefaultBot && await shouldIgnoreGuild(newMessage.guild.id))) {
+        if (await scanSecrets(newMessage, { edited: true })) return;
+      }
 
-      // Update cached content so delete logs show the latest version (fire-and-forget)
+      // The stored copy BEFORE this edit overwrites it: the edit log's "Before" and the first entry of the message's
+      // edit history (core/message-revisions.js). Opted-out members have no stored copy and no history.
+      const optedOut = newMessage.author?.id ? await isMessageLoggingOptedOut(newMessage.author.id) : false;
+      const prior = newMessage.guild && !optedOut ? await getMessageById(newMessage.id) : null;
+
+      await logMessageUpdate(oldMessage, newMessage, { prior });
+
+      // Store the latest version (text, attachments, embeds; any author) so delete logs show it, and so a message
+      // this bot never saw being sent is stored from its first edit (opted-out members excluded), then keep the
+      // version this edit replaced and the new one in message_revisions.
+      // A real edit is written at once (message_revisions needs the row id); every other update (unfurls, pins,
+      // refreshed attachment URLs) goes through the write-behind buffer like a new message.
       if (newMessage.guild) {
-        updateMessageContent(newMessage.id, newMessage.content);
+        if (isRealEdit(oldMessage, newMessage)) {
+          saveMessage(newMessage)
+            .then((rowId) => (rowId ? recordEdit(oldMessage, newMessage, { prior, rowId }) : null))
+            .catch(() => {});
+        } else {
+          queueMessage(newMessage);
+        }
       }
 
       // An edit can add a filtered word to a message that was clean when it was sent.

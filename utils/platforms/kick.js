@@ -191,12 +191,17 @@ async function getStreamDetails(username) {
 }
 
 /**
- * Batch check multiple Kick streamers at once (up to 50)
- * Uses the /livestreams endpoint for efficiency
- * @param {Array<{username: string, broadcaster_user_id: number}>} streamers - Array of streamers with their IDs
- * @returns {Promise<Map<number, Object>>} Map of broadcaster_user_id to livestream data
+ * Batch live check for up to 50 Kick broadcasters (official API, app token).
+ *
+ * Uses GET /public/v1/channels?broadcaster_user_id=... (documented limit 50) and keeps the channels whose
+ * stream.is_live is true. It used GET /public/v1/livestreams until 2026-11-21: that endpoint is deprecated, and
+ * it answers 500 for the WHOLE batch when one id is not a broadcaster user id (a legacy channel id stored
+ * for a channel added before the official API), so the fast lane failed every pass. /channels skips
+ * unknown ids and returns 200.
+ * @param {number[]} broadcasterIds
+ * @returns {Promise<Map<number, Object>>} live channels: broadcaster_user_id -> stream data
  */
-async function batchCheckLiveStreamers(broadcasterIds) {
+async function batchCheckLiveStreamers(broadcasterIds, { throwOnError = false } = {}) {
     if (!Array.isArray(broadcasterIds) || broadcasterIds.length === 0) {
         return new Map();
     }
@@ -206,16 +211,16 @@ async function batchCheckLiveStreamers(broadcasterIds) {
 
     const token = await getAccessToken();
     if (!token) {
+        if (throwOnError) throw new Error('no Kick app token');
         logger.error('[Kick API] Cannot batch check - no access token');
         return new Map();
     }
 
     try {
-        // Build query string with multiple broadcaster_user_id params
         const params = new URLSearchParams();
         ids.forEach(id => params.append('broadcaster_user_id', id.toString()));
 
-        const response = await axios.get(`${KICK_API_BASE}/livestreams?${params.toString()}`, {
+        const response = await axios.get(`${KICK_API_BASE}/channels?${params.toString()}`, {
             headers: {
                 'Authorization': `Bearer ${token}`,
                 'Content-Type': 'application/json'
@@ -225,28 +230,52 @@ async function batchCheckLiveStreamers(broadcasterIds) {
 
         const result = new Map();
         if (response.data && response.data.data) {
-            for (const stream of response.data.data) {
-                result.set(stream.broadcaster_user_id, {
+            for (const ch of response.data.data) {
+                if (!ch?.stream?.is_live) continue;
+                result.set(ch.broadcaster_user_id, {
                     is_live: true,
-                    title: stream.stream_title,
-                    viewer_count: stream.viewer_count || 0,
-                    thumbnail_url: stream.thumbnail,
-                    started_at: stream.started_at,
-                    game_name: stream.category?.name || 'Not Set',
-                    slug: stream.slug
+                    title: ch.stream_title,
+                    viewer_count: ch.stream.viewer_count || 0,
+                    thumbnail_url: ch.stream.thumbnail,
+                    started_at: ch.stream.start_time,
+                    game_name: ch.category?.name || 'Not Set',
+                    slug: ch.slug
                 });
             }
-            logger.info(`[Kick API] Batch check found ${result.size} live streamers out of ${ids.length} checked`);
+            // debug: the go-live fast lane (core/feeds/kick-live-push.js) calls this every 20 s
+            logger.debug(`[Kick API] Batch check found ${result.size} live streamers out of ${ids.length} checked`);
         }
 
         return result;
 
     } catch (error) {
+        if (throwOnError) throw error; // the go-live fast lane reports it through feed health (no log every 20 s)
         logger.error('[Kick API] Batch check failed:', {
             error: error.response?.data || error.message
         });
         return new Map();
     }
+}
+
+/**
+ * Broadcaster user ids for up to 50 channel slugs (GET /public/v1/channels?slug=..., documented: up to 50 slugs,
+ * each at most 25 characters). Throws on an API error. Returns Map(lower-case slug -> broadcaster_user_id);
+ * a slug Kick does not know is simply absent.
+ */
+async function broadcasterIdsBySlug(slugs) {
+    const list = [...new Set((slugs || []).map(x => String(x || '').toLowerCase()).filter(x => x && x.length <= 25))].slice(0, 50);
+    if (!list.length) return new Map();
+    const token = await getAccessToken();
+    if (!token) throw new Error('no Kick app token');
+    const params = new URLSearchParams();
+    list.forEach(x => params.append('slug', x));
+    const response = await axios.get(`${KICK_API_BASE}/channels?${params.toString()}`, {
+        headers: { 'Authorization': `Bearer ${token}` },
+        timeout: 15000
+    });
+    const out = new Map();
+    for (const ch of response.data?.data || []) if (ch?.slug && ch.broadcaster_user_id) out.set(String(ch.slug).toLowerCase(), Number(ch.broadcaster_user_id));
+    return out;
 }
 
 /**
@@ -294,4 +323,4 @@ async function fetchAndUpdateChatroomId(username) {
     }
 }
 
-export { getKickUser, isStreamerLive, getStreamDetails, batchCheckLiveStreamers, getAccessToken, fetchAndUpdateChatroomId };
+export { getKickUser, isStreamerLive, getStreamDetails, batchCheckLiveStreamers, broadcasterIdsBySlug, getAccessToken, fetchAndUpdateChatroomId };

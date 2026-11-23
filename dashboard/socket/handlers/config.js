@@ -1,90 +1,41 @@
 /**
  * Config Socket Handler
- * Handles real-time config updates
+ *
+ * config:get reads one feature's config row for a guild. It used to answer anyone, including anonymous sockets,
+ * for any guild id (audit 2026-11-22 H5); now only for a guild this socket was authorised for by join:guild
+ * (socket/index.js socketCanManageGuild: signed-in, live Manage Server or bot-manager, or super-admin).
+ * config:update was removed: it saved nothing and only rebroadcast what the client sent to the guild's room,
+ * and no page listens for it.
  */
 
 import pool from '../../../utils/db.js';
 import logger from '../../../utils/logger.js';
 
+// Map feature to table
+const TABLE_MAP = Object.freeze({
+    moderation: 'moderation_config',
+    automod: 'automod_config',
+    leveling: 'level_config',
+    economy: 'economy_config',
+    welcome: 'welcome_settings',
+    starboard: 'starboard_config',
+    suggestions: 'suggestion_config',
+    tickets: 'ticket_config',
+});
+
+const mayRead = (socket, guildId) => !!guildId && socket.authorizedGuilds instanceof Set && socket.authorizedGuilds.has(String(guildId));
+
 export function configHandler(io, socket) {
-    const user = socket.user;
-
-    /**
-     * Handle config update request
-     * Client sends config changes, server saves and broadcasts
-     */
-    socket.on('config:update', async (data) => {
-        try {
-            const { guildId, feature, config } = data;
-
-            if (!guildId || !feature || !config) {
-                socket.emit('config:error', {
-                    feature,
-                    error: 'Missing required fields'
-                });
-                return;
-            }
-
-            // Verify user has permission (basic check)
-            if (!socket.currentGuildId || socket.currentGuildId !== guildId) {
-                socket.emit('config:error', {
-                    feature,
-                    error: 'Not authorized for this guild'
-                });
-                return;
-            }
-
-            // Log the update
-            logger.info(`[Socket Config] ${user.username} updating ${feature} for guild ${guildId}`);
-
-            // Broadcast to all clients viewing this guild
-            io.to(`guild:${guildId}`).emit('config:updated', {
-                feature,
-                config,
-                updatedBy: user.username,
-                timestamp: Date.now()
-            });
-
-            // Confirm to sender
-            socket.emit('config:saved', {
-                feature,
-                success: true,
-                timestamp: Date.now()
-            });
-
-        } catch (error) {
-            logger.error('[Socket Config] Error:', error);
-            socket.emit('config:error', {
-                feature: data?.feature,
-                error: 'Failed to save config'
-            });
-        }
-    });
-
-    /**
-     * Request current config for a feature
-     */
     socket.on('config:get', async (data) => {
         try {
-            const { guildId, feature } = data;
-
-            if (!guildId || !feature) {
+            const { guildId, feature } = data || {};
+            if (!guildId || !feature) return;
+            if (!mayRead(socket, guildId)) {
+                socket.emit('config:error', { feature, error: 'Not authorized for this guild' });
                 return;
             }
 
-            // Map feature to table
-            const tableMap = {
-                'moderation': 'moderation_config',
-                'automod': 'automod_config',
-                'leveling': 'level_config',
-                'economy': 'economy_config',
-                'welcome': 'welcome_settings',
-                'starboard': 'starboard_config',
-                'suggestions': 'suggestion_config',
-                'tickets': 'ticket_config'
-            };
-
-            const table = tableMap[feature];
+            const table = TABLE_MAP[feature];
             if (!table) {
                 socket.emit('config:data', { feature, config: null });
                 return;
@@ -92,7 +43,7 @@ export function configHandler(io, socket) {
 
             const [rows] = await pool.execute(
                 `SELECT * FROM ${table} WHERE guild_id = ?`,
-                [guildId]
+                [String(guildId)]
             );
 
             socket.emit('config:data', {
@@ -110,7 +61,7 @@ export function configHandler(io, socket) {
      */
     socket.on('config:subscribe', (features) => {
         if (!Array.isArray(features)) return;
-        socket.subscribedFeatures = features;
+        socket.subscribedFeatures = features.slice(0, 20).map(String);
     });
 }
 

@@ -25,7 +25,7 @@
     <div class="sbmo-bar"><span id="sbmo-progress"></span></div>
 </div>
 <audio id="sbmo-audio" preload="auto"></audio>
-<script type="application/json" id="sbmo-data"><%- JSON.stringify({ key }).replace(/</g, '\\u003c') %></script>
+<script type="application/json" id="sbmo-data"><%- (JSON.stringify({ key }) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %></script>
 <script src="/js/stream-bot-music-overlay.js" defer></script>
 <% } else { %>
 <p class="sbmo-gone">This music player link is not valid any more. Copy the current one from the Music page.</p>

@@ -1,0 +1,96 @@
+/*
+ * Web Push for the installable dashboard app (2026-11-21). Module map:
+ *
+ *   crypto.js   RFC 8291 encryption, RFC 8292 VAPID, endpoint allow-list (no dependency)
+ *   store.js    push_subscriptions, push_preferences (migration 485)
+ *   service.js  categories, settings, sending, rate limits
+ *
+ *   getPush()                       the process-wide service (keys from VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY, VAPID_SUBJECT)
+ *   pushModAlert(guildId)           a harassment-detector alert or an AI moderation card was posted in that server
+ *   pushGoLive(guildId, streamer)   CertiFried posted a go-live there
+ *   pushStudioLost(ownerDiscordId, { live })   the streamer's CertiFried Studio dropped its connection
+ *   watchServerAlerts(client)       a webhook message in #server-alerts → a push to the owner only
+ * The hooks are fire-and-forget: they never throw and never wait for a push service.
+ */
+import { createPushStore } from './store.js';
+import { createPushService } from './service.js';
+
+let instance = null;
+
+function botGuild(guildId) {
+    try { return globalThis.botManager?.getClientForGuild?.(guildId)?.guilds?.cache?.get(guildId) || null; } catch { return null; }
+}
+
+/** Is this person still allowed to get this server's category? Mod alerts: Manage Server or a bot-manager role (the
+ * dashboard's own rule, core/protection-exempt.js liveConfigAccess) or Moderate Members. Go-live: still a member. */
+export async function verifyGuildAccess(guildId, userId, category) {
+    const guild = botGuild(guildId);
+    if (!guild) return false;
+    const member = await guild.members.fetch(String(userId)).catch(() => null);
+    if (!member) return false;
+    if (category === 'go_live') return true;
+    try {
+        if (member.permissions?.has?.('ManageGuild') || member.permissions?.has?.('ModerateMembers') || member.permissions?.has?.('Administrator')) return true;
+        const { liveConfigAccess } = await import('../protection-exempt.js');
+        return !!(await liveConfigAccess(guild, String(userId)))?.ok;
+    } catch { return false; }
+}
+
+export function getPush() {
+    if (instance) return instance;
+    const build = async () => {
+        const [{ default: pool }, { default: encryption }, { default: logger }] = await Promise.all([
+            import('../../utils/db.js'), import('../../utils/encryption.js'), import('../../utils/logger.js'),
+        ]);
+        return createPushService({
+            store: createPushStore({ db: pool, encryption }),
+            keys: { publicKey: process.env.VAPID_PUBLIC_KEY, privateKey: process.env.VAPID_PRIVATE_KEY, subject: process.env.VAPID_SUBJECT || 'https://certifriedmultitool.com' },
+            verifyGuild: verifyGuildAccess,
+            guildName: (id) => botGuild(id)?.name || null,
+            logger,
+        });
+    };
+    // A thin proxy so callers can use getPush().x() before the lazy imports finish.
+    const ready = build();
+    const call = (name) => async (...args) => (await ready)[name](...args);
+    instance = {
+        ready,
+        get enabled() { return !!(process.env.VAPID_PUBLIC_KEY && process.env.VAPID_PRIVATE_KEY); },
+        get publicKey() { return process.env.VAPID_PUBLIC_KEY || null; },
+        subscribe: call('subscribe'), unsubscribe: call('unsubscribe'), devices: call('devices'), removeDevice: call('removeDevice'),
+        prefs: call('prefs'), savePrefs: call('savePrefs'), notifyUser: call('notifyUser'), notifyGuild: call('notifyGuild'), notifyOwner: call('notifyOwner'),
+        async available() { try { return await (await import('../../utils/db.js')).default.query('SELECT 1 FROM push_subscriptions LIMIT 0').then(() => true); } catch { return false; } },
+    };
+    return instance;
+}
+
+const quiet = (p) => { Promise.resolve(p).catch(() => {}); };
+
+export function pushModAlert(guildId) {
+    if (!guildId) return;
+    quiet(getPush().notifyGuild(String(guildId), 'mod_alerts', { url: `/manage/${guildId}`, tag: `mod-${guildId}` }));
+}
+export function pushGoLive(guildId, streamer = null) {
+    if (!guildId) return;
+    quiet(getPush().notifyGuild(String(guildId), 'go_live', { url: `/manage/${guildId}`, tag: `live-${guildId}-${String(streamer || '').toLowerCase().slice(0, 20)}`, streamer }));
+}
+export function pushStudioLost(ownerDiscordId, { live = false } = {}) {
+    if (!ownerDiscordId) return;
+    quiet(getPush().notifyUser(String(ownerDiscordId), 'studio', {
+        title: 'CertiFried Studio', body: live ? 'Studio lost its connection while you were live' : 'Studio lost its connection', url: '/stream/bot/devices', tag: 'studio-lost',
+    }));
+}
+
+/** #server-alerts gets the server alerts through a webhook (server-guard and Alertmanager); each one also pings the
+ * owner's devices with a fixed sentence. Content is never copied into the push. */
+export function watchServerAlerts(client, channelId = process.env.SERVER_ALERTS_CHANNEL_ID || '1573581665169580154') {
+    if (!client?.on || !channelId) return;
+    client.on('messageCreate', (m) => {
+        try {
+            if (m.channelId !== channelId || !m.webhookId) return;
+            quiet(getPush().notifyOwner('server_alerts', { title: 'Server alert', body: 'New alert in #server-alerts', url: '/super-admin', tag: `srv-${m.id}`, urgency: 'high' }));
+        } catch { /* never break message handling */ }
+    });
+}
+
+export default { getPush, pushModAlert, pushGoLive, pushStudioLost, watchServerAlerts, verifyGuildAccess };

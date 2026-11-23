@@ -1,0 +1,59 @@
+<%#
+  GET /studio/web/alerts and /studio/web/layout (dashboard/routes/studio-web.js), signed in. Locals: user, kind ('alerts' or
+  'layout'). The list is read by /js/studio-web/lists.js from GET /stream/bot/api/overlays (the bot process, so "open in OBS"
+  is live) and a new one is made with POST /stream/bot/api/overlays; each opens its editor at /studio/web/<kind>/<id>.
+%>
+<%
+  const _alerts = kind === 'alerts';
+  const _title = _alerts ? 'Alerts' : 'Layout editor';
+%>
+<!DOCTYPE html>
+<html data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>" lang="en">
+<head>
+<%- include('partials/site-head', { title: _title + ' · Studio Web · CertiFried', description: _alerts ? 'Alert boxes for follows, subs, Bits, raids and tips, with variations, sounds, read-aloud and your own code.' : 'Several overlays on one canvas, placed by dragging, for one OBS browser source.', noindex: true }) %>
+    <link rel="stylesheet" href="/css/cf-settings.css">
+    <link rel="stylesheet" href="/css/studio-web.css">
+</head>
+<body class="cfs-body cf-site">
+<%- include('partials/site-header', { user: locals.user || null }) %>
+<main id="main-content" class="cf-main" tabindex="-1">
+<div class="cf-page sw-page">
+<%- include('partials/studio-web-shell-open', { current: kind }) %>
+    <div class="cf-page-head">
+        <div>
+            <h1 class="cf-page-title"><%= _title %></h1>
+            <% if (_alerts) { %>
+            <p class="cf-page-sub">An alert box shows follows, subs, gifts, Bits, raids, redemptions, tips, Kick and YouTube events one at a time. Each alert has its own text with variables, image or video, sound and read-aloud, variations by amount or tier, and you can write your own HTML, CSS and JavaScript for the whole box. Preview changes before saving, and Test sends an alert through the real overlay.</p>
+            <% } else { %>
+            <p class="cf-page-sub">A layout puts several of your overlays (alert box, goals, chat, event list, labels, timer, heart rate, now playing, credits and the rest) on one 1920 × 1080 canvas. Drag and resize them, then add one browser source to OBS.</p>
+            <% } %>
+        </div>
+    </div>
+    <div class="cf-notice" id="swls-msg" role="status" aria-live="polite" hidden><div class="cf-notice-body" id="swls-msg-text"></div></div>
+
+    <section class="cf-section" aria-labelledby="swls-title">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="swls-title"><%= _alerts ? 'Your alert boxes' : 'Your layouts' %></h2>
+            <p class="cf-section-desc"><%= _alerts ? 'Most streamers need one. A second one can sit in another scene with a different look.' : 'Overlays shown in a layout still work on their own as well.' %></p></div>
+            <div class="cf-section-actions"><button type="button" class="btn btn-primary btn-sm" id="swls-new"><%= _alerts ? 'New alert box' : 'New layout' %></button></div></header>
+        <div class="cf-rows" id="swls-list" data-kind="<%= kind %>">
+            <div class="cf-state cf-state--compact"><p class="cf-state-title">Loading…</p></div>
+        </div>
+    </section>
+
+    <% if (!_alerts) { %>
+    <section class="cf-section" aria-labelledby="swls-how-title">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="swls-how-title">How a layout works</h2></div></header>
+        <div class="cf-rows">
+            <div class="cf-row"><div class="cf-row-text"><p class="cf-row-desc">Each box shows one overlay at the size you give it, and the overlay's widget sits where you choose inside its box. Change an overlay's own look (font, colours, goal target) on its own settings page; the layout picks it up at once.</p></div></div>
+            <div class="cf-row"><div class="cf-row-text"><p class="cf-row-desc">Keyboard: focus a box on the canvas, then use the arrow keys to move it (Shift for bigger steps) and Alt with the arrow keys to resize it.</p></div></div>
+        </div>
+    </section>
+    <% } %>
+<%- include('partials/studio-web-shell-close') %>
+</div>
+</main>
+<%- include('partials/site-footer') %>
+<script src="/js/csrf.js"></script>
+<script src="/js/studio-web/lists.js" defer></script>
+</body>
+</html>

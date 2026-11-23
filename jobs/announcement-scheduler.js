@@ -22,7 +22,7 @@ export function startAnnouncementScheduler(client) {
 
   // Initialize managers for all custom bots
   if (global.botManager?.clients) {
-    for (const [botId, botClient] of global.botManager.clients.entries()) {
+    for (const [botId, botClient] of global.botManager.allClientEntries?.() || global.botManager.clients.entries()) {
       if (botId === 'default') continue;
       announcementsManagers.set(botId, new ScheduledAnnouncementsManager(botClient));
     }
@@ -64,6 +64,11 @@ export function stopAnnouncementScheduler() {
  */
 export function getAnnouncementsManager(guildId) {
   // If no guild ID provided, return default manager (for backwards compatibility)
+  // A process where the scheduler never started (a custom-bot worker, reliability phase 3) builds managers on demand
+  // for commands; the due-announcement pass itself runs once, in the bot process.
+  if (!announcementsManagers.has('default') && global.botManager?.getDefaultClient?.()) {
+    announcementsManagers.set('default', new ScheduledAnnouncementsManager(global.botManager.getDefaultClient()));
+  }
   if (!guildId) {
     return announcementsManagers.get('default');
   }
@@ -72,6 +77,9 @@ export function getAnnouncementsManager(guildId) {
   if (global.botManager) {
     const botId = global.botManager.guildBotMapping.get(guildId);
     if (botId) {
+      if (!announcementsManagers.has(botId) && global.botManager.getClient?.(botId)) {
+        announcementsManagers.set(botId, new ScheduledAnnouncementsManager(global.botManager.getClient(botId)));
+      }
       const manager = announcementsManagers.get(botId);
       if (manager) {
         return manager;

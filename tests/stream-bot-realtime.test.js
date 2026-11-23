@@ -237,6 +237,17 @@ test('offline: queued, delivered in order at the next hello; capabilities respec
     offset = 0;
 });
 
+test('queued actions come back in the order they were queued, even when queued in the same millisecond', async () => {
+    // created_at has millisecond precision, so the id breaks ties: dispatch ids must increase with the order of dispatch.
+    const p2 = await makeProfile(store);
+    const ids = [];
+    for (let i = 0; i < 40; i++) ids.push((await hub.dispatch({ profileId: p2.id, target: 'studio', capability: 'obs', actionType: 'music.prepare', params: { i }, queueSeconds: 120 })).id);
+    assert.deepEqual([...ids].sort(), ids, 'ids sort in dispatch order');
+    assert.equal(new Set(ids).size, 40);
+    assert.ok(ids.every((id) => /^d_[0-9a-f]{24}$/.test(id)));
+    assert.deepEqual((await store.queuedDispatches(p2.id, 'studio', new Date(Date.now() - 1000))).map((r) => r.id), ids, 'delivered in order');
+});
+
 test('onAck (H-758): called once with the final answer, after it is written; off() stops it; queued rows that expire count', async () => {
     await until(() => hub.connected(profile.id).length === 0);
     const d = await device();

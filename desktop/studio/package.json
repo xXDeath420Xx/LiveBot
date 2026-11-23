@@ -1,8 +1,8 @@
 {
   "name": "certifried-studio",
   "productName": "CertiFried Studio",
-  "version": "0.2.14",
-  "description": "CertiFried Studio: carries out CertiFried stream bot actions on your PC (OBS, sounds, hotkeys, lights, Voicemeeter, Stream Deck).",
+  "version": "0.2.21",
+  "description": "CertiFried Studio: carries out CertiFried stream bot actions on your PC (OBS, sounds, hotkeys, lights, Voicemeeter, MIDI, files, VTube Studio and other apps, Stream Deck).",
   "author": "CertiFried",
   "license": "AGPL-3.0-or-later",
   "private": true,
@@ -57,6 +57,7 @@
       "node_modules/node-hid/**/*",
       "src/voice/**/*",
       "src/ble/**/*",
+      "src/input/**/*",
       "node_modules/onnxruntime-node/bin/**/*"
     ],
     "extraResources": [
@@ -110,7 +111,8 @@
       {
         "provider": "generic",
         "url": "https://certifriedmultitool.com/downloads/studio/",
-        "channel": "latest"
+        "channel": "latest",
+        "useMultipleRangeRequest": false
       }
     ]
   }

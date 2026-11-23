@@ -82,7 +82,7 @@ export async function runMonthlyReset(client, { force = false, guildIds = null }
 async function resetGuild(client, guildId, { exemptStaff = false } = {}) {
     let guild = client.guilds.cache.get(guildId);
     if (!guild && global.botManager?.clients) {
-        for (const [, c] of global.botManager.clients) {
+        for (const [, c] of global.botManager.allClientEntries()) {
             guild = c.guilds.cache.get(guildId);
             if (guild) break;
         }

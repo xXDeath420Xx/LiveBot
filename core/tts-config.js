@@ -9,6 +9,7 @@
  * unrestricted behaviour.
  */
 
+import { registerInvalidator, publishInvalidate } from './cache-bus.js';
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
 
@@ -27,7 +28,7 @@ const DEFAULTS = {
     blocked_roles: null,
 };
 
-export function invalidate(guildId) {
+function invalidateInProcess(guildId) {
     cache.delete(guildId);
 }
 
@@ -148,3 +149,7 @@ export function markUsed(guildId, userId) {
 }
 
 export default { getConfig, checkTTS, markUsed, invalidate };
+
+// Every process drops its copy when any process invalidates (cache bus (reliability phase 2), core/cache-bus.js).
+export function invalidate(...args) { const r = invalidateInProcess(...args); publishInvalidate('core/tts-config.js#invalidate', args); return r; }
+registerInvalidator('core/tts-config.js#invalidate', invalidateInProcess);

@@ -13,6 +13,7 @@
  * in rather than requiring a server to guess what exists.
  */
 
+import { registerInvalidator, publishInvalidate } from './cache-bus.js';
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
 import { getConfig as getFeatureConfig } from './feature-config.js';
@@ -29,7 +30,7 @@ export function menusSwitchedOn(cfg) {
 }
 const cache = new Map(); // `${guildId}:${menuName}` -> { value, expires }
 
-export function invalidate(guildId, menuName) {
+function invalidateInProcess(guildId, menuName) {
     if (guildId && menuName) cache.delete(`${guildId}:${menuName}`);
     else cache.clear();
 }
@@ -154,3 +155,7 @@ export async function checkAccess(guildId, menuName, member) {
 }
 
 export default { ensureRows, checkAccess, invalidate, updateMenu };
+
+// Every process drops its copy when any process invalidates (cache bus (reliability phase 2), core/cache-bus.js).
+export function invalidate(...args) { const r = invalidateInProcess(...args); publishInvalidate('core/context-menu-config.js#invalidate', args); return r; }
+registerInvalidator('core/context-menu-config.js#invalidate', invalidateInProcess);

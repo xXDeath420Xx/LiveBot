@@ -1,0 +1,113 @@
+<%#
+  GET /studio/web/filters (dashboard/routes/studio-web.js), signed in: Twitch chat filters for CertiFried's chat bot (the
+  StreamElements / Streamlabs spam filters). /js/studio-web/filters.js reads and saves them through
+  /stream/bot/api/chat-filters (dashboard/routes/studio-web-tools.js); the controls render with the defaults first.
+  Kick channels have the same filters on their own Kick channel page.
+%>
+<!DOCTYPE html>
+<html data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>" lang="en">
+<head>
+<%- include('partials/site-head', { title: 'Chat filters · Studio Web · CertiFried', description: 'Banned words, links with !permit, caps, symbols, repeats and length for your Twitch chat.', noindex: true }) %>
+    <link rel="stylesheet" href="/css/cf-settings.css">
+    <link rel="stylesheet" href="/css/studio-web.css">
+</head>
+<%- include('partials/studio-web-page-open', { current: 'filters', swTitle: 'Chat filters',
+
+    swSub: 'CertiFried\'s chat bot removes messages in your Twitch chat that break these rules and, if you like, says why. You and the roles you choose are never filtered. Kick channels have the same filters on their Kick channel page.' }) %>
+
+    <section class="cf-section" aria-labelledby="swf-ch-title" id="swf-pick" hidden>
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="swf-ch-title">Channel</h2></div></header>
+        <div class="cf-rows">
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="swf-channel">Twitch channel</label></div>
+                <div class="cf-row-control"><select id="swf-channel"></select></div></div>
+        </div>
+    </section>
+    <div id="swf-empty" class="cf-rows"><div class="cf-state cf-state--compact"><p class="cf-state-title">Loading…</p></div></div>
+
+    <form id="swf-form" novalidate hidden>
+    <section class="cf-section" aria-labelledby="swf-rules-title">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="swf-rules-title">Rules</h2>
+            <p class="cf-section-desc">Each rule is off until you switch it on. Banned words are checked first, then links, caps, symbols, repeats and length.</p></div></header>
+        <div class="cf-rows">
+            <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="swf-links">Links</label><p class="cf-row-desc">Remove messages with a web address. A moderator can type <code>!permit name</code> to let that viewer post one in the next 60 seconds.</p></div>
+                <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="swf-links" data-f="links"></div></div>
+            <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="swf-caps">Capital letters</label><p class="cf-row-desc">Remove messages that are mostly capitals.</p></div>
+                <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="swf-caps" data-f="caps"></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="swf-caps-pct">Capitals limit</label><p class="cf-row-desc">The share of letters that may be capitals, 10 to 100, on messages with at least the letters below.</p></div>
+                <div class="cf-row-control"><div class="cf-input-unit"><input id="swf-caps-pct" type="number" min="10" max="100" value="70" data-f="caps_pct"><span class="cf-unit">%</span></div></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="swf-caps-min">Only messages with at least</label></div>
+                <div class="cf-row-control"><div class="cf-input-unit"><input id="swf-caps-min" type="number" min="1" max="100" value="8" data-f="min_len_for_caps"><span class="cf-unit">letters</span></div></div></div>
+            <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="swf-symbols">Symbols</label><p class="cf-row-desc">Remove messages that are mostly symbols and punctuation (8 characters or more).</p></div>
+                <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="swf-symbols" data-f="symbols"></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="swf-sym-pct">Symbols limit</label></div>
+                <div class="cf-row-control"><div class="cf-input-unit"><input id="swf-sym-pct" type="number" min="10" max="100" value="60" data-f="symbols_pct"><span class="cf-unit">%</span></div></div></div>
+            <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="swf-repeats">Repeats</label><p class="cf-row-desc">Remove one character typed over and over, or one word said again and again in the same message.</p></div>
+                <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="swf-repeats" data-f="repeats"></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="swf-rep-chars">Same character in a row</label></div>
+                <div class="cf-row-control"><div class="cf-input-unit"><input id="swf-rep-chars" type="number" min="4" max="50" value="10" data-f="repeat_chars"><span class="cf-unit">times</span></div></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="swf-rep-words">Same word in one message</label></div>
+                <div class="cf-row-control"><div class="cf-input-unit"><input id="swf-rep-words" type="number" min="3" max="50" value="5" data-f="repeat_words"><span class="cf-unit">times</span></div></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="swf-maxlen">Longest message</label><p class="cf-row-desc">0 allows any length (Twitch's own limit is 500).</p></div>
+                <div class="cf-row-control"><div class="cf-input-unit"><input id="swf-maxlen" type="number" min="0" max="500" value="0" data-f="max_len"><span class="cf-unit">chars</span></div></div></div>
+            <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="swf-emotes">Emote-only messages</label><p class="cf-row-desc">Remove messages that are nothing but Twitch emotes. This was always on before; switch it off here.</p></div>
+                <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="swf-emotes" checked></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="swf-words">Banned words and phrases</label><p class="cf-row-desc">Separate them with commas. A word matches only on its own, so "ass" does not catch "class"; <code>*</code> is a wildcard, so <code>scam*</code> also catches "scammer".</p></div>
+                <div class="cf-row-control"><textarea id="swf-words" rows="4" maxlength="4000" spellcheck="false" data-f="words"></textarea></div></div>
+        </div>
+    </section>
+
+    <section class="cf-section" aria-labelledby="swf-pun-title">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="swf-pun-title">What happens to the viewer</h2>
+            <p class="cf-section-desc">The message is always removed. A rule can also time the viewer out, every time or only when they break a rule again soon after. You and your moderators are never timed out.</p></div>
+            <div class="cf-section-actions"><span class="cf-pill" id="swf-to-pill" hidden></span></div></header>
+        <p class="cf-status-line sw-pun-note" id="swf-to-note" role="status" hidden><span id="swf-to-text"></span> <a id="swf-to-link" href="/stream/bot/connections">Open Connections</a></p>
+        <div class="cf-rows" id="swf-pun">
+<% [['words', 'Banned words'], ['links', 'Links'], ['caps', 'Capital letters'], ['symbols', 'Symbols'], ['repeats', 'Repeats'], ['max_len', 'Longest message'], ['emotes', 'Emote-only messages']].forEach(function (r) { %>
+            <div class="cf-row sw-pun-row" data-p="<%= r[0] %>"><div class="cf-row-text"><label class="cf-row-label" for="swf-p-<%= r[0] %>"><%= r[1] %></label></div>
+                <div class="cf-row-control sw-inline-tools">
+                    <select id="swf-p-<%= r[0] %>" data-pf="action"><option value="delete">Delete the message</option><option value="timeout">Delete and time out</option><option value="escalate">Delete; time out a repeat</option></select>
+                    <span class="cf-input-unit sw-pun-num" data-show="timeout escalate"><input type="number" min="1" max="1209600" value="600" data-pf="seconds" aria-label="<%= r[1] %>: timeout length in seconds"><span class="cf-unit">seconds</span></span>
+                    <span class="cf-input-unit sw-pun-num" data-show="escalate"><span class="cf-unit">within</span><input type="number" min="1" max="1440" value="10" data-pf="windowMin" aria-label="<%= r[1] %>: a repeat counts within this many minutes"><span class="cf-unit">min</span></span>
+                </div></div>
+<% }); %>
+        </div>
+        <p class="cf-section-desc sw-pun-foot">A repeat is any filtered message from the same viewer within the minutes you set. Timeouts are made with your own Twitch account, like the chat dock, and are listed in your event log.</p>
+    </section>
+
+    <section class="cf-section" aria-labelledby="swf-ex-title">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="swf-ex-title">Who the filters skip</h2>
+            <p class="cf-section-desc">You, the broadcaster, are always skipped.</p></div></header>
+        <div class="cf-rows">
+            <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="swf-ex-mod">Moderators</label></div>
+                <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="swf-ex-mod" data-ex="mod" checked></div></div>
+            <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="swf-ex-vip">VIPs</label></div>
+                <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="swf-ex-vip" data-ex="vip" checked></div></div>
+            <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="swf-ex-sub">Subscribers</label><p class="cf-row-desc">Founders count as subscribers.</p></div>
+                <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="swf-ex-sub" data-ex="sub"></div></div>
+            <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="swf-warn">Say why in chat</label><p class="cf-row-desc">The bot answers "@name too many capital letters." when it removes a message. Off removes it quietly.</p></div>
+                <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="swf-warn" data-f="warn" checked></div></div>
+        </div>
+        <div class="cf-section-foot">
+            <span class="cf-status-line" id="swf-status" role="status" aria-live="polite"></span>
+            <button type="submit" class="btn btn-primary">Save filters</button>
+        </div>
+    </section>
+
+    <section class="cf-section" aria-labelledby="swf-try-title">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="swf-try-title">Try a message</h2>
+            <p class="cf-section-desc">Uses the settings on this page, saved or not. Nothing is sent to chat.</p></div></header>
+        <div class="cf-rows">
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="swf-try-text">Message</label></div>
+                <div class="cf-row-control"><input type="text" id="swf-try-text" maxlength="500" placeholder="FREE FOLLOWERS at example.com!!!!!!!!!!"></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="swf-try-role">Sent by</label></div>
+                <div class="cf-row-control sw-inline-tools"><select id="swf-try-role"><option value="viewer">A viewer</option><option value="sub">A subscriber</option><option value="vip">A VIP</option><option value="mod">A moderator</option></select>
+                    <button type="button" class="btn btn-secondary btn-sm" id="swf-try">Try it</button></div></div>
+            <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="swf-try-repeat">As a repeat</label><p class="cf-row-desc">As if the viewer had just broken a rule.</p></div>
+                <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="swf-try-repeat"></div></div>
+            <div class="cf-row"><div class="cf-row-text"><p class="cf-row-label">Result</p></div>
+                <div class="cf-row-control"><p class="cf-status-line" id="swf-try-out" role="status" aria-live="polite">Not tried yet.</p></div></div>
+        </div>
+    </section>
+    </form>
+
+<%- include('partials/studio-web-page-close', { swScript: 'filters.js' }) %>

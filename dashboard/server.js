@@ -1,5 +1,7 @@
 import express from 'express';
 import passport from 'passport';
+import { sealSecret, openSecret } from '../utils/secret-field.js';
+import { serializeSessionUser, deserializeSessionUser } from './config/session-user.js';
 import { Strategy as DiscordStrategy } from 'passport-discord';
 import dotenv from 'dotenv';
 import path from 'path';
@@ -10,17 +12,24 @@ import { SOCIAL_PLATFORMS, MEDIA_HOSTS, BLOCKED_HOSTS, MONETISATION_HOSTS, regis
 import { invalidate as invalidateLinkPolicy } from '../core/link-filter.js';
 import { liveConfigAccess } from '../core/protection-exempt.js';
 import logger from '../utils/logger.js';
+import { captureError } from '../utils/error-tracking.js';
 import configCache from '../utils/configCache.js';
 import { getCatalog } from '../core/command-catalog.js';
 import { PermissionsBitField, EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle } from 'discord.js';
 import fs from 'fs';
 import multer from 'multer';
 import helmet from 'helmet';
+import cspReportRouter from './routes/csp-report.js';
+import { turnstileCardGuard, turnstileSiteKey } from '../utils/turnstile.js';
 import rateLimit from 'express-rate-limit';
 import { ZONES as FOURTWENTY_ZONES } from '../utils/fourtwenty.js';
 import { getInstalledVoices } from '../utils/piper-tts.js';
 import { isSuperAdmin } from '../utils/constants.js';
 import { csrfProtection, csrfToken } from '../utils/csrf-protection.js';
+import { validateAnnounceTemplate } from '../utils/announce-template.js';
+import { parseRecoCardsUrl, guardBrowserRequests, RECOCARDS_HOSTS } from '../utils/browser-guard.js';
+import { liveGuildAccess } from './services/guild-access.js';
+import { safeCardUrl, safeCssColor, safeFontName, sanitizeCardForRender, isCardOwner, ownedCardIds, rememberOwnedCard, forgetOwnedCard, LEGACY_OWNER_COOKIE } from '../utils/card-safety.js';
 import { cfxProxy, attachCfxUpgrade, cfxDiscordSession } from '../services/certifried-extension/integration/dashboard-proxy.js';
 import { oldGameRoutes } from '../services/cfx/integrations/cutover.js';
 import greenhouseRouter from './routes/greenhouse.js';
@@ -64,13 +73,14 @@ import { validateCustomTheme, buildCustomTheme } from '../core/custom-theme.js';
 import { parseVideoUrl } from '../utils/video-embed.js';
 import { randomDropkick } from '../utils/dropkick-places.js';
 import { createSessionMiddleware, sessionActivityMiddleware } from './config/session.js';
-import ebookRecordRouter from './routes/ebook-record.js';
 import fourthwallWebhookRouter from './routes/webhooks/fourthwall.js';
 import kofiWebhookRouter from './routes/webhooks/kofi.js';
 import kickWebhooksRouter from './routes/kick-webhooks.js';
 import twitchEventSubRouter from './routes/webhooks/twitch-eventsub.js';
 import throneWebhookRouter from './routes/webhooks/throne.js';
 import discordWebhookEventsRouter from './routes/webhooks/discord-events.js';
+import youtubeWebSubRouter from './routes/webhooks/youtube-websub.js';
+import streamBotHooksRouter from './routes/stream-bot-hooks.js';
 import publicCheckurlRouter from './routes/public/checkurl.js';
 import publicStatusRouter from './routes/public/status.js';
 import publicScamsRouter from './routes/public/scams.js';
@@ -104,6 +114,12 @@ import { MOUNTS, slashPath, isContainer } from '../core/command-mounts.js';
 // Slash or text, and what to type, for the Commands page (slash/text split, 2026-11-18).
 import { describePath as describeCommandPath } from '../core/universal-commands.js';
 import { commandType } from '../core/command-registration.js';
+// Reliability phase 2: the same dashboard also runs as its own app (cf-dashboard) with the bots behind the bridge.
+import { isDashboardProcess } from '../utils/process-role.js';
+import { correlationMiddleware } from '../core/correlation.js';
+import { shadowMiddleware, shadowSessionGuard } from '../core/bot-bridge/shadow.js';
+import { guildHydrationMiddleware } from '../core/bot-bridge/consumer.js';
+import { listenHost as listenHostFor } from '../utils/listen-host.js';
 
 dotenv.config();
 
@@ -242,7 +258,12 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const app = express();
-const port = process.env.DASHBOARD_PORT || 3001;
+// Behind cf-edge (services/edge/edge.js, 2026-11-21) the dashboard listens on a loopback-only backend port and cf-edge
+// owns :3001, holding requests while this process restarts. Without CF_DASHBOARD_BACKEND_PORT (staging, or a tree
+// from before the edge) it listens on DASHBOARD_PORT as before.
+const port = process.env.CF_DASHBOARD_BACKEND_PORT || process.env.DASHBOARD_PORT || 3001;
+// Loopback by default (2026-11-22 audit; staging listens here directly on :13001 behind nginx). CF_DASHBOARD_HOST=* opens it.
+const listenHost = listenHostFor('CF_DASHBOARD_HOST');
 let client;
 
 function start(botClient) {
@@ -257,6 +278,13 @@ function start(botClient) {
     // Disable ETag header
     app.set('etag', false);
 
+    // cf-dashboard only (no gateway session here): requests cf-edge replays to compare with the bot process run
+    // read-only (core/bot-bridge/shadow.js). Must be the first middleware. Nothing changes in the bot process.
+    if (isDashboardProcess()) app.use(shadowMiddleware());
+    // One correlation id per request (core/correlation.js; X-CF-Cid from cf-edge or made here): every line logged while
+    // handling it, and the bot-bridge calls it makes to the bot process, carry the field cid.
+    app.use(correlationMiddleware());
+
     // Get real client IP (Cloudflare sets CF-Connecting-IP, bypasses trust proxy hop issues)
     const getClientIp = (req) => req.headers['cf-connecting-ip'] || req.headers['x-forwarded-for']?.split(',')[0]?.trim() || req.ip;
 
@@ -265,7 +293,7 @@ function start(botClient) {
         contentSecurityPolicy: {
             directives: {
                 defaultSrc: ["'self'"],
-                scriptSrc: ["'self'", "'unsafe-inline'", "https://cdn.jsdelivr.net", "https://cdnjs.cloudflare.com"],
+                scriptSrc: ["'self'", "'unsafe-inline'", "https://cdn.jsdelivr.net", "https://cdnjs.cloudflare.com", "https://challenges.cloudflare.com"],
                 scriptSrcAttr: ["'unsafe-inline'"],
                 styleSrc: ["'self'", "'unsafe-inline'", "https://fonts.googleapis.com", "https://cdnjs.cloudflare.com", "https://cdn.jsdelivr.net"],
                 fontSrc: ["'self'", "https://fonts.gstatic.com", "https://cdnjs.cloudflare.com"],
@@ -273,9 +301,12 @@ function start(botClient) {
                 connectSrc: ["'self'", "https://api.twitch.tv", "https://kick.com", "https://api.giphy.com", "blob:"],
                 mediaSrc: ["'self'", "blob:", "https:"],
                 // Card signatures can embed a video player; nothing else may be framed
-                frameSrc: ["https://www.youtube-nocookie.com", "https://www.youtube.com", "https://player.vimeo.com"],
+                // Turnstile (utils/turnstile.js) runs in an iframe from challenges.cloudflare.com
+                frameSrc: ["https://www.youtube-nocookie.com", "https://www.youtube.com", "https://player.vimeo.com", "https://challenges.cloudflare.com"],
                 objectSrc: ["'none'"],
-                upgradeInsecureRequests: []
+                upgradeInsecureRequests: [],
+                // Violations are logged by dashboard/routes/csp-report.js (mounted below, before the session and CSRF check)
+                reportUri: ["/csp-report"]
             }
         },
         crossOriginEmbedderPolicy: false, // Allow embedding images from external sources
@@ -285,6 +316,8 @@ function start(botClient) {
             preload: true
         }
     }));
+    app.use(cspReportRouter);   // POST /csp-report (see reportUri above)
+    app.locals.turnstileSiteKey = turnstileSiteKey();   // public site key for the Turnstile widget, null when off
 
     // CertiFried Tycoon (H-411): /game and /cfx/{api,dist,health} are forwarded to the game server on
     // 127.0.0.1:CFX_PORT. Mounted before the session, rate limiter and body parsers so bodies stream
@@ -315,6 +348,11 @@ function start(botClient) {
             // (Epic side), and the /auth-prefixed authLimiter above covers actual
             // login mutation paths. Throttling /sprites/u/<slug> here just blocks
             // friendly profile views.
+            // Static files never count: a docs page alone pulls dozens of /img thumbnails.
+            if (/^\/(css|js|images|img|icons|backgrounds|fonts|uploads|Havendock-Mods)\//.test(req.path) ||
+                /^\/(favicon\.ico|manifest\.json|manifest\.webmanifest|sw\.js|offline\.html|robots\.txt)$/.test(req.path)) return true;
+            // Staging only: the deploy smoke test runs from this server's own addresses.
+            if (process.env.CF_STAGING === '1' && /^(147\.135\.31\.209|2604:2dc0:100:16d1:)/.test(getClientIp(req) || '')) return true;
             return req.path.startsWith('/css') ||
                    req.path.startsWith('/js') ||
                    req.path.startsWith('/images') ||
@@ -360,25 +398,28 @@ function start(botClient) {
     // Session middleware with MySQL store for persistence and management
     const sessionMiddleware = createSessionMiddleware();
     app.use(sessionMiddleware);
+    // cf-dashboard only: a shadow request never writes the session; a guild page loads that guild's members from
+    // the bot bridge first, so handlers that read guild.members.cache see what the bot process sees.
+    if (isDashboardProcess()) { app.use(shadowSessionGuard); app.use(guildHydrationMiddleware()); }
 
     // Session activity tracking (timeouts, IP/user agent logging)
     app.use(sessionActivityMiddleware);
 
     // Passport configuration
-    passport.serializeUser((user, done) => {
-        done(null, user);
-    });
-
-    passport.deserializeUser((obj, done) => {
-        done(null, obj);
-    });
+    // The Discord access token is sealed in the session store (tokes_web_sessions.data; privacy 2026-11-22) and opened
+    // per request, so req.user.accessToken works as before (core: dashboard/config/session-user.js).
+    passport.serializeUser(serializeSessionUser);
+    passport.deserializeUser(deserializeSessionUser);
 
     passport.use(new DiscordStrategy({
         clientID: process.env.DASHBOARD_CLIENT_ID || process.env.DISCORD_CLIENT_ID,
         clientSecret: process.env.DASHBOARD_CLIENT_SECRET || process.env.DISCORD_CLIENT_SECRET,
         callbackURL: process.env.DASHBOARD_CALLBACK_URL || process.env.DISCORD_CALLBACK_URL,
         scope: ['identify', 'guilds'],
-        prompt: 'none'
+        prompt: 'none',
+        // OAuth `state` (audit 2026-11-22 L1): passport-oauth2 keeps a random value in the session and the callback
+        // must bring it back, so a crafted callback link cannot sign a victim into someone else's account.
+        state: true
     }, (accessToken, refreshToken, profile, done) => {
         profile.accessToken = accessToken;
         logger.info(`User ${profile.username} logged in with ${profile.guilds?.length || 0} guilds`);
@@ -387,6 +428,26 @@ function start(botClient) {
 
     app.use(passport.initialize());
     app.use(passport.session());
+
+    // Absolute session lifetime (audit 2026-11-22 H4): the cookie rolls on every request, so without this a
+    // session lived forever as long as it was used weekly. Seven days after sign-in, sign in again. Sessions
+    // from before this change start their seven days at their next request.
+    const SESSION_ABSOLUTE_MAX_MS = 7 * 24 * 60 * 60 * 1000;
+    app.use((req, res, next) => {
+        if (!req.user || !req.session) return next();
+        const now = Date.now();
+        if (!req.session.loginAt) { req.session.loginAt = now; return next(); }
+        if (now - req.session.loginAt <= SESSION_ABSOLUTE_MAX_MS) return next();
+        const who = req.user.id;
+        req.logout((err) => {
+            if (err) return next(err);
+            logger.info(`[Auth] Session for ${who} reached the ${SESSION_ABSOLUTE_MAX_MS / 86400000}-day limit; sign-in required`);
+            const json = req.xhr || req.path.startsWith('/api/') || /application\/json/.test(req.get('accept') || '');
+            if (json || req.method !== 'GET') return res.status(401).json({ error: 'Session expired. Please sign in again.', loginUrl: '/auth/discord' });
+            const back = /^\/(?![/\\])/.test(req.originalUrl) ? req.originalUrl : '/dashboard';
+            return res.redirect('/auth/discord?returnTo=' + encodeURIComponent(back));
+        });
+    });
 
     // CertiFried Tycoon: game tokens for the logged-in Discord user (the website's "Continue with Discord")
     app.get('/cfx/session/discord', cfxDiscordSession());
@@ -476,6 +537,14 @@ function start(botClient) {
     // signature itself and ACKs within <3s; see dashboard/routes/webhooks/discord-events.js.
     app.use('/webhooks/discord/events', discordWebhookEventsRouter);
 
+    // YouTube WebSub (PubSubHubbub) push for upload feeds: the hub's verification GET and signed POSTs. Pre-body-parser:
+    // the HMAC covers the raw bytes (dashboard/routes/webhooks/youtube-websub.js, core/feeds/youtube-websub.js).
+    app.use('/webhooks/youtube/websub', youtubeWebSubRouter);
+
+    // Stream bot inbound webhooks (wave 3): "Webhook received" addresses, Patreon and Shopify tip webhooks, and the dock-key
+    // API. Pre-body-parser: signatures are checked over the raw bytes (dashboard/routes/stream-bot-hooks.js).
+    app.use('/', streamBotHooksRouter);
+
     // Public unauthenticated threat intel — mounted before auth middleware so it stays open.
     // Rate-limited at 30/min per IP in the router itself.
     app.use('/api/public', publicCheckurlRouter);
@@ -549,26 +618,23 @@ function start(botClient) {
 
     // CSRF Protection for state-changing requests
     // Exempt OAuth callbacks, webhooks, and API endpoints that use other auth
+    // /manage, /api/guilds, /api/status, /card(s) and /supporters are checked again (audit 2026-11-22 M1):
+    // public/js/csrf.js (loaded by partials/site-head and the manage/card pages) sends the token with every
+    // same-origin fetch, XHR and form. Exempt entries match whole path segments (utils/csrf-protection.js).
     app.use(csrfProtection({
         ignoreMethods: ['GET', 'HEAD', 'OPTIONS'],
+        ambientCookies: ['certifried.sid', 'cf_my_cards'],
+        allowedOrigins: [process.env.DASHBOARD_URL].filter(Boolean),
         ignorePaths: [
             '/internal/resolve-destinations',
             '/auth/discord/callback',
             '/tokes-bot/auth/twitch/callback',
             '/tokes-bot/auth/kick/callback',
-            '/api/guilds',
-            '/api/webhooks',
-            '/api/webhooks/gitlab',
-            '/api/status',
-            '/api/ebook/record',
             '/webhooks/fourthwall',
             '/webhooks/kofi',
             '/webhooks/twitch/eventsub',
             '/webhooks/discord/events',
-            '/manage',
-            '/card',
-            '/cards',
-            '/supporters',
+            '/webhooks/youtube/websub',
             '/api/public/stream-team', // public anonymous signup — protected by honeypot + rate-limit + Twitch-resolve gate, not session CSRF
             // Capability URL, no session. CSRF defends against a third-party page abusing a
             // credential the browser attaches AMBIENTLY (a cookie). These carry no cookie and no
@@ -607,6 +673,12 @@ function start(botClient) {
             '/stream/bot/overlay/labels/',
             '/stream/bot/overlay/viewers/',
             '/stream/bot/overlay/heartrate/',
+            '/stream/bot/overlay/boss/',
+            '/stream/bot/overlay/sponsors/',
+            '/stream/bot/overlay/clock/',
+            '/stream/bot/overlay/leaderboard/',   // wave 4b (dashboard/routes/stream-bot-wave4b.js)
+            '/stream/bot/overlay/widget/',
+            '/stream/bot/overlay/layout/',   // Studio Web hub: several overlays on one canvas
             // OBS docks (no session, no cookie): the credential is the dock key in the X-Dock-Key header, scoped to read
             // the feed and run an automation, rate limited per key and IP (dashboard/routes/stream-bot-dock.js).
             '/stream/bot/dock/api/run',
@@ -615,6 +687,10 @@ function start(botClient) {
             '/stream/bot/dock/api/chat',
             '/stream/bot/dock/api/moderate',
             '/stream/bot/dock/api/channel',
+            // Stream bot inbound webhooks and the dock-key API (no session; the key in the path or the X-Dock-Key header is the
+            // credential; mounted before the body parsers, so they answer before this check anyway).
+            '/stream/bot/hook/',
+            '/stream/bot/tips/',
         ]
     }));
 
@@ -708,6 +784,13 @@ function start(botClient) {
         if (wantsJson(req)) return res.status(status).json({ error: message });
         return res.status(status).render('error-tailwind', { user: req.user, error: message });
     };
+
+    // A go-live template that failed utils/announce-template.js's check (an unknown {token} or unbalanced braces);
+    // check.error names the token, a likely fix and every valid placeholder. The manage page posts its forms with
+    // fetch and shows a JSON error as a toast; a plain form post gets the same text on the redirect.
+    const rejectTemplate = (req, res, guildId, page, check) => (wantsJson(req)
+        ? res.status(400).json({ success: false, error: check.error })
+        : res.redirect(`/manage/${guildId}?page=${page}&error=${encodeURIComponent(check.error)}`));
 
     // Middleware
     const checkAuth = async (req, res, next) => {
@@ -841,14 +924,30 @@ function start(botClient) {
                 return notInGuild(req, res, 'The bot is not in this server.');
             }
 
-            req.guildObject = guildObject;
-            req._checkGuildAdminFor = req.params.guildId;
-            return next();
+            // The bitfield above is a login-time snapshot (audit 2026-11-22 H4): confirm live through the bot
+            // (5-minute cache, dashboard/services/guild-access.js) that they still manage this server.
+            return liveGuildAccess(guildObject, req.user.id).then(live => {
+                if (live.ok === false) return denyAccess(req, res, 403, 'You no longer have permission to manage this server.');
+                if (live.ok === null) logger.warn(`[checkGuildAdmin] live check unavailable for ${req.user.id} in ${req.params.guildId}: ${live.error}`);
+                req.guildObject = guildObject;
+                req._checkGuildAdminFor = req.params.guildId;
+                return next();
+            }).catch(e => {
+                logger.error('[checkGuildAdmin live check Error]', e);
+                denyAccess(req, res, 500, 'An unexpected error occurred while checking permissions.');
+            });
         } catch (e) {
             logger.error('[checkGuildAdmin Error]', e);
             denyAccess(req, res, 500, 'An unexpected error occurred while checking permissions.');
         }
     };
+
+    // The go-live template rules (placeholders, the save check, the renderer) for the dashboard's previews:
+    // the same file the bot uses, so a preview shows exactly what the bot will post. It has no imports.
+    app.get('/js/announce-template.js', (req, res) => {
+        res.type('application/javascript').set('Cache-Control', 'public, max-age=300');
+        res.sendFile(path.join(__dirname, '..', 'utils', 'announce-template.js'));
+    });
 
     // Serve static files
     app.use(express.static(path.join(__dirname, 'public')));
@@ -895,8 +994,8 @@ function start(botClient) {
     app.set('view engine', 'ejs');
     app.set('views', path.join(__dirname, 'views'));
 
-    // Ebook recording upload (no auth required, large file support)
-    app.use('/api/ebook', ebookRecordRouter);
+    // The ebook recording upload (/api/ebook/record/*) was removed 2026-11-22 (audit M5): anonymous, CSRF-exempt,
+    // 1 GB per request, and it overwrote the published audiobooks. The recording project is finished.
 
     // ─── StreamElements chat-action counters (public, no auth) ──────────────────
     //
@@ -958,6 +1057,22 @@ function start(botClient) {
         app.get(`/api/${action}`, chatActionCounter(action, format));
     }
 
+    // message_logs has no time limit since migration 488 (2026-11-22): its size goes out on /api/health so the
+    // monitoring collector can alert at 20 GB. information_schema figures (TABLE_ROWS is InnoDB's estimate), cached 5 min.
+    let messageLogsSize = { at: 0, value: null };
+    const messageLogsStorage = async () => {
+        if (Date.now() - messageLogsSize.at < 5 * 60_000) return messageLogsSize.value;
+        messageLogsSize.at = Date.now();
+        try {
+            const [rows] = await pool.execute(
+                `SELECT TABLE_ROWS AS approxRows, DATA_LENGTH AS dataBytes, INDEX_LENGTH AS indexBytes
+                   FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'message_logs'`);
+            const r = rows?.[0];
+            messageLogsSize.value = r ? { approxRows: Number(r.approxRows) || 0, dataBytes: Number(r.dataBytes) || 0, indexBytes: Number(r.indexBytes) || 0 } : null;
+        } catch { messageLogsSize.value = null; }
+        return messageLogsSize.value;
+    };
+
     // Health monitoring endpoint (no auth)
     app.get('/api/health', async (req, res) => {
         try {
@@ -982,7 +1097,8 @@ function start(botClient) {
             // Custom bots
             const customBots = [];
             if (botManager) {
-                for (const [botId, botClient] of botManager.clients) {
+                // custom bots whose session is in a worker (botManager.remoteClients) count too (reliability phase 2)
+                for (const [botId, botClient] of (botManager.allClientEntries?.() || botManager.clients)) {
                     if (botId === 'default') continue;
                     customBots.push({
                         id: botId,
@@ -1006,8 +1122,19 @@ function start(botClient) {
                     main: { status: mainStatus, ping: mainPing, guilds: mainBot?.guilds?.cache?.size || 0 },
                     customBots: customBots.length,
                     allConnected,
-                    disconnected: disconnected.length > 0 ? disconnected.map(b => b.name) : []
+                    disconnected: disconnected.length > 0 ? disconnected.map(b => b.name) : [],
+                    // per-bot restarts with backoff (core/bot-supervisor.js): counts only
+                    supervisor: botManager?.supervisor?.summary?.() || null
                 },
+                // bot bridge (core/bot-bridge/, reliability phase 2): counts only
+                bridge: global.botBridge ? { port: global.botBridge.port, requests: global.botBridge.counters.requests, rpc: global.botBridge.counters.rpc, deltasActive: !!global.botBridge.publisher?.stats?.active } : null,
+                remoteBots: botManager?.remoteClients?.size || 0,
+                // custom bots per worker process (reliability phase 3 rollout): { w0: n, w1: n }, connected ones only
+                workerBots: (() => { const o = {}; for (const c of botManager?.remoteClients?.values?.() || []) { if (c.isDefaultBot || !c.bridgeEndpoint) continue; const k = c.bridgeEndpoint; o[k] = (o[k] || 0) + (c.isReady?.() ? 1 : 0); } return o; })(),
+                bridgeConsumer: global.bridgeConsumer ? (({ stateOk, stateErrors, deltas, rpc, rpcErrors, lastStateAt }) => ({ stateOk, stateErrors, deltas, rpc, rpcErrors, lastStateAt }))(global.bridgeConsumer.stats) : null,
+                // cross-process cache invalidation (core/cache-bus.js, reliability phase 2): counts only
+                cacheBus: await import('../core/cache-bus.js').then((m) => m.cacheBusStatus()).catch(() => null),
+                storage: { messageLogs: await messageLogsStorage() },
                 memory: {
                     rss: Math.round(process.memoryUsage().rss / 1024 / 1024),
                     heap: Math.round(process.memoryUsage().heapUsed / 1024 / 1024)
@@ -1267,6 +1394,7 @@ function start(botClient) {
                 }
                 const returnTo = req.session.returnTo;
                 delete req.session.returnTo;
+                req.session.loginAt = Date.now();
                 res.redirect(returnTo || '/dashboard');
             });
         })(req, res, next);
@@ -1299,24 +1427,29 @@ function start(botClient) {
         try {
             let cards = [];
 
+            // Only what the page shows; password_hash becomes a has-a-password flag (audit 2026-11-22 H3).
+            const MY_CARD_COLS = `bc.id, bc.slug, bc.share_token, bc.card_name, bc.card_type, bc.occasion, bc.recipient_name,
+                bc.deliver_at, bc.is_frozen, bc.is_posted, bc.ai_cover_url, bc.background_music_url, bc.board_bg_image_url,
+                bc.card_background_url, (bc.password_hash IS NOT NULL) AS password_hash,
+                (SELECT COUNT(*) FROM birthday_card_signatures WHERE card_id = bc.id) as sig_count`;
+
             // Get cards by Discord user ID if logged in
             if (req.user?.id) {
                 const [discordCards] = await pool.execute(
-                    `SELECT bc.*, (SELECT COUNT(*) FROM birthday_card_signatures WHERE card_id = bc.id) as sig_count
-                     FROM birthday_cards bc WHERE bc.creator_user_id = ? OR bc.user_id = ? ORDER BY bc.id DESC`,
+                    `SELECT ${MY_CARD_COLS} FROM birthday_cards bc WHERE bc.creator_user_id = ? OR bc.user_id = ? ORDER BY bc.id DESC`,
                     [req.user.id, req.user.id]
                 );
                 cards = discordCards;
             }
 
-            // Get cards from cookie (non-Discord users or supplement Discord results)
-            const cookieSlugs = req.cookies?.my_cards ? JSON.parse(req.cookies.my_cards) : [];
-            if (cookieSlugs.length > 0) {
-                const placeholders = cookieSlugs.map(() => '?').join(',');
+            // Cards made without signing in: ids from the signed cf_my_cards cookie (utils/card-safety.js).
+            const ownedIds = [...ownedCardIds(req)];
+            if (req.cookies?.[LEGACY_OWNER_COOKIE]) res.clearCookie(LEGACY_OWNER_COOKIE);
+            if (ownedIds.length > 0) {
+                const placeholders = ownedIds.map(() => '?').join(',');
                 const [cookieCards] = await pool.execute(
-                    `SELECT bc.*, (SELECT COUNT(*) FROM birthday_card_signatures WHERE card_id = bc.id) as sig_count
-                     FROM birthday_cards bc WHERE bc.slug IN (${placeholders}) ORDER BY bc.id DESC`,
-                    cookieSlugs
+                    `SELECT ${MY_CARD_COLS} FROM birthday_cards bc WHERE bc.id IN (${placeholders}) ORDER BY bc.id DESC`,
+                    ownedIds
                 );
                 // Merge without duplicates
                 const existingIds = new Set(cards.map(c => c.id));
@@ -1328,7 +1461,7 @@ function start(botClient) {
             // Sort newest first
             cards.sort((a, b) => b.id - a.id);
 
-            res.render('cards-my-cards', { user: req.user || null, cards });
+            res.render('cards-my-cards', { user: req.user || null, cards: cards.map(sanitizeCardForRender) });
         } catch (error) {
             logger.error('[Cards] My cards error:', error);
             res.render('cards-my-cards', { user: req.user || null, cards: [] });
@@ -1336,7 +1469,16 @@ function start(botClient) {
     });
 
     // AI Cover Generation (standalone — no guild required)
-    app.post('/cards/generate-cover', async (req, res) => {
+    // Sign-in plus 5 covers an hour per user (audit 2026-11-22 M6): each one spends the shared image quota.
+    const cardCoverLimiter = rateLimit({
+        windowMs: 60 * 60 * 1000, max: 5, standardHeaders: true, legacyHeaders: false,
+        keyGenerator: (req) => `u:${req.user?.id || getClientIp(req)}`,
+        message: { error: 'You have made 5 covers in the last hour. Try again later.' },
+    });
+    app.post('/cards/generate-cover', (req, res, next) => {
+        if (!req.user) return res.status(401).json({ error: 'Sign in with Discord to generate a cover.', loginUrl: '/auth/discord?returnTo=/cards/create' });
+        next();
+    }, cardCoverLimiter, async (req, res) => {
         try {
             const { prompt } = req.body;
             if (!prompt?.trim()) return res.status(400).json({ error: 'Please describe the cover image' });
@@ -1430,30 +1572,21 @@ function start(botClient) {
                 creatorId,
                 creatorUsername,
                 passwordHash,
-                background_music_url || null,
-                wishlist_url || null,
+                safeCardUrl(background_music_url),
+                safeCardUrl(wishlist_url),
                 deliver_at || null,
-                card_background_url || null,
-                ai_cover_url || null,
+                safeCardUrl(card_background_url),
+                safeCardUrl(ai_cover_url),
                 ai_cover_url ? (req.body.ai_prompt || '').substring(0, 500) : null,
                 safeCardType,
-                board_bg_image_url || null,
-                board_bg_color || null,
+                safeCardUrl(board_bg_image_url),
+                safeCssColor(board_bg_color),
             ]);
 
             logger.info(`[Cards] Standalone card created: "${title}" by ${creatorUsername || 'anonymous'}, id=${result.insertId}`);
 
-            // Track created cards in cookie for non-Discord users
-            const existingCards = req.cookies?.my_cards ? JSON.parse(req.cookies.my_cards) : [];
-            existingCards.push(slug);
-            // Keep last 100 cards max
-            const trimmedCards = existingCards.slice(-100);
-            res.cookie('my_cards', JSON.stringify(trimmedCards), {
-                maxAge: 365 * 24 * 60 * 60 * 1000, // 1 year
-                httpOnly: true,
-                sameSite: 'lax',
-                secure: process.env.NODE_ENV === 'production'
-            });
+            // The creator's edit rights without a Discord login: this card's id in the signed cookie.
+            rememberOwnedCard(req, res, result.insertId);
 
             res.json({ success: true, url: `/card/${slug}`, token: slug });
         } catch (error) {
@@ -1462,20 +1595,40 @@ function start(botClient) {
         }
     });
 
-    // Resolve YouTube/SoundCloud URL to direct audio stream via yt-dlp
-    app.get('/card/resolve-audio', async (req, res) => {
+    // Resolve YouTube/SoundCloud URL to direct audio stream via yt-dlp (audit 2026-11-22 M4).
+    // Anyone may play a card's OWN background music (?card=<slug>; the URL comes from the row, not the request);
+    // an arbitrary ?url= needs a signed-in user. Exact host allowlist, `--` before the URL, 10 a minute per IP.
+    const AUDIO_HOSTS = new Set(['youtube.com', 'www.youtube.com', 'm.youtube.com', 'music.youtube.com', 'youtu.be',
+        'soundcloud.com', 'www.soundcloud.com', 'm.soundcloud.com', 'on.soundcloud.com']);
+    const resolveAudioLimiter = rateLimit({ windowMs: 60 * 1000, max: 10, standardHeaders: true, legacyHeaders: false,
+        keyGenerator: getClientIp, message: { error: 'Too many requests' } });
+    app.get('/card/resolve-audio', resolveAudioLimiter, async (req, res) => {
         try {
-            const { url } = req.query;
-            if (!url) return res.status(400).json({ error: 'No URL' });
+            let url = null;
+            if (req.query.card) {
+                const [rows] = await pool.execute('SELECT background_music_url FROM birthday_cards WHERE slug = ? OR share_token = ? LIMIT 1',
+                    [String(req.query.card), String(req.query.card)]);
+                url = rows[0]?.background_music_url || null;
+                if (!url) return res.status(404).json({ error: 'No music on this card' });
+            } else if (req.query.url) {
+                if (!req.user) return res.status(401).json({ error: 'Sign in to preview music', loginUrl: '/auth/discord' });
+                url = String(req.query.url);
+            } else {
+                return res.status(400).json({ error: 'No URL' });
+            }
 
-            const allowed = /youtube\.com|youtu\.be|soundcloud\.com/i;
-            if (!allowed.test(url)) return res.status(400).json({ error: 'Unsupported URL' });
+            let parsed;
+            try { parsed = new URL(url); } catch { return res.status(400).json({ error: 'Unsupported URL' }); }
+            if ((parsed.protocol !== 'https:' && parsed.protocol !== 'http:') || parsed.username || parsed.password
+                || (parsed.port && parsed.port !== '443' && parsed.port !== '80') || !AUDIO_HOSTS.has(parsed.hostname.toLowerCase())) {
+                return res.status(400).json({ error: 'Unsupported URL' });
+            }
 
+            // No cookies (audit 2026-11-22 M4): anyone who opens a card reaches this, so it must not spend the owner's
+            // YouTube session. YouTube also refuses that cookie jar here ("The page needs to be reloaded") while it
+            // serves card music without it.
             const { spawn } = await import('child_process');
-            const cookiesPath = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'cookies.txt');
-            const args = ['-f', 'bestaudio/best', '-g', '--no-playlist', '--no-check-formats', '--no-warnings'];
-            if (fs.existsSync(cookiesPath)) args.push('--cookies', cookiesPath);
-            args.push(url);
+            const args = ['-f', 'bestaudio/best', '-g', '--no-playlist', '--no-check-formats', '--no-warnings', '--', parsed.href];
 
             const result = await new Promise((resolve, reject) => {
                 const proc = spawn('yt-dlp', args, { timeout: 15000 });
@@ -1488,10 +1641,13 @@ function start(botClient) {
 
             res.json({ audioUrl: result });
         } catch (error) {
-            logger.error('[Cards] Audio resolve error:', error.message);
+            logger.error(`[Cards] Audio resolve error: ${String(error.message || error).slice(0, 300)}`);
             res.status(500).json({ error: 'Could not resolve audio' });
         }
     });
+
+    // Turnstile on guest signing and card unlocking (utils/turnstile.js)
+    app.use('/card', turnstileCardGuard);
 
     // ═══ Card View (shared by guild + standalone cards) ═══
 
@@ -1627,7 +1783,7 @@ function start(botClient) {
             const cardCsp = res.getHeader('Content-Security-Policy');
             if (typeof cardCsp === 'string') res.setHeader('Content-Security-Policy', cardCsp.replace(/frame-ancestors [^;]*/, 'frame-ancestors *'));
             res.render('birthday-card', {
-                card: { ...card, username, avatar_url: avatarUrl, guild_name: guildName, is_posted: card.is_posted || forceReadOnly ? 1 : 0 },
+                card: sanitizeCardForRender({ ...card, username, avatar_url: avatarUrl, guild_name: guildName, is_posted: card.is_posted || forceReadOnly ? 1 : 0 }),
                 signatures: passwordRequired ? [] : signatures,
                 repliesMap: passwordRequired ? {} : repliesMap,
                 userLikes: passwordRequired ? [] : Array.from(userLikes),
@@ -1666,7 +1822,10 @@ function start(botClient) {
     });
 
     // Upload image for birthday card signature
-    app.post('/card/upload', upload.fields([{ name: 'file', maxCount: 1 }]), handleMulterError, async (req, res) => {
+    // Guests sign cards, so these stay open, but 20 uploads per 10 minutes per IP (audit 2026-11-22 L13).
+    const cardUploadLimiter = rateLimit({ windowMs: 10 * 60 * 1000, max: 20, standardHeaders: true, legacyHeaders: false,
+        keyGenerator: getClientIp, message: { error: 'Too many uploads. Try again in a few minutes.' } });
+    app.post('/card/upload', cardUploadLimiter, upload.fields([{ name: 'file', maxCount: 1 }]), handleMulterError, async (req, res) => {
         try {
             const file = req.files?.file?.[0];
             if (!file) return res.status(400).json({ error: 'No file' });
@@ -2202,25 +2361,25 @@ function start(botClient) {
                     ${custom_slug ? ', slug = ?' : ''}
                 WHERE id = ? AND guild_id = ?
             `, [
-                card_background_url || null,
-                background_music_url || null,
-                wishlist_url || null,
-                custom_logo_url || null,
+                safeCardUrl(card_background_url),
+                safeCardUrl(background_music_url),
+                safeCardUrl(wishlist_url),
+                safeCardUrl(custom_logo_url),
                 passwordHash,
                 is_frozen ? 1 : 0,
                 deliver_at || null,
-                profile_link || null,
+                safeCardUrl(profile_link),
                 credits_text || null,
-                header_bg_color || null,
-                board_bg_color || null,
-                board_bg_image_url || null,
-                title_font || null,
-                title_font_size ? parseInt(title_font_size) : null,
-                title_font_color || null,
+                safeCssColor(header_bg_color),
+                safeCssColor(board_bg_color),
+                safeCardUrl(board_bg_image_url),
+                safeFontName(title_font),
+                title_font_size ? (Math.min(200, Math.max(8, parseInt(title_font_size, 10) || 0)) || null) : null,
+                safeCssColor(title_font_color),
                 subtitle_text || null,
-                subtitle_font || null,
+                safeFontName(subtitle_font),
                 // Unchanged picker = keep what is stored (an unset subtitle colour stays unset).
-                (subtitle_font_color && subtitle_font_color !== req.body.subtitle_font_color_shown) ? subtitle_font_color : null,
+                (subtitle_font_color && subtitle_font_color !== req.body.subtitle_font_color_shown) ? safeCssColor(subtitle_font_color) : null,
                 ...(custom_slug ? [custom_slug.toLowerCase().replace(/[^a-z0-9-]/g, '-').replace(/^-|-$/g, '').substring(0, 200)] : []),
                 cardId,
                 guildId
@@ -2234,7 +2393,7 @@ function start(botClient) {
     });
 
     // Audio upload for birthday card signatures
-    app.post('/card/upload-audio', upload.single('audio'), async (req, res) => {
+    app.post('/card/upload-audio', cardUploadLimiter, upload.single('audio'), async (req, res) => {
         try {
             if (!req.file) return res.status(400).json({ error: 'No audio file' });
             if (req.file.size > 2 * 1024 * 1024) return res.status(400).json({ error: 'Audio too large (max 2MB)' });
@@ -2254,7 +2413,10 @@ function start(botClient) {
         try {
             const { signatureId, pinRank } = req.body;
             const rank = pinRank ? parseInt(pinRank) : null;
-            await pool.execute('UPDATE birthday_card_signatures SET pin_rank = ? WHERE id = ?', [rank, signatureId]);
+            // Only a signature on one of THIS server's cards.
+            await pool.execute(
+                'UPDATE birthday_card_signatures s JOIN birthday_cards c ON c.id = s.card_id SET s.pin_rank = ? WHERE s.id = ? AND c.guild_id = ?',
+                [rank, signatureId, req.params.guildId]);
             res.json({ success: true });
         } catch (error) {
             logger.error('[Birthday Card] Pin error:', error);
@@ -2365,6 +2527,8 @@ function start(botClient) {
             const { shareToken } = req.params;
             const [cards] = await pool.execute('SELECT * FROM birthday_cards WHERE slug = ? OR share_token = ? LIMIT 1', [shareToken, shareToken]);
             if (!cards.length) return res.status(404).json({ error: 'Card not found' });
+            // Had no check at all (audit 2026-11-22 H3): the card's owner only.
+            if (!isCardOwner(req, cards[0]) && !(req.user && isSuperAdmin(req.user.id))) return res.status(403).json({ error: 'Permission denied' });
             const newState = cards[0].is_frozen ? 0 : 1;
             await pool.execute('UPDATE birthday_cards SET is_frozen = ? WHERE id = ?', [newState, cards[0].id]);
             res.json({ success: true, is_frozen: !!newState });
@@ -2463,12 +2627,7 @@ function start(botClient) {
 
     // ═══ Standalone Card Management (for /cards/my-cards) ═══
 
-    // Helper: verify card ownership via Discord user or cookie
-    function isCardOwner(req, card) {
-        if (req.user?.id && (card.creator_user_id === req.user.id || card.user_id === req.user.id)) return true;
-        const cookieSlugs = req.cookies?.my_cards ? JSON.parse(req.cookies.my_cards) : [];
-        return cookieSlugs.includes(card.slug);
-    }
+    // Ownership: signed-in creator/recipient, or this card's id in the signed cf_my_cards cookie (utils/card-safety.js).
 
     // Edit card settings page
     app.get('/card/:shareToken/edit', async (req, res) => {
@@ -2478,7 +2637,7 @@ function start(botClient) {
             if (!cards.length) return res.status(404).render('error', { user: req.user || null, error: 'Card not found' });
             const card = cards[0];
             if (!isCardOwner(req, card)) return res.status(403).render('error', { user: req.user || null, error: 'You don\'t have permission to edit this card' });
-            res.render('cards-edit', { user: req.user || null, card });
+            res.render('cards-edit', { user: req.user || null, card: sanitizeCardForRender(card) });
         } catch (error) {
             logger.error('[Cards] Edit page error:', error);
             res.status(500).render('error', { user: req.user || null, error: 'Failed to load card editor' });
@@ -2532,24 +2691,18 @@ function start(botClient) {
             `, [
                 card_name || card.card_name,
                 recipient_name || card.recipient_name,
-                background_music_url || null,
-                wishlist_url || null,
-                card_background_url || null,
-                board_bg_image_url || null,
-                board_bg_color || null,
+                safeCardUrl(background_music_url),
+                safeCardUrl(wishlist_url),
+                safeCardUrl(card_background_url),
+                safeCardUrl(board_bg_image_url),
+                safeCssColor(board_bg_color),
                 is_frozen ? 1 : 0,
                 ...(passwordHash !== undefined ? [passwordHash] : []),
                 ...(newSlug ? [newSlug] : []),
                 card.id
             ]);
 
-            // Update cookie if slug changed
-            if (newSlug && newSlug !== card.slug) {
-                const cookieSlugs = req.cookies?.my_cards ? JSON.parse(req.cookies.my_cards) : [];
-                const idx = cookieSlugs.indexOf(card.slug);
-                if (idx !== -1) cookieSlugs[idx] = newSlug;
-                res.cookie('my_cards', JSON.stringify(cookieSlugs), { maxAge: 365 * 24 * 60 * 60 * 1000, httpOnly: true, sameSite: 'lax', secure: process.env.NODE_ENV === 'production' });
-            }
+            // (The owner cookie holds card ids, so a new link needs no cookie change.)
 
             logger.info(`[Cards] Card ${card.id} updated by ${req.user?.username || 'anonymous'}`);
             res.json({ success: true, slug: newSlug || card.slug });
@@ -2570,10 +2723,7 @@ function start(botClient) {
 
             await pool.execute('DELETE FROM birthday_cards WHERE id = ?', [card.id]);
 
-            // Remove from cookie
-            const cookieSlugs = req.cookies?.my_cards ? JSON.parse(req.cookies.my_cards) : [];
-            const filtered = cookieSlugs.filter(s => s !== card.slug);
-            res.cookie('my_cards', JSON.stringify(filtered), { maxAge: 365 * 24 * 60 * 60 * 1000, httpOnly: true, sameSite: 'lax', secure: process.env.NODE_ENV === 'production' });
+            forgetOwnedCard(req, res, card.id);
 
             logger.info(`[Cards] Card ${card.id} (${card.card_name}) deleted by ${req.user?.username || 'anonymous'}`);
             res.json({ success: true });
@@ -2600,8 +2750,9 @@ function start(botClient) {
     app.post('/manage/:guildId/birthday/import-recocard', checkAuth, checkGuildAdmin, async (req, res) => {
         const guildId = req.params.guildId;
         try {
-            const { user_id, recocard_url } = req.body;
-            if (!user_id || !recocard_url || !recocard_url.includes('recocards.com/board/')) {
+            const { user_id } = req.body;
+            const recocard_url = parseRecoCardsUrl(req.body.recocard_url);
+            if (!user_id || !recocard_url) {
                 return res.redirect(`/manage/${guildId}?page=birthday&error=invalid_url`);
             }
 
@@ -2610,8 +2761,14 @@ function start(botClient) {
 
             logger.info(`[Birthday Card] Scraping RecoCards: ${recocard_url}`);
 
+            // --no-sandbox stays: Chrome's sandbox needs unprivileged user namespaces, which this host's AppArmor
+            // (kernel.apparmor_restrict_unprivileged_userns=1) refuses to the app user; enabling it needs a root
+            // AppArmor profile for Chrome. Mitigation (audit 2026-11-22 H6): the page is only ever a recocards.com
+            // board (parseRecoCardsUrl), and every request the page makes is checked by guardBrowserRequests:
+            // top-level navigation stays on recocards.com, and nothing may reach a private/loopback/metadata address.
             const browser = await puppeteer.launch({ headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage'] });
             const page = await browser.newPage();
+            await guardBrowserRequests(page, { navigationHosts: RECOCARDS_HOSTS });
             await page.setViewport({ width: 1920, height: 1080 });
             await page.goto(recocard_url, { waitUntil: 'networkidle2', timeout: 60000 });
             await page.waitForSelector('mat-card.example-card', { timeout: 20000 }).catch(() => {});
@@ -2714,9 +2871,10 @@ function start(botClient) {
     });
 
     // PDF import (admin route)
-    app.post('/manage/:guildId/birthday/import-card', uploadLarge.fields([
+    // Auth BEFORE the 100 MB in-memory upload (audit 2026-11-22 M7): anonymous bodies are refused unread.
+    app.post('/manage/:guildId/birthday/import-card', checkAuth, checkGuildAdmin, uploadLarge.fields([
         { name: 'pdf_file', maxCount: 1 }
-    ]), handleMulterError, checkAuth, checkGuildAdmin, async (req, res) => {
+    ]), handleMulterError, async (req, res) => {
         const guildId = req.params.guildId;
         try {
             const { user_id, card_id } = req.body;
@@ -3461,11 +3619,12 @@ function start(botClient) {
                 [guildId]
             );
 
-            // Create a Map for easy lookup
+            // Create a Map for easy lookup. Custom webhook URLs are sealed at rest; the server's admins see them here.
             const channelSettingsMap = new Map();
-            channelSettingsRows.forEach(row => {
+            for (const row of channelSettingsRows) {
+                if (row.webhook_url) row.webhook_url = await openSecret(row.webhook_url).catch(() => null);
                 channelSettingsMap.set(row.channel_id, row);
-            });
+            }
 
             // Fetch logging configuration
             const [loggingConfigRows] = await pool.execute(
@@ -5074,7 +5233,11 @@ function start(botClient) {
                                 max_channel_deletes: rows[0].max_channel_deletes,
                                 max_role_deletes: rows[0].max_role_deletes,
                                 max_kick_bans: rows[0].max_kick_bans,
-                                action_on_trigger: rows[0].action_on_trigger
+                                action_on_trigger: rows[0].action_on_trigger,
+                                // migration 496 (absent until it runs)
+                                max_webhook_creates: rows[0].max_webhook_creates,
+                                lockdown_on_trigger: rows[0].lockdown_on_trigger,
+                                notify_owner: rows[0].notify_owner
                             };
                         }
                         return {};
@@ -5427,6 +5590,7 @@ function start(botClient) {
                 twitterFeeds:   await pool.execute('SELECT * FROM twitter_feeds   WHERE guild_id = ? ORDER BY id DESC', [guildId]).then(r => r[0]).catch(() => []),
                 blueskyFeeds:   await pool.execute('SELECT * FROM bluesky_feeds   WHERE guild_id = ? ORDER BY id DESC', [guildId]).then(r => r[0]).catch(() => []),
                 rssFeeds:       await pool.execute('SELECT * FROM rss_feeds       WHERE guild_id = ? ORDER BY id DESC', [guildId]).then(r => r[0]).catch(() => []),
+                fortniteFeeds:  await pool.execute('SELECT * FROM fortnite_feeds  WHERE guild_id = ? ORDER BY id DESC', [guildId]).then(r => r[0]).catch(() => []),
                 // Feeds page: the Post-to picker (text channels and their active threads) and the ping checks
                 // (core/feed-target.js). Only built for that page; it asks Discord for the active threads.
                 ...(req.query.page === 'feeds' ? await (async () => {
@@ -6742,6 +6906,8 @@ function start(botClient) {
                     roleId = rec.role_id;
                 }
                 const message = rec.message ? String(rec.message).slice(0, 2000) : null;
+                const msgCheck = validateAnnounceTemplate(message, { tiktok: platform === 'tiktok' });
+                if (!msgCheck.ok) { result.errors.push({ line, reason: msgCheck.error }); continue; }
                 const identity = await resolveStreamerIdentity(platform, username);
                 if (!identity) { result.errors.push({ line, reason: `${username} was not found on ${platform}` }); continue; }
                 const streamerId = await upsertStreamerByIdentity(pool, platform, identity, discordUserId);
@@ -6809,6 +6975,8 @@ function start(botClient) {
             // announcement message / keep-summary setting, which live on the members' subscriptions.
             const { teamSubscriptionId, announcementChannelId, liveRoleId, webhookName, webhookAvatarUrl, customMessage, keepSummary } = req.body;
             if (!teamSubscriptionId) return res.redirect(`/manage/${guildId}?page=streamers&error=missing_fields`);
+            const teamMsgCheck = validateAnnounceTemplate(customMessage);
+            if (!teamMsgCheck.ok) return rejectTemplate(req, res, guildId, 'streamers', teamMsgCheck);
             const [result] = await pool.execute(
                 `UPDATE twitch_teams
                     SET announcement_channel_id = ?, live_role_id = ?, webhook_name = ?, webhook_avatar_url = ?
@@ -6876,7 +7044,7 @@ function start(botClient) {
                         VALUES (?, ?, ?)
                         ON DUPLICATE KEY UPDATE
                             webhook_url = VALUES(webhook_url)
-                    `, [channelId, guildId, webhookUrl.trim()]);
+                    `, [channelId, guildId, await sealSecret(webhookUrl.trim())]);   // sealed at rest (privacy 2026-11-22)
                 } else {
                     // Remove webhook URL if empty
                     await pool.execute(`
@@ -7867,6 +8035,8 @@ function start(botClient) {
             mention_role_id = mention_role_id === 'everyone' ? 'everyone'
                 : (/^\d{17,20}$/.test(String(mention_role_id || '')) && (!ttGuild || ttGuild.roles.cache.has(String(mention_role_id))) ? String(mention_role_id) : null);
             custom_message = typeof custom_message === 'string' && custom_message.trim() ? custom_message.trim().slice(0, 2000) : null;
+            const ttAddCheck = validateAnnounceTemplate(custom_message, { tiktok: true });
+            if (!ttAddCheck.ok) return rejectTemplate(req, res, guildId, 'tiktok', ttAddCheck);
             username = String(username).slice(0, 100);
 
             username = username.trim().replace(/^@/, '').toLowerCase();
@@ -7928,6 +8098,8 @@ function start(botClient) {
             const live_role_id = ttRole(req.body.live_role_id);
             const ping_role_id = req.body.ping_role_id === 'everyone' ? 'everyone' : ttRole(req.body.ping_role_id);
             const custom_message = typeof req.body.custom_message === 'string' && req.body.custom_message.trim() ? req.body.custom_message.trim().slice(0, 2000) : null;
+            const ttEditCheck = validateAnnounceTemplate(custom_message, { tiktok: true });
+            if (!ttEditCheck.ok) return rejectTemplate(req, res, guildId, 'tiktok', ttEditCheck);
             await pool.execute(`
                 UPDATE subscriptions SET
                     announcement_channel_id = ?,
@@ -8617,7 +8789,7 @@ function start(botClient) {
         try {
             const guildId = req.params.guildId;
             const { enabled, alert_channel_id } = req.body;
-            const alertChannel = alert_channel_id || null;
+            const alertChannel = /^\d{15,25}$/.test(String(alert_channel_id || '')) ? String(alert_channel_id) : null;
 
             // Check if config exists
             const [existing] = await pool.execute(
@@ -8626,7 +8798,7 @@ function start(botClient) {
             );
 
             if (existing.length === 0) {
-                // Limits and action from the column defaults (3, 3, 3, kick), as /protection antinuke enable.
+                // Limits and action from the column defaults, as /protection antinuke enable.
                 await pool.execute(
                     `INSERT INTO anti_nuke_config (guild_id, enabled, alert_channel_id) VALUES (?, ?, ?)`,
                     [guildId, enabled ? 1 : 0, alertChannel]
@@ -8637,6 +8809,34 @@ function start(botClient) {
                     [enabled ? 1 : 0, alertChannel, guildId]
                 );
             }
+
+            // Limits, response, lockdown and owner DM (core/anti-nuke-logic.js; the last three need migration 496).
+            // Only fields the form sent are changed, each checked: a limit is a whole number 1-100.
+            const nukeSets = [];
+            const nukeVals = [];
+            const nukeLimit = (v) => { const n = Number(v); return Number.isInteger(n) && n >= 1 && n <= 100 ? n : null; };
+            for (const col of ['max_channel_deletes', 'max_role_deletes', 'max_kick_bans', 'max_webhook_creates']) {
+                if (req.body[col] === undefined) continue;
+                const n = nukeLimit(req.body[col]);
+                if (n !== null) { nukeSets.push(`${col} = ?`); nukeVals.push(n); }
+            }
+            if (['strip', 'kick', 'ban', 'alert'].includes(req.body.action_on_trigger)) {
+                nukeSets.push('action_on_trigger = ?'); nukeVals.push(req.body.action_on_trigger);
+            }
+            if (req.body.advanced === '1') {
+                nukeSets.push('lockdown_on_trigger = ?', 'notify_owner = ?');
+                nukeVals.push(req.body.lockdown_on_trigger ? 1 : 0, req.body.notify_owner ? 1 : 0);
+            }
+            if (nukeSets.length) {
+                try {
+                    await pool.execute(`UPDATE anti_nuke_config SET ${nukeSets.join(', ')} WHERE guild_id = ?`, [...nukeVals, guildId]);
+                } catch (err) {
+                    if (err?.code !== 'ER_BAD_FIELD_ERROR') throw err;
+                    // migration 496 not run yet: save what the old columns hold
+                    const oldCols = nukeSets.map((s, i) => [s, nukeVals[i]]).filter(([s]) => !/max_webhook_creates|lockdown_on_trigger|notify_owner/.test(s));
+                    if (oldCols.length) await pool.execute(`UPDATE anti_nuke_config SET ${oldCols.map(([s]) => s).join(', ')} WHERE guild_id = ?`, [...oldCols.map(([, v]) => v), guildId]);
+                }
+            }
             // Applies at once instead of after the 30 s config cache (H-803).
             global.botManager?.getClientForGuild?.(guildId)?.antiNukeManager?.invalidateConfigCache?.(guildId);
 
@@ -8644,6 +8844,24 @@ function start(botClient) {
         } catch (error) {
             logger.error('[POST /manage/:guildId/security/antinuke Error]', error);
             res.redirect(`/manage/${req.params.guildId}?page=security&error=antinuke`);
+        }
+    });
+
+    // Leaked-secret scanner, high-risk change alerts and the permission-drift owner DM
+    // (core/security-guard-settings.js; JSON in guild_feature_config, no migration).
+    app.post('/manage/:guildId/security/guard', checkAuth, checkGuildAdmin, async (req, res) => {
+        try {
+            const guildId = req.params.guildId;
+            const { saveGuardSettings } = await import('../core/security-guard-settings.js');
+            await saveGuardSettings(guildId, {
+                secret_scan: !!req.body.secret_scan,
+                high_risk_alerts: !!req.body.high_risk_alerts,
+                drift_dm_owner: !!req.body.drift_dm_owner,
+            }, req.user?.id || null);
+            res.redirect(`/manage/${guildId}?page=security&success=guard`);
+        } catch (error) {
+            logger.error('[POST /manage/:guildId/security/guard Error]', error);
+            res.redirect(`/manage/${req.params.guildId}?page=security&error=guard`);
         }
     });
 
@@ -9419,6 +9637,11 @@ function start(botClient) {
             const live_role_id = annRoleOk(req.body.live_role_id) ? String(req.body.live_role_id) : null;
             const announcement_message = typeof req.body.announcement_message === 'string'
                 ? req.body.announcement_message.trim().slice(0, 2000) : '';
+            const annMsgCheck = validateAnnounceTemplate(announcement_message);
+            if (!annMsgCheck.ok) {
+                const referer = req.get('Referer') || '';
+                return rejectTemplate(req, res, guildId, referer.includes('page=streamers') ? 'streamers' : 'announcements', annMsgCheck);
+            }
             const ignoredRoleList = [].concat(req.body.stream_ignored_roles || []).map(String).filter(annRoleOk).slice(0, 100);
             const ignoredRolesJson = ignoredRoleList.length ? JSON.stringify(ignoredRoleList) : null;
 
@@ -9524,6 +9747,17 @@ function start(botClient) {
                     logger.info(`[Welcome] Banner uploaded: ${filename} → ${finalBackgroundUrl} for guild ${guildId}`);
                 } else {
                     logger.warn(`[Welcome] Rejected upload with extension ${ext}`);
+                }
+            }
+
+            // A {choice:a|b|...} or {random:1-9} list with no closing brace is posted raw, every option at once.
+            // That happens when a long list is pasted: the box stops at 2000 characters and cuts the closing }
+            // off (MetalGurl2K's Utopia, 2026-11-21). Refuse it, so the owner sees it before a new member does.
+            for (const f of ['message', 'dm_welcome_message', 'goodbye_message', 'ban_message']) {
+                const v = String(req.body[f] ?? '');
+                if (/\{(choice|random):[^}]*$/.test(v) || v.length > 2000) {
+                    logger.warn(`[POST /manage/:guildId/update-welcome] ${f} refused: unclosed {choice:}/{random:} or over 2000 characters (${v.length})`);
+                    return res.redirect(`/manage/${guildId}?page=welcome&error=a_choice_list_is_missing_its_closing_brace_or_the_text_is_over_2000_characters`);
                 }
             }
 
@@ -10444,6 +10678,8 @@ function start(botClient) {
             const discord_user_id = /^\d{17,20}$/.test(String(req.body.discord_user_id || '').trim()) ? String(req.body.discord_user_id).trim() : null;
             const override_nickname = typeof req.body.override_nickname === 'string' && req.body.override_nickname.trim() ? req.body.override_nickname.trim().slice(0, 80) : null;
             const custom_message = typeof req.body.custom_message === 'string' && req.body.custom_message.trim() ? req.body.custom_message.trim().slice(0, 2000) : null;
+            const addMsgCheck = validateAnnounceTemplate(custom_message, { tiktok: String(platform || '').toLowerCase() === 'tiktok' });
+            if (!addMsgCheck.ok) return rejectTemplate(req, res, guildId, 'streamers', addMsgCheck);
 
             logger.info('[POST /manage/:guildId/add-streamer] Received data:', {
                 guildId,
@@ -10555,6 +10791,21 @@ function start(botClient) {
             const escRole = (v) => (escSnow(v) && String(v) !== guildId && (!escGuild || escGuild.roles.cache.has(String(v)))) ? String(v) : null;
             const escText = (v, max) => (typeof v === 'string' && v.trim() ? v.trim().slice(0, max) : null);
             const escUrl = (v) => { const t = escText(v, 500); return t && /^https?:\/\//i.test(t) ? t : null; };
+
+            // Every block's message is checked before anything is written, so a bad {token} saves nothing.
+            if (subscriptions && typeof subscriptions === 'object') {
+                const subIds = Object.keys(subscriptions).filter(id => /^\d+$/.test(id));
+                const [platRows] = subIds.length
+                    ? await pool.query(
+                        `SELECT sub.subscription_id, s.platform FROM subscriptions sub JOIN streamers s ON s.streamer_id = sub.streamer_id
+                          WHERE sub.guild_id = ? AND sub.subscription_id IN (?)`, [guildId, subIds])
+                    : [[]];
+                const platOf = new Map(platRows.map(r => [String(r.subscription_id), String(r.platform || '').toLowerCase()]));
+                for (const [subId, subData] of Object.entries(subscriptions)) {
+                    const check = validateAnnounceTemplate(escText(subData?.custom_message, 2000), { tiktok: platOf.get(String(subId)) === 'tiktok' });
+                    if (!check.ok) return rejectTemplate(req, res, guildId, 'streamers', check);
+                }
+            }
 
             // Update Discord user ID link for the streamer (only a streamer this server subscribes to)
             if (consolidated_streamer_id) {
@@ -13653,18 +13904,23 @@ function start(botClient) {
     app.get('/api/public/threats/global-bans', async (req, res) => {
         try {
             const crypto = await import('node:crypto');
-            const salt = process.env.THREAT_INTEL_SALT || 'cf-threat-intel';
+            // Keyed hash (audit 2026-11-22 L2): the old fallback salt was in the public repo, so anyone could test
+            // whether a given Discord id was globally banned. THREAT_INTEL_SALT, else a key derived from
+            // SESSION_SECRET; with neither the feed is not served.
+            const hashKey = process.env.THREAT_INTEL_SALT
+                || (process.env.SESSION_SECRET ? crypto.default.createHmac('sha256', process.env.SESSION_SECRET).update('threat-intel-feed:v2').digest() : null);
+            if (!hashKey) return res.status(503).json({ error: 'Feed not configured' });
             const [rows] = await pool.execute(
                 `SELECT user_id, severity, category, source, created_at FROM global_ban_entries
                   ORDER BY created_at DESC LIMIT 1000`);
             const items = rows.map(r => ({
-                user_hash: crypto.default.createHash('sha256').update(salt + ':' + r.user_id).digest('hex').slice(0, 20),
+                user_hash: crypto.default.createHmac('sha256', hashKey).update(String(r.user_id)).digest('hex').slice(0, 20),
                 severity: r.severity, category: r.category, source: r.source, at: r.created_at,
             }));
             res.set('Access-Control-Allow-Origin', '*');
             res.set('Cache-Control', 'public, max-age=300');
             res.json({ count: items.length, items });
-        } catch (err) { res.status(500).json({ error: err.message }); }
+        } catch (err) { logger.error('[threats] global-bans feed failed:', err); res.status(500).json({ error: 'Failed to load the feed' }); }
     });
 
     // Public feature-matrix page — CertiFried vs the field.
@@ -13760,12 +14016,9 @@ function start(botClient) {
         });
     });
 
-    // GitLab webhook (no auth, before CSRF)
-    import('./routes/gitlab-webhook.js').then(({ default: gitlabRouter }) => {
-        app.use('/', gitlabRouter);
-    }).catch(err => {
-        logger.error('Failed to load gitlab-webhook routes:', err);
-    });
+    // The GitLab push webhook (/api/webhooks/gitlab) was removed 2026-11-22 (audit M13): it had no secret, its
+    // bot token (YOURMAFIA_BOT_TOKEN) is unset so every post was an invalid Discord call, and deploys go through
+    // Forgejo now.
 
     // Public event-schedule API (H-647): the live panel and "Download as JSON" on /schedule/<event> are public, but
     // the /api routers below require a login. Hand exactly these two endpoints to routes/public-schedule.js first.
@@ -14029,6 +14282,12 @@ function start(botClient) {
     }).catch(err => {
         logger.error('Failed to load stream bot routes:', err);
     });
+    // "CertiFried needs updated permissions" banner data (2026-11-23 scope plan; dashboard/routes/stream-bot-permissions.js).
+    import('./routes/stream-bot-permissions.js').then(({ default: streamBotPermissionsRouter }) => {
+        app.use('/', streamBotPermissionsRouter);
+    }).catch(err => {
+        logger.error('Failed to load stream bot permissions route:', err);
+    });
     // Stream bot timers (/stream/bot/timers): the existing timer table and job, for Twitch and Kick (core/stream-bot/timers.js).
     import('./routes/stream-bot-timers.js').then(({ default: streamBotTimersRouter }) => {
         app.use('/', streamBotTimersRouter);
@@ -14091,12 +14350,32 @@ function start(botClient) {
     }).catch(err => {
         logger.error('Failed to load stream bot community routes:', err);
     });
+    // Stream bot More games (/stream/bot/community/more: auctions, emote bingo, vote kick, extra currencies, combos; wave 3,
+    // core/stream-bot/extras) and the new overlay types' pages (Stream Boss, sponsors, clock).
+    import('./routes/stream-bot-extras.js').then(({ default: streamBotExtrasRouter }) => {
+        app.use('/', streamBotExtrasRouter);
+    }).catch(err => {
+        logger.error('Failed to load stream bot wave 3 routes:', err);
+    });
     // Your voice (own-voice feature, invite-only; core/voice-clone): /stream/bot/voice, its API, the owner console page
     // /super-admin/voice and the public notice /legal/voice. No public detection endpoint.
     import('./routes/voice-clone.js').then(({ default: voiceCloneRouter }) => {
         app.use('/', voiceCloneRouter);
     }).catch(err => {
         logger.error('Failed to load own-voice routes:', err);
+    });
+    // Stream bot Highlights (/stream/bot/highlights and its API; core/highlights): ranked moments after a stream, clips from the VOD.
+    import('./routes/stream-bot-highlights.js').then(({ default: streamBotHighlightsRouter }) => {
+        app.use('/', streamBotHighlightsRouter);
+    }).catch(err => {
+        logger.error('Failed to load stream bot highlights routes:', err);
+    });
+    // Installable app + Web Push (/settings/notifications, /api/push/*; core/web-push). /sw.js, /manifest.webmanifest and
+    // /offline.html are static files in public/.
+    import('./routes/push.js').then(({ default: pushRouter }) => {
+        app.use('/', pushRouter);
+    }).catch(err => {
+        logger.error('Failed to load notification routes:', err);
     });
     // Owner console: who may link YouTube while Google reviews the OAuth verification (core/stream-bot/youtube/gate.js).
     import('./routes/youtube-review.js').then(({ default: youtubeReviewRouter }) => {
@@ -14134,6 +14413,27 @@ function start(botClient) {
         app.use('/', legalPagesRouter);
     }).catch(err => {
         logger.error('Failed to load legal and Studio pages:', err);
+    });
+    // Studio Web (/studio/web): CertiFried Studio's OBS jobs, overlays and heart rate in the browser, signed in
+    // (dashboard/routes/studio-web.js; the desktop app takes priority when both are connected, core/stream-bot/realtime.js).
+    import('./routes/studio-web.js').then(({ default: studioWebRouter }) => {
+        app.use('/', studioWebRouter);
+    }).catch(err => {
+        logger.error('Failed to load Studio Web:', err);
+    });
+    // Studio Web hub part 2 (2026-11-22): Chat filters, Giveaways, Stats, Stream labels and Tip links APIs (/stream/bot/api/chat-filters*,
+    // /giveaways*, /stats, /labels, /tip-links) and the public tip links page /stream/bot/tips/:key (dashboard/routes/studio-web-tools.js).
+    import('./routes/studio-web-tools.js').then(({ default: studioWebToolsRouter }) => {
+        app.use('/', studioWebToolsRouter);
+    }).catch(err => {
+        logger.error('Failed to load the Studio Web tools:', err);
+    });
+    // Studio Web wave A (2026-11-23): ready-made commands, channel basics and timer groups (/studio/web/commands|channel|timers,
+    // /stream/bot/api/basics/*), the public channel page /stream/bot/page/:key and the Kick own-bot sign-in (dashboard/routes/studio-web-basics.js).
+    import('./routes/studio-web-basics.js').then(({ default: studioWebBasicsRouter }) => {
+        app.use('/', studioWebBasicsRouter);
+    }).catch(err => {
+        logger.error('Failed to load the Studio Web wave A routes:', err);
     });
     // Viewer data without a CertiFried account (/privacy/viewer, H-772): Twitch or Kick identity-only sign-in, then
     // export or delete the stream bot data keyed to that account (dashboard/routes/privacy-viewer.js).
@@ -14178,6 +14478,10 @@ function start(botClient) {
     // Error handling
     app.use((err, req, res, next) => {
         logger.error('Express error:', err);
+        // GlitchTip, certifried-dashboard project (utils/error-tracking.js scrubs it; 4xx are not reported).
+        if (Number(err?.status || err?.statusCode || 500) >= 500) {
+            captureError('dashboard', err, { tags: { handler: 'express' }, extra: { route: req.route?.path || req.path || '', method: req.method } });
+        }
         // A response that already started cannot become an error page; let Express close it.
         if (res.headersSent) return next(err);
         res.status(500).render('error-tailwind', {
@@ -14187,8 +14491,10 @@ function start(botClient) {
     });
 
     // Start server with error handling for port conflicts
-    const server = app.listen(port, () => {
+    const server = app.listen(port, listenHost, () => {
         logger.info(`Dashboard server running on port ${port}`);
+        // cf-dashboard runs in pm2 cluster mode with wait_ready: say so once this worker listens.
+        if (isDashboardProcess()) process.send?.('ready');
         logger.info(`Environment: ${process.env.NODE_ENV || 'development'}`);
         logger.info(`Dashboard URL: http://localhost:${port}`);
     }).on('error', (err) => {
@@ -14200,11 +14506,13 @@ function start(botClient) {
     });
 
     // CertiFried Tycoon live updates: WebSocket upgrades on /cfx/ws go to the game server (others untouched)
-    attachCfxUpgrade(server);
+    // WebSockets (/cfx/ws, /stream/bot/ws, socket.io) and the stream bot runtime stay in the bot process; cf-edge
+    // sends upgrades to the bot pool. The cf-dashboard app serves plain HTTP only.
+    if (!isDashboardProcess()) attachCfxUpgrade(server);
 
     // Stream bot realtime channel: WebSocket upgrades on /stream/bot/ws only (CertiFried Studio and overlays),
     // plus the StreamElements / Streamlabs tip sockets. LiteSpeed needs `websocket /stream/bot/ws` to 127.0.0.1:3001.
-    import('../core/stream-bot/index.js')
+    if (!isDashboardProcess()) import('../core/stream-bot/index.js')
         .then(({ startStreamBot }) => startStreamBot(server))
         .catch(err => logger.error(`[Dashboard] Stream bot did not start: ${err.message}`));
 
@@ -14214,17 +14522,31 @@ function start(botClient) {
     // drops every game-state broadcast, so /cah pages stay on "Connecting…"
     // forever. We use .then() instead of await because the enclosing function
     // isn't async — top-level await isn't available in CJS-style express setup.
-    import('./socket/index.js')
+    if (!isDashboardProcess()) import('./socket/index.js')
         .then(({ initializeSocket }) => {
             initializeSocket(server, sessionMiddleware);
             logger.info('[Dashboard] Socket.io mounted on HTTP server');
         })
         .catch(err => logger.error(`[Dashboard] Failed to mount Socket.io: ${err.message}`));
 
-    // Graceful shutdown
-    process.on('SIGINT', async () => {
-        logger.info('Shutting down dashboard server...');
-        process.exit(0);
+    // Graceful shutdown (pm2 sends SIGINT). Stop accepting at once, so cf-edge holds new requests for the next process
+    // instead of handing them to this one while it exits; requests already running get CF_DASHBOARD_DRAIN_MS (3 s) to
+    // finish, then the process exits as before (index.js shutdown() runs alongside).
+    let inflight = 0;
+    server.on('request', (req, res) => { inflight++; res.on('close', () => { inflight--; }); });
+    let stopping = false;
+    process.on('SIGINT', () => {
+        if (stopping) return;
+        stopping = true;
+        logger.info(`Shutting down dashboard server... (${inflight} request(s) in flight)`);
+        server.close();
+        server.closeIdleConnections?.();
+        const t0 = Date.now();
+        const graceMs = Number(process.env.CF_DASHBOARD_DRAIN_MS || 3000);
+        const tick = setInterval(() => {
+            server.closeIdleConnections?.();
+            if (inflight <= 0 || Date.now() - t0 >= graceMs) { clearInterval(tick); process.exit(0); }
+        }, 50);
     });
 }
 

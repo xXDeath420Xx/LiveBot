@@ -65,6 +65,7 @@ import nsfwProtectionRoutes from './features/nsfw-protection.js';
 import domainReportRoutes from './features/domain-reports.js';
 import raidLockdownRoutes from './features/raid-lockdown.js';
 import activityAuditRoutes from './features/activity-audit.js';
+import messageLookupRoutes from './features/message-lookup.js';
 import joinRequestRoutes from './features/join-requests.js';
 import steamLibraryRoutes from './features/steam-library.js';
 import digimonRoutes from './features/digimon.js';
@@ -175,6 +176,8 @@ router.use('/guilds/:guildId/nsfw-protection', nsfwProtectionRoutes);
 router.use('/guilds/:guildId/domain-reports', domainReportRoutes);
 router.use('/guilds/:guildId/raid-lockdown', raidLockdownRoutes);
 router.use('/guilds/:guildId/activity-audit', activityAuditRoutes);
+// Message lookup: one stored message with its edit history and deletion (partials/manage/message-lookup.ejs).
+router.use('/guilds/:guildId/message-lookup', messageLookupRoutes);
 router.use('/guilds/:guildId/join-requests', joinRequestRoutes);
 router.use('/guilds/:guildId/steam-library', steamLibraryRoutes);
 router.use('/guilds/:guildId/digimon', digimonRoutes);

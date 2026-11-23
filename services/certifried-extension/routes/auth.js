@@ -309,7 +309,7 @@ const CFX_BASE_URL = process.env.CFX_EBS_URL || 'https://certifriedmultitool.com
  */
 router.get('/twitch', (req, res) => {
     const redirectUri = `${CFX_BASE_URL}/cfx-api/api/v1/auth/twitch/callback`;
-    const scopes = 'user:read:email';
+    const scopes = '';  // identity only: no e-mail (privacy 2026-11-22)
 
     const authUrl = new URL('https://id.twitch.tv/oauth2/authorize');
     authUrl.searchParams.set('client_id', process.env.TWITCH_CLIENT_ID);

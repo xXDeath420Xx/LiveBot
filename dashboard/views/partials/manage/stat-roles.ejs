@@ -198,7 +198,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const template = document.getElementById('stat-role-template');
     if (!container || !template) return;
     const MAX_RULES = 50;
-    const STATS = <%- JSON.stringify(STAT_OPTIONS).replace(/</g, '\\u003c') %>;
+    const STATS = <%- (JSON.stringify(STAT_OPTIONS) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %>;
     const statOf = (v) => STATS.find(o => o.value === v) || STATS[0];
     const count = document.querySelector('#sr-rules-title .sr-count');
     const addBtn = document.getElementById('add-stat-role');

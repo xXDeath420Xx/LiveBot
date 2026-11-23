@@ -1,3 +1,4 @@
+import { registerInvalidator, publishInvalidate } from './cache-bus.js';
 import logger from '../utils/logger.js';
 import pool from '../utils/db.js';
 import { EmbedBuilder } from 'discord.js';
@@ -295,6 +296,11 @@ class AutoResponseManager {
   }
 
   invalidateCache(guildId) {
+    this.invalidateCacheInProcess(guildId);
+    publishInvalidate('core/auto-response-manager.js#invalidateCache', [guildId]);
+  }
+
+  invalidateCacheInProcess(guildId) {
     this.responseCache.delete(guildId);
     this.cacheExpiry.delete(guildId);
   }
@@ -307,3 +313,9 @@ function parseJson(val) {
 }
 
 export default AutoResponseManager;
+
+// Every process drops its copy when any process invalidates (cache bus (reliability phase 2), core/cache-bus.js):
+// one manager per bot client, so a message from another process clears it on every client this process runs.
+registerInvalidator('core/auto-response-manager.js#invalidateCache', (guildId) => {
+  for (const client of global.botManager?.clients?.values?.() || []) client.autoResponseManager?.invalidateCacheInProcess?.(guildId);
+});

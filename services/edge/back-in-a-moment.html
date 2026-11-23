@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="robots" content="noindex">
+<meta name="darkreader-lock">
+<title>Back in a moment · CertiFried</title>
+<!-- Served by cf-edge (services/edge/edge.js) when the site is restarting for longer than it can hold a request,
+     and by Cloudflare as the custom 5xx page when the server cannot be reached. Self-contained: nothing else on the
+     site may be up. The theme is the visitor's saved choice (localStorage ui-theme, as on every page); dark by default. -->
+<script>(function(){try{var t=localStorage.getItem('ui-theme'),d=document.documentElement;if(t==='auto'&&window.matchMedia)t=matchMedia('(prefers-color-scheme: light)').matches?'light':'dark';if(t==='light'||t==='sand')d.setAttribute('data-theme',t);}catch(e){}})();</script>
+<noscript><meta http-equiv="refresh" content="10"></noscript>
+<style>
+:root{--bg:#0b0f11;--card:#151a1d;--text:#f2f4f5;--muted:rgba(242,244,245,.72);--dim:rgba(242,244,245,.5);--border:rgba(255,255,255,.08);--accent:#8b5cf6;color-scheme:dark}
+:root[data-theme="light"]{--bg:#f7f8fa;--card:#fff;--text:#14161a;--muted:rgba(20,22,26,.72);--dim:rgba(20,22,26,.63);--border:rgba(20,22,26,.14);--accent:#6d3fd4;color-scheme:light}
+:root[data-theme="sand"]{--bg:#faf6ef;--card:#fffdf9;--text:#241d14;--muted:rgba(36,29,20,.74);--dim:rgba(36,29,20,.63);--border:rgba(60,45,25,.16);--accent:#8a5a1f;color-scheme:light}
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:16px;background:var(--bg);color:var(--text);font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+main{width:100%;max-width:420px;padding:28px 24px;border-radius:12px;background:var(--card);border:1px solid var(--border);text-align:center}
+h1{margin:0 0 8px;font-size:1.2rem;font-weight:700}
+p{margin:0;line-height:1.5;color:var(--muted)}
+.status{margin-top:14px;font-size:.85rem;color:var(--dim)}
+a{color:var(--accent)}
+.cf-box{margin-top:16px;font-size:.75rem;color:var(--dim);overflow-wrap:anywhere}
+.cf-box *{color:inherit!important;background:none!important;font-size:inherit!important}
+</style>
+</head>
+<body>
+<main role="main" aria-live="polite">
+<h1>Back in a moment</h1>
+<p>CertiFried is restarting after an update. This usually takes a few seconds, and this page will reload by itself.</p>
+<p class="status" id="s">Trying again in 10 seconds. <a href="">Try now</a></p>
+<!--CLOUDFLARE_DETAILS-->
+</main>
+<script>(function(){var n=10,s=document.getElementById('s');var t=setInterval(function(){n-=1;if(n>0){s.firstChild.nodeValue='Trying again in '+n+(n===1?' second. ':' seconds. ');return;}clearInterval(t);location.reload();},1000);})();</script>
+</body>
+</html>

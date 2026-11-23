@@ -11,6 +11,21 @@
  * hotkey_not_found, studio_mode_off, not_recording, not_a_text_source, not_a_browser_source, replay_buffer_off,
  * obs_error. Start/stop actions check the current state first, so "start" while already running answers ok with
  * changed: false instead of an error.
+ *
+ * 0.2.15 (capability 'obsextra'; W2.13 and W3.10):
+ *   obs.media         { source, state: play | pause | toggle | restart | stop | next | previous }  TriggerMediaInputAction
+ *   obs.media_file    { source, folder, file }  an image or media source shows a file from one of the folders the streamer
+ *                     allowed in Studio (ctx.resolveFile); CertiFried never sends a full path
+ *   obs.transform     { scene, source, x, y, rotation, scaleX, scaleY, flip: '' | horizontal | vertical | both }  (empty = keep)
+ *   obs.random_source { scene, sources: 'a, b, c' (empty: every source in the scene) }  shows one at random, hides the others
+ *   obs.color         { source, color: '#rrggbb' }  a Colour Source
+ *   obs.record_chapter { name }  a chapter marker in the recording (OBS 30.2+, Hybrid MP4)
+ *   obs.raw           { request, data: JSON text }  only when the streamer turned on "Allow raw OBS requests" (ctx.allowRaw()),
+ *                     and never the requests in RAW_BLOCKED (stream key, profile and output settings, removing things)
+ * Reasons added: not_a_media_source, not_a_color_source, raw_off, raw_blocked.
+ *
+ * 0.2.18 (capability 'obsread'; stream bot wave 4, O18): obs.read { what, scene?, source?, input?, filter? } → { value } as text,
+ * which the server puts into {args.<name>} for the automation's next steps. Read-only requests; `what` is one of OBS_READ.
  */
 const path = require('node:path');
 
@@ -18,7 +33,24 @@ const OBS_ACTIONS = Object.freeze([
     'obs.scene', 'obs.preview', 'obs.transition', 'obs.source', 'obs.mute', 'obs.volume', 'obs.filter', 'obs.stream',
     'obs.record', 'obs.replay', 'obs.virtualcam', 'obs.screenshot', 'obs.text', 'obs.browser_url', 'obs.browser_refresh',
     'obs.hotkey',
+    'obs.media', 'obs.media_file', 'obs.transform', 'obs.random_source', 'obs.color', 'obs.record_chapter', 'obs.raw',
+    'obs.read',
 ]);
+const OBS_READ = Object.freeze(['scene', 'preview_scene', 'streaming', 'recording', 'stream_time', 'record_time', 'source_visible', 'input_muted', 'input_volume',
+    'text', 'filter_enabled', 'virtualcam', 'replay_buffer', 'studio_mode']);
+const yesNo = (b) => (b ? 'yes' : 'no');
+const timecode = (t) => String(t || '').replace(/\.\d+$/, '') || '0:00:00';
+const OBS_EXTRA_ACTIONS = Object.freeze(['obs.media', 'obs.media_file', 'obs.transform', 'obs.random_source', 'obs.color', 'obs.record_chapter', 'obs.raw']);
+
+// Raw requests that could leak the stream key or change how OBS is set up, so they are never sent from an automation.
+const RAW_BLOCKED = new Set(['GetStreamServiceSettings', 'SetStreamServiceSettings', 'GetProfileParameter', 'SetProfileParameter', 'SetRecordDirectory',
+    'GetPersistentData', 'SetPersistentData', 'CreateProfile', 'RemoveProfile', 'SetCurrentProfile', 'CreateSceneCollection', 'SetCurrentSceneCollection',
+    'SetVideoSettings', 'SetOutputSettings', 'GetOutputSettings', 'CallVendorRequest', 'RemoveInput', 'RemoveScene', 'RemoveSourceFilter', 'RemoveSceneItem',
+    'SetInputSettings', 'GetInputSettings', 'SetSourceFilterSettings', 'SetSceneItemLocked']);
+const MEDIA_ACTION = { play: 'OBS_WEBSOCKET_MEDIA_INPUT_ACTION_PLAY', pause: 'OBS_WEBSOCKET_MEDIA_INPUT_ACTION_PAUSE', stop: 'OBS_WEBSOCKET_MEDIA_INPUT_ACTION_STOP',
+    restart: 'OBS_WEBSOCKET_MEDIA_INPUT_ACTION_RESTART', next: 'OBS_WEBSOCKET_MEDIA_INPUT_ACTION_NEXT', previous: 'OBS_WEBSOCKET_MEDIA_INPUT_ACTION_PREVIOUS' };
+const IMAGE_EXT = /\.(png|jpe?g|gif|bmp|webp|tga|psd)$/i;
+const MEDIA_EXT = /\.(mp4|mkv|mov|webm|flv|avi|ts|m4v|mp3|wav|ogg|m4a|flac|aac|opus|gif|png|jpe?g|webp)$/i;
 
 // obs-websocket v5 RequestStatus codes used below
 const RS = { notFound: 600, outputRunning: 500, outputNotRunning: 501, outputPaused: 502, outputNotPaused: 503, outputDisabled: 504, studioModeActive: 505, studioModeNotActive: 506 };
@@ -238,9 +270,141 @@ async function runObsAction(obs, type, params = {}, ctx = {}) {
             await call(obs, 'TriggerHotkeyByName', { hotkeyName: hotkey }, 'hotkey_not_found');
             return { hotkey };
         }
+        case 'obs.media': {
+            const source = name(p.source, 'source');
+            let state = pick(p.state, ['play', 'pause', 'toggle', 'restart', 'stop', 'next', 'previous'], 'toggle');
+            if (state === 'toggle') {
+                const st = await call(obs, 'GetMediaInputStatus', { inputName: source }, 'source_not_found');
+                state = st.mediaState === 'OBS_MEDIA_STATE_PLAYING' ? 'pause' : 'play';
+            }
+            await call(obs, 'TriggerMediaInputAction', { inputName: source, mediaAction: MEDIA_ACTION[state] }, 'source_not_found');
+            return { source, media: state };
+        }
+        case 'obs.media_file': {
+            const source = name(p.source, 'source');
+            if (typeof ctx.resolveFile !== 'function') throw fail('not_allowed', 'Pick folders Studio may use first (Triggers, Folders Studio may use)');
+            const file = ctx.resolveFile(p.folder, p.file);
+            const cur = await call(obs, 'GetInputSettings', { inputName: source }, 'source_not_found');
+            const kind = String(cur.inputKind || '');
+            let settings;
+            if (kind === 'image_source') { if (!IMAGE_EXT.test(file)) throw fail('bad_params', 'an image source needs an image file'); settings = { file }; }
+            else if (kind === 'ffmpeg_source') { if (!MEDIA_EXT.test(file)) throw fail('bad_params', 'a media source needs a video or audio file'); settings = { local_file: file, is_local_file: true }; }
+            else if (kind === 'vlc_source') { if (!MEDIA_EXT.test(file)) throw fail('bad_params', 'a VLC source needs a video or audio file'); settings = { playlist: [{ value: file, hidden: false, selected: false }] }; }
+            else throw fail('not_a_media_source', `${source} is not an image or media source`);
+            await call(obs, 'SetInputSettings', { inputName: source, inputSettings: settings, overlay: true }, 'source_not_found');
+            return { source, file: path.win32.basename(file) };
+        }
+        case 'obs.transform': {
+            const source = name(p.source, 'source');
+            const scene = name(p.scene, 'scene', { optional: true }) || await currentScene(obs);
+            const { sceneItemId } = await call(obs, 'GetSceneItemId', { sceneName: scene, sourceName: source }, 'source_not_found');
+            const cur = (await call(obs, 'GetSceneItemTransform', { sceneName: scene, sceneItemId }, 'source_not_found')).sceneItemTransform || {};
+            const num = (v, lo, hi, field) => {
+                if (v === '' || v == null) return undefined;
+                const n = Number(v);
+                if (!Number.isFinite(n) || n < lo || n > hi) throw fail('bad_params', `${field} must be ${lo} to ${hi}`);
+                return n;
+            };
+            const t = {};
+            const x = num(p.x, -100000, 100000, 'x'); if (x !== undefined) t.positionX = x;
+            const y = num(p.y, -100000, 100000, 'y'); if (y !== undefined) t.positionY = y;
+            const r = num(p.rotation, -360, 360, 'rotation'); if (r !== undefined) t.rotation = ((r % 360) + 360) % 360;
+            const sx = num(p.scaleX, 0.01, 100, 'scaleX'); if (sx !== undefined) t.scaleX = sx * Math.sign(cur.scaleX || 1);
+            const sy = num(p.scaleY, 0.01, 100, 'scaleY'); if (sy !== undefined) t.scaleY = sy * Math.sign(cur.scaleY || 1);
+            const flip = pick(p.flip, ['', 'horizontal', 'vertical', 'both'], '');
+            if (flip === 'horizontal' || flip === 'both') t.scaleX = -(t.scaleX ?? cur.scaleX ?? 1);
+            if (flip === 'vertical' || flip === 'both') t.scaleY = -(t.scaleY ?? cur.scaleY ?? 1);
+            if (!Object.keys(t).length) throw fail('bad_params', 'set a position, rotation, size or flip');
+            await call(obs, 'SetSceneItemTransform', { sceneName: scene, sceneItemId, sceneItemTransform: t }, 'source_not_found');
+            return { scene, source, ...t };
+        }
+        case 'obs.random_source': {
+            const scene = name(p.scene, 'scene', { optional: true }) || await currentScene(obs);
+            const items = (await call(obs, 'GetSceneItemList', { sceneName: scene }, 'scene_not_found')).sceneItems || [];
+            const want = String(p.sources ?? '').split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
+            const pool = want.length ? items.filter((i) => want.includes(String(i.sourceName).toLowerCase())) : items;
+            if (!pool.length) throw fail('source_not_found', 'none of those sources are in the scene');
+            const chosen = pool[Math.floor((ctx.random || Math.random)() * pool.length)];
+            for (const it of pool) {
+                const on = it.sceneItemId === chosen.sceneItemId;
+                if (!!it.sceneItemEnabled !== on) await call(obs, 'SetSceneItemEnabled', { sceneName: scene, sceneItemId: it.sceneItemId, sceneItemEnabled: on }, 'source_not_found');
+            }
+            return { scene, shown: chosen.sourceName, from: pool.length };
+        }
+        case 'obs.color': {
+            const source = name(p.source, 'source');
+            const m = String(p.color ?? '').trim().match(/^#?([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i);
+            if (!m) throw fail('bad_params', 'color must be #rrggbb');
+            const cur = await call(obs, 'GetInputSettings', { inputName: source }, 'source_not_found');
+            if (!/^color_source/.test(String(cur.inputKind || ''))) throw fail('not_a_color_source', `${source} is not a Colour Source`);
+            // OBS keeps colours as 0xAABBGGRR
+            const color = ((0xff << 24) | (parseInt(m[3], 16) << 16) | (parseInt(m[2], 16) << 8) | parseInt(m[1], 16)) >>> 0;
+            await call(obs, 'SetInputSettings', { inputName: source, inputSettings: { color }, overlay: true }, 'source_not_found');
+            return { source, color: `#${m[1]}${m[2]}${m[3]}`.toLowerCase() };
+        }
+        case 'obs.record_chapter': {
+            const st = await call(obs, 'GetRecordStatus');
+            if (!st.outputActive) throw fail('not_recording', 'OBS is not recording');
+            const chapter = String(p.name ?? '').trim().slice(0, 100);
+            await call(obs, 'CreateRecordChapter', chapter ? { chapterName: chapter } : {});
+            return { chapter: chapter || null };
+        }
+        case 'obs.raw': {
+            if (typeof ctx.allowRaw !== 'function' || !ctx.allowRaw()) throw fail('raw_off', 'Raw OBS requests are off in CertiFried Studio (Settings, OBS)');
+            const request = name(p.request, 'request', { max: 80 });
+            if (!/^[A-Z][A-Za-z]{2,79}$/.test(request)) throw fail('bad_params', 'request must be an obs-websocket request name, such as GetSceneList');
+            if (RAW_BLOCKED.has(request)) throw fail('raw_blocked', `${request} is not allowed from an automation`);
+            let data = {};
+            const text = String(p.data ?? '').trim();
+            if (text) {
+                if (text.length > 20000) throw fail('bad_params', 'data is too long');
+                try { data = JSON.parse(text); } catch { throw fail('bad_params', 'data must be JSON, such as {"sceneName":"Live"}'); }
+                if (!data || typeof data !== 'object' || Array.isArray(data)) throw fail('bad_params', 'data must be a JSON object');
+            }
+            const r = await call(obs, request, data);
+            const out = JSON.stringify(r);
+            return { request, response: out.length > 2000 ? `${out.slice(0, 2000)}...` : out };
+        }
+        case 'obs.read': {
+            const what = pick(p.what, OBS_READ, null);
+            if (!what) throw fail('bad_params', 'unknown value to read');
+            switch (what) {
+                case 'scene': return { value: await currentScene(obs) };
+                case 'preview_scene': { const r = await call(obs, 'GetCurrentPreviewScene'); return { value: r.sceneName || r.currentPreviewSceneName || '' }; }
+                case 'studio_mode': return { value: yesNo((await call(obs, 'GetStudioModeEnabled')).studioModeEnabled) };
+                case 'streaming': return { value: yesNo((await call(obs, 'GetStreamStatus')).outputActive) };
+                case 'stream_time': return { value: timecode((await call(obs, 'GetStreamStatus')).outputTimecode) };
+                case 'recording': { const r = await call(obs, 'GetRecordStatus'); return { value: r.outputActive ? (r.outputPaused ? 'paused' : 'yes') : 'no' }; }
+                case 'record_time': return { value: timecode((await call(obs, 'GetRecordStatus')).outputTimecode) };
+                case 'virtualcam': return { value: yesNo((await call(obs, 'GetVirtualCamStatus')).outputActive) };
+                case 'replay_buffer': return { value: yesNo((await call(obs, 'GetReplayBufferStatus')).outputActive) };
+                case 'source_visible': {
+                    const source = name(p.source, 'source');
+                    const scene = name(p.scene, 'scene', { optional: true }) || await currentScene(obs);
+                    const { sceneItemId } = await call(obs, 'GetSceneItemId', { sceneName: scene, sourceName: source }, 'source_not_found');
+                    return { value: yesNo((await call(obs, 'GetSceneItemEnabled', { sceneName: scene, sceneItemId }, 'source_not_found')).sceneItemEnabled) };
+                }
+                case 'input_muted': return { value: yesNo((await call(obs, 'GetInputMute', { inputName: name(p.input, 'input') }, 'input_not_found')).inputMuted) };
+                case 'input_volume': {
+                    const r = await call(obs, 'GetInputVolume', { inputName: name(p.input, 'input') }, 'input_not_found');
+                    return { value: String(Math.round(Math.max(0, Math.min(1, Number(r.inputVolumeMul) || 0)) * 100)) };
+                }
+                case 'text': {
+                    const input = name(p.input, 'input');
+                    const cur = await call(obs, 'GetInputSettings', { inputName: input }, 'source_not_found');
+                    if (!/^text_/.test(String(cur.inputKind || ''))) throw fail('not_a_text_source', `${input} is not a text source`);
+                    return { value: String(cur.inputSettings?.text ?? '').slice(0, 1000) };
+                }
+                case 'filter_enabled': {
+                    const r = await call(obs, 'GetSourceFilter', { sourceName: name(p.source, 'source'), filterName: name(p.filter, 'filter') }, 'filter_not_found');
+                    return { value: yesNo(r.filterEnabled) };
+                }
+                default: throw fail('bad_params', 'unknown value to read');
+            }
+        }
         default:
             throw fail('unknown_action', `unknown action ${String(type).slice(0, 40)}`);
     }
 }
 
-module.exports = { OBS_ACTIONS, runObsAction, RS };
+module.exports = { OBS_ACTIONS, OBS_EXTRA_ACTIONS, OBS_READ, RAW_BLOCKED, runObsAction, RS };

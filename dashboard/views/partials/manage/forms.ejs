@@ -428,10 +428,10 @@
 <script>
 (function () {
     const GUILD_ID = '<%= guild.id %>';
-    const VIEWER_ID = <%- JSON.stringify(locals.viewerId || null).replace(/</g, '\\u003c') %>;
-    const BOT_NAME = <%- JSON.stringify(String(locals.botName || 'CertiFried Utility')).replace(/</g, '\\u003c') %>;
-    const MEMBER_NAMES = new Map(<%- JSON.stringify((locals.guildMembers || []).map(m => [String(m.id), (m.display || m.username)])).replace(/</g, '\\u003c') %>);
-    const CHANNEL_NAMES = new Map(<%- JSON.stringify((channels || []).map(c => [String(c.id), String(c.name)])).replace(/</g, '\\u003c') %>);
+    const VIEWER_ID = <%- (JSON.stringify(locals.viewerId || null) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %>;
+    const BOT_NAME = <%- (JSON.stringify(String(locals.botName || 'CertiFried Utility')) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %>;
+    const MEMBER_NAMES = new Map(<%- (JSON.stringify((locals.guildMembers || []).map(m => [String(m.id), (m.display || m.username)])) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %>);
+    const CHANNEL_NAMES = new Map(<%- (JSON.stringify((channels || []).map(c => [String(c.id), String(c.name)])) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %>);
 
     const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, c =>
         ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));

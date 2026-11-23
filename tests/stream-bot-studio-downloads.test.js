@@ -14,14 +14,16 @@ import express from 'express';
  * including electron-updater's latest.yml. A temporary STUDIO_DOWNLOADS_DIR stands in for the real folder.
  *   whitelist   only latest.yml, SHA256SUMS.txt and the versioned installer, blockmap and portable names are served;
  *               traversal, other names and look-alikes are 404
- *   headers     content types, no-cache on latest.yml and SHA256SUMS.txt, attachment on the .exe files
+ *   headers     content types, no-store on latest.yml and SHA256SUMS.txt, attachment on the .exe files
+ *   ranges      (2026-11-21) 206 single range, multipart/byteranges for several (electron-updater's differential update),
+ *               416, ETag / Last-Modified / 304, If-Range, no session cookie on files (so Cloudflare can cache them)
  *   page        not published yet (empty folder), version / date / sizes / SHA-256 from SHA256SUMS.txt or computed,
  *               the SmartScreen note, the site frame in Dark, Light and Sand
  */
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sbt-dl-'));
 process.env.STUDIO_DOWNLOADS_DIR = dir;
-const { default: router, allowedFile, parseLatestYml, parseSums, release } = await import('../dashboard/routes/downloads.js');
+const { default: router, allowedFile, parseLatestYml, parseSums, release, parseRanges, MAX_RANGES } = await import('../dashboard/routes/downloads.js');
 
 let server, base;
 const SETUP = Buffer.from('MZ fake installer bytes '.repeat(50));
@@ -42,6 +44,13 @@ test.before(async () => {
     app.set('views', path.join(root, 'dashboard/views'));
     app.set('view engine', 'ejs');
     app.use((req, res, next) => { res.locals.uiTheme = String(req.query.theme || 'dark'); next(); });
+    // Stands in for express-session: sets a cookie at header time unless the route dropped req.session.
+    app.use((req, res, next) => {
+        req.session = { id: 'x' };
+        const writeHead = res.writeHead;
+        res.writeHead = function (...args) { if (req.session) res.setHeader('Set-Cookie', 'certifried.sid=x'); return writeHead.apply(this, args); };
+        next();
+    });
     app.use('/', router);
     server = http.createServer(app);
     await new Promise((r) => server.listen(0, '127.0.0.1', r));
@@ -95,7 +104,7 @@ test('published: files with the right headers; traversal and other names are 404
     const yml = await fetch(`${base}/downloads/studio/latest.yml?noCache=1abc`);
     assert.equal(yml.status, 200);
     assert.match(yml.headers.get('content-type'), /^text\/yaml/);
-    assert.equal(yml.headers.get('cache-control'), 'no-cache');
+    assert.equal(yml.headers.get('cache-control'), 'no-store, max-age=0');
     assert.equal(await yml.text(), LATEST);
     const exe = await fetch(`${base}/downloads/studio/CertiFried-Studio-Setup-0.2.0.exe`);
     assert.equal(exe.status, 200);
@@ -122,7 +131,7 @@ test('the page: version, date, sizes and SHA-256 (computed, then from SHA256SUMS
     assert.deepEqual(rel.builds.map((b) => b.sha256), ['c'.repeat(64), 'd'.repeat(64)], 'the published checksums are shown');
     const sums = await fetch(`${base}/downloads/studio/SHA256SUMS.txt`);
     assert.match(sums.headers.get('content-type'), /^text\/plain/);
-    assert.equal(sums.headers.get('cache-control'), 'no-cache');
+    assert.equal(sums.headers.get('cache-control'), 'no-store, max-age=0');
 
     for (const theme of ['dark', 'light', 'sand']) {
         const html = await (await fetch(`${base}/downloads/studio?theme=${theme}`)).text();
@@ -139,4 +148,132 @@ test('the page: version, date, sizes and SHA-256 (computed, then from SHA256SUMS
         assert.match(html, /<main[^>]*id="main-content"/);
         assert.equal((html.match(/<h1\b/g) || []).length, 1);
     }
+});
+
+// Studio's differential update (2026-11-21) -----------------------------------------------------------------------------
+const BIG = crypto.randomBytes(20000);
+const exeUrl = () => `${base}/downloads/studio/CertiFried-Studio-Setup-0.3.0.exe`;
+
+/** Splits a multipart/byteranges body the way electron-updater's DataSplitter reads it. */
+function splitMultipart(buf, boundary) {
+    const text = buf.toString('latin1');
+    const delim = `--${boundary}`;
+    const closing = `\r\n${delim}--\r\n`;
+    assert.ok(text.startsWith(`${delim}\r\n`), 'the body starts with the first boundary, no leading CRLF');
+    assert.ok(text.endsWith(closing), 'closing boundary');
+    const chunks = text.slice(delim.length, -closing.length).split(`\r\n${delim}`);
+    return chunks.map((chunk) => {
+        const headEnd = chunk.indexOf('\r\n\r\n');
+        const head = chunk.slice(2, headEnd);
+        const cr = head.match(/Content-Range: bytes (\d+)-(\d+)\/(\d+)/);
+        return { range: cr.slice(1).map(Number), data: Buffer.from(chunk.slice(headEnd + 4), 'latin1') };
+    });
+}
+
+test('parseRanges: RFC 9110 byte ranges, in request order, with abuse limits', () => {
+    assert.equal(parseRanges(undefined, 100), null);
+    assert.equal(parseRanges('items=0-1', 100), null);
+    assert.equal(parseRanges('bytes=5-1', 100), null, 'end before start: ignore the header');
+    assert.equal(parseRanges('bytes=-', 100), null);
+    assert.equal(parseRanges('bytes=abc', 100), null);
+    assert.deepEqual(parseRanges('bytes=0-9', 100), [{ start: 0, end: 9 }]);
+    assert.deepEqual(parseRanges('bytes=90-', 100), [{ start: 90, end: 99 }]);
+    assert.deepEqual(parseRanges('bytes=-10', 100), [{ start: 90, end: 99 }]);
+    assert.deepEqual(parseRanges('bytes=95-200', 100), [{ start: 95, end: 99 }], 'end clamped to the file');
+    assert.deepEqual(parseRanges('bytes=50-59, 0-9', 100), [{ start: 50, end: 59 }, { start: 0, end: 9 }], 'order kept');
+    assert.deepEqual(parseRanges('bytes=0-9, 500-600', 100), [{ start: 0, end: 9 }], 'unsatisfiable parts dropped');
+    assert.equal(parseRanges('bytes=100-200', 100), -1);
+    assert.equal(parseRanges('bytes=0-99, 0-99', 100), null, 'overlaps adding up to more than the file: whole file instead');
+    assert.equal(parseRanges(`bytes=${Array.from({ length: MAX_RANGES + 1 }, (_, i) => `${i}-${i}`).join(',')}`, 5000), null);
+    assert.equal(parseRanges(`bytes=${Array.from({ length: MAX_RANGES }, (_, i) => `${i * 2}-${i * 2}`).join(',')}`, 5000).length, MAX_RANGES);
+});
+
+test('installer: Accept-Ranges, ETag, Last-Modified, a day of caching, no session cookie', async () => {
+    fs.writeFileSync(path.join(dir, 'CertiFried-Studio-Setup-0.3.0.exe'), BIG);
+    const r = await fetch(exeUrl());
+    assert.equal(r.status, 200);
+    assert.equal(r.headers.get('accept-ranges'), 'bytes');
+    assert.match(r.headers.get('etag'), /^"[0-9a-f]+-[0-9a-f]+"$/);
+    assert.ok(r.headers.get('last-modified'));
+    assert.equal(r.headers.get('cache-control'), 'public, max-age=86400');
+    assert.equal(r.headers.get('set-cookie'), null, 'Cloudflare does not cache a response that sets a cookie');
+    assert.deepEqual(Buffer.from(await r.arrayBuffer()), BIG);
+    const yml = await fetch(`${base}/downloads/studio/latest.yml`);
+    assert.equal(yml.headers.get('set-cookie'), null);
+    await yml.text();
+    const page = await fetch(`${base}/downloads/studio`);
+    assert.equal(page.headers.get('set-cookie'), 'certifried.sid=x', 'the page itself keeps its session');
+    await page.text();
+});
+
+test('single range: 206 with Content-Range; suffix range; HEAD; 416 past the end', async () => {
+    let r = await fetch(exeUrl(), { headers: { Range: 'bytes=100-199' } });
+    assert.equal(r.status, 206);
+    assert.equal(r.headers.get('content-range'), `bytes 100-199/${BIG.length}`);
+    assert.equal(r.headers.get('content-length'), '100');
+    assert.deepEqual(Buffer.from(await r.arrayBuffer()), BIG.subarray(100, 200));
+    r = await fetch(exeUrl(), { headers: { Range: 'bytes=-50' } });
+    assert.equal(r.status, 206);
+    assert.deepEqual(Buffer.from(await r.arrayBuffer()), BIG.subarray(BIG.length - 50));
+    r = await fetch(exeUrl(), { method: 'HEAD', headers: { Range: 'bytes=0-0' } });
+    assert.equal(r.status, 206);
+    assert.equal(r.headers.get('content-length'), '1');
+    r = await fetch(exeUrl(), { headers: { Range: `bytes=${BIG.length}-` } });
+    assert.equal(r.status, 416);
+    assert.equal(r.headers.get('content-range'), `bytes */${BIG.length}`);
+    await r.text();
+});
+
+test('several ranges: multipart/byteranges that electron-updater can split, exact Content-Length', async () => {
+    const want = [[0, 9], [4096, 8191], [19990, 19999]];
+    const r = await fetch(exeUrl(), { headers: { Range: `bytes=${want.map(([a, b]) => `${a}-${b}`).join(', ')}` } });
+    assert.equal(r.status, 206);
+    const ct = r.headers.get('content-type');
+    const m = ct.match(/^multipart\/.+?\s*;\s*boundary=(?:"([^"]+)"|([^\s";]+))\s*$/i);   // electron-updater's own check
+    assert.ok(m, ct);
+    const body = Buffer.from(await r.arrayBuffer());
+    assert.equal(Number(r.headers.get('content-length')), body.length);
+    const parts = splitMultipart(body, m[1] || m[2]);
+    assert.equal(parts.length, want.length);
+    parts.forEach((p, i) => {
+        assert.deepEqual(p.range, [...want[i], BIG.length]);
+        assert.deepEqual(p.data, BIG.subarray(want[i][0], want[i][1] + 1));
+    });
+});
+
+test('conditional requests: 304 on a matching ETag or date, If-Range falls back to the whole file when it changed', async () => {
+    const first = await fetch(exeUrl(), { method: 'HEAD' });
+    const etag = first.headers.get('etag');
+    const lm = first.headers.get('last-modified');
+    assert.equal((await fetch(exeUrl(), { headers: { 'If-None-Match': etag } })).status, 304);
+    assert.equal((await fetch(exeUrl(), { headers: { 'If-None-Match': `W/${etag}` } })).status, 304);
+    assert.equal((await fetch(exeUrl(), { headers: { 'If-Modified-Since': lm } })).status, 304);
+    let r = await fetch(exeUrl(), { headers: { 'If-None-Match': '"other"' } });
+    assert.equal(r.status, 200);
+    await r.arrayBuffer();
+    r = await fetch(exeUrl(), { headers: { Range: 'bytes=0-9', 'If-Range': etag } });
+    assert.equal(r.status, 206);
+    await r.arrayBuffer();
+    r = await fetch(exeUrl(), { headers: { Range: 'bytes=0-9', 'If-Range': '"stale"' } });
+    assert.equal(r.status, 200, 'a changed file is sent whole');
+    assert.equal(Buffer.from(await r.arrayBuffer()).length, BIG.length);
+    r = await fetch(exeUrl(), { headers: { Range: 'bytes=0-9', 'If-Range': lm } });
+    assert.equal(r.status, 206);
+    await r.arrayBuffer();
+});
+
+test('the feed is never cached and still honours ranges', async () => {
+    const r = await fetch(`${base}/downloads/studio/latest.yml`, { headers: { Range: 'bytes=0-6' } });
+    assert.equal(r.status, 206);
+    assert.equal(r.headers.get('cache-control'), 'no-store, max-age=0');
+    assert.equal(await r.text(), 'version');
+});
+
+test('Studio build config: generic feed, single-range differential requests, blockmaps not switched off', () => {
+    const pkg = JSON.parse(fs.readFileSync(path.join(root, "desktop/studio/package.json"), "utf8"));
+    const pub = pkg.build.publish.find((p) => p.provider === "generic");
+    assert.equal(pub.url, "https://certifriedmultitool.com/downloads/studio/");
+    assert.equal(pub.useMultipleRangeRequest, false, "one request per changed run: Cloudflare can answer each from its cache");
+    assert.notEqual(pkg.build.nsis?.differentialPackage, false, "the .blockmap is what makes the update differential");
+    assert.notEqual(pkg.build.win?.target?.some?.((t) => t.target === "nsis"), false);
 });

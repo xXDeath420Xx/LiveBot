@@ -35,8 +35,12 @@ const platformUrls = {
     youtube: u => `https://youtube.com/channel/${u}`,
     tiktok: u => `https://tiktok.com/@${u}`,
     facebook: u => `https://facebook.com/gaming/${u}`,
-    instagram: u => `https://instagram.com/${u}`
+    instagram: u => `https://instagram.com/${u}`,
+    rumble: u => `https://rumble.com/user/${u}`
 };
+
+/** Discord rejects the whole embed when a URL is empty or not http(s); only use real links. */
+const validUrl = (u) => (typeof u === 'string' && /^https?:\/\/\S+$/i.test(u) ? u : null);
 
 /**
  * Build an embed for a live streamer.
@@ -53,11 +57,12 @@ async function buildStreamEmbed(streamer) {
         } catch { /* use minimal embed */ }
     }
 
+    const link = validUrl(url);
     const embed = new EmbedBuilder()
         .setColor(platformColors[streamer.platform] || 0xa78bfa)
-        .setAuthor({ name: `${streamer.username} is LIVE on ${platformName}!`, url })
-        .setURL(url)
+        .setAuthor(link ? { name: `${streamer.username} is LIVE on ${platformName}!`, url: link } : { name: `${streamer.username} is LIVE on ${platformName}!` })
         .setTimestamp();
+    if (link) embed.setURL(link);
 
     if (streamData?.title) embed.setTitle(streamData.title);
     else embed.setTitle('Live Stream');
@@ -65,9 +70,9 @@ async function buildStreamEmbed(streamer) {
     if (streamData?.game_name) embed.addFields({ name: 'Playing', value: streamData.game_name, inline: true });
     if (streamData?.viewer_count) embed.addFields({ name: 'Viewers', value: streamData.viewer_count.toLocaleString(), inline: true });
     if (streamData?.thumbnail_url) {
-        embed.setImage(streamData.thumbnail_url.replace('{width}', '440').replace('{height}', '248'));
+        { const img = validUrl(streamData.thumbnail_url.replace('{width}', '440').replace('{height}', '248')); if (img) embed.setImage(img); }
     }
-    if (streamer.profile_image_url) embed.setThumbnail(streamer.profile_image_url);
+    if (validUrl(streamer.profile_image_url)) embed.setThumbnail(streamer.profile_image_url);
     embed.setFooter({ text: 'CertiFried Network' });
 
     return embed;

@@ -22,6 +22,11 @@
 import {
     PRIVACY_DELETE_PLAN as CRITTERS_DELETE_PLAN, PRIVACY_ANONYMISE_PLAN as CRITTERS_ANONYMISE_PLAN, EXPORT_EXTRA as CRITTERS_EXPORT_EXTRA,
 } from './critters/privacy.js';
+import { TABLE_MAP, moduleTables, PERSON_COLUMN, coverageOf } from './privacy-map.js';
+
+// The table map (core/privacy-map.js, 2026-11-22) adds every other personal table; merged into the lists below.
+const MAPPED = Object.entries(TABLE_MAP);
+const mapped = (action) => MAPPED.filter(([, e]) => e.action === action);
 
 /** Columns that hold the member's Discord id, in tables keyed by member. */
 export const USER_ID_COLUMNS = Object.freeze(['user_id', 'author_id', 'discord_user_id', 'discord_id', 'member_id', 'requester_id']);
@@ -30,7 +35,15 @@ export const USER_ID_COLUMNS = Object.freeze(['user_id', 'author_id', 'discord_u
 export const PAIR_ID_COLUMNS = Object.freeze(['user1', 'user2', 'sender', 'receiver']);
 
 /** Tables whose member columns USER_ID_COLUMNS discovery misses: [{ table, columns }]. */
-export const EXPORT_EXTRA = Object.freeze([...CRITTERS_EXPORT_EXTRA]);
+export const EXPORT_EXTRA = Object.freeze([
+    ...CRITTERS_EXPORT_EXTRA,
+    // Map entries whose member columns have other names (signer_user_id, inviter_id, creator_id, ...).
+    ...MAPPED.filter(([, e]) => ['delete', 'anonymise', 'keep', 'safety'].includes(e.action) && e.columns.length)
+        .map(([table, e]) => ({ table, columns: [...e.columns] })),
+]);
+
+/** Tables keyed by something other than a Discord id (Twitch / Kick ids, game accounts...): their modules handle them. */
+export const MODULE_TABLES = Object.freeze(new Set(moduleTables()));
 
 /** Credentials and secrets — never exported, not even as counts. */
 export const SECRET_TABLES = new Set([
@@ -47,6 +60,7 @@ export const SECRET_TABLES = new Set([
     // and youtube/privacy.js export them without tokens and delete them (tokens revoked first), with the multicast
     // destinations made from them (H-820).
     'stream_platform_accounts',
+    ...mapped('secret').map(([t]) => t),
 ]);
 
 /** Moderation / anti-abuse records — withheld from export (counts only), never deleted. */
@@ -64,10 +78,11 @@ export const SAFETY_TABLES = new Set([
     'automod_user_whitelist', 'blacklisted_users', 'takeover_archived_messages', 'windrose_audit',
     'temp_access_members', 'channel_post_cooldowns', 'counting_sabotage_guards', 'trade_escrow',
     'trader_reputation', 'kbd_enforcement_log',
+    ...mapped('safety').map(([t]) => t),
 ]);
 
 // Name shapes that mean "moderation record" even for tables not listed above.
-const SAFETY_NAME = /(^|_)(ban|bans|infraction|infractions|warning|warnings|moderation|modlog|spam|raid|phishing|selfbot|quarantine|blacklist|scam|scammer|nuke|appeal|appeals|purge|detections?|enforcement)(_|$)/;
+export const SAFETY_NAME = /(^|_)(ban|bans|infraction|infractions|warning|warnings|moderation|modlog|spam|raid|phishing|selfbot|quarantine|blacklist|scam|scammer|nuke|appeal|appeals|purge|detections?|enforcement)(_|$)/;
 
 /** @returns {'secret'|'safety'|'export'} */
 export function classifyTable(table) {
@@ -161,6 +176,9 @@ export const DELETE_PLAN = Object.freeze([
     { table: 'social_profiles', column: 'user_id' }, { table: 'user_alert_zones', column: 'user_id' },
     { table: 'tz_users', column: 'user_id', label: 'Your timezone' }, { table: 'animal_image_history', column: 'user_id' },
     { table: 'user_preferences', column: 'discord_user_id' },
+    // Web Push (migration 485): this person's devices and notification settings.
+    { table: 'push_subscriptions', column: 'discord_user_id', label: 'Devices that get your CertiFried notifications' },
+    { table: 'push_preferences', column: 'discord_user_id', label: 'Your notification settings' },
     // {db:…} values custom commands saved for the member. Server-wide {sdb:…} rows use user_id 'server', never a member id.
     { table: 'custom_commands_kv', column: 'user_id', label: 'Values custom commands saved for you' },
     // Linked accounts
@@ -169,6 +187,8 @@ export const DELETE_PLAN = Object.freeze([
     { table: 'spotify_links', column: 'user_id', label: 'Spotify link' }, { table: 'lastfm_accounts', column: 'discord_id', label: 'Last.fm link' },
     { table: 'epic_sprite_discord_links', column: 'discord_user_id' }, { table: 'throne_user_links', column: 'user_id' },
     { table: 'community_twitch_links', column: 'discord_user_id', label: 'Twitch link' },
+    // The table map (core/privacy-map.js): one step per member column.
+    ...mapped('delete').flatMap(([table, e]) => e.columns.map((column) => ({ table, column, ...(e.label ? { label: e.label } : {}) }))),
 ]);
 
 /**
@@ -186,17 +206,22 @@ export const ANONYMISE_PLAN = Object.freeze([
     { table: 'digimon_market', column: 'buyer_id', set: ['buyer_id'], label: 'Digimon you bought (kept anonymously)' },
     // Critters transfer ledger and last lottery winner: the other side keeps its history.
     ...CRITTERS_ANONYMISE_PLAN,
+    ...mapped('anonymise').flatMap(([table, e]) => e.columns.map((column) => ({ table, column, set: [...e.set], ...(e.label ? { label: e.label } : {}) }))),
 ]);
 
-/** What /privacy delete deliberately keeps, in member-facing words. */
-export const KEPT_CATEGORIES = Object.freeze([
-    'Moderation and safety records (warnings, bans, moderation logs, spam/raid/scam detections, join applications, invite attribution).',
-    'Copies of your messages that were deleted and logged by a server — moderation evidence that expires with that server\'s log retention (at most 90 days).',
-    'Things you submitted to a server\'s staff (tickets, forms, modmail, suggestions) — ask that server.',
-    'Payment records (Ko-fi), kept for accounting.',
-    'Things other members made or share with you (birthday cards made for you, shared game sessions, D&D campaigns).',
-    'Your privacy settings, consent choices and the record of this request — needed to keep honouring them.',
-]);
+/** What /privacy delete deliberately keeps, in member-facing words (keys: core/privacy-map.js KEPT_KEYS). */
+export const KEPT_TEXT = Object.freeze({
+    safety: 'Moderation and safety records (warnings, bans, moderation logs, spam/raid/scam detections, join applications, invite attribution, the shared ban lists).',
+    deleted_messages: 'Copies of your messages that were deleted and logged by a server, with their edit history: kept as the record of the deletion for as long as CertiFried is in that server (a server can choose less), and removed 7 days after CertiFried leaves it.',
+    staff_submissions: 'Things you submitted to a server\'s staff (tickets, forms, modmail, suggestions, bug reports) — ask that server.',
+    payments: 'Payment records (Ko-fi, Buy Me a Coffee), kept for accounting.',
+    others_content: 'Things other members made or share with you, or that you made for others (birthday cards, shared game sessions and results, D&D campaigns, polls, server tags).',
+    privacy_records: 'Your privacy settings, opt-outs, consent choices and the record of this request — needed to keep honouring them.',
+    server_config: 'Server settings that name you (an exception or allowed-member list, the server owner) — ask that server\'s staff; they go when the server removes them, or 30 days after CertiFried leaves the server.',
+    operational: 'Short-lived records the bot needs to undo something it did for you (a live or temporary role to take off, sticky roles for 30 days after you leave, a temporary voice channel); they end on their own.',
+    services_you_run: 'Things you run for others (a custom bot you own, a Twitch role sync you set up, a file vault, a game-server access list) — remove them from their dashboard page first.',
+});
+export const KEPT_CATEGORIES = Object.freeze(Object.values(KEPT_TEXT));
 
 /** Every table either plan touches. */
 export function plannedTables() {
@@ -224,4 +249,15 @@ export function fitExportToBudget(sections, maxBytes, serialise = JSON.stringify
         truncated.add(biggest);
     }
     return { sections, truncated: [...truncated] };
+}
+
+/**
+ * (table.column) pairs of a { table: [columns] } schema that may name a person and that nothing classifies: the
+ * check behind tests/privacy-map.test.js (schema snapshot) and tests/privacy-map-db.test.js (the CI database).
+ */
+export function unclassifiedColumns(schema) {
+    const lists = { secretTables: SECRET_TABLES, safetyTables: SAFETY_TABLES, safetyName: SAFETY_NAME, plan: [...DELETE_PLAN, ...ANONYMISE_PLAN], extra: EXPORT_EXTRA };
+    const out = [];
+    for (const [t, cols] of Object.entries(schema)) for (const c of cols) if (PERSON_COLUMN.test(c) && !coverageOf(t, c, lists)) out.push(`${t}.${c}`);
+    return out;
 }

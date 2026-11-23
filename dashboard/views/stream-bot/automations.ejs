@@ -55,11 +55,29 @@
 <% if (locals.hasVoice) { %>
 <section class="cf-section" id="sb-voice-log" aria-labelledby="sb-voice-log-title">
     <header class="cf-section-head"><div><h2 class="cf-section-title" id="sb-voice-log-title">Voice log</h2>
-        <p class="cf-section-desc">What CertiFried Studio heard for your voice commands, newest first (the last 200). It shows the closest command, how sure it was, and what happened. The words are not sent here unless you turn that on in Studio, Voice.</p>
+        <p class="cf-section-desc">What CertiFried Studio heard for your voice commands, newest first (the last 200, a page at a time). It shows the closest command, how sure it was, and what happened. The words are not sent here unless you turn that on in Studio, Voice.</p>
         <p class="cf-section-desc">Teach Studio from this list: "This was ..." adds the words to how you say that command, "Not a command" tells Studio those words are not it, and "Wrong, undo learning" stops a command that ran by mistake from running for those words again. Studio picks up the change within a few seconds.</p></div>
         <div class="cf-section-actions"><span class="cf-status-line" id="sb-voice-log-status" role="status" aria-live="polite"></span><button type="button" class="btn btn-secondary btn-sm" id="sb-voice-log-clear">Clear</button></div></header>
     <div class="cf-rows">
         <p class="cf-list-meta" id="sb-voice-log-note"></p>
+        <form class="sb-filters" id="sb-voice-log-filters" role="search" aria-label="Filter the voice log" hidden>
+            <div class="sb-filter">
+                <label for="sb-voice-log-outcome">What happened</label>
+                <select id="sb-voice-log-outcome">
+                    <option value="">Anything</option>
+                    <option value="fired">Ran</option>
+                    <option value="below">Not sure enough</option>
+                    <option value="cooldown">Waiting (ran recently)</option>
+                    <option value="disabled">Automation is off</option>
+                    <option value="noise">Not a command</option>
+                </select>
+            </div>
+            <div class="sb-filter">
+                <label for="sb-voice-log-q">Heard</label>
+                <input type="search" id="sb-voice-log-q" maxlength="100" placeholder="Words in the Heard column" autocomplete="off">
+            </div>
+        </form>
+        <p class="sb-voice-newer" id="sb-voice-log-newer" hidden><button type="button" class="sb-link-btn" id="sb-voice-log-newest"></button></p>
         <div class="cf-table-wrap">
             <table class="cf-table cf-table--stack" id="sb-voice-log-table" hidden>
                 <thead><tr><th scope="col">Time</th><th scope="col">Heard</th><th scope="col">Closest command</th><th scope="col">How sure</th><th scope="col">What happened</th><th scope="col">Teach</th></tr></thead>
@@ -67,6 +85,17 @@
             </table>
         </div>
         <p class="cf-state-text" id="sb-voice-log-empty">Nothing heard yet.</p>
+        <div class="cf-section-foot sb-pager" id="sb-voice-log-pager" hidden>
+            <span class="cf-list-meta" id="sb-voice-log-count" aria-live="polite"></span>
+            <span class="sb-pager-pages">
+                <button type="button" class="btn btn-secondary btn-sm" id="sb-voice-log-prev">Newer</button>
+                <span class="cf-list-meta" id="sb-voice-log-page"></span>
+                <button type="button" class="btn btn-secondary btn-sm" id="sb-voice-log-next">Older</button>
+            </span>
+            <label class="sb-pager-per cf-list-meta">Per page
+                <select id="sb-voice-log-per"><option value="25">25</option><option value="50">50</option><option value="100">100</option></select>
+            </label>
+        </div>
     </div>
 </section>
 <% } %>

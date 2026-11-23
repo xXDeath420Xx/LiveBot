@@ -5,6 +5,7 @@ import { shouldIgnoreGuild } from '../utils/custom-bot-check.js';
 import pool from '../utils/db.js';
 import { themeColor } from '../core/guild-theme.js';
 import { recordEntry } from '../utils/audit-log-correlator.js';
+import { handleAuditEntry, priorityEmbed, highRiskOn } from '../core/high-risk-alerts.js';
 
 // Audit log action IDs added by Discord in 2026 that discord.js hasn't exported
 // as named enum members. Picked up directly from the gateway payload.
@@ -21,6 +22,26 @@ export default {
 
     // Only the default bot should ignore guilds with custom bots
     if (guild.client.isDefaultBot && await shouldIgnoreGuild(guild.id)) return;
+
+    // Anti-nuke (core/anti-nuke-manager.js): kicks and webhook creations only arrive here; channel and role
+    // deletions and bans are tracked by their own events.
+    try {
+      const nuke = guild.client.antiNukeManager;
+      if (nuke && auditLogEntry.executor) {
+        if (auditLogEntry.action === AuditLogEvent.MemberKick) {
+          await nuke.trackKick(guild, auditLogEntry.target, auditLogEntry.executor);
+        } else if (auditLogEntry.action === AuditLogEvent.WebhookCreate) {
+          await nuke.trackWebhookCreate(guild, auditLogEntry.target, auditLogEntry.executor);
+        }
+      }
+    } catch (error) {
+      logger.warn('[GuildAuditLogEntryCreate] anti-nuke tracking failed', { error: error.message, guildId: guild?.id });
+    }
+
+    // Priority cards for someone gaining Administrator, through a role grant or a role edit (core/high-risk-alerts.js).
+    if (auditLogEntry.action === AuditLogEvent.MemberRoleUpdate || auditLogEntry.action === AuditLogEvent.RoleUpdate) {
+      await handleAuditEntry(auditLogEntry, guild);
+    }
 
     try {
       // Handle webhook-related audit log entries
@@ -85,6 +106,25 @@ async function logWebhookCreate(entry, guild) {
   }
 
   embed.setTimestamp();
+
+  // A webhook made by a person or another bot is a priority card (core/high-risk-alerts.js): anyone with its URL can
+  // post as anything, including @everyone pings. Ours (stream announcements and the like) stay ordinary log lines.
+  const ours = executor?.id && guild.client.antiNukeManager?._ourBotIds
+    ? (await guild.client.antiNukeManager._ourBotIds().catch(() => new Set())).has(executor.id)
+    : executor?.id === guild.client.user?.id;
+  if (!ours && await highRiskOn(guild.id)) {
+    const card = priorityEmbed(guild, {
+      title: 'New webhook',
+      description: `A webhook was created in ${channelName}. Anyone with its URL can post there under any name. If nobody on your team made it, delete it in Server Settings, Integrations.`,
+      fields: [
+        ['Webhook name', target?.name || 'Unknown'],
+        ['Created by', executor ? `<@${executor.id}> (${executor.tag})${executor.bot ? ' · bot' : ''}` : 'Unknown'],
+        ['Channel', channelName],
+      ],
+    });
+    await sendLogEmbed(guild, 'webhookUpdate', card, 'webhookUpdate.created');
+    return;
+  }
 
   await sendLogEmbed(guild, 'webhookUpdate', embed, 'webhookUpdate.created');
 }
@@ -220,6 +260,26 @@ async function logBotAdd(entry, guild) {
       { name: 'Trust Status', value: trusted ? 'Pre-approved' : 'Not on trusted list', inline: true },
     )
     .setTimestamp();
+
+  // Every bot added is a priority card (core/high-risk-alerts.js); untrusted ones in the danger colour.
+  if (await highRiskOn(guild.id)) {
+    const perms = target?.id ? guild.members.cache.get(target.id)?.permissions : null;
+    const card = priorityEmbed(guild, {
+      title: trusted ? 'Trusted bot added' : 'New bot added',
+      level: trusted ? 'warning' : 'danger',
+      description: trusted
+        ? "A bot on this server's trusted list was added."
+        : "A bot that is NOT on this server's trusted-bot list was added. Check who added it and what it can do, then add it to the trusted list or remove it.",
+      fields: [
+        ['Bot', target ? `${target.tag} (${target.id})` : 'Unknown'],
+        ['Added by', executor ? `<@${executor.id}> (${executor.tag})` : 'Unknown'],
+        ['Trust status', trusted ? 'Pre-approved' : 'Not on trusted list'],
+        ['Administrator', perms ? (perms.has('Administrator') ? 'Yes' : 'No') : null],
+      ],
+    });
+    await sendLogEmbed(guild, 'integrationUpdate', card);
+    return;
+  }
 
   await sendLogEmbed(guild, 'integrationUpdate', embed);
 }

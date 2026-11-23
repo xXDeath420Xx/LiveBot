@@ -11,6 +11,9 @@
  *   heart-rate.js     0.2.14: heart rate from a watch or strap over Bluetooth LE (off until a device is chosen), sent to
  *                     CertiFried at most once a second for overlays and automations
  *   bridge-server.js  Phase 5: the Stream Deck plugin's connection, 127.0.0.1 only (off until turned on)
+ *   extras.js         0.2.15: MIDI, game controllers, mouse buttons, files, programs starting and stopping, and the app
+ *                     integrations (VTube Studio, Voicemod, Wave Link, Lumia Stream, T.I.T.S., OBSBOT); all off until turned on
+ *   uio.js            0.2.15: the one uiohook shared by push to talk and the mouse triggers
  *   sandbox.js        tests: CF_STUDIO_DEVICE_SANDBOX points every device at 127.0.0.1 mocks (never the real LAN or USB)
  *
  * Windows: the main window (src/renderer/index.html) and a hidden audio window (src/renderer/audio.html) that plays
@@ -38,13 +41,14 @@ const { createRouter } = require('./router');
 const { createSoundPlayer, createLibrary } = require('./sound');
 const { createHotkeys, createKeySender, validateBinding } = require('./hotkeys');
 const { createUpdater } = require('./updater');
+const { updateText } = require('../renderer/update-text');
 const { ACTION_LABELS, EVENT_LABELS, ENGINE_STATUS, OBS_STATUS, summarise } = require('./labels');
 
 const ROOT = path.join(__dirname, '..', '..');
 const ASSETS = path.join(ROOT, 'assets');
 const { SITE, PAGES, SOURCE } = require('./site');
 const { obsDir, locateDockConfig, readDocks, isObsRunning, addDocks, backupProfileIni, DOCK_PATH } = require('./obs-docks');
-const { themesDirFor, themeInstalled, installTheme, planStarterScenes, createStarterScenes, STARTER_SCENES } = require('./obs-setup');
+const { themesDirFor, themeInstalled, installTheme, matchStarterScenes, createStarterScenes, STARTER_SCENES, STARTER_CREATE } = require('./obs-setup');
 const { cleanOverlays, browserInputs, planOverlay, addOverlay } = require('./obs-overlays');
 const { sourceHandlers } = require('./obs-sources');
 const { createVoice, clampThreshold } = require('./voice');
@@ -69,6 +73,8 @@ const { loadSandbox, fakeHid } = require('./sandbox');
 const { createVoicemeeter, fakeVoicemeeterBinding } = require('./voicemeeter');
 const { createBridgeServer, generateBridgeToken } = require('./bridge-server');
 const { SD_PLUGIN_FILE } = require('./site');
+const { createExtras } = require('./extras');
+const { createUio } = require('./uio');
 const SECURE_STORAGE_NOTICE = "Windows couldn't protect saved passwords on this PC, so you'll need to re-enter them each time the app starts.";
 const LOCAL_KEY_NOTE = "Saved with a key stored in your Windows profile, because Windows' own password protection isn't working on this PC right now. It switches over automatically once it works again.";
 const isPortable = !!process.env.PORTABLE_EXECUTABLE_DIR;
@@ -141,7 +147,7 @@ function uiState() {
         link: linkView(),
         sound: { settings: s.sound, library: library.list().map(({ name, source }) => ({ name, source })), localDir: library.localDir, lastSync, playing: sound.state() },
         hotkeys: s.hotkeys, hotkeyFailures, automations,
-        app: s.app, update: updater?.status || { state: 'idle' },
+        app: s.app, update: updater ? { ...updater.status, live: isLive(), ...demoUpdate() } : { state: 'idle' },
         keySending: keys.available,
         voice: voiceView(),
         alertAudio: alertAudio ? alertAudio.status() : null,
@@ -152,6 +158,7 @@ function uiState() {
         heart: heartView(),
         voicemeeter: vmView(),
         streamdeck: streamdeckView(),
+        extras: extras ? extras.view() : null,
         activity: activity.slice(-150),
         logFile: log.file,
     };
@@ -180,6 +187,21 @@ function sendHeart(r) {
     engine.request('heart.rate', { bpm: r.bpm, at: r.at, contact: r.contact, rr: r.rr, battery: r.battery }, 4000)
         .then(() => { heartSentAt = Date.now(); })
         .catch(() => { /* not connected or an older server: the next reading tries again */ });
+}
+// 0.2.19: tell CertiFried when the watch link is being restored, so the overlay marks the last reading "reconnecting"
+// instead of going blank. Only the state is sent (live | reconnecting | off), once per change; an older server refuses
+// the method, which is ignored.
+let heartLinkSent = null;
+function heartLinkState(st) {
+    if (!st || st.state === 'connected') return 'live';
+    return ['connecting', 'reconnecting', 'waiting'].includes(st.state) ? 'reconnecting' : 'off';
+}
+function sendHeartLink() {
+    if (!heart || config.get().heart?.share === false || !engine?.supports('request')) return;
+    const link = heartLinkState(heart.status());
+    if (link === heartLinkSent) return;
+    heartLinkSent = link;
+    engine.request('heart.link', { state: link }, 4000).catch(() => { heartLinkSent = null; });
 }
 function onHeartReading(r) {
     heartSender?.push(r);
@@ -355,6 +377,18 @@ async function prepareDocks(regenerate = false) {
     return dockUrls;
 }
 
+/** Starter scenes: which OBS scene plays each part (by name, alias or the person's pick) and the scenes to pick from. */
+function starterStatus() {
+    const scenes = (obs.snapshot().scenes || []).map(String);
+    const matches = matchStarterScenes(scenes, config.get().obsSetup?.starterPicks || {});
+    return {
+        starter: matches.filter((m) => !m.match).map((m) => m.name),
+        starterAll: STARTER_SCENES.map((s) => s.name),
+        starterMatches: matches.map(({ name, match, how }) => ({ name, match, how })),
+        obsScenes: scenes,
+    };
+}
+
 function setupStatus() {
     const dir = obsDir();
     let config_ = null;
@@ -372,8 +406,7 @@ function setupStatus() {
         docksReady: !!dockUrls,
         dockList: DOCKS.map((d) => ({ title: d.title, url: dockUrls ? dockUrls[d.key] : null })),
         themeInstalled: themeInstalled({ srcDir: assets, themesDir: themesDirFor(dir) }),
-        starter: planStarterScenes(obs.snapshot().scenes || []).map((s) => s.name),
-        starterAll: STARTER_SCENES.map((s) => s.name),
+        ...starterStatus(),
         obsConnected: obs.connected,
         overlayAvailable: !!engine?.supports('request'),   // the list itself comes from overlays:list (server Phase 3)
     };
@@ -402,6 +435,8 @@ let heartPushAt = 0;
 let vmInfo = null;         // the last detect()
 let bridge = null;
 let bridgeError = null;
+let extras = null;          // 0.2.15 (extras.js)
+const uio = createUio();
 
 /** What the engine is told: names and capabilities, never addresses, serials or tokens. */
 function devicesReport() {
@@ -639,6 +674,7 @@ const MIC_ERRORS = {
     NotFoundError: 'That microphone is not plugged in. Pick another one.',
     OverconstrainedError: 'That microphone is not plugged in. Pick another one.',
     NotReadableError: 'Another program is using the microphone in a way that blocks it, or Windows could not open it.',
+    NoDeviceError: 'Pick the microphone for voice commands in Studio, Voice.',
 };
 
 /*
@@ -650,11 +686,17 @@ const MIC_ERRORS = {
 const BUS_INPUT = /voicemeeter|vb-audio|stereo mix|what u hear|wave out|\bcable\b|virtual audio|virtual cable|loopback|\bline\b|\bmix\b/i;
 const stripDefault = (l) => String(l || '').replace(/^(Default|Communications)\s*-\s*/i, '').trim();
 let inputView = { id: null, label: null, bus: false, missing: false, suggestion: null, pickedBy: null };
+let commNoticeShown = false;
 let vadDropped = { count: 0, lastAt: null };
 
 async function resolveVoiceInput() {
     const v = config.get().voice;
-    const list = (await audioRequest('devices', { kind: 'audioinput' })) || [];
+    // 0.2.15: the audio window can still be loading at start; ask again before falling back, so a microphone is chosen by name.
+    let list = (await audioRequest('devices', { kind: 'audioinput' })) || [];
+    for (let i = 0; i < 4 && audioWindow && !audioWindow.isDestroyed() && !list.some((d) => d && d.id && d.id !== 'default' && d.id !== 'communications'); i++) {
+        await new Promise((r) => setTimeout(r, 750));
+        list = (await audioRequest('devices', { kind: 'audioinput' })) || [];
+    }
     const real = list.filter((d) => d && d.id && d.id !== 'default' && d.id !== 'communications');
     const comm = list.find((d) => d && d.id === 'communications');
     const commReal = comm ? (real.find((d) => comm.groupId && d.groupId === comm.groupId) || real.find((d) => stripDefault(d.label) === stripDefault(comm.label)) || null) : null;
@@ -669,14 +711,20 @@ async function resolveVoiceInput() {
             addActivity({ kind: 'info', title: `Voice commands use ${stripDefault(pick.label)}`, detail: pick === commReal ? "Your Windows communications microphone. Change it in Studio, Voice." : 'Change it in Studio, Voice.', ok: true });
             log.info('voice input picked', { by: pick === commReal ? 'communications' : 'microphone' });
         } else {
-            id = 'communications';   // the device list is not available yet: still the communications device, never "default"
+            // No microphone list at all: Windows' communications microphone, never "default", and the person is told which.
+            id = 'communications';
+            if (!commNoticeShown) {
+                commNoticeShown = true;
+                addActivity({ kind: 'info', title: "Voice commands use your Windows communications microphone", detail: 'Studio could not list your microphones yet. Pick one in Studio, Voice.', ok: true });
+                log.info('voice input: communications device, no device list');
+            }
         }
     }
     const cur = real.find((d) => d.id === id);
     if (cur && stripDefault(cur.label) !== config.get().voice.inputDeviceLabel) config.update({ voice: { inputDeviceLabel: stripDefault(cur.label) } });
     const label = cur ? stripDefault(cur.label) : (config.get().voice.inputDeviceLabel || null);
     const bus = BUS_INPUT.test(label || '');
-    inputView = { id, label, bus, missing: !cur && real.length > 0 && id !== 'communications', pickedBy: config.get().voice.inputPickedBy || null,
+    inputView = { id, label: label || (id === 'communications' ? 'Windows communications microphone' : null), bus, missing: !cur && real.length > 0 && id !== 'communications', pickedBy: config.get().voice.inputPickedBy || null,
         suggestion: bus && mic && mic.id !== id ? { id: mic.id, label: stripDefault(mic.label) } : null };
     return id;
 }
@@ -686,7 +734,7 @@ function startPtt() {
     const v = config.get().voice;
     if (v.mode !== 'ptt') return;
     try {
-        const { uIOhook, UiohookKey } = require('uiohook-napi');
+        const { uIOhook, UiohookKey } = uio.acquire('ptt');
         const { key } = parseKeys(v.pttKey || 'F13', UiohookKey);
         let downAt = 0;
         const down = (e) => { if (e.keycode === key && !voice.held) { downAt = Date.now(); voice.setHeld(true); pushState(); } };
@@ -694,9 +742,9 @@ function startPtt() {
         const up = (e) => { if (e.keycode === key) { voice.setHeld(false); if (Date.now() - downAt < TAP_PRESS_MS) voice.tap?.(); pushState(); } };
         uIOhook.on('keydown', down);
         uIOhook.on('keyup', up);
-        uIOhook.start();
         ptt = { uIOhook, down, up };
     } catch (e) {
+        uio.release('ptt');
         log.warn('push-to-talk could not start', { error: e.message });
         addActivity({ kind: 'info', title: 'Push to talk could not start on this PC. Use always listening instead.', ok: false });
     }
@@ -704,7 +752,8 @@ function startPtt() {
 
 function stopPtt() {
     if (!ptt) return;
-    try { ptt.uIOhook.off('keydown', ptt.down); ptt.uIOhook.off('keyup', ptt.up); ptt.uIOhook.stop(); } catch { /* ignore */ }
+    try { ptt.uIOhook.off('keydown', ptt.down); ptt.uIOhook.off('keyup', ptt.up); } catch { /* ignore */ }
+    uio.release('ptt');   // 0.2.15: the hook stops only when the mouse triggers do not need it either
     ptt = null;
     voice?.setHeld(false);
 }
@@ -1045,19 +1094,25 @@ function handleDeepLink(link) {
 
 // ── hotkeys ──────────────────────────────────────────────────────────────────────────────────
 async function triggerBinding(b) {
-    if (b.action.kind === 'automation') {
+    return runBindingAction(b.action, `Hotkey ${b.accelerator}`);
+}
+
+/** What a hotkey or a 0.2.15 trigger does: run an automation through automations.run, or one of Studio's own actions.
+ *  0.2.18: `args` (a trigger's values, only when its "Send what it saw" box is ticked) become the run's {args.*}. */
+async function runBindingAction(action, title, args = null) {
+    if (action.kind === 'automation') {
         try {
-            const r = await engine?.request('automations.run', { automationId: b.action.automationId }, 15000);
             if (!engine) throw Object.assign(new Error('not_connected'), { code: 'not_connected' });
-            addActivity({ kind: 'hotkey', title: `Hotkey ${b.accelerator}: run ${b.action.automationName || `automation ${b.action.automationId}`}`, detail: r?.status ? `run ${r.status}` : '', ok: true });
+            const r = await engine.request('automations.run', { automationId: action.automationId, ...(args && Object.keys(args).length ? { args } : {}) }, 15000);
+            addActivity({ kind: 'hotkey', title: `${title}: run ${action.automationName || `automation ${action.automationId}`}`, detail: r?.status ? `run ${r.status}` : '', ok: true });
         } catch (e) {
             const why = e.code === 'not_supported' ? 'the CertiFried server needs an update for this' : e.code === 'not_connected' ? 'not connected to CertiFried' : (e.code || e.message);
-            addActivity({ kind: 'hotkey', title: `Hotkey ${b.accelerator}: run ${b.action.automationName || 'automation'}`, ok: false, error: why });
+            addActivity({ kind: 'hotkey', title: `${title}: run ${action.automationName || 'automation'}`, ok: false, error: why });
         }
         return;
     }
-    const r = await router.run(b.action.type, b.action.params || {});
-    addActivity({ kind: 'hotkey', title: `Hotkey ${b.accelerator}: ${ACTION_LABELS[b.action.type] || b.action.type}`, detail: summarise(b.action.type, b.action.params), ok: r.ok, error: r.ok ? null : r.error });
+    const r = await router.run(action.type, action.params || {});
+    addActivity({ kind: 'hotkey', title: `${title}: ${ACTION_LABELS[action.type] || action.type}`, detail: summarise(action.type, action.params), ok: r.ok, error: r.ok ? null : r.error });
 }
 
 function applyHotkeys() {
@@ -1144,18 +1199,49 @@ function trayImage(on) {
     return img.isEmpty() ? nativeImage.createFromPath(path.join(ASSETS, 'icon.png')).resize({ width: 16, height: 16 }) : img.resize({ width: 16, height: 16 });
 }
 
+// 0.2.16: "live" means OBS is streaming. Studio never restarts itself, and while live the tray will not restart it either.
+function isLive() {
+    try { const snap = obs?.snapshot?.(); return !!(snap && snap.connected && snap.streaming); } catch { return false; }
+}
+
+// Screenshots for the guide only (unpackaged): CF_STUDIO_DEMO_UPDATE='{"state":"ready","version":"0.2.17"}'.
+function demoUpdate() {
+    if (app.isPackaged || !process.env.CF_STUDIO_DEMO_UPDATE) return {};
+    try { const d = JSON.parse(process.env.CF_STUDIO_DEMO_UPDATE); for (const k of ['lastCheckAt', 'nextCheckAt']) if (typeof d[k] === 'number' && d[k] < 1e9) d[k] = Date.now() + d[k]; return d; } catch { return {}; }
+}
+
+function installUpdate({ confirmLive = false } = {}) {
+    if (updater?.status.state !== 'ready') throw new Error('No update is ready yet.');
+    if (isLive() && !confirmLive) return { live: true };
+    if (updater.installNow()) quitting = true;
+    return {};
+}
+
+let trayKey = '';
 function updateTray() {
     if (!tray) return;
     const on = engine?.status === 'connected';
-    tray.setImage(trayImage(on));
     const line = `CertiFried: ${ENGINE_STATUS[engine?.status || 'idle'] || '-'} · OBS: ${OBS_STATUS[obs.status] || obs.status}`;
-    tray.setToolTip(`CertiFried Studio\n${line}`);
+    const u = updater ? { ...updater.status, live: isLive() } : { state: 'idle' };
+    const ut = updateText(u);
+    const updateItem = ut.canInstall
+        ? (u.live ? { label: `Restart and update to ${u.version} (after you stop streaming)`, enabled: false } : { label: `Restart and update to ${u.version}`, click: () => { try { installUpdate(); } catch { /* nothing ready */ } } })
+        : { label: 'Check for updates', enabled: ut.canCheck && !!updater, click: () => { updater.check({ manual: true }).catch(() => {}); } };
+    // Rebuilt only when something on it changed (OBS state events are frequent).
+    const key = JSON.stringify([on, line, ut.tray, updateItem.label, updateItem.enabled]);
+    if (key === trayKey) return;
+    trayKey = key;
+    tray.setImage(trayImage(on));
+    tray.setToolTip(`CertiFried Studio\n${line}${ut.canInstall ? `\nVersion ${u.version} is ready` : ''}`);
     tray.setContextMenu(Menu.buildFromTemplate([
         { label: 'Open CertiFried Studio', click: showWindow },
         { label: line, enabled: false },
         { type: 'separator' },
         { label: 'Stop all sounds', click: () => sound.stopAll() },
         { label: 'Reconnect', click: () => { buildEngine(); obs.reconnect(); } },
+        { type: 'separator' },
+        { label: `Updates: ${ut.tray}`, enabled: false },
+        updateItem,
         { type: 'separator' },
         { label: 'Quit', click: () => { quitting = true; app.quit(); } },
     ]));
@@ -1294,12 +1380,14 @@ function registerIpc() {
             setLoginItem(!!startWithWindows);
         }
         config.update({ app: patch });
+        if (patch.checkUpdates === true) updater.start();
+        else if (patch.checkUpdates === false) updater.stop();
         if (patch.theme && mainWindow) mainWindow.setBackgroundColor(BG[patch.theme]);
         pushState();
         return {};
     });
-    handle('app:checkUpdates', async () => ({ update: await updater.check() }));
-    handle('app:installUpdate', async () => { quitting = true; updater.installNow(); return {}; });
+    handle('app:checkUpdates', async () => ({ update: { ...(await updater.check({ manual: true })), live: isLive() } }));
+    handle('app:installUpdate', async ({ confirmLive }) => installUpdate({ confirmLive: confirmLive === true }));
     handle('app:openLogs', async () => { await shell.openPath(path.dirname(log.file)); return {}; });
     handle('app:openPage', async ({ page }) => {
         const url = PAGES[page] || SOURCE[page];
@@ -1361,17 +1449,25 @@ function registerIpc() {
         } finally { lightsBusy = null; lightsChanged(); }
     });
     handle('lights:forget', async ({ id }) => { lights.forget(String(id || '')); lightsChanged(); return {}; });
-    // 0.2.14: heart rate. Scanning lists devices that advertise the Heart Rate Service (all: every named device nearby).
+    // 0.2.14: heart rate. 0.2.17: a scan returns every advertiser (classified, heart-rate devices first) plus Windows'
+    // paired list; deep also checks the likeliest ones over GATT. heart:probe checks one device. Neither ever pairs.
     handle('heart:scan', async (p) => {
-        try { return { devices: await heart.scan({ all: !!p?.all }) }; } catch (e) { const err = new Error(e.message); err.code = e.code; throw err; }
+        try { return await heart.discover({ deep: !!p?.deep, ms: Number(p?.ms) || 8000 }); } catch (e) { const err = new Error(e.message); err.code = e.code; throw err; }
+    });
+    handle('heart:probe', async (p) => {
+        try { return { probe: await heart.probe({ address: p?.address, addressType: p?.addressType }) }; } catch (e) { const err = new Error(e.message); err.code = e.code; throw err; }
     });
     handle('heart:choose', async (p) => {
         config.update({ heart: { enabled: true } });
-        const st = heart.choose({ address: p?.address, name: p?.name });
+        const st = heart.choose({ address: p?.address, name: p?.name, addressType: p?.addressType });
         pushState();
         return { heart: st };
     });
     handle('heart:forget', async () => { heart.forget(); pushState(); return {}; });
+    // 0.2.20: Reconnect keeps the saved watch and tries it now (no waiting retry, backoff from the start)
+    handle('heart:reconnect', async () => {
+        try { const r = await heart.reconnect(); pushState(); return { ...r, heart: heartView() }; } catch (e) { const err = new Error(e.message); err.code = e.code; throw err; }
+    });
     handle('heart:settings', async (p) => {
         const patch = {};
         if (typeof p?.enabled === 'boolean') patch.enabled = p.enabled;
@@ -1398,6 +1494,11 @@ function registerIpc() {
         return { message: r.message || 'Flashed.' };
     });
     handle('alertAudio:find', async () => ({ sources: await alertAudio.find() }));
+    // 0.2.15: MIDI, controllers, mouse, folders, triggers and app integrations (extras.js)
+    extras.ipc(handle, { pickFolder: async () => {
+        const r = await dialog.showOpenDialog(mainWindow, { title: 'Pick a folder Studio may use', properties: ['openDirectory'] });
+        return r.canceled ? null : (r.filePaths[0] || null);
+    } });
     // 0.2.11: the list of programs automations may start (Settings, Programs it may run).
     handle('programs:pick', async () => {
         const r = await dialog.showOpenDialog(mainWindow, { title: 'Pick a program', properties: ['openFile'], filters: [{ name: 'Programs', extensions: ['exe', 'bat', 'cmd'] }] });
@@ -1510,10 +1611,20 @@ function registerIpc() {
         return { result: r };
     });
     handle('scenes:create', async ({ names }) => {
-        const r = await createStarterScenes(obs, Array.isArray(names) ? names.map(String) : []);
+        const r = await createStarterScenes(obs, Array.isArray(names) ? names.map(String) : [], config.get().obsSetup?.starterPicks || {});
         if (r.created.length) addActivity({ kind: 'info', title: `Created OBS scenes: ${r.created.join(', ')}`, ok: true });
         obs.refresh().catch(() => {});
         return { result: r };
+    });
+
+    // Which existing OBS scene plays a starter scene's part: a scene name, '' for automatic, or STARTER_CREATE to make one.
+    handle('scenes:pick', async ({ name, scene }) => {
+        const slot = STARTER_SCENES.find((s) => s.name === String(name));
+        if (!slot) throw new Error('Unknown starter scene.');
+        const value = scene === STARTER_CREATE ? STARTER_CREATE : String(scene || '').slice(0, 256);
+        if (value && value !== STARTER_CREATE && !(obs.snapshot().scenes || []).includes(value)) throw new Error('That scene is not in OBS any more. Check again.');
+        config.update({ obsSetup: { starterPicks: { [slot.name]: value } } });
+        return { setup: setupStatus() };
     });
 
     // voice commands
@@ -1678,7 +1789,7 @@ app.whenReady().then(() => {
         logger: log, getSettings: () => config.get().heart,
         saveDevice: (d) => config.update({ heart: { device: d } }),
         onReading: onHeartReading,
-        onStatus: () => { send('heart', heartView()); pushState(); },
+        onStatus: () => { send('heart', heartView()); pushState(); sendHeartLink(); },
     });
     heartSender = createSender({ send: sendHeart });
     step('heart rate', () => heart.start());
@@ -1696,12 +1807,22 @@ app.whenReady().then(() => {
     });
     vodSafe.onChange(onVodChange);
     programRunner = createProgramRunner({ getList: () => config.get().programs || [], logger: log });
+    // 0.2.15: Wave 3 inputs, files and app integrations. The input helper is unpacked next to app.asar like the Bluetooth ones.
+    extras = createExtras({
+        config, logger: log, uio, obs,
+        helperPath: path.join(__dirname, '..', 'input', 'input-helper.exe').replace(`app.asar${path.sep}`, `app.asar.unpacked${path.sep}`),
+        runAction: (action, title, args) => runBindingAction(action, title, args),
+        onSeen: (ev) => send('input-seen', ev),
+        onChange: () => pushState(),
+    });
     alertAudio = createAlertAudio({ obs, logger: log, getVod: async () => vodSafe.ensure('alert audio check'),
         getSaved: () => config.get().alertAudio, save: (v) => config.replace('alertAudio', v) });
     router = createRouter({ extra: {
         'music.prepare': () => vodSafe.prepare(),
         ...lightHandlers(),
         ...voicemeeter.handlers(),
+        // 0.2.15: midi.send, file.write, file.read_line and the app integrations (extras.js)
+        ...extras.handlers(),
         // 0.2.7: add CertiFried overlays next to the sources they replace (hidden), show / hide for the switchover, and
         // close Firebot / Streamer.bot when the streamer ticks it (obs-sources.js).
         ...sourceHandlers(obs, { resolveOverlay }),
@@ -1728,7 +1849,7 @@ app.whenReady().then(() => {
             reportState();
             return { lights: found, lightsOn: !!s.lights.enabled, voicemeeter: vm ? (vm.running ? vm.type : vm.installed ? 'not_running' : 'not_installed') : 'off' };
         },
-    }, obs, sound, library, keys, screenshotDir: process.env.CF_STUDIO_USER_DATA ? path.join(userData, 'Screenshots') : path.join(app.getPath('pictures'), 'CertiFried Studio'), logger: log, defaultSoundMode: () => config.get().sound.defaultMode });
+    }, obsContext: extras.obsContext, extraCapabilities: () => extras.capabilities(), obs, sound, library, keys, screenshotDir: process.env.CF_STUDIO_USER_DATA ? path.join(userData, 'Screenshots') : path.join(app.getPath('pictures'), 'CertiFried Studio'), logger: log, defaultSoundMode: () => config.get().sound.defaultMode });
     hotkeys = createHotkeys({ globalShortcut, onTrigger: triggerBinding, logger: log });
     const voiceDir = path.join(__dirname, '..', 'voice').replace(`app.asar${path.sep}`, `app.asar.unpacked${path.sep}`);
     const voiceStatus = (s) => { pushState(); if (s && s.state !== lastVoiceState) { lastVoiceState = s.state; reportState(); } };
@@ -1776,7 +1897,15 @@ app.whenReady().then(() => {
         setTimeout(() => { if (voice === whisperVoice && config.get().voice.enabled) whisperVoice.restart(); }, 1000);
     };
     voice = whisperVoice;
-    updater = createUpdater({ app, logger: log, isPortable, onStatus: () => pushState() });
+    let lastUpdateState = null;
+    updater = createUpdater({ app, logger: log, isPortable, onStatus: (st) => {
+        if (st.state !== lastUpdateState) {
+            if (st.state === 'ready') addActivity({ kind: 'info', title: `Version ${st.version} is ready`, detail: 'Restart and update from the banner, or it installs the next time you quit Studio.', ok: true });
+            lastUpdateState = st.state;
+            updateTray();
+        }
+        pushState();
+    } });
 
     obs.on('status', (st, d) => {
         log.info('OBS', { status: st, ...(d || {}) });
@@ -1790,7 +1919,7 @@ app.whenReady().then(() => {
         pushState();
         reportState();
     });
-    obs.on('state', () => { reportState(); pushState(); });
+    obs.on('state', () => { reportState(); pushState(); updateTray(); });
     obs.on('obs-event', (name, data) => {
         vodSafe.onObsEvent(name, data);
         if (bridge && BRIDGE_OBS_EVENTS.has(name)) {
@@ -1832,8 +1961,9 @@ app.whenReady().then(() => {
     step('lights', () => { if (config.get().lights.enabled) findLights().catch((e) => log.warn('lights could not be found', { error: e.message })); });
     step('Voicemeeter', () => { if (config.get().voicemeeter.enabled) Promise.resolve(voicemeeter.configure({ enabled: true })).then(() => detectVoicemeeter()).catch(() => {}); });
     step('Stream Deck', () => { if (config.get().streamdeck.enabled) applyStreamdeck().catch(() => {}); });
+    step('Wave 3 inputs and apps', () => { extras.start().catch((e) => log.warn('extras could not start', { error: e.message })); });
     step('pairing links', () => { if (isInstalled && !app.isDefaultProtocolClient('certifried-studio')) app.setAsDefaultProtocolClient('certifried-studio'); });
-    step('updates', () => { if (config.get().app.checkUpdates) updater.start(); });
+    step('updates', () => { if (config.get().app.checkUpdates) updater.start(); else updater.stop(); });
     step('deep link', () => { const link = argvDeepLink(process.argv); if (link) handleDeepLink(link); });
 
     if (dev && (process.env.CF_STUDIO_CAPTURE_DIR || process.env.CF_STUDIO_SMOKE)) {
@@ -1882,6 +2012,7 @@ app.on('will-quit', () => {
     try { lights?.close(); } catch { /* ignore */ }
     try { voicemeeter?.close(); } catch { /* ignore */ }
     try { heartSender?.close(); heart?.close(); } catch { /* ignore */ }
+    try { extras?.close(); } catch { /* ignore */ }
     try { bridge?.stop(); } catch { /* ignore */ }
     log?.info('CertiFried Studio closed');
 });

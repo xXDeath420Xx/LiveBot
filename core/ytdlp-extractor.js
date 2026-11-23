@@ -4,6 +4,7 @@ import { tmpdir } from 'os';
 import { dirname, join } from 'path';
 import { fileURLToPath } from 'url';
 import logger from '../utils/logger.js';
+import { assertPublicUrl } from '../utils/safe-fetch.js';
 import ytdlpPool from '../utils/processPool.js';
 import { notifyCookieRotation } from '../utils/cookie-health-monitor.js';
 import { resolverGroups, resolverSecret } from '../utils/music-resolver-config.js';
@@ -541,6 +542,18 @@ class YtDlpExtractor extends BaseExtractor {
 
         const isUrl = sanitizedQuery.match(/^https?:\/\//);
 
+        // /play <url> reaches yt-dlp's generic extractor for any site (audit 2026-11-22 M8): refuse URLs whose
+        // host is private, loopback, link-local or the metadata address, so members cannot probe internal
+        // services through the bot. (yt-dlp can still follow a public site's redirect; this stops the direct case.)
+        if (isUrl) {
+            try {
+                await assertPublicUrl(sanitizedQuery);
+            } catch (err) {
+                logger.warn(`[YtDlp] Refused URL (${err.code || err.message}): ${sanitizedQuery.slice(0, 200)}`);
+                return this.createResponse();
+            }
+        }
+
         // Handle YouTube Mix/Radio playlists - try as playlist first, fall back to single video
         if (isMixPlaylist) {
             logger.info(`[YtDlp] YouTube Mix/Radio playlist detected, attempting playlist extraction`);
@@ -641,7 +654,7 @@ class YtDlpExtractor extends BaseExtractor {
         const cookies = cookieSession();
         args.push(...cookies.args);
         args.push(flat ? '--flat-playlist' : '--no-playlist');
-        args.push(searchQuery);
+        args.push('--', searchQuery);
 
         let result;
         try {
@@ -1152,7 +1165,7 @@ class YtDlpExtractor extends BaseExtractor {
     async _localAudioUrlDirect(url, maxAttempts) {
         for (let attempt = 0; attempt < maxAttempts; attempt++) {
             const args = this._buildStreamArgs(url);
-            args.push(url);
+            args.push('--', url);
 
             const result = await ytdlpPool.execute(args, { timeout: 30000 });
 

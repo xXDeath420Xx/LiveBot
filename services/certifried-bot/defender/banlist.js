@@ -4,6 +4,7 @@
  * because isOnBanlist runs on every chat message.
  */
 
+import { registerInvalidator, publishInvalidate } from '../../../core/cache-bus.js';
 import pool from '../../../utils/db.js';
 import logger from '../../../utils/logger.js';
 
@@ -41,7 +42,7 @@ async function getCache() {
 
 // Drop both the resolved cache AND any in-flight load, so a write that races a
 // reload can't leave a pre-write snapshot cached for the rest of the TTL.
-export function invalidateCache() { cache = null; cachePromise = null; }
+function invalidateCacheInProcess() { cache = null; cachePromise = null; }
 
 export async function isOnBanlist(platform, userId, username) {
     const c = await getCache();
@@ -154,3 +155,7 @@ export async function getCounts() {
     const [[sites]] = await pool.execute('SELECT COUNT(*) n FROM kbd_malicious_sites');
     return { banlist: Number(ban.n), sublist: Number(sub.n), unbanlist: Number(unban.n), sites: Number(sites.n) };
 }
+
+// Every process drops its copy when any process invalidates (cache bus (reliability phase 2), core/cache-bus.js).
+export function invalidateCache(...args) { const r = invalidateCacheInProcess(...args); publishInvalidate('services/certifried-bot/defender/banlist.js#invalidateCache', args); return r; }
+registerInvalidator('services/certifried-bot/defender/banlist.js#invalidateCache', invalidateCacheInProcess);

@@ -1,0 +1,35 @@
+<%#
+  Studio Web hub (2026-11-22): the navigation every browser task of a streamer starts from, the StreamElements / Streamlabs
+  dashboard replacement. It links the hub's own pages (/studio/web/*) and the stream bot pages they reuse; nothing is
+  duplicated. Pair with studio-web-shell-close.ejs. Locals: current (the key below that is the page shown; '' for none).
+  Styles: /css/studio-web.css (.sw-shell, .sw-nav). /js/studio-web/nav.js opens the menu on wide screens; on a phone it is a
+  closed "Menu" disclosure, so the page content comes first.
+%>
+<%
+  const _swCur = typeof current === 'string' ? current : '';
+  const _swGroups = [
+      ['Live', [['live', '/studio/web/live', 'Activity and chat'], ['channel', '/studio/web/channel', 'Channel and schedule']]],
+      ['OBS', [['obs', '/studio/web', 'OBS connection'], ['panels', '/studio/web/panels', 'Docks and pop-outs']]],
+      ['On screen', [['alerts', '/studio/web/alerts', 'Alerts'], ['layout', '/studio/web/layout', 'Layout editor'], ['labels', '/studio/web/labels', 'Stream labels'], ['overlays', '/stream/bot/overlays', 'Overlays and widgets'], ['sounds', '/stream/bot/sounds', 'Sounds']]],
+      ['Chat bot', [['commands', '/studio/web/commands', 'Commands'], ['timers', '/stream/bot/timers', 'Timers'], ['timergroups', '/studio/web/timers', 'Timer groups'], ['filters', '/studio/web/filters', 'Chat filters'], ['automations', '/stream/bot/automations', 'Automations']]],
+      ['Community', [['viewers', '/stream/bot/viewers', 'Loyalty and viewers'], ['store', '/stream/bot/community/store', 'Points store'], ['giveaways', '/studio/web/giveaways', 'Giveaways (!join)'], ['games', '/stream/bot/community/games', 'Raffles and games'], ['music', '/stream/bot/music', 'Song requests'], ['media', '/stream/bot/community/media', 'Media share'], ['tips', '/studio/web/tips', 'Tip links']]],
+      ['Stats', [['stats', '/studio/web/stats', 'Stream stats'], ['events', '/stream/bot/events', 'Event log'], ['highlights', '/stream/bot/highlights', 'Highlights']]],
+      ['Settings', [['connections', '/stream/bot/connections', 'Connections and tips'], ['devices', '/stream/bot/devices', 'Devices'], ['import', '/stream/bot/import', 'Import']]],
+  ];
+%>
+<div class="sw-shell">
+<nav class="sw-nav" aria-label="Studio Web">
+    <details class="sw-nav-menu" id="sw-nav-menu">
+        <summary class="sw-nav-toggle">Studio Web menu</summary>
+        <div class="sw-nav-body">
+        <% _swGroups.forEach(([title, links]) => { %>
+            <p class="sw-nav-group"><%= title %></p>
+            <ul class="sw-nav-list">
+                <% links.forEach(([k, href, label]) => { %><li><a href="<%= href %>"<% if (k === _swCur) { %> aria-current="page"<% } %>><%= label %></a></li><% }) %>
+            </ul>
+        <% }) %>
+        </div>
+    </details>
+</nav>
+<div class="sw-main">
+<script src="/js/scope-banner.js" defer></script>

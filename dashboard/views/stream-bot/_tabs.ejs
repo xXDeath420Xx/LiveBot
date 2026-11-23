@@ -16,9 +16,11 @@
       ['overlays', '/stream/bot/overlays', 'Overlays'],
       ['music', '/stream/bot/music', 'Music'],
       ['import', '/stream/bot/import', 'Import'],
+      ['highlights', '/stream/bot/highlights', 'Highlights'],
   ];
 %>
 <nav class="sb-tabs" aria-label="Stream bot">
     <% _sbTabs.forEach(([k, href, label]) => { %><a href="<%= href %>"<% if (k === _sbAct) { %> aria-current="page"<% } %>><%= label %></a><% }) %>
-    <a class="sb-tabs-end" href="/stream">Multicast</a>
+    <a class="sb-tabs-end" href="/studio/web/live">Studio Web</a>
+    <a href="/stream">Multicast</a>
 </nav>

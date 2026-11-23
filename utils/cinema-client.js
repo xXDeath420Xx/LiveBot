@@ -1,6 +1,7 @@
 // utils/cinema-client.js
 // Main-bot side client for the cinema loopback control API.
-const PORT = Number(process.env.CINEMA_PORT || 8099);
+// The cinema service (pm2 CertiFried-Cinema) listens on 127.0.0.1:8097 (8099 is nginx stub_status on this server).
+const PORT = Number(process.env.CINEMA_SERVICE_PORT || 8097);
 const SECRET = process.env.CINEMA_API_SECRET || '';
 const BASE = `http://127.0.0.1:${PORT}`;
 

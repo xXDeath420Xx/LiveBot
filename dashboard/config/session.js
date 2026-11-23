@@ -294,6 +294,9 @@ export const ADMIN_INACTIVITY_TIMEOUT = 30 * 60 * 1000; // 30 minutes
  */
 export const USER_INACTIVITY_TIMEOUT = 24 * 60 * 60 * 1000; // 24 hours
 
+/** Lifetime of a session with no signed-in user (rolling). */
+export const ANON_SESSION_MAX_AGE = 24 * 60 * 60 * 1000;
+
 /**
  * Create session middleware
  */
@@ -344,6 +347,13 @@ export function sessionActivityMiddleware(req, res, next) {
                 return res.redirect('/kick?error=session_timeout');
             });
         }
+    }
+
+    // Signed-out sessions (CSRF token, CAH guest name, card signers) live one day, rolling, instead of seven
+    // (audit 2026-11-22 L21): every cookie-less visit made one, and they were 99% of tokes_web_sessions.
+    // Signing in regenerates the session, which gets the normal seven days.
+    if (!req.session.passport?.user && !req.session.tokesUser && req.session.cookie) {
+        req.session.cookie.maxAge = ANON_SESSION_MAX_AGE;
     }
 
     // Update last activity

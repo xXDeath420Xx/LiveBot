@@ -11,13 +11,18 @@ import * as twitchApi from '../utils/platforms/twitch.js';
 import * as kickApi from '../utils/platforms/kick.js';
 import * as youtubeApi from '../utils/platforms/youtube.js';
 import * as tiktokApi from '../utils/platforms/tiktok.js';
+import * as rumbleApi from '../utils/platforms/rumble.js';
 
-const platformModules = {
+// Every platform the stream checker posts for needs its module here, or its live posts never update (audit D-3:
+// Rumble was missing, "No API module for platform: rumble" x112 while a Rumble streamer was live).
+export const platformModules = {
     twitch: twitchApi,
     kick: kickApi,
     youtube: youtubeApi,
     tiktok: tiktokApi,
+    rumble: rumbleApi,
 };
+const missingModuleLogged = new Set();
 
 let schedulerTask = null;
 // One pass at a time. Without this, a pass that hangs on one announcement keeps running while
@@ -29,6 +34,11 @@ let passStartedAt = 0;
 // A single announcement may not hold up the pass longer than this. The work it was doing is
 // not cancelled, but the pass moves on and the log names the stage it was stuck in.
 const ENTRY_TIMEOUT_MS = 60_000;
+// YouTube's live check is a headless-browser page load (two at worst, 45 s each); 60 s cut it off on most passes
+// (audit D-2, x34 per post). Known live videos are now checked over the Data API first (utils/platforms/youtube.js),
+// and a browser check gets this long.
+const SLOW_ENTRY_TIMEOUT_MS = { youtube: 150_000 };
+export const entryTimeoutFor = (platform) => SLOW_ENTRY_TIMEOUT_MS[platform] || ENTRY_TIMEOUT_MS;
 // A post that keeps timing out is logged once, with the reason, then counted until it updates again
 // (H-311: 374 identical ERROR lines in one night for 8 posts in one channel).
 const timedOut = new Map(); // announcement key -> { count, firstAt, stage }
@@ -115,9 +125,12 @@ async function updateLiveAnnouncements(client) {
               await withTimeout((async () => {
                 const api = platformModules[announcement.platform];
                 if (!api) {
-                    logger.warn(`[Announcement Updater] No API module for platform: ${announcement.platform}`, {
-                        category: 'streams'
-                    });
+                    if (!missingModuleLogged.has(announcement.platform)) {
+                        missingModuleLogged.add(announcement.platform);
+                        logger.warn(`[Announcement Updater] No API module for platform: ${announcement.platform} (its live posts are not updated)`, {
+                            category: 'streams'
+                        });
+                    }
                     return;
                 }
 
@@ -148,7 +161,14 @@ async function updateLiveAnnouncements(client) {
                 }
 
                 stage.at = 'getStreamDetails';
-                const streamData = await api.getStreamDetails(announcement.username);
+                // Through the shared cache (same key as core/stream-manager.js), so the updater and the stream
+                // checker share one lookup instead of each running their own (a browser page load for YouTube).
+                const streamData = await platformCache.get(
+                    announcement.platform,
+                    'getDetails',
+                    announcement.username,
+                    () => api.getStreamDetails(announcement.username)
+                );
                 if (!streamData) {
                     logger.warn(`[Announcement Updater] Could not get stream details for ${announcement.username}`, {
                         category: 'streams'
@@ -221,7 +241,7 @@ async function updateLiveAnnouncements(client) {
                     title: streamData.title || null,
                     thumbnailUrl: streamData.thumbnail_url || null,
                     platform: announcement.platform,
-                    url: platformUrl,
+                    url: streamData.url || platformUrl,   // as core/stream-manager.js posts it (Rumble: the stream permalink)
                     username: announcement.username,
                     profileImageUrl: subscription.profile_image_url || null,
                     viewerCount: streamData.viewer_count || 0,
@@ -307,7 +327,7 @@ async function updateLiveAnnouncements(client) {
                         category: 'streams', guildId, channelId
                     });
                 }
-              })(), ENTRY_TIMEOUT_MS, () => `timed out after ${ENTRY_TIMEOUT_MS / 1000}s at stage "${stage.at}" (key ${key})`);
+              })(), entryTimeoutFor(announcement.platform), () => `timed out after ${entryTimeoutFor(announcement.platform) / 1000}s at stage "${stage.at}" (key ${key})`);
             } catch (error) {
                 if (String(error.message).startsWith('timed out after')) {
                     const seen = timedOut.get(key);
@@ -322,7 +342,7 @@ async function updateLiveAnnouncements(client) {
                         } else if (stage.at === 'getStreamDetails' || stage.at === 'isLive') {
                             why = `the ${announcement.platform} API did not answer`;
                         }
-                        logger.warn(`[Announcement Updater] ${announcement.username}'s live post did not update within ${ENTRY_TIMEOUT_MS / 1000}s: ${why}. Further timeouts for this post are counted, not logged, until it updates again`, {
+                        logger.warn(`[Announcement Updater] ${announcement.username}'s live post did not update within ${entryTimeoutFor(announcement.platform) / 1000}s: ${why}. Further timeouts for this post are counted, not logged, until it updates again`, {
                             category: 'streams', key, stage: stage.at
                         });
                     }

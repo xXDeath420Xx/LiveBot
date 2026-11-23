@@ -8,6 +8,9 @@ import { logFeatureEvent, userLabel } from './feature-log.js';
 class GiveawayManager {
   constructor(client) {
     this.client = client;
+    // giveaway id -> { at, delayMs }: a giveaway that failed for a temporary reason waits before the next try
+    // (15 s, doubling to 30 min) instead of being retried and logged every 15 s.
+    this.retryAt = new Map();
     logger.info('[GiveawayManager] Giveaway manager initialized');
   }
 
@@ -18,15 +21,21 @@ class GiveawayManager {
         'UPDATE giveaways SET is_active = 0 WHERE is_active = 1 AND ends_at <= DATE_SUB(NOW(), INTERVAL 7 DAY)'
       );
 
-      const [activeGiveaways] = await pool.execute(
-        'SELECT * FROM giveaways WHERE is_active = 1 AND ends_at <= NOW()'
+      // Only the giveaways of servers THIS bot serves (audit B-10): every client (44) used to select every due
+      // giveaway every 15 s, so one that could not end was retried ~3 times a second network-wide.
+      const mine = this.ownedGuildIds();
+      if (!mine.length) return;
+      const [activeGiveaways] = await pool.query(
+        'SELECT * FROM giveaways WHERE is_active = 1 AND ends_at <= NOW() AND guild_id IN (?)', [mine]
       );
 
-      if (activeGiveaways.length === 0) return;
+      const now = Date.now();
+      const due = activeGiveaways.filter((g) => !(this.retryAt.get(g.id)?.at > now));
+      if (due.length === 0) return;
 
-      logger.info(`[GiveawayManager] Found ${activeGiveaways.length} giveaways to end.`);
+      logger.info(`[GiveawayManager] Found ${due.length} giveaways to end.`);
 
-      for (const giveaway of activeGiveaways) {
+      for (const giveaway of due) {
         await this.endGiveaway(giveaway, false);
       }
     } catch (error) {
@@ -34,6 +43,35 @@ class GiveawayManager {
         error: error.stack
       });
     }
+  }
+
+  /** Guild ids whose giveaways this client ends: in its cache AND mapped to it (the server's own bot). */
+  ownedGuildIds() {
+    const ids = [...(this.client?.guilds?.cache?.keys?.() || [])];
+    const bm = global.botManager;
+    if (!bm?.getClientForGuild) return ids;
+    return ids.filter((id) => {
+      const owner = bm.getClientForGuild(id);
+      return !owner || owner === this.client || (owner.user?.id && owner.user.id === this.client.user?.id);
+    });
+  }
+
+  /** A temporary failure: try this giveaway again later, backing off. */
+  deferRetry(id) {
+    const prev = this.retryAt.get(id);
+    const delayMs = Math.min(30 * 60_000, prev ? prev.delayMs * 2 : 15_000);
+    this.retryAt.set(id, { at: Date.now() + delayMs, delayMs });
+  }
+
+  /** Close a giveaway that can never be drawn (its message or channel was deleted) and say why on the dashboard. */
+  async closeUnendable(giveaway, reason) {
+    try {
+      await pool.execute('UPDATE giveaways SET is_active = 0, end_reason = ? WHERE id = ? AND is_active = 1', [reason.slice(0, 120), giveaway.id]);
+    } catch (err) {
+      if (err?.code !== 'ER_BAD_FIELD_ERROR') throw err;
+      await pool.execute('UPDATE giveaways SET is_active = 0 WHERE id = ? AND is_active = 1', [giveaway.id]);   // before migration 500
+    }
+    logger.info(`[GiveawayManager] Closed giveaway ${giveaway.id} in ${giveaway.guild_id} without a draw: ${reason}`, { guildId: giveaway.guild_id, giveawayId: giveaway.id });
   }
 
   /**
@@ -47,21 +85,37 @@ class GiveawayManager {
 
       if (!guild) {
         logger.debug(`[GiveawayManager] Guild ${guildId} not in cache for bot — skipping giveaway ${giveaway.id}`);
+        this.deferRetry(giveaway.id);
         return; // Don't mark inactive — another bot may handle this guild
       }
 
-      const channel = await guild.channels.fetch(giveaway.channel_id).catch(() => null);
+      let channelError = null;
+      const channel = await guild.channels.fetch(giveaway.channel_id).catch((e) => { channelError = e; return null; });
 
       if (!channel) {
+        // Unknown Channel from the server's own bot: it was deleted, and the giveaway can never be drawn.
+        if (channelError?.code === 10003 && this.ownedGuildIds().includes(guildId)) {
+          await this.closeUnendable(giveaway, 'Its channel was deleted, so no winner could be drawn.');
+          return;
+        }
         logger.debug(`[GiveawayManager] Channel not found for giveaway ${giveaway.id} in guild ${guildId} — skipping`);
-        return; // Don't mark inactive — channel may be accessible to another bot
+        this.deferRetry(giveaway.id);
+        return; // a temporary failure: retried later
       }
 
-      const message = await channel.messages.fetch(giveaway.message_id).catch(() => null);
+      let messageError = null;
+      const message = await channel.messages.fetch(giveaway.message_id).catch((e) => { messageError = e; return null; });
 
       if (!message) {
+        // Unknown Message: the giveaway post was deleted (2026-11-20, giveaway 20 in Growth Guild was retried
+        // every 15 s by every bot for days). Close it and show why on the dashboard; nothing is posted.
+        if (messageError?.code === 10008 && this.ownedGuildIds().includes(guildId)) {
+          await this.closeUnendable(giveaway, 'Its message was deleted, so no winner could be drawn.');
+          return;
+        }
         logger.debug(`[GiveawayManager] Message not found for giveaway ${giveaway.id} in guild ${guildId} — skipping`);
-        return; // Don't mark inactive — message may be accessible to another bot
+        this.deferRetry(giveaway.id);
+        return; // a temporary failure: retried later
       }
 
       const reaction = message.reactions.cache.get('🎉');

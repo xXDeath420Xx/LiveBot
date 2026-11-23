@@ -45,7 +45,8 @@ async function build({ logger = null } = {}) {
     await files.wipeShm();   // copies left by the last process
     const sidecar = createSidecar();
     const pw = await import('../../utils/piper-worker.js');
-    const piper = { speak: (text, modelPath, opts) => pw.synthesizeWithModel(text, modelPath, opts), stop: (modelPath) => pw.stopWorkersFor(modelPath) };
+    const piper = { speak: (text, modelPath, opts) => pw.synthesizeWithModel(text, modelPath, opts), stop: (modelPath) => pw.stopWorkersFor(modelPath),
+        forget: (modelPath) => (pw.forgetModel ? pw.forgetModel(modelPath) : pw.stopWorkersFor(modelPath)) };
     const service = createVoiceCloneService({
         store, files, sidecar, logger, prompts: loadPrompts(),
         transcribe: (wav) => transcribe(wav),

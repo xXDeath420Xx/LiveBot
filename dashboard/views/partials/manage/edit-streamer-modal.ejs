@@ -118,7 +118,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const editStreamerModal = document.getElementById('edit-streamer-modal');
     if (!editStreamerModal) return;
 
-    const ESM = <%- JSON.stringify(esmData).replace(/</g, '\\u003c') %>;
+    const ESM = <%- (JSON.stringify(esmData) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %>;
     const CTX = { channels: ESM.channels, roles: ESM.roles };
     const PLATFORM = { twitch: 'Twitch', youtube: 'YouTube', kick: 'Kick', tiktok: 'TikTok', rumble: 'Rumble', trovo: 'Trovo' };
     const COLOR = { twitch: '#9146FF', youtube: '#FF0000', kick: '#52E252', tiktok: '#00f2ea' };
@@ -202,7 +202,7 @@ document.addEventListener('DOMContentLoaded', () => {
         CFMsgPreview.render(frame, {
             username: asStreamer ? (nick || user) : ESM.botName,
             avatarUrl: asStreamer ? avatar : ESM.botAvatar,
-            content: CFMsgPreview.fill(message || ESM.defaultMessage, vars),
+            content: window.CFAnnounceTemplate ? CFAnnounceTemplate.render(message || ESM.defaultMessage, vars) : CFMsgPreview.fill(message || ESM.defaultMessage, vars),
             embeds: [{
                 color: COLOR[platform] || '#36393f',
                 author: { name: `${user} is LIVE on ${pname}!` },
@@ -284,6 +284,7 @@ document.addEventListener('DOMContentLoaded', () => {
         msg.value = sub.custom_message || '';
         msg.placeholder = ESM.defaultMessage || (isTikTok ? '{username} posted a new TikTok.' : '{username} is live: {url}');
         msg.dataset.vars = isTikTok ? 'username,title,description,url' : 'username,game,title,url,platform,everyone';
+        msg.dataset.announceTemplate = isTikTok ? 'tiktok' : '';   // live check: /js/announce-template-check.js
         msg.setAttribute('aria-describedby', `sub-message-hint-${subId}`);
         c.append(label(msg.id, 'Message'), msg,
             hint(ESM.defaultMessage ? 'Leave empty to use the server default message.' : 'Leave empty to post the live card on its own.', `sub-message-hint-${subId}`));

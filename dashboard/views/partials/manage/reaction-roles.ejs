@@ -600,12 +600,12 @@ function rrFlash(text, ok) {
 
 // ── Page data ────────────────────────────────────────────────────────────────
 const RR_GUILD_ID = '<%= guild.id %>';
-const RR_BOT_NAME = <%- JSON.stringify(String(rrBotName)).replace(/</g, '\\u003c') %>;
+const RR_BOT_NAME = <%- (JSON.stringify(String(rrBotName)) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %>;
 // Roles for the template rows: `blocked` = managed or at/above the bot's highest role.
-const RR_ROLES = <%- JSON.stringify((roles || []).map(r => ({ id: r.id, name: r.name, color: r.hexColor || null, blocked: rrBlocked(r) }))).replace(/</g, '\\u003c') %>;
+const RR_ROLES = <%- (JSON.stringify((roles || []).map(r => ({ id: r.id, name: r.name, color: r.hexColor || null, blocked: rrBlocked(r) }))) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %>;
 // Panel-level fields only. Role mappings stay under each panel's add/remove controls,
 // because the PUT replaces the whole mapping set when it's given one.
-const RR_PANELS = <%- JSON.stringify((reactionRolePanels || []).map(p => ({
+const RR_PANELS = <%- (JSON.stringify((reactionRolePanels || []).map(p => ({
     id: p.id,
     panel_name: p.panel_name || '',
     channel_id: p.channel_id || '',
@@ -628,7 +628,7 @@ const RR_PANELS = <%- JSON.stringify((reactionRolePanels || []).map(p => ({
         label: m.label,
         button_style: m.button_style || 'primary'
     }))
-}))).replace(/</g, '\\u003c') %>;
+}))) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %>;
 
 const RR_API = (panelId, path = '') => `/api/guilds/${RR_GUILD_ID}/reaction-roles/panels/${panelId}/mappings${path}`;
 const rrRoleName = (id) => (RR_ROLES.find(r => r.id === String(id)) || {}).name || null;

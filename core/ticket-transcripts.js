@@ -12,10 +12,18 @@ import crypto from 'node:crypto';
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
 
-const KEY_HEX = process.env.BOT_ENCRYPTION_KEY || '';
+// Read at call time, not import time, like the other BOT_ENCRYPTION_KEY users.
 function getKey() {
-    if (!KEY_HEX || KEY_HEX.length !== 64) throw new Error('BOT_ENCRYPTION_KEY not set or wrong length (want 64 hex chars)');
-    return Buffer.from(KEY_HEX, 'hex');
+    const hex = process.env.BOT_ENCRYPTION_KEY || '';
+    if (!hex || hex.length !== 64) throw new Error('BOT_ENCRYPTION_KEY not set or wrong length (want 64 hex chars)');
+    return Buffer.from(hex, 'hex');
+}
+// Key rotation: decrypt falls back to BOT_ENCRYPTION_KEY_PREVIOUS (when set and valid) until
+// scripts/reencrypt-bot-secrets.mjs has re-encrypted every transcript. Encrypt never uses it.
+function getPreviousKey() {
+    const hex = process.env.BOT_ENCRYPTION_KEY_PREVIOUS || '';
+    if (!/^[0-9a-fA-F]{64}$/.test(hex) || hex === process.env.BOT_ENCRYPTION_KEY) return null;
+    return Buffer.from(hex, 'hex');
 }
 
 const MAX_PLAINTEXT_BYTES = 1_000_000;   // 1 MB cap — larger tickets get truncated with a notice
@@ -37,11 +45,22 @@ export function encryptTranscriptJson(obj) {
     return { blob: encrypted, iv, authTag, sizeBytes: encrypted.length, truncated };
 }
 
-export function decryptTranscriptJson(blob, iv, authTag) {
-    const decipher = crypto.createDecipheriv('aes-256-gcm', getKey(),
+function decryptWith(key, blob, iv, authTag) {
+    const decipher = crypto.createDecipheriv('aes-256-gcm', key,
         iv instanceof Buffer ? iv : Buffer.from(iv));
     decipher.setAuthTag(authTag instanceof Buffer ? authTag : Buffer.from(authTag));
-    const plaintext = Buffer.concat([decipher.update(blob), decipher.final()]).toString('utf8');
+    return Buffer.concat([decipher.update(blob), decipher.final()]).toString('utf8');
+}
+
+export function decryptTranscriptJson(blob, iv, authTag) {
+    let plaintext;
+    try {
+        plaintext = decryptWith(getKey(), blob, iv, authTag);
+    } catch (err) {
+        const previous = getPreviousKey();
+        if (!previous) throw err;
+        try { plaintext = decryptWith(previous, blob, iv, authTag); } catch { throw err; }
+    }
     return JSON.parse(plaintext);
 }
 

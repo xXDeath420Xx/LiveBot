@@ -7,7 +7,8 @@ import axios from 'axios';
 import pool from '../../utils/db.js';
 import logger from '../../utils/logger.js';
 import { parsePermit, grantPermit, hasPermit, permitReply } from './link-permits.js';
-import { evaluateMessage } from './kick-automod.js';
+import { evaluateMessage, isExempt } from './kick-automod.js';
+import { punishFor, offences as liveOffences, punishText, twitchFilterTimeout } from './filter-punish.js';
 
 // Cached bot token info (resolved once via token validation)
 let botTokenInfo = null;
@@ -148,54 +149,70 @@ export function isEmoteOnlyMessage(message, emotes) {
  * @param {string} params.message - The raw message text
  * @returns {boolean} True if the message was deleted, false to continue normal processing
  */
-export async function checkAutomod({ channel, tags, message, reply = null }) {
-    // !permit @name from a moderator or the broadcaster (stream bot W2.17): links allowed for 60 seconds, only while the
-    // channel's link filter (features_enabled.automod.links, the same setting as Kick) is on.
-    const permitFor = (tags.badges?.moderator || tags.badges?.broadcaster || tags.mod) ? parsePermit(message) : null;
-    if (permitFor) {
-        const feats = await getChannelFeatures(channel.replace('#', '').toLowerCase());
-        if (feats?.automod?.links) {
-            grantPermit(`twitch:${channel.replace('#', '').toLowerCase()}`, permitFor);
-            if (typeof reply === 'function') { try { await reply(permitReply(permitFor)); } catch { /* ignore */ } }
-            return true;
-        }
-        return false;
-    }
+/** A Twitch chatter's roles from the IRC tags: { broadcaster, mod, vip, sub } (founders count as subscribers). */
+export function twitchRoles(tags = {}) {
+    const b = tags.badges || {};
+    return { broadcaster: !!b.broadcaster, mod: !!(b.moderator || tags.mod), vip: !!(b.vip || tags.vip), sub: !!(b.subscriber || b.founder || tags.subscriber) };
+}
 
-    // VIPs, mods, and the broadcaster are exempt
-    if (tags.badges?.vip || tags.badges?.moderator || tags.badges?.broadcaster || tags.mod) {
-        return false;
+/**
+ * What the chat filters do with one Twitch message (pure; Studio Web chat filters, 2026-11-22). `features` is the channel's
+ * features_enabled. Returns null (let it through), { action: 'permit', name } (a moderator's !permit while the link filter is
+ * on), or { action: 'delete', rule, reason, warn } (warn: post "@name reason." in chat).
+ *   - The rules are the Kick filters (kick-automod.js evaluateMessage) from features_enabled.automod: banned words, links,
+ *     caps, symbols, repeats, length. A !permit lets that viewer's link through for 60 seconds; the other rules still apply.
+ *   - Who is skipped: features_enabled.automod.exempt (isExempt); without it moderators and VIPs, as before. The broadcaster always.
+ *   - Emote-only messages are removed unless features_enabled.emote_filter is false (the old default), with the same exemptions.
+ */
+export function twitchDecision({ message, tags = {}, features = null, channel = '', permitted = hasPermit } = {}) {
+    const roles = twitchRoles(tags);
+    const am = features?.automod && typeof features.automod === 'object' ? features.automod : null;
+    const chan = String(channel || '').replace('#', '').toLowerCase();
+    const permitFor = (roles.mod || roles.broadcaster) ? parsePermit(message) : null;
+    if (permitFor) return am?.links ? { action: 'permit', name: permitFor } : null;
+    if (isExempt(roles, am?.exempt, 'twitch')) return null;
+    if (am) {
+        let hit = evaluateMessage(message, am);
+        if (hit?.rule === 'links' && permitted(`twitch:${chan}`, tags.username || tags['display-name'])) hit = evaluateMessage(message, { ...am, links: false });
+        if (hit) return { action: 'delete', rule: hit.rule, reason: hit.reason, warn: am.warn !== false };
     }
+    if (features?.emote_filter !== false && isEmoteOnlyMessage(message, tags.emotes)) return { action: 'delete', rule: 'emotes', reason: 'emote-only messages are not allowed', warn: false };
+    return null;
+}
 
-    // Per-channel opt-out: skip the emote filter if the owner has disabled it.
-    // Missing row / missing key / explicit `true` all preserve the original behavior.
+export async function checkAutomod({ channel, tags, message, reply = null, timeout = twitchFilterTimeout, offenceLog = liveOffences }) {
     const cleanChannel = channel.replace('#', '').toLowerCase();
+    const roles = twitchRoles(tags);
+    // The broadcaster is never filtered, and a viewer's line is only read against the settings when there is something to do.
+    if (roles.broadcaster && !parsePermit(message)) return false;
     const features = await getChannelFeatures(cleanChannel);
-    // Link filter (opt-in, features_enabled.automod.links): a !permit lets one viewer post links for 60 seconds.
-    if (features?.automod?.links && evaluateMessage(message, { links: true })?.rule === 'links'
-        && !hasPermit(`twitch:${cleanChannel}`, tags.username || tags['display-name'])) {
-        try {
-            await deleteMessage(tags['room-id'], tags.id);
-            if (typeof reply === 'function') await reply(`@${tags['display-name'] || tags.username} links are not allowed.`);
-        } catch (error) {
-            logger.warn(`[Automod] Failed to delete a link message in ${channel}`, { error: error.response?.data || error.message });
-        }
+    const d = twitchDecision({ message, tags, features, channel: cleanChannel });
+    if (!d) return false;
+    const who = tags['display-name'] || tags.username;
+    if (d.action === 'permit') {
+        // !permit @name from a moderator or the broadcaster (stream bot W2.17): links allowed for 60 seconds.
+        grantPermit(`twitch:${cleanChannel}`, d.name);
+        if (typeof reply === 'function') { try { await reply(permitReply(d.name)); } catch { /* ignore */ } }
         return true;
     }
-
-    if (features?.emote_filter === false) {
-        return false;
+    // Punishment (filter-punish.js; Studio Web gaps part 3): delete, timeout, or delete first and time out a repeat. The
+    // broadcaster and moderators are never timed out; the groups the filters skip never reach here.
+    const am = features?.automod && typeof features.automod === 'object' ? features.automod : {};
+    let p = punishFor({ rule: d.rule, settings: am, roles: twitchRoles(tags), platform: 'twitch', channel: tags['room-id'] || cleanChannel, user: tags['user-id'] || tags.username, offenceLog });
+    if (p.action === 'timeout' && !(/^\d{1,20}$/.test(String(tags['user-id'] || '')) && /^\d{1,20}$/.test(String(tags['room-id'] || '')))) p = { ...p, action: 'delete', seconds: null };
+    let timedOut = false;
+    try {
+        await deleteMessage(tags['room-id'], tags.id);
+        logger.debug(`[Automod] Deleted a message (${d.rule}) from ${who} in ${channel}`);
+    } catch (error) {
+        logger.warn(`[Automod] Failed to delete a message (${d.rule}) in ${channel}`, { error: error.response?.data || error.message });
     }
-
-    if (isEmoteOnlyMessage(message, tags.emotes)) {
-        try {
-            await deleteMessage(tags['room-id'], tags.id);
-            logger.debug(`[Automod] Deleted emote-only message from ${tags['display-name'] || tags.username} in ${channel}`);
-        } catch (error) {
-            logger.warn(`[Automod] Failed to delete message in ${channel}`, { error: error.response?.data || error.message });
-        }
-        return true;
+    if (p.action === 'timeout') {
+        const r = await timeout({ broadcasterId: tags['room-id'], user: { id: tags['user-id'], login: tags.username, name: who }, seconds: p.seconds, rule: d.rule, offence: p.offence, logger });
+        timedOut = !!r?.ok;
     }
-
-    return false;
+    try {
+        if (d.warn && typeof reply === 'function') await reply(`@${who} ${d.reason}${timedOut ? `, ${punishText(p)}` : ''}.`);
+    } catch { /* ignore */ }
+    return true;
 }

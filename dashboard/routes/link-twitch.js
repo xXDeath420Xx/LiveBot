@@ -57,7 +57,7 @@ router.get('/link/twitch/start', ensureDiscordAuthed, (req, res) => {
         client_id: TWITCH_CLIENT_ID,
         redirect_uri: REDIRECT_URI,
         response_type: 'code',
-        scope: 'user:read:email',
+        scope: '',  // identity only: no e-mail (privacy 2026-11-22)
         state,
         force_verify: 'true',  // make Twitch always ask, so users can switch accounts
     });

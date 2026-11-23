@@ -111,7 +111,7 @@ const caRoles = (locals.roles || []).map(r => ({
   const $ = (id) => document.getElementById(id);
 
   // `blocked`: the bot cannot give that role (managed, or at/above its highest role).
-  const ROLES = <%- JSON.stringify(caRoles).replace(/</g, '\\u003c') %>;
+  const ROLES = <%- (JSON.stringify(caRoles) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %>;
 
   function el(tag, props, ...kids) {
     const n = document.createElement(tag);

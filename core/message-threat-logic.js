@@ -24,6 +24,7 @@ import { analyzeMessage, techniqueLabel } from './obfuscated-url.js';
 import { cannotAct } from './manual-action-logic.js';
 import { validatePattern, matchPattern, compilePattern, REGEX_TIMEOUT_MS } from './automod-patterns.js';
 import { imageSettingsFrom, IMAGE_ACTIONS as NSFW_IMAGE_ACTIONS, MIN_REVIEW as NSFW_MIN, MAX_THRESHOLD as NSFW_MAX, MIN_CAP as NSFW_MIN_CAP, MAX_CAP as NSFW_MAX_CAP } from './nsfw-logic.js';
+import { autoEscFrom, AUTO_ACTIONS, LIMITS as AUTO_LIMITS, WAVE_GUARDS, WAVE_LIMITS } from './auto-escalation-logic.js';
 
 export const OBF_ACTIONS = Object.freeze(['ban', 'timeout', 'delete', 'flag', 'log']);
 export const ESC_ACTIONS = Object.freeze(['ban', 'flag']);
@@ -87,6 +88,8 @@ export function settingsFrom(row) {
             trippedAt: r.breaker_tripped_at ? new Date(r.breaker_tripped_at).toISOString() : null,
         },
         nsfw: imageSettingsFrom(r),
+        // Automatic escalation (core/auto-escalation.js, migration 490): multiple channels / known signature, off by default.
+        autoEsc: autoEscFrom(row),
     };
 }
 
@@ -100,6 +103,19 @@ const SETTING_COLUMNS = {
     threat_channel_id: 'channel',
     nsfw_img_enabled: 'bool', nsfw_img_action: NSFW_IMAGE_ACTIONS, nsfw_img_timeout_minutes: 'minutes',
     nsfw_img_act_threshold: 'score', nsfw_img_review_threshold: 'score', nsfw_img_review_alerts: 'bool', nsfw_img_daily_cap: 'count',
+    esc_multichannel_enabled: 'bool', esc_signature_enabled: 'bool', esc_auto_action: AUTO_ACTIONS,
+    esc_auto_window_seconds: { range: AUTO_LIMITS.windowSeconds, what: 'The window', unit: 'seconds' },
+    esc_auto_min_channels: { range: AUTO_LIMITS.minChannels, what: 'The number of channels', unit: '' },
+    esc_auto_timeout_minutes: 'minutes',
+    esc_auto_daily_cap: { range: AUTO_LIMITS.dailyCap, what: 'The daily limit', unit: 'actions' },
+    // Raid waves (core/auto-escalation.js, migration 492).
+    esc_wave_enabled: 'bool',
+    esc_wave_min_accounts: { range: WAVE_LIMITS.minAccounts, what: 'The number of new members', unit: 'members' },
+    esc_wave_window_seconds: { range: WAVE_LIMITS.windowSeconds, what: 'The wave window', unit: 'seconds' },
+    esc_wave_join_hours: { range: WAVE_LIMITS.joinHours, what: '"Joined within"', unit: 'hours' },
+    esc_wave_guard: WAVE_GUARDS,
+    esc_wave_guard_minutes: { range: WAVE_LIMITS.guardMinutes, what: 'The slow mode / lock length', unit: 'minutes' },
+    esc_wave_slowmode_seconds: { range: WAVE_LIMITS.slowmodeSeconds, what: 'The slow mode', unit: 'seconds' },
 };
 
 /** Validate a settings patch → column values. @returns {{ ok:boolean, values?:object, error?:string }} */
@@ -125,6 +141,11 @@ export function cleanSettingsPatch(patch) {
         } else if (kind === 'channel') {
             if (v && !/^\d{15,25}$/.test(String(v))) return { ok: false, error: 'Pick a channel from the list.' };
             values[col] = v ? String(v) : null;
+        } else if (kind && Array.isArray(kind.range)) {
+            const n = Math.round(Number(v));
+            const [lo, hi] = kind.range;
+            if (!Number.isFinite(n) || n < lo || n > hi) return { ok: false, error: `${kind.what} must be between ${lo} and ${hi}${kind.unit ? ` ${kind.unit}` : ''}.` };
+            values[col] = n;
         } else if (Array.isArray(kind)) {
             if (!kind.includes(String(v))) return { ok: false, error: `${col.replace(/_/g, ' ')} must be one of ${kind.join(', ')}.` };
             values[col] = String(v);
@@ -357,6 +378,7 @@ const REASONS = {
     ocr: 'Message threats: image text matched a server rule',
     review: 'Message threats: banned from a review card',
     nsfw: 'NSFW image in chat',
+    auto_escalation: 'Automatic action: flagged content in several channels or a known scam',
 };
 /** Audit-log reason, ASCII only, capped at Discord's 512. */
 export function threatReason(kind, extra = '') {

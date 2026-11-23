@@ -54,7 +54,7 @@ const qrChannels = (typeof channels !== 'undefined' && Array.isArray(channels) ?
 (function () {
     var GID = '<%= guild.id %>';
     var API = '/api/guilds/' + GID + '/qotd';
-    var CHANNELS = <%- JSON.stringify(qrChannels).replace(/</g, '\\u003c') %>;
+    var CHANNELS = <%- (JSON.stringify(qrChannels) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %>;
     var SUGGESTION_DECK = 'Member suggestions';
     var suggBox = document.getElementById('qr-sugg');
     var queueBox = document.getElementById('qr-queue');

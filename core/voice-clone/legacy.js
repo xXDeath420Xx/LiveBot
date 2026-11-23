@@ -20,6 +20,10 @@
  *   rulesFor(piperVoiceName) → { voiceId, ownerUserId, status, viewerText, iSaid } | null   (cached 60 s; the reader and
  *                                                                                           the stream bot ask this)
  *   onDelete(v): removes the piper_models voice and its preview when a legacy voice is deleted or withdrawn.
+ *   installApproved(v): when a retrained (or owner-supplied) model becomes the live one (both approvals; the admin's is
+ *       given on /super-admin/voice), its .onnx and .onnx.json replace the piper_models files atomically, the previous
+ *       pair kept under <voice dir>/.rollback/ (install.js). Runs from service.onActivated.
+ *   rollbackInstalled(adminId, voiceId): puts the previous piper_models model back ("Go back" on /super-admin/voice).
  */
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
@@ -32,6 +36,7 @@ import { viewerTextOn, iSaidOn } from './policy.js';
 import { fixModelJson } from './worker-api.js';
 import { tuningFor, VoiceError } from './service.js';
 import * as vcrypto from './crypto.js';
+import { installModelFiles, rollbackModelFiles, listRollbacks, currentModel } from './install.js';
 
 export const LEGACY_MIN_MINUTES = 5;
 const EVIDENCE_DIR = process.env.VOICE_EVIDENCE_DIR || path.join(path.dirname(DATA_DIR), 'voice-consent-evidence');
@@ -232,6 +237,59 @@ export function createLegacy({ service, store, files, sidecar, decode, piper, pi
     async function setOptIn(actor, voiceId, which, on) { return service.setOptIn(actor, voiceId, which, on); }
     service.onOptIn((v) => { if (v?.legacy_voice_id) cache.delete(v.legacy_voice_id); });
     service.onDeleted((v) => onDelete(v));
+    service.onActivated?.((v) => installApproved(v));
+
+    /** Piper keeps a model's worker and tuning until told: drop both so the next line uses the new file. */
+    function forget(modelPath) {
+        try { (piper.forget || piper.stop)(modelPath); } catch { /* nothing running */ }
+    }
+
+    /** The JSON to install: the approved config, keeping the fields of the live one's certifried block it does not set. */
+    async function mergedJson(onnxPath, approvedJson) {
+        const cfg = JSON.parse(typeof approvedJson === 'string' ? approvedJson : JSON.stringify(approvedJson));
+        let prev = {};
+        try { prev = JSON.parse(await fs.readFile(`${onnxPath}.json`, 'utf8')).certifried || {}; } catch { /* none */ }
+        cfg.certifried = { ...prev, ...(cfg.certifried || {}) };
+        return JSON.stringify(cfg, null, 2);
+    }
+
+    async function installApproved(v, { by = 'system' } = {}) {
+        if (!v?.legacy_voice_id || !v.model_sha256 || !v.model_json) return null;
+        const dir = await legacyModelPath(v.legacy_voice_id);
+        const current = dir ? await currentModel(dir) : null;
+        if (!current) {
+            await event({ voiceId: v.id, userId: v.owner_user_id, actor: 'system', event: 'legacy_model_install_failed', detail: { error: 'piper voice files not found', legacy: v.legacy_voice_id } });
+            return null;
+        }
+        try {
+            const onnx = vcrypto.open(await files.readModel(v.id, v.model_sha256), service.dataKey(v), v.id);
+            const json = await mergedJson(current, v.model_json);
+            const r = await installModelFiles(dir, { onnx, json, expectedSha256: v.model_sha256, meta: { voiceId: v.id, by: String(by), source: v.model_source || 'trained' } });
+            forget(r.onnxPath);
+            cache.delete(v.legacy_voice_id);
+            await event({ voiceId: v.id, userId: v.owner_user_id, actor: 'system', event: r.unchanged ? 'legacy_model_already_installed' : 'legacy_model_installed',
+                detail: { sha256: v.model_sha256, file: path.relative(piperModelsDir, r.onnxPath), rollback: r.rollback ? path.basename(r.rollback) : null } });
+            log('info', 'approved model installed into piper_models', { voiceId: v.id, legacy: v.legacy_voice_id, unchanged: !!r.unchanged });
+            return r;
+        } catch (err) {
+            await event({ voiceId: v.id, userId: v.owner_user_id, actor: 'system', event: 'legacy_model_install_failed', detail: { error: String(err?.message || err).slice(0, 200) } });
+            log('warn', 'installing the approved model failed; the previous piper voice stays', { voiceId: v.id, error: err?.message });
+            throw err;
+        }
+    }
+
+    async function rollbackInstalled(adminId, voiceId) {
+        const v = await voiceOr404(voiceId);
+        if (!v.legacy_voice_id) throw new VoiceError('Only voices kept in piper_models have earlier models to go back to.', 409);
+        const dir = await legacyModelPath(v.legacy_voice_id);
+        if (!dir) throw new VoiceError('The piper voice folder is missing.', 404);
+        let r;
+        try { r = await rollbackModelFiles(dir); } catch (err) { throw new VoiceError(err.message, 409); }
+        forget(r.onnxPath);
+        cache.delete(v.legacy_voice_id);
+        await event({ voiceId: v.id, userId: v.owner_user_id, actor: 'admin', event: 'legacy_model_rolled_back', detail: { by: String(adminId), restored: r.restored } });
+        return { ok: true, restored: r.restored, earlier: (await listRollbacks(dir)).length };
+    }
 
     /** Discord servers where the reader may use this voice for other people (with the opt-in) besides the owner's own. */
     async function setReaderGuilds(adminId, voiceId, guildIds) {
@@ -286,9 +344,9 @@ export function createLegacy({ service, store, files, sidecar, decode, piper, pi
         let modelPath;
         if (which === 'current') {
             const dir = v.legacy_voice_id ? await legacyModelPath(v.legacy_voice_id) : null;
-            const onnx = dir ? (await fs.readdir(dir, { recursive: true })).find((f) => String(f).endsWith('.onnx')) : null;
+            const onnx = dir ? await currentModel(dir) : null;   // never a file kept under .rollback
             if (!onnx) throw new VoiceError('No current voice file.', 404);
-            modelPath = path.join(dir, onnx);
+            modelPath = onnx;
         } else {
             if (!v.model_sha256 || !v.model_json) throw new VoiceError('No new model yet.', 404);
             const onnx = vcrypto.open(await files.readModel(v.id, v.model_sha256), service.dataKey(v), v.id);
@@ -299,7 +357,7 @@ export function createLegacy({ service, store, files, sidecar, decode, piper, pi
         try { return await sidecar.watermark(await fs.readFile(file), v.wm_id); } finally { fs.unlink(file).catch(() => {}); }
     }
 
-    return { createLegacyVoice, recordWrittenConsent, addEvidence, attestLegacy, setReaderGuilds, importLegacySamples, queueLegacyTraining, uploadOwnerModel, setOptIn, rulesFor, onDelete, adminSample, evidenceDir };
+    return { createLegacyVoice, recordWrittenConsent, addEvidence, attestLegacy, setReaderGuilds, importLegacySamples, queueLegacyTraining, uploadOwnerModel, setOptIn, rulesFor, onDelete, adminSample, installApproved, rollbackInstalled, evidenceDir };
 }
 
 export default { createLegacy, LEGACY_MIN_MINUTES };

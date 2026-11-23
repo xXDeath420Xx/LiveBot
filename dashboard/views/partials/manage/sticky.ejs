@@ -105,7 +105,7 @@ const stNames = {
 </div>
 
 <script src="/js/cf-msgpreview.js"></script>
-<script type="application/json" id="cfk-st-names"><%- JSON.stringify(stNames).replace(/</g, '\\u003c') %></script>
+<script type="application/json" id="cfk-st-names"><%- (JSON.stringify(stNames) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %></script>
 <script>
 // Channels that already have a sticky message, from the last list load (channel id -> row).
 var stickyByChannel = {};

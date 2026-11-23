@@ -78,7 +78,7 @@ export function buildPanel(snap = snapshot()) {
 function clientFor(row) {
     const bm = global.botManager;
     if (bm?.clients) {
-        for (const c of bm.clients.values()) {
+        for (const c of (bm.allClientValues?.() || bm.clients.values())) {
             if (c.isReady?.() && c.user?.id === row.bot_user_id) return c;
         }
     }

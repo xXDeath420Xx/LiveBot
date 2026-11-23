@@ -26,6 +26,10 @@ const parse = (v, d) => {
     try { return JSON.parse(v); } catch { return d; }
 };
 
+// Labels name a viewer: a backfilled row with no viewer (core/stream-bot/backfill.js: a sub whose name was never stored)
+// is left out rather than shown as "Anonymous". Live anonymous events (no dedupe key or a live one) still count.
+const NAMED_OR_LIVE = "(actor_name IS NOT NULL OR COALESCE(dedupe_key, '') NOT LIKE 'bf:%')";
+
 export function createOverlayStore({ db, prefix = 'stream_bot_', encryption = null } = {}) {
     if (!db) throw new Error('createOverlayStore needs a db pool');
     if (!/^[a-z0-9_]{1,30}$/.test(prefix)) throw new Error('bad table prefix');
@@ -108,14 +112,14 @@ export function createOverlayStore({ db, prefix = 'stream_bot_', encryption = nu
             if (!types.length) return [];
             const n = Math.min(5000, Math.max(1, Number(limit) || 2000));
             const rows = await q(`SELECT type, platform, actor_name, actor_login, amount, currency, metadata, occurred_at FROM ${T('events')}
-                WHERE profile_id = ? AND occurred_at >= ? AND is_test = 0 AND type IN (${types.map(() => '?').join(', ')}) ORDER BY id DESC LIMIT ${n}`, [profileId, since, ...types]);
+                WHERE profile_id = ? AND occurred_at >= ? AND is_test = 0 AND type IN (${types.map(() => '?').join(', ')}) ORDER BY occurred_at DESC, id DESC LIMIT ${n}`, [profileId, since, ...types]);
             return rows.reverse().map((r) => ({ type: r.type, platform: r.platform, name: r.actor_name || null, login: r.actor_login || null,
                 amount: r.amount == null ? null : Number(r.amount), currency: r.currency || null, metadata: parse(r.metadata, {}) || {}, at: r.occurred_at }));
         },
-        /** The newest event of one of these types (labels), or null. `where` filters on the row after reading. */
+        /** The newest event of one of these types (labels), or null. Backfilled rows with no viewer (counts only) are skipped. `where` filters on the row after reading. */
         async latestEvent(profileId, types, { since = null, scan = 50, where = null } = {}) {
             const rows = await q(`SELECT type, platform, actor_name, amount, currency, metadata, occurred_at FROM ${T('events')}
-                WHERE profile_id = ? AND is_test = 0 AND type IN (${types.map(() => '?').join(', ')})${since ? ' AND occurred_at >= ?' : ''} ORDER BY id DESC LIMIT ${Math.min(500, scan)}`,
+                WHERE profile_id = ? AND is_test = 0 AND type IN (${types.map(() => '?').join(', ')})${since ? ' AND occurred_at >= ?' : ''} AND ${NAMED_OR_LIVE} ORDER BY occurred_at DESC, id DESC LIMIT ${Math.min(500, scan)}`,
                 [profileId, ...types, ...(since ? [since] : [])]);
             for (const r of rows) {
                 const e = { type: r.type, platform: r.platform, name: r.actor_name || null, amount: r.amount == null ? null : Number(r.amount), currency: r.currency || null, metadata: parse(r.metadata, {}) || {}, at: r.occurred_at };
@@ -123,16 +127,37 @@ export function createOverlayStore({ db, prefix = 'stream_bot_', encryption = nu
             }
             return null;
         },
+        /**
+         * Per platform, the earliest event of these types (Studio Web Stats: "Counted since <date>"): { twitch: Date, ... }.
+         * Test events are left out. Backfilled history (backfill.js) counts: it is real data.
+         */
+        async earliestByPlatform(profileId, types) {
+            if (!types.length) return {};
+            const rows = await q(`SELECT platform, MIN(occurred_at) AS at FROM ${T('events')} WHERE profile_id = ? AND is_test = 0
+                AND type IN (${types.map(() => '?').join(', ')}) GROUP BY platform`, [profileId, ...types]);
+            return Object.fromEntries(rows.filter((r) => r.at).map((r) => [r.platform, new Date(r.at)]));
+        },
         /** Moderators who chatted since a time, from the stored chat (only when the profile keeps chat; role kept as metadata._roles). */
         async moderatorsSince(profileId, since) {
             const rows = await q(`SELECT DISTINCT actor_name FROM ${T('events')} WHERE profile_id = ? AND type = 'chat' AND occurred_at >= ? AND is_test = 0
                 AND metadata LIKE '%"moderator"%' AND actor_name IS NOT NULL LIMIT 300`, [profileId, since]);
             return rows.map((r) => String(r.actor_name).slice(0, 40));
         },
+        /**
+         * Who gave the most in all (top donor, top gifter; Studio Web 2026-11-22): the summed amount per viewer (and currency),
+         * since a time or ever. { name, amount, currency } or null. Anonymous events (no name) are left out.
+         */
+        async topActor(profileId, types, since = null) {
+            if (!types.length) return null;
+            const r = (await q(`SELECT actor_name, currency, SUM(amount) AS total FROM ${T('events')}
+                WHERE profile_id = ? AND is_test = 0 AND type IN (${types.map(() => '?').join(', ')}) AND actor_name IS NOT NULL AND amount > 0${since ? ' AND occurred_at >= ?' : ''}
+                GROUP BY actor_name, currency ORDER BY total DESC LIMIT 1`, [profileId, ...types, ...(since ? [since] : [])]))[0];
+            return r ? { name: String(r.actor_name).slice(0, 60), amount: Math.round(Number(r.total) * 100) / 100, currency: r.currency || null } : null;
+        },
         /** The largest single event of a type (top cheer), since a time or ever. */
         async biggestEvent(profileId, type, since = null) {
             const r = (await q(`SELECT platform, actor_name, amount, currency, occurred_at FROM ${T('events')}
-                WHERE profile_id = ? AND is_test = 0 AND type = ?${since ? ' AND occurred_at >= ?' : ''} ORDER BY amount DESC, id DESC LIMIT 1`, [profileId, type, ...(since ? [since] : [])]))[0];
+                WHERE profile_id = ? AND is_test = 0 AND type = ?${since ? ' AND occurred_at >= ?' : ''} AND ${NAMED_OR_LIVE} ORDER BY amount DESC, id DESC LIMIT 1`, [profileId, type, ...(since ? [since] : [])]))[0];
             return r ? { platform: r.platform, name: r.actor_name || null, amount: r.amount == null ? null : Number(r.amount), currency: r.currency || null, at: r.occurred_at } : null;
         },
 

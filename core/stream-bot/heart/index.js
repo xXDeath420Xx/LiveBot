@@ -12,7 +12,10 @@
  *     on to this one). It registers, through the existing hooks:
  *       events.js     the 'heart.rate' trigger and its feed line           conditions.js  'heart_rate' (heart rate right now)
  *       render.js     {heart.bpm} {heart.max} {heart.min} {heart.avg}       ingest.js      'heart.rate' kept out of the event log
- *     and wraps feed.publish (a stream going live starts the figures again) and Studio's requests ('heart.rate').
+ *                     {heart.status} (Studio 0.2.19). Studio 0.2.20: a reading counts as current for 60 s (service.js
+ *                     HEART_LIMITS.liveMs), the same hold as Studio and the overlay, so a pause of the watch is not a drop.
+ *     and wraps feed.publish (a stream going live starts the figures again) and Studio's requests ('heart.rate', and
+ *     'heart.link' from Studio 0.2.19).
  *     The overlays reach it through box.heart (initial state) and the service's onView (live frames).
  *     start() opens the Pulsoid sockets of profiles that saved a token (startStreamBot).
  */
@@ -21,12 +24,13 @@ import { createPulsoidFeeds } from './pulsoid.js';
 import { HEART_RATE } from './rules.js';
 
 export const HEART_VARS = Object.freeze([
-    { token: '{heart.bpm}', description: 'Your heart rate now, from your watch (empty when no reading for 15 seconds)' },
+    { token: '{heart.bpm}', description: 'Your heart rate now, from your watch (the last reading is kept through a pause; empty when no reading for 60 seconds)' },
     { token: '{heart.max}', description: 'Your highest heart rate this stream' },
     { token: '{heart.min}', description: 'Your lowest heart rate this stream' },
     { token: '{heart.avg}', description: 'Your average heart rate this stream' },
+    { token: '{heart.status}', description: 'live, or reconnecting while Studio restores the watch link (empty when there is no current number)' },
 ]);
-const VAR_NAMES = ['heart.bpm', 'heart.max', 'heart.min', 'heart.avg'];
+const VAR_NAMES = ['heart.bpm', 'heart.max', 'heart.min', 'heart.avg', 'heart.status'];
 
 export function heartCondition(serviceRef) {
     return {
@@ -38,7 +42,7 @@ export function heartCondition(serviceRef) {
         load: { key: 'heart', fn: ({ profileId }) => serviceRef.current?.view(profileId) || null },
         check(c, _ev, ctx) {
             const v = ctx?.loaded?.heart;
-            if (!v || !v.live || v.bpm == null) return { ok: false, detail: 'no heart rate in the last 15 seconds' };
+            if (!v || !v.live || v.bpm == null) return { ok: false, detail: 'no heart rate in the last 60 seconds' };
             const ok = c.op === 'below' ? v.bpm < c.bpm : v.bpm > c.bpm;
             return { ok, detail: `heart rate ${v.bpm}; needs ${c.op === 'below' ? 'below' : 'above'} ${c.bpm}` };
         },

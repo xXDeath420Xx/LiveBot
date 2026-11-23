@@ -286,7 +286,9 @@ function cleanupBuckets() {
 }
 
 // Start cleanup interval
+// unref: housekeeping only, it must not keep a process (or a test run) alive on its own.
 const cleanupInterval = setInterval(cleanupBuckets, DEFAULT_CONFIG.cleanupInterval);
+cleanupInterval.unref?.();
 
 /**
  * Stop the rate limiter cleanup

@@ -45,6 +45,11 @@ export async function buildActivity({ outDir = path.join(HERE, 'dist'), minify =
     return { outDir, ...names, jsBytes: Buffer.byteLength(js), cssBytes: Buffer.byteLength(css) };
 }
 
+/** One more entry bundled like the page (its packages from this folder): tests/activities-watch-ui.test.js. */
+export async function bundleScript({ entry, outfile }) {
+    await esbuild.build({ entryPoints: [entry], bundle: true, format: 'iife', outfile, target: ['es2020', 'chrome100'], nodePaths: [path.join(HERE, 'node_modules')], logLevel: 'silent' });
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
     buildActivity().then((r) => {
         console.log(`activity: ${path.relative(process.cwd(), r.outDir)}  ${r.js} ${r.jsBytes} B, ${r.css} ${r.cssBytes} B`);

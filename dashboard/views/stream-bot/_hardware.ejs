@@ -87,7 +87,7 @@
             </div>
             <% }) %>
         </div>
-        <script type="application/json" id="sb-presets-data"><%- JSON.stringify(Object.fromEntries(hw.presets.map((p) => [p.id, p]))).replace(/</g, '\\u003c') %></script>
+        <script type="application/json" id="sb-presets-data"><%- (JSON.stringify(Object.fromEntries(hw.presets.map((p) => [p.id, p]))) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %></script>
         <form class="sb-preset-form" id="sb-preset-form" novalidate hidden>
             <div class="cf-row">
                 <div class="cf-row-text"><label class="cf-row-label" for="sb-preset-name">Preset name</label></div>

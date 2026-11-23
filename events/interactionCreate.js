@@ -18,6 +18,7 @@ import { applyMount } from '../core/command-mounts.js';
 import { applyShortcut } from '../core/guild-shortcuts.js';
 import { flagGateFor } from '../core/feature-flags.js';
 import { recordCommandUse, interactionPath, errorCodeOf } from '../core/command-usage.js';
+import { instrumentInteraction } from '../core/perf/perf-metrics.js';
 
 // Commands in these categories require ManageGuild by default (no DB row needed)
 const ADMIN_CATEGORIES = new Set(['admin', 'streams']);
@@ -150,6 +151,8 @@ if (typeof globalThis.crypto === 'undefined') {
 export default {
   name: Events.InteractionCreate,
   async execute(interaction) {
+   // Time to first answer, for the [PerfMetrics] minute line (core/perf/perf-metrics.js). Never throws.
+   instrumentInteraction(interaction);
    try {
     // Log ALL interactions for debugging
     console.log(`[INTERACTION] Guild: ${interaction.guildId} | Type: ${interaction.type} | CustomId: ${interaction.customId || 'N/A'} | User: ${interaction.user.tag}`);
@@ -451,10 +454,14 @@ export default {
             embed.addFields({ name: 'Options', value: options.substring(0, 1024), inline: false });
           }
 
-          await sendLogEmbed(interaction.guild, 'commandUsage', embed, 'commandUsage',
-            { channel: interaction.channel, member: interaction.member, user: interaction.user });
+          // Not awaited (feed-latency work, 2026-11-21): the log-channel post and the audit row used to run
+          // BEFORE the command, so every slash command waited for a Discord send and a DB insert before it
+          // could even defer. Both catch and log their own errors, as on the context-menu path above.
+          Promise.resolve(sendLogEmbed(interaction.guild, 'commandUsage', embed, 'commandUsage',
+            { channel: interaction.channel, member: interaction.member, user: interaction.user }))
+            .catch(err => logger.debug(`[Command] usage log embed failed: ${err.message}`));
 
-          await saveAuditLog(
+          Promise.resolve(saveAuditLog(
             interaction.guild.id,
             'COMMAND_USAGE',
             interaction.user.id,
@@ -466,7 +473,7 @@ export default {
             null,
             null,
             { options: interaction.options.data.map(o => ({ name: o.name, value: o.value })) }
-          );
+          )).catch(err => logger.debug(`[Command] usage audit row failed: ${err.message}`));
 
           // Daily "Commands Used" counter behind /server stats (activity_stats.commands_used).
           // Not awaited — it catches and logs its own errors.
@@ -764,6 +771,11 @@ export default {
           if (interaction.customId === 'add-song-modal') {
             let songQuery = interaction.fields.getTextInputValue('song-input');
 
+            // Pinned (/voice join) and the member is not in the pinned channel: say where, before searching.
+            const { pinnedRefusalForMember } = await import('../core/voice-pin.js');
+            const pinnedReply = pinnedRefusalForMember(interaction.guildId, interaction.member, 'music');
+            if (pinnedReply) return interaction.reply({ content: pinnedReply, ephemeral: true, allowedMentions: { parse: [] } });
+
             if (!interaction.member.voice.channel) {
               return interaction.reply({
                 content: 'You must be in a voice channel to add songs!',
@@ -964,7 +976,9 @@ export default {
             } catch (error) {
               logger.error('[Music Panel] Error adding song:', error);
               await interaction.editReply({
-                content: `Failed to add song: ${error.message}`
+                // a PinnedError (the pin changed while searching) is the whole reply
+                content: error?.code === 'VOICE_PINNED' ? error.message : `Failed to add song: ${error.message}`,
+                allowedMentions: { parse: [] }
               });
             }
           } else if (interaction.customId === 'ai-dj-modal') {
@@ -1012,6 +1026,11 @@ export default {
             const song = interaction.fields.getTextInputValue('dj-song-input');
             const artist = interaction.fields.getTextInputValue('dj-artist-input');
             const genre = interaction.fields.getTextInputValue('dj-genre-input');
+
+            // Pinned (/voice join) and the member is not in the pinned channel: say where, before any AI work.
+            const { pinnedRefusalForMember: pinnedRefusalForDj } = await import('../core/voice-pin.js');
+            const pinnedDjReply = pinnedRefusalForDj(interaction.guildId, interaction.member, 'the AI DJ');
+            if (pinnedDjReply) return interaction.editReply({ content: pinnedDjReply, allowedMentions: { parse: [] } });
 
             if (!interaction.member.voice.channel) {
               return interaction.editReply({
@@ -1113,7 +1132,8 @@ export default {
                 } catch (playlistError) {
                   logger.error('[AI DJ] Playlist play error:', playlistError);
                   return interaction.editReply({
-                    content: `❌ Failed to load playlist: ${playlistError.message}`
+                    content: playlistError?.code === 'VOICE_PINNED' ? playlistError.message : `❌ Failed to load playlist: ${playlistError.message}`,
+                    allowedMentions: { parse: [] }
                   });
                 }
               }

@@ -5,7 +5,10 @@
  *   <DATA_DIR>/<voice>/model/<sha256>.onnx.enc         the trained Piper model
  *   <SHM_DIR>/<voice>-<sha8>.onnx (+ .onnx.json)       the decrypted inference copy, mode 0600, removed after 15 min idle,
  *                                                     on delete, suspend and at start-up
- * DATA_DIR is ~/certifried-data/voice (mode 0700). Samples are left out of backups (scripts/backup/remote.sh); the
+ * DATA_DIR is ~/certifried-data/voice. Modes (2026-11-22): the data dir, each voice dir and its model/ dir are 0750 and
+ * model files 0640, so the backup account (death, in the certifried group) can read the ENCRYPTED models; samples/
+ * stays 0700 with 0600 files and the /dev/shm copies stay 0600 (owner only). Before this everything was 0700/0600 and
+ * every off-site backup failed on the folder. Samples are left out of backups (scripts/backup/remote.sh); the
  * encrypted models are backed up and expire from backups within 7 days of a delete.
  *
  *   createVoiceFiles({ dataDir, shmDir })
@@ -21,7 +24,25 @@ export function createVoiceFiles({ dataDir = DATA_DIR, shmDir = SHM_DIR } = {}) 
         if (!SAFE.test(String(voiceId))) throw new Error('bad voice id');
         return path.join(dataDir, String(voiceId));
     };
-    const ensure = async (dir) => { await fs.mkdir(dir, { recursive: true, mode: 0o700 }); return dir; };
+    const ensure = async (dir, mode = 0o700) => { await fs.mkdir(dir, { recursive: true, mode }); await fs.chmod(dir, mode).catch(() => {}); return dir; };
+    // A voice dir is group-readable (0750) so the backup can reach model/; samples/ below it stays 0700.
+    const ensureVoiceDir = async (voiceId) => ensure(voiceDir(voiceId), 0o750);
+
+    /** Bring existing files to the modes above (they were all 0700/0600 before 2026-11-22). Never throws. */
+    async function fixModes() {
+        let voices = [];
+        try { voices = await fs.readdir(dataDir, { withFileTypes: true }); } catch { return; }
+        for (const v of voices) {
+            if (!v.isDirectory() || !SAFE.test(v.name)) continue;
+            const vdir = path.join(dataDir, v.name);
+            await fs.chmod(vdir, 0o750).catch(() => {});
+            const mdir = path.join(vdir, 'model');
+            let models = [];
+            try { models = await fs.readdir(mdir); } catch { continue; }
+            await fs.chmod(mdir, 0o750).catch(() => {});
+            for (const f of models) if (f.endsWith('.onnx.enc')) await fs.chmod(path.join(mdir, f), 0o640).catch(() => {});
+        }
+    }
 
     async function wipeShm(voiceId = null) {
         let n = 0;
@@ -36,10 +57,11 @@ export function createVoiceFiles({ dataDir = DATA_DIR, shmDir = SHM_DIR } = {}) 
 
     return {
         dataDir, shmDir, voiceDir,
-        async init() { await ensure(dataDir); await fs.chmod(dataDir, 0o700).catch(() => {}); await ensure(shmDir); await fs.chmod(shmDir, 0o700).catch(() => {}); },
+        async init() { await ensure(dataDir, 0o750); await ensure(shmDir, 0o700); await fixModes(); },
         sampleName: (sampleId) => `${Number(sampleId)}.wav.enc`,
         async writeSample(voiceId, sampleId, sealed) {
-            const dir = await ensure(path.join(voiceDir(voiceId), 'samples'));
+            await ensureVoiceDir(voiceId);
+            const dir = await ensure(path.join(voiceDir(voiceId), 'samples'), 0o700);
             const file = path.join(dir, `${Number(sampleId)}.wav.enc`);
             await fs.writeFile(file, sealed, { mode: 0o600 });
             return path.basename(file);
@@ -62,8 +84,11 @@ export function createVoiceFiles({ dataDir = DATA_DIR, shmDir = SHM_DIR } = {}) 
         },
         async writeModel(voiceId, sha, sealed) {
             if (!/^[0-9a-f]{64}$/.test(sha)) throw new Error('bad model hash');
-            const dir = await ensure(path.join(voiceDir(voiceId), 'model'));
-            await fs.writeFile(path.join(dir, `${sha}.onnx.enc`), sealed, { mode: 0o600 });
+            await ensureVoiceDir(voiceId);
+            const dir = await ensure(path.join(voiceDir(voiceId), 'model'), 0o750);
+            const file = path.join(dir, `${sha}.onnx.enc`);
+            await fs.writeFile(file, sealed, { mode: 0o640 });
+            await fs.chmod(file, 0o640).catch(() => {});
         },
         async readModel(voiceId, sha) {
             if (!/^[0-9a-f]{64}$/.test(String(sha))) throw new Error('bad model hash');

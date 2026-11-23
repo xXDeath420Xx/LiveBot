@@ -37,6 +37,9 @@ export function signatureOf(message) {
 
 function record(level, message) {
     if (level !== 'warn' && level !== 'error') return;
+    // jobs/new-error-alert.js reports new signatures with "[NewError] <signature> ..."; counting those would make
+    // every report a new signature of its own
+    if (String(message ?? '').startsWith('[NewError]')) return;
     const sig = signatureOf(message);
     if (!sig) return;
     const k = `${level}\t${sig}`;

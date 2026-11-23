@@ -9,7 +9,7 @@
  *   realtime.js    WebSocket hub for Studio and overlays            pairing.js     device tokens and pairing codes
  *   webhook-out.js SSRF-safe webhook action                         tip-feeds.js   StreamElements / Streamlabs sockets
  *   scopes.js      the Stream bot Twitch grant + feature coverage   live.js        live io, linkable channels, health
- *   privacy.js     /privacy export and delete
+ *   privacy.js     /privacy export and delete                       backfill.js    history from before a channel was linked
  *   studio.js      Phase 2: CertiFried Studio's state, OBS events and requests   sounds.js  Phase 2: the sound library
  *   twitch-auth.js the Stream bot grant's token, refreshed before use        helix.js   Twitch Helix calls (stream actions)
  *   kick-api.js    Kick public API (title, category, delete message)        stream-info.js {stream.*}, cached 60 s
@@ -20,6 +20,7 @@
  *   viewers/       viewer stats and loyalty points (H-747): records, watch time, points, ranks, the points commands
  *   youtube/       YouTube Live (H-741): live detection, chat through streamList, Super Chats, memberships, quota guard
  *   heart/         heart rate (Studio 0.2.14): the watch over Bluetooth through Studio, Pulsoid as a fallback; memory only
+ *   extras/        wave 3: more Twitch triggers, webhooks in, flow steps, combos, pronouns, emote changes, more games and currencies
  *
  *   getStreamBot()             → { store, feed, hub, engine, ingest, io, render, sounds, studio, auth, helix, kick, streamInfo,
  *                                  streamActions } (built on first use)
@@ -28,6 +29,7 @@
  *   onTwitch / onKick / onTip  fire-and-forget hooks for the existing receivers; never throw, never wait
  */
 import { createStore } from './store.js';
+import { createBackfill, createHelixFollowers } from './backfill.js';
 import { createFeed } from './feed.js';
 import { createHub, WS_PATH } from './realtime.js';
 import { createEngine } from './engine.js';
@@ -53,13 +55,26 @@ async function build() {
         import('../../utils/db.js'), import('../../utils/encryption.js'), import('../../utils/logger.js'), import('../../utils/safe-fetch.js'),
     ]);
     const store = createStore({ db: pool, encryption });
+    // History backfill (backfill.js, 2026-11-22): linking a channel copies what CertiFried already stored about it from
+    // before the link (Twitch analytics tables, Kick webhook log) into the event log, straight to the store: no automation,
+    // feed, overlay, alert or chat. Twitch also lists the channel's followers from Helix (90 days). Every link path (stream-bot.js, stream-connect.js, auth-twitch-streambot.js) goes
+    // through store.linkChannel, so wrapping it here covers them all.
+    // Follower dates from Helix (moderator:read:followers, the Stream bot grant). box.auth is set further down, before any link.
+    const followers = createHelixFollowers({ auth: { token: (...a) => box.auth.token(...a) }, logger });
+    const backfill = createBackfill({ db: pool, store, logger, followers });
+    const linkChannel = store.linkChannel;
+    store.linkChannel = async (profileId, c) => {
+        const r = await linkChannel(profileId, c);
+        if (r?.ok && c?.platform && c?.platformUserId != null) backfill.soon(profileId, c.platform, c.platformUserId);
+        return r;
+    };
     // Every value write ({sdb:}/{db:}, Set a variable, Add to a counter) raises "Counter or variable changed" (counters.js).
     store.variableStore = observeVariables(store.variableStore, { onChange: (c) => box.ingest?.internal(c.profileId, variableChangedEvent(c)), logger });
     const feed = createFeed();
     const hub = createHub({ store, logger });
     const render = createRenderer({ variableStore: store.variableStore, fetcher: (url) => safeFetch(url), onError: (err) => logger.debug?.(`[StreamBot] template: ${err?.message}`) });
     const ignoreLogins = [process.env.TWITCH_BOT_USERNAME, process.env.TWITCH_USERNAME].filter(Boolean);
-    const box = { store, feed, hub, render, logger, pool };
+    const box = { store, feed, hub, render, logger, pool, backfill };
     const io = createIo({ store, hub, ingest: { noteSent: (...a) => box.ingest?.noteSent(...a) }, logger });
     // Stream management (Phase 4 pulled forward): the grant's token refreshed before use, Helix and Kick calls, stream info.
     const auth = createGrantAuth({ store, logger });
@@ -163,6 +178,47 @@ async function build() {
     } catch (err) {
         logger.warn?.(`[StreamBot] control features did not load: ${err?.message}`);
     }
+    // Wave 3 (core/stream-bot/extras, migration 483): extra Twitch triggers, Webhook received, run log / signals / lists, combos,
+    // pyramids, pronouns, 7TV and BetterTTV emote changes, DonorDrive, auctions, emote bingo, vote kick, extra currencies.
+    // After control: vote kick times out through box.control.twitch.
+    try {
+        const { attachExtras } = await import('./extras/index.js');
+        box.extras = await attachExtras(box);
+    } catch (err) {
+        logger.warn?.(`[StreamBot] wave 3 features did not load: ${err?.message}`);
+    }
+    // Wave 4 (core/stream-bot/wave4, migration 484): On a schedule, values that expire, viewer groups, pin / unpin, OBS read into
+    // an argument, points to everyone chatting, active chatters and writing-system conditions, shoutout card, chat highlight,
+    // confetti, countdown and wheel on stream. After extras.
+    try {
+        const { attachWave4 } = await import('./wave4/index.js');
+        box.wave4 = await attachWave4(box);
+    } catch (err) {
+        logger.warn?.(`[StreamBot] wave 4 features did not load: ${err?.message}`);
+    }
+    // Highlights (core/highlights, migration 485): per-minute chat counts and the stream lifecycle from every published event,
+    // ranked moments after a Twitch or Kick stream ends, clips from the VOD, the owner's PC audio check (127.0.0.1:4651).
+    try {
+        const { attachHighlights } = await import('../highlights/index.js');
+        box.highlights = await attachHighlights(box);
+    } catch (err) {
+        logger.warn?.(`[StreamBot] highlights did not load: ${err?.message}`);
+    }
+    // Wave A (core/stream-bot/channel-basics, migration 503): own bot accounts (io.sendChat), auto ads, auto shoutouts, first-wave
+    // VIPs, social posts in chat, the Whisper / tags / stopwatch steps. After wave 4 (the stopwatch joins its overlay frames).
+    try {
+        const { attachChannelBasics } = await import('./channel-basics/index.js');
+        box.basics = await attachChannelBasics(box);
+    } catch (err) {
+        logger.warn?.(`[StreamBot] wave A features did not load: ${err?.message}`);
+    }
+    // Web Push (core/web-push): CertiFried Studio dropping its connection unexpectedly reaches the streamer's devices.
+    try {
+        const [{ studioDisconnectHook }, { ownerLiveCheck }] = await Promise.all([import('../web-push/studio-hook.js'), import('./studio-jobs.js')]);
+        hub.use({ onDisconnect: studioDisconnectHook({ store, hub, isLive: ownerLiveCheck({ db: pool, store }) }) });
+    } catch (err) {
+        logger.warn?.(`[StreamBot] Studio push hook did not load: ${err?.message}`);
+    }
     return box;
 }
 
@@ -182,6 +238,10 @@ export async function startStreamBot(server) {
     sb.viewers?.service.start();                           // viewer watch time: a sample every 5 minutes while a channel is live
     sb.youtube?.service?.start();                          // YouTube Live: live checks and the chat reader (only when set up)
     sb.control?.service.start();                           // viewer count steps and upcoming ads (only for profiles that use them)
+    sb.extras?.start();                                    // 7TV / BetterTTV emote changes and DonorDrive (only sources and automations that use them)
+    sb.highlights?.start();                                // highlights: the minute flush, the ranking tick and the PC audio job API
+    sb.wave4?.start();                                     // the minute ticker: On a schedule automations and values that expire
+    sb.basics?.start().catch((err) => sb.logger.warn?.(`[StreamBot] wave A did not start: ${err.message}`));   // auto ads tick, stopwatches
     sb.heart?.start().catch((err) => sb.logger.warn?.(`[StreamBot] Pulsoid did not start: ${err.message}`));   // only profiles with a Pulsoid token
     sb.tipFeeds = createTipFeeds({ store: sb.store, ingest: sb.ingest, logger: sb.logger });
     sb.tipFeeds.start().catch((err) => sb.logger.warn?.(`[StreamBot] tip feeds did not start: ${err.message}`));

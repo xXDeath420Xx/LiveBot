@@ -70,7 +70,7 @@
         <% if (!_accounts.length) { %>
         <section class="pv-box" aria-labelledby="pv-sign-h">
             <h2 id="pv-sign-h">Sign in to prove the account is yours</h2>
-            <p>We only ask Twitch, Kick or YouTube who you are. Twitch is asked for no permissions at all; Kick is asked for <code>user:read</code>, the least it allows; Google is asked to see your YouTube channel (<code>youtube.readonly</code>), the least that says which channel is yours. The sign-in is used once and then revoked, and nothing from it is stored. You stay signed in on this page for 30 minutes.</p>
+            <p>We only ask Twitch, Kick or YouTube who you are. Twitch is asked for no permissions at all; Kick is asked for <code>user:read</code>, the least it allows; Google is asked to see your YouTube channel (<code>youtube.readonly</code>), the least that says which channel is yours. The sign-in is used once to read who you are, and nothing from it is stored: the Twitch or Kick token is then revoked, and the Google token is thrown away on our side and expires at Google within the hour. You stay signed in on this page for 30 minutes.</p>
             <div class="pv-actions">
                 <% if (_providers.twitch) { %><a class="btn btn-primary" href="/privacy/viewer/twitch">Sign in with Twitch</a><% } %>
                 <% if (_providers.kick) { %><a class="btn btn-secondary" href="/privacy/viewer/kick">Sign in with Kick</a><% } %>
@@ -90,6 +90,11 @@
                 <% if (_providers.youtube && !_accounts.some((a) => a.platform === 'youtube')) { %><a class="btn btn-secondary btn-sm" href="/privacy/viewer/youtube">Add your YouTube channel</a><% } %>
                 <form method="post" action="/privacy/viewer/sign-out"><input type="hidden" name="_csrf" value="<%= locals.csrfToken || '' %>"><button type="submit" class="btn btn-secondary btn-sm">Sign out</button></form>
             </div>
+            <% if (locals.youtubeAccess && locals.youtubeAccess.linked) { %>
+            <p class="pv-note" data-youtube-access="linked">This YouTube channel is also linked to CertiFried as a stream bot or multicast channel, so its Google access is managed from <a href="/stream/bot/connections">Connections</a> (sign in with Discord, then Unlink). Signing out here does not touch that link. Removing CertiFried on Google&rsquo;s third-party connections page would unlink the stream bot as well.</p>
+            <% } else if (locals.youtubeAccess) { %>
+            <p class="pv-note" data-youtube-access="google">Google keeps a record that you let CertiFried see your YouTube channel. We hold no Google token, so there is nothing for us to revoke; you can remove CertiFried at any time on <a href="https://myaccount.google.com/connections" rel="noopener">Google&rsquo;s third-party connections page</a>.</p>
+            <% } %>
         </section>
 
         <section class="pv-box" aria-labelledby="pv-held-h">

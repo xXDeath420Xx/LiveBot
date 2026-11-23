@@ -2,6 +2,7 @@
 // tracker. Users connect their Epic account once (auth-code paste); we persist ONLY an
 // encrypted refresh token (utils/encryption.js) + a cached model, and re-sync on demand.
 // Public route (no Discord login) — the Epic session lives in req.session.epicAccountId.
+import { runsSingletonJobs } from '../../utils/process-role.js';
 import express from 'express';
 import crypto from 'node:crypto';
 import path from 'node:path';
@@ -651,8 +652,11 @@ async function periodicBackgroundSync() {
 // Fire one sweep ~30s after boot to catch up immediately rather than waiting a
 // full interval, then keep ticking every 10 min. Both calls return Timeout
 // handles we deliberately don't track — process lifetime owns them.
-setTimeout(periodicBackgroundSync, 30 * 1000);
-setInterval(periodicBackgroundSync, PERIODIC_SYNC_INTERVAL_MS);
+// Epic sessions and alert DMs: once, in the bot process (utils/process-role.js), never also in cf-dashboard.
+if (runsSingletonJobs()) {
+  setTimeout(periodicBackgroundSync, 30 * 1000);
+  setInterval(periodicBackgroundSync, PERIODIC_SYNC_INTERVAL_MS);
+}
 
 // ── Hotfix DDSS poller ──────────────────────────────────────────────────────
 // Fortnite ships live-config overrides via /cloudstorage/system/*.ini files —
@@ -813,8 +817,11 @@ function parseHotfixBodies(bodies) {
   return out;
 }
 // Fire ~15s after boot then every 15 min. Non-blocking, best-effort.
-setTimeout(pollHotfixConfig, 15 * 1000);
-setInterval(pollHotfixConfig, HOTFIX_POLL_INTERVAL_MS);
+// Epic sessions and alert DMs: once, in the bot process (utils/process-role.js), never also in cf-dashboard.
+if (runsSingletonJobs()) {
+  setTimeout(pollHotfixConfig, 15 * 1000);
+  setInterval(pollHotfixConfig, HOTFIX_POLL_INTERVAL_MS);
+}
 
 // In-memory cache for reads from /sprites/info + /sprites/countdown
 let _hotfixCache = null;
@@ -2457,6 +2464,8 @@ const OVERRIDE_RARITY = {
   eightbitblaster: 'Rare', '8bitblastersprite': 'Rare', dwarfsprite: 'Rare', bushranger: 'Rare', jonesysprite: 'Rare',
   narrowflea: 'Epic', klombosprite: 'Mythic',
   doublejumpsprite: 'Legendary', jazzjackrabbit: 'Legendary',
+  // Treasure Hunters secret Mythic sprites (hidden from the #1-57 collection book):
+  yortmelee: 'Mythic', starlight: 'Mythic', yortmeleesprite: 'Mythic', starlightsprite: 'Mythic',
 };
 function rarityForFamily(familyToken, baseCost) {
   return OVERRIDE_RARITY[familyToken] || rarityFromBaseCost(baseCost);
@@ -3781,15 +3790,43 @@ const ABILITY_FALLBACK = {
 };
 // Single resolution path for a family's ability text, used by the main sprite
 // page, the cards catalogue, AND the admin audit — so all three agree.
+// Authoritative Treasure Hunters ability text, verbatim from the game pak
+// (ExtractionCore/ST_SpriteBoons StringTable, ItemDescription). Hardcoded in CODE
+// because the daily boot pak-scan rewrites pak-scan.json with UNRESOLVED locres
+// keys (PAID_SpriteBoons_X.ItemDescription) that would otherwise render on the
+// public cards. Keyed by catalog familyToken. Takes precedence over scan data.
+const FAMILY_ABILITY = {
+  barreloffish: "Reduces tactical sprint stamina drain when in water. Gain Slap at max level!",
+  coinpile: "Opening Chest grants increased pickaxe speed and movement speed. Increased duration with each Level Up!",
+  compass: "Reveals Sprites nearby and grants more items when opening Buried Chests. Sprite detection radius increases with each Level Up!",
+  daffodilchurn: "Grants a Friendship Bubble when emoting with other players. Decreased cooldown with each Level Up!",
+  feedjet: "Grants extra resources on pickup, with Teammates who also have this Sprite equipped receiving some extra resources as well! Increased amount of resources received at each Level Up!",
+  parrot: "Increases reload speed, with a chance that reloading refunds ammo. Reload faster and higher chance of ammo refunds with each Level Up!",
+  peelybones: "Marks eliminations on the map. Effect radius increases with each level up!",
+  piratecalamari: "Deploys a Healing Smoke Bomb at low health. Decreased cooldown and increased duration and healing with each Level Up!",
+  playmakerbrewery: "Creates a small shockwave on landing knocking back enemies, also nullifies fall damage. Increased knockback strength with each Level Up!",
+  rookgecko: "Generates a Chug Splash effect when restoring shields. Decreased cooldown with each Level Up!",
+  squibbly: "Fish fishing spots by jumping into them and gain bonus loot. Earn more and better items as you level up!",
+  starlight: "Grants a random item at each level, exploding with Mythic loot at Max Level. Loot value increases at each Level Up!",
+  treasurechest: "Grants a chance to spawn extra loot from Treasure Chests and nullifies fall damage. Increased chance of spawning an extra loot item with each Level Up!",
+  treasuremap: "Reveals Treasure Maps and Wanted Posters. Spawns a Treasure Map at Max Level!",
+  unbotheredfish: "Restores health over time when in water. Increased amount of health with each Level Up!",
+  whitetiger: "Grants increased Pickaxe damage, also gives a temporary speed boost when your Shield breaks. Increased Pickaxe damage and speed boost with each Level Up!",
+  yortmelee: "Grants regenerating Zero Point dash charges. Max charges increase and recharge time decrease with Level Up!",
+};
 function resolveFamilyAbility(token, familyMeta) {
   const nf = (s) => String(s).toLowerCase().replace(/sprite$/, '');
+  // Reject any raw locres KEY the boot-scan left unresolved so it can never render.
+  const ok = (d) => !!d && !/^PAID_/i.test(String(d).trim());
+  // Hardcoded authoritative text wins (survives the daily scan overwrite).
+  if (FAMILY_ABILITY[nf(token)]) return FAMILY_ABILITY[nf(token)];
   for (const [pakName, m] of Object.entries(familyMeta || {})) {
-    if (nf(pakName) === nf(token) && m?.description) return m.description;
+    if (nf(pakName) === nf(token) && ok(m?.description)) return m.description;
   }
   const fb = ABILITY_FALLBACK[token];
   if (fb?.aliasToken) {
     for (const [pakName, m] of Object.entries(familyMeta || {})) {
-      if (nf(pakName) === nf(fb.aliasToken) && m?.description) return m.description;
+      if (nf(pakName) === nf(fb.aliasToken) && ok(m?.description)) return m.description;
     }
   }
   if (fb?.text) return fb.text;
@@ -6420,8 +6457,11 @@ async function periodicHealthCheck() {
     }
   } catch (e) { logger.warn(`[sprite-audit] health check failed: ${e.message}`); }
 }
-setTimeout(periodicHealthCheck, 15000);
-setInterval(periodicHealthCheck, 60 * 60 * 1000);
+// Epic sessions and alert DMs: once, in the bot process (utils/process-role.js), never also in cf-dashboard.
+if (runsSingletonJobs()) {
+  setTimeout(periodicHealthCheck, 15000);
+  setInterval(periodicHealthCheck, 60 * 60 * 1000);
+}
 
 // Renders the health audit as an admin card: a PASS/FAIL verdict, the pipeline
 // freshness line, and any problem/warning detail.

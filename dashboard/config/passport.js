@@ -1,20 +1,18 @@
 import passport from 'passport';
 import { Strategy as DiscordStrategy } from 'passport-discord';
 import logger from '../../utils/logger.js';
+import { serializeSessionUser, deserializeSessionUser } from './session-user.js';
 
 /**
  * Configure Passport.js with Discord OAuth2 strategy
  */
 export function configurePassport() {
     // Serialize user to session
-    passport.serializeUser((user, done) => {
-        done(null, user);
-    });
+    // The Discord access token is sealed in the session store (privacy 2026-11-22).
+    passport.serializeUser(serializeSessionUser);
 
     // Deserialize user from session
-    passport.deserializeUser((obj, done) => {
-        done(null, obj);
-    });
+    passport.deserializeUser(deserializeSessionUser);
 
     // Discord OAuth2 strategy
     passport.use(new DiscordStrategy({

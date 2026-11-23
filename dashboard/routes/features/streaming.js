@@ -4,6 +4,7 @@ import { ensureAuth, ensureGuildPerms } from '../api.js';
 import logger from '../../../utils/logger.js';
 import { rescanGuildStreamers } from '../../../core/stream-manager.js';
 import { listDeparted } from '../../../core/streamer-departure.js';
+import { validateAnnounceTemplate } from '../../../utils/announce-template.js';
 
 const router = express.Router();
 
@@ -15,6 +16,8 @@ router.post('/:guildId/streaming/subscriptions/bulk-update', ensureAuth, ensureG
     if (!Array.isArray(subscriptionIds) || subscriptionIds.length === 0) {
       return res.status(400).json({ error: 'subscriptionIds must be a non-empty array' });
     }
+    const msgCheck = validateAnnounceTemplate(custom_message);
+    if (!msgCheck.ok) return res.status(400).json({ error: msgCheck.error });
 
     // Validate all subscription IDs belong to this guild
     const placeholders = subscriptionIds.map(() => '?').join(',');

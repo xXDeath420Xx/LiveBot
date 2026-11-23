@@ -17,6 +17,7 @@
  * The server owner is skipped by default: the broadcaster gets announced in their own
  * channel rather than in a tier channel.
  */
+import { registerInvalidator, publishInvalidate } from './cache-bus.js';
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
 
@@ -48,7 +49,7 @@ function parseIdList(raw) {
 }
 
 /** Drop the cached rules + resolved roles for a guild (call after a settings save). */
-export function invalidateLiveRouting(guildId) {
+function invalidateLiveRoutingInProcess(guildId) {
     rulesCache.delete(guildId);
     roleCache.delete(guildId);
     for (const key of memberCache.keys()) {
@@ -220,3 +221,7 @@ export async function resolveRoutedChannel({ guild, member, currentChannelId }) 
 }
 
 export default { getLiveRoutingRules, resolveRuleRoleIds, resolveRoutedChannel, invalidateLiveRouting };
+
+// Every process drops its copy when any process invalidates (cache bus (reliability phase 2), core/cache-bus.js).
+export function invalidateLiveRouting(...args) { const r = invalidateLiveRoutingInProcess(...args); publishInvalidate('core/live-channel-routing.js#invalidateLiveRouting', args); return r; }
+registerInvalidator('core/live-channel-routing.js#invalidateLiveRouting', invalidateLiveRoutingInProcess);

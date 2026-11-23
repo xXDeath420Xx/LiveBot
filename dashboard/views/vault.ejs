@@ -381,8 +381,8 @@
     // would otherwise end this block early and dump the rest of the file onto the page as
     // text. The values here are ours, but the rule is cheap - and the hazard is real enough
     // that even writing that tag inside this comment did it.
-    const CONFIG = <%- JSON.stringify(config).replace(/</g, '\\u003c') %>;
-    const ME = <%- JSON.stringify({ id: user.id, username: user.username }).replace(/</g, '\\u003c') %>;
+    const CONFIG = <%- (JSON.stringify(config) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %>;
+    const ME = <%- (JSON.stringify({ id: user.id, username: user.username }) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %>;
     const CSRF = document.querySelector('meta[name="csrf-token"]').content;
 
     // -----------------------------------------------------------------------

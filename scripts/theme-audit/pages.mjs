@@ -100,7 +100,12 @@ export async function buildPages({ root }) {
             }));
         }
     }
-    add('manage-overview', 'manage', 'manage-tailwind', () => ({ ...manageBase, page: 'overview', relatedPages: [], pageHelp: null }));
+    // The permission-drift banner (core/perm-drift.js) shows on the overview when the daily check found problems.
+    const permDrift = { checkedAt: '2026-11-22T06:00:00.000Z', total: 2, problems: [
+        { key: 'guild:BanMembers', feature: 'Anti-nuke', text: 'The bot is missing **Ban Members**, which Anti-nuke needs.', fix: "Give the bot's role Ban Members in Server Settings, Roles." },
+        { key: 'role:1:above', feature: 'Verification', text: "@Verified (used by Verification) is at or above the bot's highest role @CertiFried, so the bot cannot give or remove it.", fix: "Drag the bot's role above it in Server Settings, Roles." },
+    ] };
+    add('manage-overview', 'manage', 'manage-tailwind', () => ({ ...manageBase, permDrift, page: 'overview', relatedPages: [], pageHelp: null }));
     add('manage-classic-overview', 'manage', 'manage-classic', () => ({ ...manageBase, classicCss: true, uiStyle: 'classic', page: 'overview', relatedPages: [], pageHelp: null }));
     add('manage-classic-leveling', 'manage', 'manage-classic', () => ({ ...manageBase, classicCss: true, uiStyle: 'classic', page: 'leveling', relatedPages: [], pageHelp: help.pageHelp('leveling') }));
 

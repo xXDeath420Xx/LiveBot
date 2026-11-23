@@ -128,9 +128,9 @@ const fcSample = JSON.stringify({
 
     // Discord entities are rendered server-side into the page so every picker is a real
     // dropdown of this guild's channels/roles rather than a box you paste a snowflake into.
-    var fcChannels = <%- JSON.stringify(fcChannels.map(function(c){ return { id: c.id, name: c.name, type: c.type }; })).replace(/</g, '\\u003c') %>;
-    var fcVoice = <%- JSON.stringify(fcVoice.map(function(c){ return { id: c.id, name: c.name, type: c.type }; })).replace(/</g, '\\u003c') %>;
-    var fcCategories = <%- JSON.stringify(fcCategoryList.map(function(c){ return { id: c.id, name: c.name, type: c.type }; })).replace(/</g, '\\u003c') %>;
+    var fcChannels = <%- (JSON.stringify(fcChannels.map(function(c){ return { id: c.id, name: c.name, type: c.type }; })) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %>;
+    var fcVoice = <%- (JSON.stringify(fcVoice.map(function(c){ return { id: c.id, name: c.name, type: c.type }; })) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %>;
+    var fcCategories = <%- (JSON.stringify(fcCategoryList.map(function(c){ return { id: c.id, name: c.name, type: c.type }; })) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %>;
     // ChannelType: 0 text, 5 announcement; 2 voice, 13 stage; 4 category. A channel with no type
     // (page tests' fixtures) counts as text.
     var FC_TEXT_TYPES = [0, 5], FC_VOICE_TYPES = [2, 13], FC_CATEGORY_TYPE = 4;
@@ -138,7 +138,7 @@ const fcSample = JSON.stringify({
     var fcTextOnly = fcChannels.filter(fcIsText);
     var fcVoiceOnly = fcVoice.filter(function(c) { return c.type == null || FC_VOICE_TYPES.indexOf(c.type) !== -1; });
     var fcCategoryOnly = fcCategories.filter(function(c) { return c.type == null || c.type === FC_CATEGORY_TYPE; });
-    var fcRoles = <%- JSON.stringify(fcRoles.map(function(r){ return { id: r.id, name: r.name, color: r.hexColor || (r.color ? '#' + Number(r.color).toString(16).padStart(6, '0') : null) }; })).replace(/</g, '\\u003c') %>;
+    var fcRoles = <%- (JSON.stringify(fcRoles.map(function(r){ return { id: r.id, name: r.name, color: r.hexColor || (r.color ? '#' + Number(r.color).toString(16).padStart(6, '0') : null) }; })) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %>;
 
     /** createElement with properties (attributes for data-* / aria-* / role / for) and children. */
     function el(tag, props) {

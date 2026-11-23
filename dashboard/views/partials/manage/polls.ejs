@@ -225,7 +225,7 @@
 (function () {
     const form = document.getElementById('pl-create-form');
     const box = document.querySelector('[data-pl-preview]');
-    const CREATOR = <%- JSON.stringify(String((typeof user !== 'undefined' && user && (user.username || user.globalName)) || 'you')).replace(/</g, '\\u003c') %>;
+    const CREATOR = <%- (JSON.stringify(String((typeof user !== 'undefined' && user && (user.username || user.globalName)) || 'you')) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %>;
     const key = (i) => (i === 9 ? '\uD83D\uDD1F' : String(i + 1) + '\uFE0F\u20E3');
     function render() {
         if (!form || !box || !window.CFPreview) return;

@@ -220,9 +220,9 @@ test('the router acks every obs action; OBS gone → obs_not_connected; unknown 
     // 0.2.6: light actions come through `extra` (main.js); a router without them answers unsupported_action and does not
     // announce the light capability.
     assert.deepEqual(await router.run('light.set', {}), { ok: false, error: 'unsupported_action' });
-    assert.deepEqual(router.capabilities(), ['obs', 'sound', 'hotkey']);
+    assert.deepEqual(router.capabilities(), ['obs', 'sound', 'hotkey', 'obsextra', 'obsread']);
     const withLights = createRouter({ obs, screenshotDir: shots, extra: { 'light.set': async () => ({ applied: 1 }), 'voicemeeter.mute': async () => ({ muted: true }) } });
-    assert.deepEqual(withLights.capabilities(), ['obs', 'sound', 'hotkey', 'light', 'voicemeeter']);
+    assert.deepEqual(withLights.capabilities(), ['obs', 'sound', 'hotkey', 'light', 'voicemeeter', 'obsextra', 'obsread']);
     assert.deepEqual(await withLights.run('light.set', { device: '' }), { ok: true, result: { applied: 1 } });
     assert.deepEqual(await router.run('obs.teleport', {}), { ok: false, error: 'unsupported_action' });
     await router.run('obs.scene', { scene: 'Main' });

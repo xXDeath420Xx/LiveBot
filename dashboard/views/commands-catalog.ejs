@@ -144,7 +144,7 @@
 <script>
 (function () {
   // Every `<` is escaped so a command description cannot emit a closing script tag and break out.
-  const CATALOG = <%- JSON.stringify(catalog).replace(/</g, '\\u003c') %>;
+  const CATALOG = <%- (JSON.stringify(catalog) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %>;
   const CMDS = CATALOG.commands;
   const PREFIXES = CATALOG.prefixes;
   const MENTION = CATALOG.mentionForm;

@@ -12,6 +12,7 @@ import * as kickApi from '../../../../utils/platforms/kick.js';
 import { getTwitchUser } from '../../../../utils/platforms/twitch-api.js';
 import { getStreamEndDefaults } from '../../../../core/stream-end-defaults.js';
 import { EmbedBuilder, PermissionFlagsBits } from 'discord.js';
+import { validateAnnounceTemplate, renderAnnounceTemplate } from '../../../../utils/announce-template.js';
 
 const router = express.Router({ mergeParams: true });
 
@@ -131,6 +132,8 @@ router.post('/subscriptions', async (req, res) => {
         if (!platform || !username) {
             return res.status(400).json({ error: 'Platform and username are required' });
         }
+        const msgCheck = validateAnnounceTemplate(custom_message, { tiktok: platform === 'tiktok' });
+        if (!msgCheck.ok) return res.status(400).json({ error: msgCheck.error });
 
         // Rumble is case-sensitive in its channel URLs, so store the canonical name
         // rather than a lowercased one — and reject channels that don't exist.
@@ -293,11 +296,11 @@ router.post('/test-alert', async (req, res) => {
         const game = 'Just Chatting';
 
         const template = typeof body.message === 'string' ? body.message : (sub?.custom_message || '');
-        let content = template.slice(0, 2000)
-            .replace(/{username}/g, safeName).replace(/{streamer}/g, safeName)
-            .replace(/{platform}/g, platformName).replace(/{url}/g, url)
-            .replace(/{title}/g, title).replace(/{game}/g, game)
-            .replace(/{everyone}/g, '@everyone');
+        // Rendered as a real go-live would be (utils/announce-template.js), safety net included.
+        let content = renderAnnounceTemplate(template.slice(0, 2000), {
+            username: safeName, streamer: safeName, platform: platformName, url, title, game, everyone: '@everyone',
+            ...(platform === 'tiktok' ? { description: '', here: '@here' } : {}),
+        });
         const ping = body.ping_role_id !== undefined ? String(body.ping_role_id || '') : String(sub?.ping_role_id || '');
         if (ping === 'everyone') content = `@everyone ${content}`;
         else if (isSnowflake(ping) && guild.roles.cache.has(ping)) content = `<@&${ping}> ${content}`;

@@ -8,18 +8,19 @@ import { STREAM_BOT_SCOPES, FORBIDDEN_SCOPES } from '../core/stream-bot/scopes.j
 import { createTokenSources } from '../core/twitch-token-validator.js';
 
 /*
- * Owner rule (2026-11-19): CertiFried never asks Twitch for user:read:follows or any revenue scope (H-726). This
+ * Owner rule (2026-11-19; the follows part LIFTED 2026-11-23): user:read:follows may be asked for only by the Stream bot grant
+ * (core/stream-bot/scopes.js: following list, follow-back check); analytics scopes stay forbidden (H-726). This
  * reuses the stream bot grant's test (tests/stream-bot-events.test.js: FORBIDDEN_SCOPES plus no analytics:/revenue/
  * payout scope) and applies it to every Twitch scope list in the repo: each source file is read with its comments
  * removed, and any forbidden scope left in the code (a string in a scope list, an authorize URL) fails the test.
  * channel:read:subscriptions and bits:read stay allowed (sub and Bits tracking). user:read:email is forbidden for the
- * stream bot grant only; the sign-in flows need it, so it is not part of the repo-wide rule.
+ * stream bot grant and, since 2026-11-22 (privacy), every sign-in flow too: nothing uses the address.
  *
  * Also here: the schedule sign-in keeps identity only (H-759), and the hourly token validator never reads schedule_users.
  */
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const REPO_FORBIDDEN = FORBIDDEN_SCOPES.filter((s) => s !== 'user:read:email');
+const REPO_FORBIDDEN = [...FORBIDDEN_SCOPES];
 const FORBIDDEN_RE = /^analytics:|revenue|payout/;
 // Not source in use: dependencies, backups and archives, tests and docs (which name the scopes to forbid them), logs and data.
 const SKIP_DIRS = new Set(['node_modules', '.git', '.claude', 'backups', 'archives', 'scratchpad', 'docs', 'tests', 'test', 'logs', 'data', 'uploads',
@@ -87,18 +88,19 @@ function* sourceFiles(dir) {
 }
 
 test('the comment stripper keeps code and strings and drops comments', () => {
-    const src = "const a = 'user:read:follows'; // user:read:follows\n/* bits:read user:read:follows */ const r = /\\//g; const u = 'https://x.tv/a'; // tail";
+    const src = "const a = 'user:read:email'; // user:read:email\n/* bits:read user:read:email */ const r = /\\//g; const u = 'https://x.tv/a'; // tail";
     const code = stripJsComments(src);
     assert.equal(forbiddenIn(code).length, 1, 'the string counts, the comments do not');
     assert.match(code, /https:\/\/x\.tv\/a/);
-    assert.deepEqual(forbiddenIn(stripJsComments('// user:read:follows\nconst s = "channel:read:subscriptions bits:read";')), []);
-    assert.deepEqual(forbiddenIn("const FORBIDDEN_SCOPES = Object.freeze(['user:read:follows', 'analytics:read:games']);"), []);
+    assert.deepEqual(forbiddenIn(stripJsComments('// user:read:email\nconst s = "channel:read:subscriptions bits:read";')), []);
+    assert.deepEqual(forbiddenIn("const FORBIDDEN_SCOPES = Object.freeze(['user:read:email', 'analytics:read:games']);"), []);
     assert.deepEqual(forbiddenIn("scope: ['channel:read:revenue', 'analytics:read:extensions'].join(' ')").sort(), ['analytics:read:extensions', 'channel:read:revenue']);
-    assert.deepEqual(forbiddenIn("<a href=\"https://id.twitch.tv/oauth2/authorize?scope=user:read:follows\">"), ['user:read:follows']);
+    assert.deepEqual(forbiddenIn("<a href=\"https://id.twitch.tv/oauth2/authorize?scope=user:read:email\">"), ['user:read:email']);
 });
 
-test('no Twitch scope list anywhere in the repo asks for user:read:follows or a revenue scope (H-726)', () => {
+test('no Twitch scope list anywhere in the repo asks for a forbidden scope; user:read:follows only in the Stream bot grant (H-726, 2026-11-23)', () => {
     const offenders = [];
+    const follows = [];
     let scanned = 0;
     const seen = new Set();
     for (const file of sourceFiles(ROOT)) {
@@ -107,7 +109,12 @@ test('no Twitch scope list anywhere in the repo asks for user:read:follows or a 
         scanned++;
         if (/moderator:read:followers|channel:read:subscriptions/.test(code)) seen.add(rel);
         for (const s of forbiddenIn(code)) offenders.push(`${rel}: ${s}`);
+        if (/(?<![\w:])user:read:follows(?![\w:])/.test(code)) follows.push(rel);
     }
+    // Owner lifted the follows ban on 2026-11-23: the Stream bot grant asks for it (and the scope plan labels it); nothing else.
+    const allowed = new Set(['core/stream-bot/scopes.js', 'core/stream-bot/scope-plan.js']);
+    assert.deepEqual(follows.filter((f) => !allowed.has(f)), [], 'user:read:follows outside the Stream bot grant');
+    assert.ok(follows.includes('core/stream-bot/scopes.js'), 'the Stream bot grant asks for user:read:follows');
     assert.ok(scanned > 200, `scanned ${scanned} files`);
     // The scan reaches the real scope lists (otherwise passing would prove nothing).
     for (const f of ['dashboard/routes/auth-twitch-broadcaster.js', 'core/stream-bot/scopes.js']) assert.ok(seen.has(f), `${f} was scanned`);

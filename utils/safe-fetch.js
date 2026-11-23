@@ -23,6 +23,7 @@ import http from 'node:http';
 import https from 'node:https';
 import dns from 'node:dns/promises';
 import net from 'node:net';
+import os from 'node:os';
 
 export const SAFE_FETCH_LIMITS = Object.freeze({ timeoutMs: 5000, maxBytes: 64 * 1024, maxRedirects: 3 });
 export const USER_AGENT = 'CertiFriedUtility-DiscordBot/1.0 (custom command API fetch; +https://certifriedmultitool.com)';
@@ -51,6 +52,31 @@ for (const [ip, bits] of [
     ['::', 128], ['::1', 128], ['::', 96], ['64:ff9b:1::', 48], ['100::', 64], ['2001::', 32], ['2001:db8::', 32],
     ['fc00::', 7], ['fe80::', 10], ['fec0::', 10], ['ff00::', 8],
 ]) BLOCK_V6.addSubnet(ip, bits, 'ipv6');
+
+// This host's own public addresses (audit 2026-11-22 L12): a request to them reaches every service bound to
+// 0.0.0.0 here. Read from the network interfaces at load (not written down: the origin address stays out of
+// the public repo); IPv6 blocks the whole /64. SSRF_EXTRA_BLOCK (comma-separated, CIDR or address) adds more.
+export function ownInterfaceBlocks(ifaces = os.networkInterfaces()) {
+    const out = [];
+    for (const list of Object.values(ifaces || {})) {
+        for (const a of list || []) {
+            if (!a || a.internal || !a.address) continue;
+            if (a.family === 'IPv4' || a.family === 4) out.push(`${a.address}/32`);
+            else if (!/^fe80:/i.test(a.address)) out.push(`${a.address.replace(/%.*$/, '')}/64`);
+        }
+    }
+    return out;
+}
+let OWN_PUBLIC = [];
+try { OWN_PUBLIC = ownInterfaceBlocks(); } catch { /* no interface list (sandbox): extra block only */ }
+for (const entry of [...OWN_PUBLIC, ...String(process.env.SSRF_EXTRA_BLOCK || '').split(',')]) {
+    const [ip, bitsRaw] = entry.trim().split('/');
+    const fam = net.isIP(ip || '');
+    if (!fam) continue;
+    const bits = bitsRaw === undefined ? (fam === 4 ? 32 : 128) : Number(bitsRaw);
+    if (!Number.isInteger(bits)) continue;
+    (fam === 4 ? BLOCK_V4 : BLOCK_V6).addSubnet(ip, bits, fam === 4 ? 'ipv4' : 'ipv6');
+}
 
 /** Eight 16-bit groups of an IPv6 address (embedded dotted IPv4 tail allowed); null if malformed. */
 function v6Groups(addr) {
@@ -218,6 +244,7 @@ export async function safeFetch(rawUrl, {
                 url: url.href,
                 contentType: String(res.headers?.['content-type'] || ''),
                 text: new TextDecoder('utf-8').decode(buf),
+                buffer: buf,
                 truncated,
                 redirects: hop,
             };
@@ -227,4 +254,31 @@ export async function safeFetch(rawUrl, {
     }
 }
 
-export default { safeFetch, checkUrl, resolvePublic, isBlockedAddress, SafeFetchError, SAFE_FETCH_LIMITS, USER_AGENT };
+/**
+ * The shared "may the server talk to this URL?" check for things that are not fetched through safeFetch
+ * (yt-dlp, ffmpeg RTMP pushes, headless Chrome): the scheme is one of `protocols`, the port one of `ports`
+ * ('' = the scheme's default), no user:password@, a host name that is not internal, and EVERY address the
+ * host resolves to is public (see isBlockedAddress). Throws SafeFetchError; returns { url, address, family }.
+ * It cannot stop the tool itself from following a redirect later, so callers that can intercept requests
+ * (puppeteer) check each one again.
+ */
+export async function assertPublicUrl(raw, {
+    protocols = ['http:', 'https:'], ports = ['', '80', '443'], resolver = defaultResolver,
+} = {}) {
+    let url;
+    try { url = new URL(String(raw || '').trim()); } catch { throw new SafeFetchError('bad_url', 'Not a valid URL'); }
+    if (!protocols.includes(url.protocol)) throw new SafeFetchError('protocol', `Only ${protocols.map(p => p.replace(':', '')).join('/')} URLs are allowed`);
+    if (url.username || url.password) throw new SafeFetchError('credentials', 'URLs with a username or password are not allowed');
+    if (!ports.includes(url.port)) throw new SafeFetchError('port', 'That port is not allowed');
+    const host = url.hostname.replace(/^\[|\]$/g, '');
+    if (!host || BLOCKED_NAMES.test(host.replace(/\.$/, ''))) throw new SafeFetchError('blocked_host', 'That host is not allowed');
+    const { address, family } = await resolvePublic(host, resolver);
+    return { url, address, family };
+}
+
+/** Boolean form of assertPublicUrl, for filters. */
+export async function isPublicHttpUrl(raw, opts) {
+    try { await assertPublicUrl(raw, opts); return true; } catch { return false; }
+}
+
+export default { safeFetch, checkUrl, resolvePublic, isBlockedAddress, assertPublicUrl, isPublicHttpUrl, SafeFetchError, SAFE_FETCH_LIMITS, USER_AGENT };

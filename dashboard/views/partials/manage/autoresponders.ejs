@@ -308,8 +308,8 @@ const arSample = {
     root.dataset.init = '1';
     const GUILD_ID = root.dataset.guildId;
     const API = '/api/guilds/' + GUILD_ID + '/autoresponders';
-    const SAMPLE = <%- JSON.stringify(arSample).replace(/</g, '\\u003c') %>;
-    const BOT_NAME = <%- JSON.stringify(String(arBotName)).replace(/</g, '\\u003c') %>;
+    const SAMPLE = <%- (JSON.stringify(arSample) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %>;
+    const BOT_NAME = <%- (JSON.stringify(String(arBotName)) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %>;
     const MATCH_LABELS = { contains: 'contains', exact: 'exact', starts_with: 'starts with', ends_with: 'ends with', wildcard: 'wildcard', regex: 'regex' };
     const toast = (m, k) => (window.showToast ? window.showToast(m, k) : alert(m));
     const $ = (id) => document.getElementById(id);

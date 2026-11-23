@@ -529,7 +529,7 @@
     }
 
     // ─── Identity (Discord OR guest) ────────────────────────────────
-    let CURRENT_IDENTITY = <%- JSON.stringify(user ? { id: user.id, displayName: user.username, kind: 'discord' } : null) %>;
+    let CURRENT_IDENTITY = <%- (JSON.stringify(user ? { id: user.id, displayName: user.username, kind: 'discord' } : null) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %>;
 
     async function ensureIdentity() {
         if (CURRENT_IDENTITY) return CURRENT_IDENTITY;

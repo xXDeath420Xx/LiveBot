@@ -122,6 +122,8 @@
         renderHeart(S.heart);
         renderAudio();
         renderStreamdeck();
+        // 0.2.15: the Triggers and Apps tabs live in extras.js and draw from the same state
+        window.dispatchEvent(new CustomEvent('studio:state', { detail: S }));
     }
 
     function logItem(a) {
@@ -411,13 +413,18 @@
     $('app-min').addEventListener('change', (e) => call('app:settings', { startMinimised: e.target.checked }).catch(() => {}));
     $('app-updates').addEventListener('change', (e) => call('app:settings', { checkUpdates: e.target.checked }).catch(() => {}));
     $('app-check').addEventListener('click', async () => {
-        setMsg('app-msg', 'Checking...');
+        $('app-check').disabled = true;
+        setMsg('update-line', 'Checking for updates...');
         try {
             const r = await call('app:checkUpdates');
-            const st = r.update.state;
-            setMsg('app-msg', st === 'none' ? 'You have the latest version.' : st === 'error' ? 'Could not check right now.' : st === 'portable-available' ? `Version ${r.update.version} is on the download page.` : 'Downloading the update...', st === 'error' ? 'bad' : 'ok');
-        } catch (err) { setMsg('app-msg', err.message, 'bad'); }
+            if (S) { S.update = r.update; renderUpdate(); }
+        } catch (err) { setMsg('update-line', err.message, 'bad'); }
+        finally { if (S) renderUpdate(); else $('app-check').disabled = false; }
     });
+    $('update-install').addEventListener('click', () => installUpdate());
+    setInterval(() => { if (S) renderUpdate(); }, 30 * 1000);   // keeps "3 minutes ago" and "tries again in" current
+    // 0.2.20: during a pause no status arrives, so the heart panel ages its own number (dimmed, then gone after 60 s)
+    setInterval(() => { if (S && S.heart) renderHeart(S.heart); }, 2000);
     $('app-logs').addEventListener('click', () => call('app:openLogs').catch(() => {}));
     $('app-links').addEventListener('click', async () => {
         const r = await call('app:registerLinks').catch(() => null);
@@ -425,11 +432,32 @@
     });
     $('app-quit').addEventListener('click', () => call('app:quit').catch(() => {}));
 
+    // 0.2.16: the Updates card in Settings, and a banner that stays while an update waits to be installed.
+    async function installUpdate() {
+        try {
+            const r = await call('app:installUpdate');
+            if (r.live && confirm("You're live. Restarting closes Studio for about half a minute: alerts, hotkeys and automations pause until it is back. Your stream in OBS keeps going.\n\nRestart and update now?")) {
+                await call('app:installUpdate', { confirmLive: true });
+            }
+        } catch (err) { setMsg('update-line', err.message, 'bad'); }
+    }
     function renderUpdate() {
         const u = S.update || {};
+        const t = window.StudioUpdateText.updateText(u);
+        $('update-current').textContent = `${S.version}${S.isPortable ? ' (portable)' : ''}`;
+        $('update-last').textContent = t.last;
+        setMsg('update-line', t.line, t.tone);
+        $('update-detail').textContent = t.detail;
+        $('update-detail').hidden = !t.detail;
+        $('update-meter').hidden = t.progress == null;
+        $('update-bar').style.width = `${t.progress || 0}%`;
+        $('app-check').disabled = !t.canCheck;
+        $('update-install').hidden = !t.canInstall;
         const b = $('update-banner');
         if (u.state === 'ready') {
-            b.replaceChildren(el('span', { text: `Version ${u.version} is ready.` }), el('button', { class: 'btn primary', type: 'button', text: 'Restart to update', onclick: () => call('app:installUpdate') }));
+            b.replaceChildren(
+                el('span', { text: `Version ${u.version} is ready. ${u.live ? "Studio won't restart while you're live; it" : 'It'} also installs the next time you quit Studio.` }),
+                el('button', { class: 'btn primary', type: 'button', text: 'Restart and update', onclick: () => installUpdate() }));
             b.hidden = false;
         } else if (u.state === 'portable-available') {
             b.replaceChildren(el('span', { text: `Version ${u.version} is available.` }), el('button', { class: 'btn', type: 'button', text: 'Open the download page', 'data-page': 'download' }));
@@ -554,6 +582,7 @@
     });
 
     // ── heart rate (0.2.14) ──
+    let heartReconnecting = false;   // 0.2.20: the Reconnect button is running
     const HEART_STATE = {
         off: ['Off', ''], idle: ['No device', ''], connecting: ['Connecting', 'warn'], waiting: ['Waiting for a reading', 'warn'],
         connected: ['Connected', 'ok'], reconnecting: ['Reconnecting', 'warn'], error: ['Not working', 'bad'],
@@ -587,17 +616,28 @@
         if (!H) return;
         const [label, tone] = HEART_STATE[H.state] || [H.state, ''];
         $('heart-pill').textContent = label; $('heart-pill').className = `pill ${tone}`;
-        const fresh = H.lastAt && Date.now() - H.lastAt < 15000;
-        $('heart-bpm').textContent = H.bpm != null ? String(H.bpm) : '--';
-        $('heart-bpm').className = `hr-bpm${fresh ? '' : ' is-stale'}`;
+        const age = H.lastAt ? Date.now() - H.lastAt : Infinity;
+        // 0.2.20: a pause on a held link or a link being restored keeps the last reading for 60 s, dimmed after 5 s
+        // without a new one (the watch often pauses for 8 to 25 s); after 60 s, no number
+        const held = H.state !== 'off' && H.state !== 'idle' && age < 60000;
+        $('heart-bpm').textContent = H.bpm != null && held ? String(H.bpm) : '--';
+        $('heart-bpm').className = `hr-bpm${held && H.state === 'connected' && age < 5000 ? '' : ' is-stale'}`;
+        if (H.state === 'connected' && age >= 20000 && age < 60000) { $('heart-pill').textContent = 'Connected, waiting for the watch'; $('heart-pill').className = 'pill warn'; }
         $('heart-device').textContent = H.device ? (H.device.name || `Device ${H.device.address.slice(-4)}`) : 'None chosen';
-        $('heart-battery').textContent = H.battery != null ? `${H.battery}%` : '-';
+        // 0.2.19: only a percentage the device reported. Heart for Bluetooth has no Battery Service, so say so.
+        $('heart-battery').textContent = H.battery != null ? `${H.battery}%` : H.batteryShared === false ? 'Not shared by this watch app' : '-';
         $('heart-last').textContent = ago(H.lastAt);
         $('heart-sent').textContent = !H.share ? 'Not sent (switched off)' : !S.paired ? 'Not paired' : H.sent ? `Sent ${ago(H.sent)}` : 'Nothing sent yet';
         if (document.activeElement !== $('heart-enabled')) $('heart-enabled').checked = !!H.enabled;
         if (document.activeElement !== $('heart-share')) $('heart-share').checked = !!H.share;
         $('heart-forget').hidden = !H.device;
         $('heart-scan').textContent = H.device ? 'Choose another device' : 'Find my watch';
+        // 0.2.20: Reconnect whenever a watch is saved; the main button while the link is down, so it comes first then
+        const down = H.state === 'reconnecting' || H.state === 'error';
+        $('heart-reconnect').hidden = !H.device;
+        if (!heartReconnecting) $('heart-reconnect').disabled = !H.device || !H.enabled;
+        $('heart-reconnect').className = `btn${down ? ' primary' : ''}`;
+        $('heart-scan').className = `btn${H.device && down ? '' : ' primary'}`;
         if ((H.state === 'error' || H.state === 'reconnecting') && H.error && !$('heart-msg').dataset.mine) setMsg('heart-msg', H.error, H.state === 'error' ? 'bad' : 'warn');
         else if (!$('heart-msg').dataset.mine && H.state === 'connected') setMsg('heart-msg', '');
         drawSpark(H.history);
@@ -607,23 +647,109 @@
         $('heart-msg').dataset.mine = text ? '1' : '';
         if (text) setTimeout(() => { $('heart-msg').dataset.mine = ''; }, 8000);
     }
-    $('heart-scan').addEventListener('click', async () => {
-        const btn = $('heart-scan');
-        btn.disabled = true;
-        heartMsg('Looking for heart-rate devices for 6 seconds. Make sure the app on your watch is broadcasting.');
+    // 0.2.17: a scan lists every advertiser. Heart-rate devices first; Show all nearby devices adds the rest, each with
+    // Check this device (a GATT probe). Check the likely ones probes the best candidates when nothing says heart rate.
+    let heartScan = null;            // { devices, summary } of the last scan
+    let heartBusy = false;
+    const HEART_REASON = { samsung: 'Samsung', watch_name: 'Looks like a watch', paired_hr: 'Paired in Windows, heart rate seen before' };
+    function signalText(d) {
+        const v = d.rssiMax ?? d.rssi;
+        if (v == null) return d.source === 'paired' ? 'Not heard' : '-';
+        const word = v >= -60 ? 'strong' : v >= -75 ? 'good' : v >= -88 ? 'weak' : 'very weak';
+        return `${v} dBm, ${word}`;
+    }
+    function heartFacts(d) {
+        const out = [];
+        if (d.hrIn === 'gatt' || d.probe?.hr) out.push('Heart rate found when checked');
+        else if (d.hrIn) out.push('Sends heart rate');
+        for (const r of d.reasons || []) if (HEART_REASON[r]) out.push(HEART_REASON[r]);
+        if (d.paired && !(d.reasons || []).includes('paired_hr')) out.push('Paired in Windows');
+        if (d.source === 'paired') out.push('not heard just now');
+        if (d.probe && !d.probe.hr) out.push(d.probe.reachable ? `Checked: no heart rate (${d.probe.services.length} services)` : 'Checked: did not answer');
+        out.push(`ends in ${d.address.slice(-4)}`);
+        return out.join(' · ');
+    }
+    function heartRow(d) {
+        const name = d.name || (d.hr ? 'Heart-rate sensor' : 'No name');
+        const act = el('td', { class: 'right' });
+        const use = () => el('button', { class: 'btn small', type: 'button', text: 'Use this one', onclick: async () => {
+            try {
+                await call('heart:choose', { address: d.address, name: d.name || d.probe?.name || '', addressType: d.addressType });
+                heartMsg(`Connecting to ${d.name || 'the device'}...`, 'ok');
+                $('heart-table').hidden = true; $('heart-found').hidden = true; $('heart-deep').hidden = true;
+            } catch (err) { heartMsg(err.message, 'bad'); }
+        } });
+        if (d.hr || d.probe?.hr) act.append(use());
+        else if (d.connectable) {
+            act.append(el('button', { class: 'btn small ghost', type: 'button', text: d.probe ? 'Check again' : 'Check this device', onclick: async (e) => {
+                if (heartBusy) return;
+                const b = e.currentTarget;
+                b.disabled = true; heartBusy = true;
+                b.textContent = 'Checking...';
+                try {
+                    const r = await call('heart:probe', { address: d.address, addressType: d.addressType });
+                    d.probe = r.probe;
+                    if (r.probe.hr) { d.hr = true; d.hrIn = 'gatt'; if (!d.name && r.probe.name) d.name = r.probe.name; }
+                    heartMsg(r.probe.hr ? `${d.name || 'That device'} sends heart rate. Choose Use this one.`
+                        : r.probe.reachable ? `${d.name || 'That device'} answered, but has no heart-rate service.`
+                            : `${d.name || 'That device'} did not answer. It may not accept connections, or it is out of range.`, r.probe.hr ? 'ok' : 'warn');
+                } catch (err) { heartMsg(err.message, 'bad'); }
+                heartBusy = false;
+                renderHeartList();
+            } }));
+        }
+        return el('tr', null,
+            el('td', null, el('span', { text: name }), el('span', { class: 'sub', text: heartFacts(d) })),
+            el('td', { class: 'nowrap', text: signalText(d) }),
+            act);
+    }
+    function renderHeartList() {
+        if (!heartScan) return;
+        const all = $('heart-all').checked;
+        const list = heartScan.devices.filter((d) => all || d.hr || d.probe?.hr);
+        $('heart-table').tBodies[0].replaceChildren(...list.slice(0, 80).map(heartRow));
+        $('heart-table').hidden = !list.length;
+        const s = heartScan.summary || {};
+        const hr = heartScan.devices.filter((d) => (d.hr || d.probe?.hr) && d.source !== 'paired').length;
+        $('heart-found').textContent = `Heard ${s.heard ?? 0} Bluetooth devices: ${hr} sending heart rate, ${s.candidates ?? 0} that could be a watch${s.probed ? `, ${s.probed} checked` : ''}.`;
+        $('heart-found').hidden = false;
+        $('heart-deep').hidden = !!hr || !heartScan.devices.some((d) => d.candidate && !d.hr && d.connectable && d.source !== 'paired');
+    }
+    async function runHeartScan(deep) {
+        if (heartBusy) return;
+        heartBusy = true;
+        $('heart-scan').disabled = true; $('heart-deep').disabled = true;
+        heartMsg(deep ? 'Checking the likeliest devices one by one. This can take up to a minute.'
+            : 'Listening for Bluetooth devices for 8 seconds. Keep the heart-rate app open on your watch.');
         try {
-            const r = await call('heart:scan', { all: $('heart-all').checked });
-            const rows = (r.devices || []).map((d) => el('tr', null,
-                el('td', null, el('span', { text: d.name || 'No name' }), el('span', { class: 'sub', text: d.hr ? 'Heart-rate sensor' : `Ends in ${d.address.slice(-4)}` })),
-                el('td', { text: d.rssi != null ? `${d.rssi} dBm` : '-' }),
-                el('td', null, el('button', { class: 'btn small', type: 'button', text: 'Use this one', onclick: async () => {
-                    try { await call('heart:choose', { address: d.address, name: d.name }); heartMsg(`Connecting to ${d.name || 'the device'}...`, 'ok'); $('heart-table').hidden = true; } catch (err) { heartMsg(err.message, 'bad'); }
-                } }))));
-            $('heart-table').tBodies[0].replaceChildren(...rows);
-            $('heart-table').hidden = !rows.length;
-            heartMsg(rows.length ? `Found ${rows.length}. Choose Use this one next to your watch.` : 'Nothing found. Start broadcasting in the app on your watch, keep it near this PC, and try again.', rows.length ? 'ok' : 'warn');
+            heartScan = await call('heart:scan', { deep });
+            renderHeartList();
+            const hr = heartScan.devices.filter((d) => d.hr && d.source !== 'paired').length;
+            const paired = heartScan.devices.find((d) => d.hr && d.source === 'paired');
+            if (hr) heartMsg(`Found ${hr} sending heart rate. Choose Use this one next to your watch.`, 'ok');
+            else if (paired) heartMsg(`${paired.name || 'Your watch'} is paired in Windows but is not broadcasting right now. Open the heart-rate app on the watch, then choose Use this one, or Find my watch again.`, 'warn');
+            else if (deep) heartMsg('None of them sends heart rate. Open the app on the watch, restart its beacon on the Connection screen, and choose Find my watch within two minutes.', 'warn');
+            else heartMsg('Nothing nearby says it sends heart rate. Make sure the app on the watch shows your heart rate and was started less than two minutes ago, then try again, or choose Check the likely ones.', 'warn');
         } catch (err) { heartMsg(err.message, 'bad'); }
-        btn.disabled = false;
+        heartBusy = false;
+        $('heart-scan').disabled = false; $('heart-deep').disabled = false;
+    }
+    $('heart-scan').addEventListener('click', () => runHeartScan(false));
+    $('heart-deep').addEventListener('click', () => runHeartScan(true));
+    $('heart-all').addEventListener('change', renderHeartList);
+    $('heart-reconnect').addEventListener('click', async () => {
+        if (heartReconnecting) return;
+        heartReconnecting = true;
+        const b = $('heart-reconnect');
+        b.disabled = true; b.textContent = 'Reconnecting…';
+        try {
+            const r = await call('heart:reconnect');
+            heartMsg(r && r.ok ? 'Connected to your watch again.' : 'Still trying. Studio keeps reconnecting by itself.', r && r.ok ? 'ok' : 'warn');
+        } catch (err) { heartMsg(err.message, 'bad'); } finally {
+            heartReconnecting = false;
+            b.textContent = 'Reconnect';
+            if (S && S.heart) renderHeart(S.heart);
+        }
     });
     $('heart-forget').addEventListener('click', async () => { try { await call('heart:forget'); heartMsg('Forgotten. Studio no longer connects to it.', 'ok'); } catch (err) { heartMsg(err.message, 'bad'); } });
     $('heart-enabled').addEventListener('change', () => call('heart:settings', { enabled: $('heart-enabled').checked }).catch((err) => heartMsg(err.message, 'bad')));
@@ -898,8 +1024,13 @@
         const base = OUTCOME_TEXT[e.outcome] || e.outcome;
         return e.outcome === 'fired' && Number.isFinite(e.latencyMs) ? `${base}, ${secs(e.latencyMs)} after you stopped` : base;
     }
+    // 0.2.21: paged and filtered (voice-log-view.js); page 1 is live, a later page stays put and offers "N new"
+    const VLV = window.VoiceLogView;
+    let voiceView = { ...VLV.DEFAULT_VIEW };
     function renderVoiceLog() {
-        $('voice-log').tBodies[0].replaceChildren(...voiceLog.map((e) => el('tr', null,
+        const r = VLV.view(voiceLog, voiceView);
+        voiceView = { ...voiceView, page: r.page, anchor: r.anchor };
+        $('voice-log').tBodies[0].replaceChildren(...r.rows.map((e) => el('tr', null,
             el('td', { class: 'num', text: time(e.lastT || e.t) }),
             el('td', { class: e.outcome === 'short' ? 'quiet' : '', text: vadText(e) }),
             el('td', { class: e.heard ? '' : 'quiet', text: e.heard ? `"${e.heard}"` : (e.outcome === 'noise' || e.outcome === 'nowake' || e.outcome === 'below' ? 'Words not kept' : '') }),
@@ -907,12 +1038,31 @@
             el('td', { class: 'num', text: e.confidence == null ? '' : `${Math.round((e.confidence || 0) * 100)}%${e.threshold != null ? ` of ${Math.round(e.threshold * 100)}%` : ''}` }),
             el('td', { class: `out-${e.outcome}`, text: outcomeText(e) }),
             teachCell(e))));
-        $('voice-log').hidden = !voiceLog.length;
-        $('voice-log-empty').hidden = voiceLog.length > 0;
+        $('voice-log').hidden = !r.rows.length;
+        $('voice-log-empty').hidden = r.rows.length > 0;
+        $('voice-log-empty').textContent = voiceLog.length ? 'Nothing here matches.' : 'Nothing heard yet.';
+        $('voice-log-filters').hidden = !voiceLog.length && !r.filtered;
+        $('voice-log-newer').hidden = !r.newer;
+        $('voice-log-newest').textContent = VLV.newerText(r.newer);
+        $('voice-log-pager').hidden = !r.total;
+        $('voice-log-count').textContent = VLV.countText(r);
+        $('voice-log-page').textContent = `Page ${r.page} of ${r.pages}`;
+        $('voice-log-prev').disabled = r.page <= 1;
+        $('voice-log-next').disabled = r.page >= r.pages;
+        if (document.activeElement !== $('voice-log-per')) $('voice-log-per').value = String(r.perPage);
     }
+    const voiceGo = (n) => { voiceView = VLV.goTo(voiceView, n, voiceLog); renderVoiceLog(); };
+    const voiceFilter = (change) => { voiceView = VLV.refilter(voiceView, change); renderVoiceLog(); };
+    $('voice-log-prev').addEventListener('click', () => voiceGo(voiceView.page - 1));
+    $('voice-log-next').addEventListener('click', () => voiceGo(voiceView.page + 1));
+    $('voice-log-newest').addEventListener('click', () => voiceGo(1));
+    $('voice-log-per').addEventListener('change', (e) => voiceFilter({ perPage: Number(e.target.value) }));
+    $('voice-log-outcome').addEventListener('change', (e) => voiceFilter({ outcome: e.target.value }));
+    let voiceQTimer = null;
+    $('voice-log-q').addEventListener('input', (e) => { clearTimeout(voiceQTimer); voiceQTimer = setTimeout(() => voiceFilter({ q: e.target.value }), 200); });
     // a repeated line (clicks counted on one line) comes again with the same id: replace it
     api.on('voice-log', (e) => { const i = voiceLog.findIndex((x) => x.id === e.id); if (i >= 0) voiceLog[i] = e; else { voiceLog.unshift(e); if (voiceLog.length > 200) voiceLog.length = 200; } renderVoiceLog(); });
-    $('voice-log-clear').addEventListener('click', async () => { try { await call('voice:clearLog'); voiceLog = []; renderVoiceLog(); } catch (err) { setMsg('voice-msg', err.message, 'bad'); } });
+    $('voice-log-clear').addEventListener('click', async () => { try { await call('voice:clearLog'); voiceLog = []; voiceView = VLV.refilter(voiceView); renderVoiceLog(); } catch (err) { setMsg('voice-msg', err.message, 'bad'); } });
     $('voice-logall').addEventListener('change', (e) => call('voice:settings', { logAllSpeech: e.target.checked }).catch((err) => setMsg('voice-msg', err.message, 'bad')));
     $('voice-share').addEventListener('change', (e) => call('voice:settings', { shareSpeechText: e.target.checked }).catch((err) => setMsg('voice-msg', err.message, 'bad')));
     function setMeter(level) { $('voice-meter').style.width = `${Math.min(100, Math.round(Math.sqrt(level) * 140))}%`; }
@@ -1006,9 +1156,23 @@
                 el('button', { class: 'btn small', type: 'button', text: 'Copy address', onclick: () => call('app:copy', { text: d.url }).then(() => setMsg('step-docks-msg', `Copied the ${d.title} address.`, 'ok')) })))));
         pill('step-theme-pill', setup.themeInstalled ? 'Installed' : 'Not installed', setup.themeInstalled ? 'ok' : '');
         pill('step-scenes-pill', setup.starter.length ? `${setup.starter.length} to create` : 'All there', setup.starter.length ? '' : 'ok');
-        $('step-scenes-list').replaceChildren(...setup.starterAll.map((n) => {
-            const missing = setup.starter.includes(n);
-            return el('label', { class: 'check' }, el('input', { type: 'checkbox', 'data-scene': n, checked: false, disabled: !missing }), ` ${n}${missing ? '' : ' (already in OBS)'}`);
+        const matches = setup.starterMatches || setup.starterAll.map((n) => ({ name: n, match: setup.starter.includes(n) ? null : n, how: null }));
+        $('step-scenes-list').replaceChildren(...matches.map((m) => {
+            const missing = !m.match;
+            const same = m.match && m.match.toLowerCase() === m.name.toLowerCase();
+            const label = missing ? (m.how === 'create' ? ' (will be created)' : ' (to create)') : same ? ' (already in OBS)' : ` (already in OBS as ${m.match})`;
+            // Pick the scene by hand when the names do not match: automatic, one of the OBS scenes, or make a new one.
+            const pick = el('select', { class: 'scene-pick', 'aria-label': `OBS scene for ${m.name}`, disabled: !setup.obsConnected });
+            const opt = (value, text, selected) => { const o = el('option', { text }); o.value = value; o.selected = !!selected; return o; };
+            pick.append(opt('', 'Automatic', m.how !== 'picked' && m.how !== 'create'));
+            for (const s of setup.obsScenes || []) pick.append(opt(s, `Use ${s}`, m.how === 'picked' && m.match === s));
+            pick.append(opt('__create__', `Make a new ${m.name} scene`, m.how === 'create'));
+            pick.addEventListener('change', async () => {
+                try { setup = (await call('scenes:pick', { name: m.name, scene: pick.value })).setup; setMsg('step-scenes-msg', ''); renderSetup(); } catch (err) { setMsg('step-scenes-msg', err.message, 'bad'); }
+            });
+            return el('div', { class: 'scene-row' },
+                el('label', { class: 'check' }, el('input', { type: 'checkbox', 'data-scene': m.name, checked: false, disabled: !missing }), ` ${m.name}${label}`),
+                ' ', pick);
         }));
         $('step-scenes-create').disabled = !setup.obsConnected || !setup.starter.length;
         $('step-overlay-refresh').disabled = !setup.overlayAvailable;

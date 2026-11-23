@@ -15,13 +15,15 @@
  * Both calls fail open. A registry write failing must never stop an announcement going out.
  */
 
+import { registerInvalidator, publishInvalidate } from './cache-bus.js';
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
+import { sealSecret } from '../utils/secret-field.js';
 
 const CACHE_TTL_MS = 60_000;
 const allowCache = new Map(); // guildId -> { value, expires }
 
-export function invalidate(guildId) {
+function invalidateInProcess(guildId) {
     if (guildId) allowCache.delete(guildId);
     else allowCache.clear();
 }
@@ -78,7 +80,7 @@ export async function register({ guildId, channelId, webhook, name, type = 'inco
                 webhook.id,
                 name || webhook.name || 'webhook',
                 channelId || webhook.channelId || null,
-                webhook.url || null,
+                webhook.url ? await sealSecret(webhook.url) : null,   // a posting credential: sealed at rest (privacy 2026-11-22)
                 type,
                 createdBy,
             ]
@@ -108,3 +110,7 @@ export async function deactivate(webhookId) {
 }
 
 export default { mayCreate, register, touch, deactivate, invalidate };
+
+// Every process drops its copy when any process invalidates (cache bus (reliability phase 2), core/cache-bus.js).
+export function invalidate(...args) { const r = invalidateInProcess(...args); publishInvalidate('core/webhook-registry.js#invalidate', args); return r; }
+registerInvalidator('core/webhook-registry.js#invalidate', invalidateInProcess);

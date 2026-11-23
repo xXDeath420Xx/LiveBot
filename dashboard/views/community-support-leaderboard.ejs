@@ -227,7 +227,7 @@
 <%- include('partials/site-footer') %>
 <script>
 (function () {
-    var GUILD_ID = <%- JSON.stringify(_guild ? String(_guild.id) : '').replace(/</g, '\\u003c') %>;
+    var GUILD_ID = <%- (JSON.stringify(_guild ? String(_guild.id) : '') ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %>;
 
     var monthSel = document.getElementById('month-select');
     if (monthSel) monthSel.addEventListener('change', function () { document.getElementById('lb-month-form').submit(); });

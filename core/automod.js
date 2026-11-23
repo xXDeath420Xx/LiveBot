@@ -1,3 +1,4 @@
+import { registerInvalidator, publishInvalidate } from './cache-bus.js';
 import { PermissionFlagsBits } from 'discord.js';
 import { isTicketChannel } from './ticket-channels.js';
 import pool from '../utils/db.js';
@@ -91,7 +92,7 @@ export const spamLadderMinutes = (violations) =>
     ESCALATING_TIMEOUTS[Math.min(Math.max(Number(violations) || 0, 0), ESCALATING_TIMEOUTS.length - 1)];
 
 /** Drop a guild's cached rules and heat config (the dashboard calls this after saving a rule). */
-export function invalidateAutomodRules(guildId) {
+function invalidateAutomodRulesInProcess(guildId) {
     rulesCache.delete(guildId);
     heatConfigCache.delete(guildId);
 }
@@ -400,7 +401,7 @@ export async function processMessage(message) {
                 channelId: message.channel.id,
                 similarCount,
                 limit: repeatLimit,
-                content: normalizedContent.substring(0, 100) // Log first 100 chars
+                contentLength: normalizedContent.length // length only: no message text in log files
             });
 
             // Enter filtered mode and handle the spam
@@ -859,3 +860,7 @@ async function takeHeatAction(message, action) {
         logger.error(`[Automod-Heat] Failed to take action '${action.type}' on ${message.author.tag}:`, { error: error instanceof Error ? error.stack : error });
     }
 }
+
+// Every process drops its copy when any process invalidates (cache bus (reliability phase 2), core/cache-bus.js).
+export function invalidateAutomodRules(...args) { const r = invalidateAutomodRulesInProcess(...args); publishInvalidate('core/automod.js#invalidateAutomodRules', args); return r; }
+registerInvalidator('core/automod.js#invalidateAutomodRules', invalidateAutomodRulesInProcess);

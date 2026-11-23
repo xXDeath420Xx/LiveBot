@@ -1,0 +1,38 @@
+/* Overlay effects (stream bot wave 4; drawn by /js/stream-bot-overlay-fx.js). Fixed look, like the rest of the overlay. */
+.sbx-card {
+    background: rgba(14, 15, 18, 0.86); color: var(--sbo-text, #fff); font-family: var(--sbo-font, 'Segoe UI', system-ui, sans-serif);
+    border-radius: 14px; border: 1px solid rgba(255, 255, 255, 0.08); box-shadow: 0 10px 30px rgba(0, 0, 0, 0.3);
+}
+.sbx-highlight { max-width: 820px; padding: 16px 24px 18px; border-left: 5px solid var(--sbo-accent, #b4e04f); }
+.sbx-hl-name { margin: 0 0 4px; font-size: 26px; font-weight: 700; color: var(--sbo-accent, #b4e04f); }
+.sbx-hl-text { margin: 0; font-size: 34px; line-height: 1.3; overflow-wrap: anywhere; }
+
+.sbx-so { display: flex; align-items: center; gap: 26px; padding: 22px 34px 22px 22px; min-width: 520px; max-width: 980px; }
+.sbx-so-pic { width: 150px; height: 150px; border-radius: 50%; object-fit: cover; border: 4px solid var(--sbo-accent, #b4e04f); flex: none; }
+.sbx-so-text { min-width: 0; }
+.sbx-so-kicker { margin: 0; font-size: 22px; letter-spacing: 0.04em; text-transform: uppercase; opacity: 0.75; }
+.sbx-so-name { margin: 2px 0 6px; font-size: 56px; font-weight: 800; line-height: 1.05; color: var(--sbo-accent, #b4e04f); overflow-wrap: anywhere; }
+.sbx-so-line { margin: 0; font-size: 28px; line-height: 1.3; }
+.sbx-so-url { margin: 8px 0 0; font-size: 24px; opacity: 0.8; }
+
+.sbx-confetti { position: absolute; inset: 0; width: 1920px; height: 1080px; pointer-events: none; }
+
+.sbx-cd { padding: 10px 26px 12px; text-align: center; }
+.sbx-cd-label { margin: 0 0 2px; font-size: 0.42em; opacity: 0.85; }
+.sbx-cd-time { margin: 0; font-weight: 800; font-variant-numeric: tabular-nums; line-height: 1.05; }
+.sbx-cd--small { font-size: 44px; }
+.sbx-cd--medium { font-size: 72px; }
+.sbx-cd--large { font-size: 120px; }
+.sbx-cd--paused .sbx-cd-time { opacity: 0.6; }
+.sbx-cd--done .sbx-cd-time { color: var(--sbo-accent, #b4e04f); }
+
+.sbx-wheel { text-align: center; font-family: var(--sbo-font, 'Segoe UI', system-ui, sans-serif); color: var(--sbo-text, #fff); }
+.sbx-wheel-title { margin: 0 0 14px; font-size: 40px; font-weight: 800; text-shadow: 0 2px 8px rgba(0, 0, 0, 0.6); }
+.sbx-wheel-holder { position: relative; width: 640px; height: 640px; margin: 0 auto; }
+.sbx-wheel-disc { width: 640px; height: 640px; border-radius: 50%; box-shadow: 0 12px 36px rgba(0, 0, 0, 0.45); }
+.sbx-wheel-pointer {
+    position: absolute; top: -14px; left: 50%; transform: translateX(-50%); width: 0; height: 0;
+    border-left: 22px solid transparent; border-right: 22px solid transparent; border-top: 44px solid #ffffff; filter: drop-shadow(0 3px 4px rgba(0, 0, 0, 0.5));
+}
+.sbx-wheel-result { min-height: 56px; margin: 16px 0 0; font-size: 46px; font-weight: 800; color: var(--sbo-accent, #b4e04f); text-shadow: 0 2px 8px rgba(0, 0, 0, 0.6); }
+@media (prefers-reduced-motion: reduce) { .sbx-wheel-disc { transition: none !important; } }

@@ -25,6 +25,11 @@
  *      restart. Deleting is the one step here with no undo, so it re-asks rather than trusting a
  *      month-old observation.
  *
+ * Before both, pass 0 (departGoneGuilds) pauses subscriptions in servers no bot of ours can serve, and the
+ * departed-server message purge (core/departed-message-purge.js) deletes stored message copies of servers the last
+ * of our bots left at least 7 days ago; 30 days after, the departed-server data purge (core/departed-guild-data-purge.js)
+ * removes the rest of that server's data. All three also run once per boot.
+ *
  * WHAT IT WILL NOT TOUCH
  *
  *   • `permanent = 1` — the owner's explicit "never auto-remove", already honoured by the
@@ -43,6 +48,8 @@ import logger from '../utils/logger.js';
 import pool from '../utils/db.js';
 import { DELETE_AFTER_DAYS, markReturned } from '../core/streamer-departure.js';
 import { subscriptionGuildsGone } from '../core/guild-presence-logic.js';
+import { purgeDepartedGuildMessages } from '../core/departed-message-purge.js';
+import { purgeDepartedGuildData } from '../core/departed-guild-data-purge.js';
 
 let task = null;
 let startupTimer = null;
@@ -69,7 +76,7 @@ export async function departGoneGuilds() {
 
   const readyBotIds = new Set();
   const presentGuildIds = new Set();
-  for (const [botId, client] of bm.clients) {
+  for (const [botId, client] of (bm.allClientEntries?.() || bm.clients)) {
     if (!client.isReady?.()) continue;
     readyBotIds.add(botId);
     for (const id of client.guilds.cache.keys()) presentGuildIds.add(id);
@@ -151,7 +158,7 @@ async function memberPresence(guild, userId) {
 /** The guild object from whichever bot actually serves it, or null if none of them do. */
 function resolveGuild(guildId) {
   if (!global.botManager?.clients) return null;
-  for (const [, client] of global.botManager.clients) {
+  for (const [, client] of global.botManager.allClientEntries()) {
     const guild = client.guilds.cache.get(guildId);
     if (guild) return guild;
   }
@@ -165,6 +172,22 @@ export async function runDepartureSweep() {
     stats.guildPass = await departGoneGuilds();
   } catch (err) {
     logger.error(`[StreamerDepartureSweeper] guild-gone pass failed: ${err.message}`);
+  }
+
+  // Same evidence, one step further for stored messages: a server the last of our bots left 7+ days ago has its
+  // message copies, edit versions, attachment rows and cached images deleted (core/departed-message-purge.js).
+  try {
+    stats.messagePurge = await purgeDepartedGuildMessages();
+  } catch (err) {
+    logger.error(`[StreamerDepartureSweeper] departed-server message purge failed: ${err.message}`);
+  }
+
+  // Privacy (2026-11-22): 30 days after the last of our bots left, the rest of the server's data goes too (settings and
+  // every guild-scoped table; safety records, backups and payment records stay: core/departed-guild-data-purge.js).
+  try {
+    stats.dataPurge = await purgeDepartedGuildData();
+  } catch (err) {
+    logger.error(`[StreamerDepartureSweeper] departed-server data purge failed: ${err.message}`);
   }
 
   let rows;
@@ -271,7 +294,9 @@ export function startStreamerDepartureSweeper() {
   // presence has reconciled (startup takes ~7 min), so a restart applies it without waiting a day.
   startupTimer = setTimeout(() => {
     departGoneGuilds().catch(err =>
-      logger.error(`[StreamerDepartureSweeper] startup guild-gone pass threw: ${err.message}`));
+      logger.error(`[StreamerDepartureSweeper] startup guild-gone pass threw: ${err.message}`))
+      .then(() => purgeDepartedGuildMessages())
+      .catch(err => logger.error(`[StreamerDepartureSweeper] startup departed-server message purge threw: ${err.message}`));
   }, 12 * 60_000);
   return task;
 }

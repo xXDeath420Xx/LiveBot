@@ -2,6 +2,9 @@
  * The Overlays tab (views/stream-bot/overlays.ejs and overlay-edit.ejs): add and delete overlays, upload media, save an
  * overlay's settings (every control with data-cfg="<path>"), variations, Test alerts, widget tests, chat polls, emptying a
  * tip jar, goal progress, copy and new address, and the scaled live preview. Elements are built with createElement / cloneNode and filled with textContent only.
+ * Studio Web hub (2026-11-22): an alert's Preview sends the UNSAVED settings to POST …/preview-alert and hands the alert it gets
+ * back to the preview frame (postMessage to its own origin; the overlay page accepts it only in a preview), the custom code
+ * section's "Start again from the example", and window.sboExtraCollect(cfg) for the layout editor's boxes.
  */
 (function () {
     'use strict';
@@ -83,6 +86,19 @@
     try { D = JSON.parse(dataEl.textContent); } catch (e) { return; }
     var api = '/stream/bot/api/overlays/' + encodeURIComponent(D.id);
 
+    // "Open in OBS now": read from the bot process (GET /stream/bot/api/overlays, cf-edge BOT_ONLY), which holds the open
+    // overlay pages, on load and every 20 seconds while this tab is visible. The server-rendered line is only the first guess.
+    var onlineEl = document.getElementById('sbo-online');
+    function refreshOnline() {
+        if (!onlineEl || document.hidden) return;
+        call('GET', '/stream/bot/api/overlays').then(function (r) {
+            if (!r.ok) return;
+            var me = (r.data.overlays || []).filter(function (o) { return String(o.id) === String(D.id); })[0];
+            if (me) onlineEl.textContent = me.online ? 'Open in OBS now' : 'Not open in OBS';
+        });
+    }
+    if (onlineEl) { refreshOnline(); setInterval(refreshOnline, 20000); document.addEventListener('visibilitychange', refreshOnline); }
+
     // preview: a 1920×1080 frame scaled to the column, loaded once it is near the screen
     var frame = document.getElementById('sbo-frame');
     var wrap = document.getElementById('sbo-preview');
@@ -133,6 +149,39 @@
                 say('sbo-test-status', r.ok ? r.data.message : errorOf(r, 'Could not send the test.'), r.ok && r.data.sent ? 'ok' : (r.ok ? 'warn' : 'bad'));
             });
         });
+    });
+
+    // Preview with unsaved settings (alert box): only the preview frame on this page shows it.
+    document.querySelectorAll('[data-preview-alert]').forEach(function (b) {
+        b.addEventListener('click', function () {
+            var amt = document.getElementById('sbo-test-amount');
+            say('sbo-test-status', 'Building the preview…');
+            call('POST', api + '/preview-alert', { alert: b.getAttribute('data-preview-alert'), amount: amt && amt.value !== '' ? Number(amt.value) : null, config: collect() }).then(function (r) {
+                if (!r.ok) { say('sbo-test-status', errorOf(r, 'Could not build the preview.'), 'bad'); return; }
+                if (!frame || !frame.contentWindow) { say('sbo-test-status', 'The preview is not loaded yet.', 'warn'); return; }
+                if (wrap && wrap.scrollIntoView) wrap.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+                try { frame.contentWindow.postMessage({ sboPreview: 1, alert: r.data.alert, general: r.data.general }, window.location.origin); } catch (e) { /* frame gone */ }
+                say('sbo-test-status', 'Shown in the preview with your unsaved changes. Save to keep them.', 'ok');
+            });
+        });
+    });
+    // "Preview my code" (public/js/stream-bot-code-preview.js): the unsaved custom code with a sample alert, in a sandboxed
+    // srcdoc frame on this page only. It calls only …/preview-alert, which saves nothing and sends nothing to OBS.
+    var codePrevBtn = document.getElementById('sbo-code-preview');
+    if (codePrevBtn && window.SboCodePreview) codePrevBtn.addEventListener('click', function () {
+        codePrevBtn.disabled = true;
+        window.SboCodePreview.run({
+            call: call, api: api, key: document.getElementById('sbo-code-sample').value, config: collect(),
+            stage: document.getElementById('sbo-code-stage'), say: function (t, k) { say('sbo-code-status', t, k); },
+        }).then(function () { codePrevBtn.disabled = false; }, function () { codePrevBtn.disabled = false; });
+    });
+    var exampleBtn = document.getElementById('sbo-code-example');
+    if (exampleBtn) exampleBtn.addEventListener('click', function () {
+        if (!window.confirm('Replace the HTML, CSS and JavaScript with the example? Your own code here is lost unless you copy it first.')) return;
+        var ex = {};
+        try { ex = JSON.parse(document.getElementById('sbo-code-example-data').textContent) || {}; } catch (e) { ex = {}; }
+        ['html', 'css', 'js'].forEach(function (k) { var n = document.getElementById('sbo-code-' + k); if (n && typeof ex[k] === 'string') n.value = ex[k]; });
+        notice('The example is in place. Save to use it.');
     });
 
     // widget Test button (invented frames; nothing stored)
@@ -242,12 +291,18 @@
             var grid = document.createElement('div');
             grid.className = 'sb-fields';
             grid.appendChild(varField(box.getAttribute('data-amount-label') || 'At least', input('number', 'min', { min: '0', step: 'any' })));
+            grid.appendChild(varField('Up to (empty: no limit)', input('number', 'max', { min: '0', step: 'any' })));
+            grid.appendChild(varField('Message contains', input('text', 'contains', { maxlength: '60' })));
+            grid.appendChild(varField('Chance (%)', input('number', 'chance', { min: '1', max: '100', value: '100' })));
             grid.appendChild(varField('Text', input('text', 'message', { maxlength: '300' }), true));
             grid.appendChild(varField('Second line', input('text', 'detail', { maxlength: '300' }), true));
             grid.appendChild(varField('Image or video', select('media', 'sbo-media-options')));
             grid.appendChild(varField('Sound', select('sound', 'sbo-sound-options')));
             grid.appendChild(varField('Layout', select('layout', 'sbo-layout-options')));
             grid.appendChild(varField('Show for (ms)', input('number', 'durationMs', { min: '2000', max: '30000', step: '500' })));
+            grid.appendChild(varField('Comes in', select('animation', 'sbo-anim-options')));
+            grid.appendChild(varField('Leaves', select('exitAnimation', 'sbo-exit-options')));
+            grid.appendChild(varField('Font', select('font', 'sbo-font-options')));
             fs.appendChild(grid);
             var tools = document.createElement('div');
             tools.className = 'sbo-var-tools';
@@ -281,6 +336,7 @@
             setPath(cfg, path, v);
         });
         Object.keys(multi).forEach(function (p) { setPath(cfg, p, multi[p]); });
+        if (typeof window.sboExtraCollect === 'function') window.sboExtraCollect(cfg);   // the layout editor's boxes
         document.querySelectorAll('[data-variations]').forEach(function (box) {
             var list = [];
             Array.prototype.forEach.call(box.querySelectorAll('.sbo-var'), function (fs) {

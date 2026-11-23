@@ -16,6 +16,8 @@ import { validateConditions } from './conditions.js';
 
 export const LIMITS = Object.freeze({
     steps: 25, nesting: 3, text: 500, template: 2000, delayMax: 600, delayTotal: 900, branches: 10, queueMax: 3600, queueDefault: 120,
+    // Wave 3 (W3.9): a Repeat step runs its steps at most loopMax times; one run carries out at most stepRuns steps in all.
+    loopMax: 50, stepRuns: 300,
 });
 
 const f = (name, kind, label, extra = {}) => ({ name, kind, label, ...extra });
@@ -38,6 +40,22 @@ export const ACTION_TYPES = [   // not frozen: registerActionType() adds feature
     { type: 'if', label: 'If ... then ... otherwise', target: 'server', group: 'Flow', fields: [f('check', 'check', 'Check'), f('then', 'ifbranches', 'Then')] },
     { type: 'args.set', label: 'Set an argument for later steps', target: 'server', group: 'Flow',
         fields: [f('name', 'key', 'Argument name (use it as {args.name})'), f('value', 'template', 'Value')], templates: ['value'] },
+    // Flow, wave 3 (W3.9): repeat, switch, stop and skip. The engine runs them itself (engine.js runSteps).
+    { type: 'loop', label: 'Repeat steps', target: 'server', group: 'Flow',
+        fields: [f('mode', 'select', 'Repeat', { options: ['times', 'while', 'each'], default: 'times', rerender: true,
+            optionLabels: { times: 'A number of times', while: 'While a check passes', each: 'Once for each item in a list' } }),
+        f('count', 'number', 'How many times', { min: 1, max: LIMITS.loopMax, default: 3, showWhen: { mode: ['times'] } }),
+        f('check', 'check', 'Check', { showWhen: { mode: ['while'] } }),
+        f('items', 'template', 'The list: one item per line, items split by |, or a stored list such as {sdb:get:queue}', { showWhen: { mode: ['each'] } }),
+        f('do', 'loopbody', 'Repeat these')],
+        help: `Each round, {args.index} is the round number (1, 2, 3 …) and, for a list, {args.item} is the item. At most ${LIMITS.loopMax} rounds.` },
+    { type: 'switch', label: 'Pick steps by value (switch)', target: 'server', group: 'Flow',
+        fields: [f('value', 'template', 'Value to compare, such as {args.choice} or {arg1}'), f('cases', 'cases', 'Cases')],
+        templates: ['value'], help: 'Compared without regard to capital letters. A case can list several values split by |, such as red|blue.' },
+    { type: 'flow.break', label: 'Stop the loop or the run', target: 'server', group: 'Flow',
+        fields: [f('what', 'select', 'Stop', { options: ['loop', 'run'], default: 'loop', optionLabels: { loop: 'The Repeat step it is in', run: 'The whole run' } })] },
+    { type: 'flow.continue', label: 'Skip to the next round', target: 'server', group: 'Flow', fields: [],
+        help: 'Only inside a Repeat step: the rest of this round is skipped.' },
 
     // Stream management (Phase 4 pulled forward). `executor: 'stream'` runs in core/stream-bot/stream-actions.js;
     // `platforms` is where the action works (the editor marks Twitch-only ones).
@@ -131,12 +149,16 @@ export function registerActionType(def) {
 export const isClientAction = (t) => ['studio', 'overlay'].includes(BY_TYPE.get(t)?.target);
 /** Server actions carried out by core/stream-bot/stream-actions.js (Twitch Helix / Kick API). */
 export const isStreamAction = (t) => BY_TYPE.get(t)?.executor === 'stream';
-/** Steps that hold nested step lists: random (branches[].actions) and if (then, else). */
+/** Steps that hold nested step lists: random (branches[].actions), if (then, else), loop (do), switch (cases[].actions, otherwise). */
 export function childLists(s) {
     if (s?.type === 'random') return (s.branches || []).map((b) => b?.actions || []);
     if (s?.type === 'if') return [s.then || [], s.else || []];
+    if (s?.type === 'loop') return [s.do || []];
+    if (s?.type === 'switch') return [...(s.cases || []).map((c) => c?.actions || []), s.otherwise || []];
     return [];
 }
+/** Steps the engine handles itself (they hold or steer other steps); not counted as work in a run's result. */
+export const FLOW_TYPES = Object.freeze(['random', 'if', 'loop', 'switch', 'flow.break', 'flow.continue']);
 
 export const TARGET_LABEL = Object.freeze({ studio: 'Needs CertiFried Studio', overlay: 'Needs an overlay' });
 
@@ -167,7 +189,16 @@ export function countSteps(list) {
  *                      (guild and automation checks are skipped when the set is not given)
  * @returns {{ ok, errors[], value[] }}
  */
-export function validateActions(list, ctx = {}, depth = 0) {
+/** An If / Repeat-while check: one of IF_CHECKS, validated like a condition. */
+function validateCheck(raw, err) {
+    const c = raw && typeof raw === 'object' ? raw : {};
+    if (!IF_CHECKS.includes(c.type)) { err('pick what to check: role, amount, text or an event detail.'); return { type: 'metadata', path: '', op: 'eq', value: '' }; }
+    const v = validateConditions([c]);
+    for (const e of v.errors) err(e.charAt(0).toLowerCase() + e.slice(1));
+    return v.value[0];
+}
+
+export function validateActions(list, ctx = {}, depth = 0, inLoop = false) {
     const errors = [];
     const value = [];
     if (!Array.isArray(list)) return { ok: false, errors: ['Add at least one action.'], value };
@@ -239,7 +270,7 @@ export function validateActions(list, ctx = {}, depth = 0) {
                 out.branches = [];
                 for (const b of branches) {
                     const w = num(b?.weight ?? 1);
-                    const inner = validateActions(Array.isArray(b?.actions) ? b.actions : [], ctx, depth + 1);
+                    const inner = validateActions(Array.isArray(b?.actions) ? b.actions : [], ctx, depth + 1, inLoop);
                     errors.push(...inner.errors);
                     out.branches.push({ weight: Number.isFinite(w) && w > 0 ? Math.min(1000, w) : 1, actions: inner.value });
                 }
@@ -247,21 +278,58 @@ export function validateActions(list, ctx = {}, depth = 0) {
             }
             case 'if': {
                 if (depth >= LIMITS.nesting) { err(`steps can be nested at most ${LIMITS.nesting} deep.`); break; }
-                const c = s.check && typeof s.check === 'object' ? s.check : {};
-                if (!IF_CHECKS.includes(c.type)) { err('pick what to check: role, amount, text or an event detail.'); out.check = { type: 'metadata', path: '', op: 'eq', value: '' }; }
-                else {
-                    const v = validateConditions([c]);
-                    for (const e of v.errors) err(e.charAt(0).toLowerCase() + e.slice(1));
-                    out.check = v.value[0];
-                }
-                const yes = validateActions(Array.isArray(s.then) ? s.then : [], ctx, depth + 1);
-                const no = validateActions(Array.isArray(s.else) ? s.else : [], ctx, depth + 1);
+                out.check = validateCheck(s.check, err);
+                const yes = validateActions(Array.isArray(s.then) ? s.then : [], ctx, depth + 1, inLoop);
+                const no = validateActions(Array.isArray(s.else) ? s.else : [], ctx, depth + 1, inLoop);
                 errors.push(...yes.errors, ...no.errors);
                 out.then = yes.value;
                 out.else = no.value;
                 if (!out.then.length && !out.else.length) err('add an action to "then" or "otherwise".');
                 break;
             }
+            case 'loop': {
+                if (depth >= LIMITS.nesting) { err(`steps can be nested at most ${LIMITS.nesting} deep.`); break; }
+                out.mode = pick(s.mode, ['times', 'while', 'each'], 'times');
+                if (out.mode === 'times') {
+                    const n = num(s.count ?? 3);
+                    if (!Number.isInteger(n) || n < 1 || n > LIMITS.loopMax) err(`repeat 1 to ${LIMITS.loopMax} times (a whole number).`);
+                    out.count = Number.isFinite(n) ? Math.min(LIMITS.loopMax, Math.max(1, Math.round(n))) : 3;
+                } else if (out.mode === 'while') out.check = validateCheck(s.check, err);
+                else {
+                    out.items = txt(s.items, LIMITS.template).trim();
+                    if (!out.items) err('enter the list, one item per line, or a stored list such as {sdb:get:queue}.');
+                }
+                const body = validateActions(Array.isArray(s.do) ? s.do : [], ctx, depth + 1, true);
+                errors.push(...body.errors);
+                out.do = body.value;
+                if (!out.do.length) err('add an action to repeat.');
+                break;
+            }
+            case 'switch': {
+                if (depth >= LIMITS.nesting) { err(`steps can be nested at most ${LIMITS.nesting} deep.`); break; }
+                out.value = txt(s.value, LIMITS.template).trim();
+                if (!out.value) err('enter the value to compare, such as {args.choice} or {arg1}.');
+                const cases = Array.isArray(s.cases) ? s.cases.slice(0, LIMITS.branches) : [];
+                if (!cases.length) err('add at least one case.');
+                out.cases = cases.map((c) => {
+                    const match = txt(c?.match, 200).trim();
+                    if (!match) err('each case needs the value it matches.');
+                    const inner = validateActions(Array.isArray(c?.actions) ? c.actions : [], ctx, depth + 1, inLoop);
+                    errors.push(...inner.errors);
+                    return { match, actions: inner.value };
+                });
+                const other = validateActions(Array.isArray(s.otherwise) ? s.otherwise : [], ctx, depth + 1, inLoop);
+                errors.push(...other.errors);
+                out.otherwise = other.value;
+                break;
+            }
+            case 'flow.break':
+                out.what = pick(s.what, ['loop', 'run'], 'loop');
+                if (out.what === 'loop' && !inLoop) err('"The Repeat step it is in" works only inside a Repeat step; pick "The whole run" here.');
+                break;
+            case 'flow.continue':
+                if (!inLoop) err('this works only inside a Repeat step.');
+                break;
             case 'args.set':
                 out.name = String(s.name || '').trim().toLowerCase();
                 if (!ARG.test(out.name)) err('the argument name may use 1 to 32 letters, numbers or _.');
@@ -440,4 +508,14 @@ export async function clientParams(step, render) {
     return params;
 }
 
-export default { ACTION_TYPES, LIMITS, TARGET_LABEL, IF_CHECKS, actionType, isClientAction, isStreamAction, childLists, validateActions, countSteps, clientParams };
+/** Items of a Repeat step's list once rendered: a JSON array (a stored list), else one per line, else split by |. */
+export function listItems(text, max = LIMITS.loopMax) {
+    const t = String(text ?? '').trim();
+    if (!t) return [];
+    let items = null;
+    if (t.startsWith('[')) { try { const a = JSON.parse(t); if (Array.isArray(a)) items = a.map((x) => (x != null && typeof x === 'object' ? JSON.stringify(x) : String(x ?? ''))); } catch { /* plain text */ } }
+    if (!items) items = t.includes('\n') ? t.split(/\r?\n/) : t.split('|');
+    return items.map((x) => x.trim().slice(0, LIMITS.text)).filter(Boolean).slice(0, max);
+}
+
+export default { ACTION_TYPES, LIMITS, TARGET_LABEL, IF_CHECKS, FLOW_TYPES, actionType, isClientAction, isStreamAction, childLists, validateActions, countSteps, clientParams, listItems };

@@ -7,7 +7,11 @@
  *                   tips arrive as { type: 'message', topic: 'channel.tips', data: <tip> }
  *   Streamlabs      Socket API (Engine.IO 3) wss://sockets.streamlabs.com/socket.io/?token=…&EIO=3&transport=websocket
  *                   '0{…pingInterval…}' open, '40' connected, '2' ping from us every pingInterval, '3' pong,
- *                   '42["event",{ type: 'donation', message: [ … ] }]' events
+ *                   '42["event",{ type: 'donation', message: [ … ] }]' events (and 'streamlabscharitydonation', wave 3)
+ *   Tipeee          socket.io wss://sso-cf.tipeeestream.com/socket.io/?access_token=<API key>&EIO=3&transport=websocket (wave 3,
+ *                   https://api.tipeeestream.com/api-doc/socketio): on connect '42["join-room",{ room: <API key>, username }]',
+ *                   tips arrive as '42["new-event",{ event: { type: 'donation', parameters: { … } } }]'. The username is the ref.
+ *                   A server on Engine.IO 4 pings us ('2'); we answer '3' and send '40' ourselves if it does not.
  *
  *   createTipFeeds({ store, ingest, WebSocket?, logger?, now?, refreshMs? })
  *     .start()     read enabled sources, connect, re-read every refreshMs (60 s)
@@ -22,6 +26,7 @@ import WebSocketDefault from 'ws';
 
 const SE_URL = 'wss://astro.streamelements.com';
 const SL_URL = 'wss://sockets.streamlabs.com/socket.io/?EIO=3&transport=websocket&token=';
+const TIPEEE_URL = 'wss://sso-cf.tipeeestream.com/socket.io/?EIO=3&transport=websocket&access_token=';
 const BACKOFF_MIN = 5_000;
 const BACKOFF_MAX = 5 * 60_000;
 
@@ -76,7 +81,7 @@ export function createTipFeeds({ store, ingest, WebSocket = WebSocketDefault, lo
         const { row } = conn;
         let ws;
         try {
-            ws = new WebSocket(row.source === 'streamelements' ? SE_URL : SL_URL + encodeURIComponent(row.token));
+            ws = new WebSocket(row.source === 'streamelements' ? SE_URL : row.source === 'tipeee' ? TIPEEE_URL + encodeURIComponent(row.token) : SL_URL + encodeURIComponent(row.token));
         } catch (err) {
             store.setTipSourceStatus(row.id, 'error', err.message).catch(() => {});
             return schedule(conn);
@@ -89,14 +94,16 @@ export function createTipFeeds({ store, ingest, WebSocket = WebSocketDefault, lo
             }
         });
         ws.on('message', (data) => {
-            if (row.source === 'streamelements') onSe(conn, data); else onSl(conn, data);
+            if (row.source === 'streamelements') onSe(conn, data); else if (row.source === 'tipeee') onTipeee(conn, data); else onSl(conn, data);
         });
         ws.on('close', () => {
             if (conn.ping) { clearInterval(conn.ping); conn.ping = null; }
+            conn.joined = false;
             if (!conn.closed && !conn.rejected) {
                 // A connection that dropped within seconds of opening, three times running, is treated as a bad token.
                 conn.quickDrops = conn.connectedAt && now() - conn.connectedAt < 10_000 ? (conn.quickDrops || 0) + 1 : 0;
                 if (row.source === 'streamlabs' && conn.quickDrops >= 3) return reject(conn, 'Streamlabs closed the connection each time; check the Socket API token');
+                if (row.source === 'tipeee' && conn.quickDrops >= 3) return reject(conn, 'Tipeee closed the connection each time; check the API key and username');
                 store.setTipSourceStatus(row.id, 'reconnecting').catch(() => {});
                 schedule(conn);
             }
@@ -133,7 +140,33 @@ export function createTipFeeds({ store, ingest, WebSocket = WebSocketDefault, lo
         }
         if (p.kind === 'connect') { conn.backoff = BACKOFF_MIN; store.setTipSourceStatus(conn.row.id, 'listening').catch(() => {}); return; }
         if (p.kind === 'error') return reject(conn, 'Streamlabs rejected the Socket API token');
-        if (p.kind === 'event' && p.name === 'event' && p.data?.type === 'donation') ingest.tipForSource(conn.row, p.data);
+        if (p.kind === 'event' && p.name === 'event' && (p.data?.type === 'donation' || p.data?.type === 'streamlabscharitydonation')) ingest.tipForSource(conn.row, p.data);
+    }
+
+    function onTipeee(conn, data) {
+        const p = parseEngineIo3(data);
+        const send = (f) => { try { conn.ws.send(f); } catch { /* close follows */ } };
+        if (p.kind === 'open') {
+            const every = Number(p.data?.pingInterval) || 25_000;
+            if (conn.ping) clearInterval(conn.ping);
+            conn.ping = setInterval(() => send('2'), every);
+            conn.ping.unref?.();
+            // Engine.IO 4 waits for the client to open the namespace; Engine.IO 3 sends '40' itself (then this is ignored).
+            conn.nsTimer = setTimer(() => { if (!conn.joined) send('40'); }, 3000);
+            conn.nsTimer?.unref?.();
+            return;
+        }
+        if (p.kind === 'ping') return send('3');
+        if (p.kind === 'connect') {
+            if (conn.joined) return;
+            conn.joined = true;
+            send(`42${JSON.stringify(['join-room', { room: conn.row.token, username: conn.row.ref || '' }])}`);
+            conn.backoff = BACKOFF_MIN;
+            store.setTipSourceStatus(conn.row.id, 'listening').catch(() => {});
+            return;
+        }
+        if (p.kind === 'error') return reject(conn, 'Tipeee rejected the API key');
+        if (p.kind === 'event' && p.name === 'new-event' && p.data) ingest.tipForSource(conn.row, p.data);
     }
 
     function close(id) {
@@ -141,6 +174,7 @@ export function createTipFeeds({ store, ingest, WebSocket = WebSocketDefault, lo
         if (!c) return;
         c.closed = true;
         if (c.timer) clearTimer(c.timer);
+        if (c.nsTimer) clearTimer(c.nsTimer);
         if (c.ping) clearInterval(c.ping);
         try { c.ws?.close(); } catch { /* ignore */ }
         conns.delete(id);

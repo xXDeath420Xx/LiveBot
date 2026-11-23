@@ -26,6 +26,7 @@
  * arbitrary user-supplied URLs from the server is a server-side request forgery risk, so links
  * are matched on their own domain only.
  */
+import { registerInvalidator, publishInvalidate } from './cache-bus.js';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -91,7 +92,7 @@ export function isExempt(event) {
 
 // ── per-broadcaster mode, cached ──
 const modeCache = new Map(); // bid -> { mode, at }
-export function invalidateKbdMode(bid) { if (bid) modeCache.delete(String(bid)); else modeCache.clear(); }
+function invalidateKbdModeInProcess(bid) { if (bid) modeCache.delete(String(bid)); else modeCache.clear(); }
 async function getMode(bid) {
     const hit = modeCache.get(bid);
     if (hit && Date.now() - hit.at < MODE_TTL_MS) return hit.mode;
@@ -249,3 +250,7 @@ export async function recentKbdActions(bid, limit = 25) {
           WHERE platform = 'twitch' AND channel_id = ? GROUP BY action`, [String(bid)]);
     return { recent: rows, counts: Object.fromEntries(counts.map(c => [c.action, { ok: Number(c.ok), n: Number(c.n) }])) };
 }
+
+// Every process drops its copy when any process invalidates (cache bus (reliability phase 2), core/cache-bus.js).
+export function invalidateKbdMode(...args) { const r = invalidateKbdModeInProcess(...args); publishInvalidate('core/twitch-kbd-defender.js#invalidateKbdMode', args); return r; }
+registerInvalidator('core/twitch-kbd-defender.js#invalidateKbdMode', invalidateKbdModeInProcess);

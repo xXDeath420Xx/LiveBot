@@ -16,6 +16,7 @@ import { PermissionFlagsBits } from 'discord.js';
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
 import encryption from '../utils/encryption.js';
+import { sealSecret, openSecret, lookupHash } from '../utils/secret-field.js';
 
 export const DEFAULT_DURATION_DAYS = 31;
 const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // no I/O/0/1
@@ -118,14 +119,20 @@ export function extractDiscordId(message) {
 
 // ── Config ───────────────────────────────────────────────────────────────────
 
+// The webhook token (the secret in a server's Ko-fi webhook URL) is sealed at rest and found by its hash
+// (privacy 2026-11-22); callers get it opened.
+async function openRow(row) {
+  return row ? { ...row, webhook_token: await openSecret(row.webhook_token) } : null;
+}
+
 export async function getConfig(guildId) {
   const [[row]] = await pool.execute('SELECT * FROM kofi_config WHERE guild_id = ?', [guildId]);
-  return row || null;
+  return openRow(row);
 }
 
 export async function getConfigByToken(webhookToken) {
-  const [[row]] = await pool.execute('SELECT * FROM kofi_config WHERE webhook_token = ?', [webhookToken]);
-  return row || null;
+  const [[row]] = await pool.execute('SELECT * FROM kofi_config WHERE webhook_token_hash = ? OR webhook_token = ? LIMIT 1', [lookupHash(webhookToken), String(webhookToken ?? '')]);
+  return openRow(row);
 }
 
 /** Decrypt the stored Ko-fi verification token. Null when the guild never set one. */
@@ -144,14 +151,14 @@ export async function setup(guildId, { verificationToken, announceChannelId, dur
   const enc = verificationToken ? JSON.stringify(encryption.encrypt(verificationToken)) : null;
 
   await pool.execute(
-    `INSERT INTO kofi_config (guild_id, webhook_token, verification_token, announce_channel_id, role_duration_days)
-     VALUES (?, ?, ?, ?, ?)
+    `INSERT INTO kofi_config (guild_id, webhook_token, webhook_token_hash, verification_token, announce_channel_id, role_duration_days)
+     VALUES (?, ?, ?, ?, ?, ?)
      ON DUPLICATE KEY UPDATE
        verification_token = COALESCE(VALUES(verification_token), verification_token),
        announce_channel_id = COALESCE(VALUES(announce_channel_id), announce_channel_id),
        role_duration_days = VALUES(role_duration_days),
        enabled = 1`,
-    [guildId, webhookToken, enc, announceChannelId ?? null, durationDays ?? DEFAULT_DURATION_DAYS]);
+    [guildId, await sealSecret(webhookToken), lookupHash(webhookToken), enc, announceChannelId ?? null, durationDays ?? DEFAULT_DURATION_DAYS]);
 
   // On an update the existing token is kept; return whatever is actually stored.
   return getConfig(guildId);

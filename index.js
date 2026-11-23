@@ -1,8 +1,15 @@
 import { Client, Collection, GatewayIntentBits, Partials, Events } from 'discord.js';
 import dotenv from 'dotenv';
 import logger from './utils/logger.js';
+import { captureError, flushErrorTracking, errorTrackingConfigured } from './utils/error-tracking.js';
 import pool from './utils/db.js';
+// Records which of our bots deleted a message, and from which feature, for the delete logs (core/rest-delete-hook.js).
+// Wraps the REST class before any client is created; covers the bot process and the custom-bot workers.
+import { installRestDeleteHook } from './core/rest-delete-hook.js';
 import botManager from './core/bot-manager.js';
+// Reliability phase 2: custom-bot workers (core/bot-workers.js) and process roles (utils/process-role.js).
+import { processRole } from './utils/process-role.js';
+import { assignedWorker, workerCount, workerEndpointSpec, workerPort, thisWorkerId } from './core/bot-workers.js';
 import UptimeTracker from './utils/uptime-tracker.js';
 import memoryMonitor from './utils/memoryMonitor.js';
 import ReactionRoleManager from './core/reaction-role-manager.js';
@@ -11,6 +18,7 @@ import PollsManager from './core/polls-manager.js';
 import GiveawayManager from './core/giveaway-manager.js';
 import LevelingManager from './core/leveling-manager.js';
 import { withActor, attachPlayLog } from './core/music-play-log.js';
+import { runWithCorrelation, runWithoutCorrelation } from './core/correlation.js';
 import { manageLeave, noteActivity, scheduleLeave, cancelLeave, leaveIfIdle, sweepIdle, isActivelyPlaying,
     QUEUE_END_GRACE_MS, DJ_REFILL_GRACE_MS, EMPTY_IDLE_MS } from './core/music-leave-policy.js';
 import { closeStaleMusicQuizSessions } from './commands/games/arcade-musicquiz-handler.js';
@@ -72,6 +80,7 @@ import { startMonthlyResetScheduler, stopMonthlyResetScheduler } from './jobs/le
 import { startUnverifiedReaper, stopUnverifiedReaper } from './jobs/unverified-reaper.js';
 import { startJoinRequestSync } from './jobs/join-request-sync.js';
 import { startHealthDigest } from './jobs/health-digest.js';
+import { startNewErrorAlerts } from './jobs/new-error-alert.js';
 import { startSteamLibrarySync } from './jobs/steam-library-sync.js';
 import { startTempAccessReaper, stopTempAccessReaper } from './jobs/temp-access-reaper.js';
 import { startEconomyEventsScheduler, stopEconomyEventsScheduler } from './jobs/economy-events-scheduler.js';
@@ -102,6 +111,11 @@ import { startCrossNetworkScheduler, stopCrossNetworkScheduler } from './jobs/cr
 import initGrowReminderScheduler from './jobs/grow-reminder-scheduler.js';
 import cleanupScheduler from './jobs/cleanup-scheduler.js';
 import { startRetentionSweeper, stopRetentionSweeper } from './jobs/retention-sweeper.js';
+import { startStorageWatch } from './jobs/storage-watch.js';
+import { startDependencyAudit } from './jobs/dependency-audit.js';
+import { startPermDrift } from './core/perm-drift.js';
+import { startStaleReviewCards } from './jobs/stale-review-cards.js';
+import { startRestoreDrill } from './jobs/restore-drill.js';
 import { startVoiceClone, stopVoiceClone } from './core/voice-clone/index.js';
 import { startCommandUsageRollup, stopCommandUsageRollup } from './jobs/command-usage-rollup.js';
 import { flush as flushCommandUsage } from './core/command-usage.js';
@@ -121,6 +135,16 @@ import { dirname, join } from 'path';
 import fs from 'fs';
 import { loadThemes } from './core/guild-theme.js';
 import { reconcileGuildPresence } from './core/guild-presence.js';
+import { registerPerfSource, startPerfMetrics } from './core/perf/perf-metrics.js';
+import { takeMessageCacheStats, shutdownMessageCache } from './utils/message-cache.js';
+import { takeHeavyQueueStats } from './core/heavy-queue.js';
+
+// The per-minute "[PerfMetrics] minute" line in EVERY bot process (the primary and the cf-bots workers), with the
+// message-store write buffer's counters (msgdb_*, utils/message-cache.js) and the heavy-check queues (heavyq_*,
+// core/heavy-queue.js: OCR, AI classify, AI screening). startPerfMetrics is idempotent.
+registerPerfSource('msgdb', takeMessageCacheStats);
+registerPerfSource('heavyq', takeHeavyQueueStats);
+startPerfMetrics();
 
 // Import discord-player (NOTE: Requires npm install discord-player + yt-dlp binary)
 let Player;
@@ -138,6 +162,7 @@ try {
 }
 
 dotenv.config();
+await installRestDeleteHook({ log: logger });
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -194,6 +219,12 @@ async function loadCommands(client) {
 /**
  * Load all event files for a client
  */
+// Every interaction (slash command, button, menu, modal) runs under its own correlation id (core/correlation.js): each
+// line it logs, and every bot-bridge call it makes, carries the field cid. Typed commands get theirs in
+// core/prefix-command-manager.js, dashboard requests in dashboard/server.js. Other gateway events run outside any id,
+// so a bot logged in during a dashboard request never tags its later events with that request's id.
+const traced = (eventName, fn) => (eventName === 'interactionCreate' ? runWithCorrelation(null, fn) : runWithoutCorrelation(fn));
+
 async function loadEvents(client) {
   const eventsPath = join(__dirname, 'events');
 
@@ -226,9 +257,9 @@ async function loadEvents(client) {
         const eventName = event.default.name === 'ready' ? Events.ClientReady : event.default.name;
 
         if (event.default.once) {
-          client.once(eventName, (...args) => withActor(eventName, args, () => event.default.execute(...args)));
+          client.once(eventName, (...args) => traced(eventName, () => withActor(eventName, args, () => event.default.execute(...args))));
         } else {
-          client.on(eventName, (...args) => withActor(eventName, args, () => event.default.execute(...args)));
+          client.on(eventName, (...args) => traced(eventName, () => withActor(eventName, args, () => event.default.execute(...args))));
         }
         loadedCount++;
         logger.debug(`[Events] Loaded ${file}`);
@@ -333,6 +364,9 @@ async function attachManagers(client) {
   // Anti-Nuke manager
   client.antiNukeManager = new AntiNukeManager(client);
   logger.info('[Core] Anti-Nuke manager initialized');
+
+  // Daily permission-drift check of the servers this bot serves (core/perm-drift.js)
+  client.stopPermDrift = startPermDrift(client);
 
   // Raid Detection manager (Sery Bot feature)
   client.raidDetectionManager = new RaidDetectionManager(client);
@@ -489,6 +523,19 @@ async function attachManagers(client) {
  * Initialize schedulers and dashboard (only called for default bot)
  */
 async function initializeSchedulersAndDashboard(client) {
+  await initMusicSystem(client);
+  await startSchedulersAndDashboard(client);
+}
+
+/**
+ * The music system (discord-player, extractors, DJ, panels, camp, queue restore, transcription, recording) for the
+ * gateway sessions THIS process holds. Voice needs the gateway session of the guild's bot, so a custom-bot worker
+ * (CF_PROCESS_ROLE=worker, reliability phase 3) runs its own player for its own bots, hosted on one of them (`worker`),
+ * with the same pipeline and settings, so the audio is the same. Recovery steps only touch the guilds this process
+ * owns (core/bot-workers.js processOwnsBot). Spotify-direct (go-librespot) stays in the bot process: a worker's queues
+ * play Spotify tracks through the matched source (core/spotify-connect-manager.js).
+ */
+async function initMusicSystem(client, { worker = false } = {}) {
   // Initialize music system if discord-player is available
   if (Player) {
     try {
@@ -514,6 +561,15 @@ async function initializeSchedulersAndDashboard(client) {
       // their Spotify tracks skipped the account entirely and went straight to YouTube.
       // One row per play in music_play_log (super-admin "Music activity" page) — core/music-play-log.js
       attachPlayLog(player);
+
+      // /voice join pins the bot to one channel (core/voice-pin.js): nothing moves it to another channel while
+      // pinned (queue.connect, player.play from another channel), and a dropped session is rejoined.
+      try {
+        const { installPinGuards } = await import('./core/voice-pin.js');
+        installPinGuards(player, discordPlayerModule?.GuildQueue);
+      } catch (error) {
+        logger.error('[VoicePin] Could not install the pin guards:', error);
+      }
 
       // Queue restore across restarts: snapshot each guild's queue into music_queues as it changes.
       try {
@@ -980,7 +1036,10 @@ async function initializeSchedulersAndDashboard(client) {
       // Load existing music panels from database (best-effort; lazy-load fallback exists in interactionCreate)
       try {
         const [panels] = await pool.execute('SELECT * FROM music_panels');
+        const { ownedGuildPredicate } = await import('./core/bot-workers.js');
+        const ownsGuild = await ownedGuildPredicate({ db: pool });
         for (const panelData of panels) {
+          if (!ownsGuild(panelData.guild_id)) continue;   // its bot runs in another process (custom-bot worker)
           try {
             // Always register the panel. Custom-bot guilds aren't visible to the MAIN client (and
             // custom bots may not be ready yet), so a missing message is recovered from the DB by
@@ -1005,7 +1064,7 @@ async function initializeSchedulersAndDashboard(client) {
       // Voice camp: join configured camp channels for this client's guilds (best-effort).
       try {
         const { joinCampChannels } = await import('./core/voice-camp-manager.js');
-        await joinCampChannels(client, player);
+        if (!worker) await joinCampChannels(client, player);   // a worker joins camp per bot (startWorker)
       } catch (error) {
         logger.error('[VoiceCamp] Error joining camp channels on startup:', error);
       }
@@ -1023,7 +1082,7 @@ async function initializeSchedulersAndDashboard(client) {
       // with it. Sweep the ones no running browser is using.
       try {
         const { startChromeProfileJanitor } = await import('./utils/chrome-profile-janitor.js');
-        startChromeProfileJanitor();
+        if (!worker) startChromeProfileJanitor();   // once per host: the bot process
       } catch (error) {
         logger.error('[ChromeJanitor] Could not start:', error);
       }
@@ -1051,7 +1110,9 @@ async function initializeSchedulersAndDashboard(client) {
       logger.error('[Music] Failed to initialize music system:', error);
     }
   }
+}
 
+async function startSchedulersAndDashboard(client) {
   // Start schedulers
   startAnnouncementScheduler(client);
   logger.info('[Core] Announcement scheduler initialized');
@@ -1177,6 +1238,8 @@ async function initializeSchedulersAndDashboard(client) {
   // Apply-to-join guilds — logs who approved/rejected each application (not in the audit log).
   startJoinRequestSync();
   startHealthDigest();
+  // a signature never seen before at error level, or new within 2 h of a deploy: one [NewError] line (Loki NewErrorType)
+  startNewErrorAlerts().catch(() => {});
   startSteamLibrarySync();
 
   // Temporary guest access — closes out trials whose deadline has passed.
@@ -1303,8 +1366,14 @@ async function initializeSchedulersAndDashboard(client) {
   // Enforces data_retention_policy nightly. Batched and capped per table so it
   // cannot lock a large table against the 41 live bots sharing this database.
   startRetentionSweeper();
+  startStorageWatch();   // message-store size alarm at 20 GB (Loki rule MessageStoreLarge)
+  startDependencyAudit();   // weekly npm audit + check-deps (Loki rule DependencyAuditHigh)
+  startStaleReviewCards();   // review-queue rows / cards with no staff action for 7 days are closed; weekly summary per server
+  startRestoreDrill();   // monthly: newest backup restored into cert_restore_drill, compared, dropped (Loki RestoreDrillFailed)
   // Own voice (invite-only, core/voice-clone): its janitor and the loopback training API for the owner's PC (127.0.0.1:4650).
   startVoiceClone({ logger }).catch((err) => logger.warn('[Core] Own voice not started', { error: err?.message }));
+  // Web Push (core/web-push): each webhook alert in #server-alerts also reaches the owner's devices (fixed text, no content).
+  import('./core/web-push/index.js').then(({ watchServerAlerts }) => watchServerAlerts(global.botManager?.getDefaultClient?.())).catch(() => {});
   // command_usage -> command_usage_daily (nightly 00:15 + today hourly), jobs/command-usage-rollup.js.
   startCommandUsageRollup();
   logger.info('[Core] Cleanup scheduler initialized');
@@ -1446,7 +1515,164 @@ async function initializeSchedulersAndDashboard(client) {
 
 }
 
+/**
+ * addCustomBot, waiting up to 5 min while ANOTHER process still holds the bot's gateway lease (reliability phase 3).
+ * When a bot moves between the bot process and a custom-bot worker, one side restarts while the other still runs it;
+ * the supervisor deliberately never retries "session held" (that is how a second copy stays out), so startup waits.
+ */
+async function addCustomBotWhenFree(cfg, { tries = 60, waitMs = 5000 } = {}) {
+  for (let i = 1; ; i++) {
+    try { return await botManager.addCustomBot(cfg); } catch (err) {
+      if (!/session held by/i.test(err.message) || i >= tries) throw err;
+      if (i === 1) logger.info(`[BotManager] ${cfg.bot_name} (${cfg.bot_id}): ${err.message}; waiting for it to be released`);
+      await new Promise((r) => setTimeout(r, waitMs));
+    }
+  }
+}
+
+/**
+ * Redis connections for a bot bridge consumer (deltas + heartbeat), or nulls without Redis.
+ */
+async function bridgeRedisPair(name) {
+  if (!process.env.REDIS_HOST) return { sub: null, cmd: null };
+  const { default: Redis } = await import('ioredis');
+  const opts = {
+    host: process.env.REDIS_HOST, port: Number(process.env.REDIS_PORT || 6379),
+    username: process.env.REDIS_USERNAME || undefined, password: process.env.REDIS_PASSWORD || undefined,
+    maxRetriesPerRequest: 2, connectTimeout: 5000,
+  };
+  const sub = new Redis({ ...opts, connectionName: `${name}-deltas` });
+  const cmd = new Redis({ ...opts, connectionName: `${name}-bridge` });
+  sub.on('error', () => {}); cmd.on('error', () => {});
+  // Redis unreachable (staging's egress guard): no deltas or heartbeat; the consumer polls the bridge state instead
+  try { await Promise.race([cmd.ping(), new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 5000))]); } catch (err) {
+    logger.warn(`[BotBridge] ${name}: Redis not reachable (${err.message}); bridge consumer runs without deltas`);
+    sub.disconnect(); cmd.disconnect();
+    return { sub: null, cmd: null };
+  }
+  return { sub, cmd };
+}
+
+/**
+ * The other processes' bots as REST-only clients in botManager.remoteClients (consumer mode 'remote'), so feeds,
+ * schedulers and the in-process dashboard reach a bot whatever process runs its session. Retries until they answer.
+ */
+async function attachRemoteBridges(spec, name, { keepMembers = false } = {}) {
+  if (!spec) return null;
+  const { attachBridgeConsumer, dbTokenSource, parseEndpoints } = await import('./core/bot-bridge/consumer.js');
+  const { default: encryption } = await import('./utils/encryption.js');
+  const { sub, cmd } = await bridgeRedisPair(name);
+  for (let attempt = 1; ; attempt++) {
+    try {
+      const c = await attachBridgeConsumer(botManager, { mode: 'remote', keepMembers, endpoints: parseEndpoints(spec), getToken: dbTokenSource({ pool, encryption }), sub, cmd, log: logger });
+      logger.info(`[BotBridge] ${name}: ${botManager.remoteClients.size} bot(s) of other processes reachable`);
+      return c;
+    } catch (err) {
+      if (attempt % 10 === 1) logger.warn(`[BotBridge] ${name}: other processes not reachable yet (attempt ${attempt}): ${err.message}`);
+      await new Promise((r) => setTimeout(r, Math.min(10_000, 1000 * attempt)));
+    }
+  }
+}
+
+/**
+ * A custom-bot worker (pm2 app cf-bots, CF_PROCESS_ROLE=worker): the gateway sessions, events, commands, managers and
+ * per-bot schedulers of the custom bots core/bot-workers.js assigns to this worker, and nothing else: no main bot login
+ * (the main bot and the other bots are REST-only clients from their bridges), no global schedulers, feeds, webhooks
+ * or dashboard (the bot process keeps those). Strict gateway lease, its own bridge, the per-bot supervisor.
+ */
+async function startWorker() {
+  const id = thisWorkerId();
+  process.env.CF_BOT_LEASE_STRICT = '1';
+  logger.info(`[Worker ${id}] starting (custom-bot worker ${id + 1} of ${workerCount()})`);
+  import('./core/cache-bus.js').then((m) => m.startCacheBus({ log: logger })).catch(() => {});
+
+  botManager.setCommandLoader(loadCommands);
+  botManager.setEventLoader(loadEvents);
+  botManager.setManagerInitializer(initializeManagers);
+  const shared = { commands: new Collection() };
+  await loadCommands(shared);
+  botManager.sharedCommands = shared.commands;
+  global.botManager = botManager;
+
+  // this worker's sessions, for the bot process and cf-dashboard
+  const { startBridgeForProcess } = await import('./core/bot-bridge/server.js');
+  global.botBridge = await startBridgeForProcess({ botManager, log: logger, port: workerPort(id) });
+  // No bridge means another process already is worker `id` (its port is taken): two copies of one worker must never
+  // log in (the second would only fight for leases while the real worker `id` is missing). Fail loudly instead.
+  if (!global.botBridge) { logger.error(`[Worker ${id}] bridge port ${workerPort(id)} unavailable: another worker ${id} is running? exiting`); process.exit(1); }
+
+  // the main bot and every other worker's bots, over REST (the main bot is getDefaultClient() here)
+  const mainPort = process.env.CF_STAGING === '1' ? 13041 : 3041;
+  const others = [`main=127.0.0.1:${mainPort}`, ...workerEndpointSpec().split(',').filter((e) => e && !e.startsWith(`w${id}=`))].join(',');
+  const remote = attachRemoteBridges(others, `worker-${id}`).catch((err) => logger.warn(`[Worker ${id}] remote bridges: ${err.message}`));
+  // the main bot first (up to 30 s): command deploys for this worker's bots hide the main bot's commands in their
+  // servers through it, and that ran before it was attached ("default bot not available")
+  await Promise.race([remote, new Promise((r) => setTimeout(r, 30_000))]);
+  for (let i = 0; i < 30 && !botManager.getDefaultClient(); i++) await new Promise((r) => setTimeout(r, 1000));
+
+  const [rows] = process.env.CF_OFFLINE_MODE === '1' ? [[]] : await pool.execute('SELECT * FROM custom_bots WHERE enabled = 1');
+  const mine = rows.filter((r) => assignedWorker(r.bot_id) === id);
+  logger.info(`[Worker ${id}] ${mine.length} custom bot(s) assigned here`);
+  await Promise.allSettled(mine.map(async (botConfig, i) => {
+    await new Promise((r) => setTimeout(r, i * 150));
+    const [mappings] = await pool.execute('SELECT guild_id FROM guild_bot_mapping WHERE bot_id = ?', [botConfig.bot_id]);
+    const guildIds = mappings.map((m) => m.guild_id);
+    if (!guildIds.length) { logger.warn(`[Worker ${id}] ${botConfig.bot_name} has no assigned guilds, skipping`); return; }
+    let tokenObj;
+    try { tokenObj = JSON.parse(botConfig.bot_token); } catch (e) { logger.error(`[Worker ${id}] bad token JSON for ${botConfig.bot_name}`); return; }
+    try {
+      const c = await addCustomBotWhenFree({ bot_id: botConfig.bot_id, bot_name: botConfig.bot_name, bot_token: tokenObj, guild_ids: guildIds });
+      await initializeManagers(c);
+      logger.info(`[Worker ${id}] ✅ ${botConfig.bot_name} (${botConfig.bot_id}) running`);
+    } catch (err) {
+      logger.error(`[Worker ${id}] ❌ ${botConfig.bot_name} (${botConfig.bot_id}): ${err.message}`);
+    }
+  }));
+  botManager.markStartupComplete();
+
+  // Boot repairs for Chibi's Channel (idempotent). They need Chibi's gateway session, which lives in a worker since the
+  // custom bots moved here (audit B-7); each script returns at once in every process that does not own Chibi's bot.
+  for (const [tag, file, fn] of [['ChibiRepair', './scripts/fix-chibi-panels.js', 'runChibiPanelRepair'], ['WindroseSetup', './scripts/setup-windrose-chibi.js', 'runWindroseSetup']]) {
+    try { await (await import(file))[fn](); } catch (err) { logger.error(`[${tag}] Failed to run: ${err.message}`); }
+  }
+
+  // What runs here (reliability phase 3; the full table is core/bot-loop-routing.js): only what needs THIS worker's
+  // gateway sessions or the managers attached to its clients. Everything else (feeds, live posts, schedules, sweeps)
+  // runs once, in the bot process, through its REST clients for these bots; running it here too would post twice.
+  const local = [...botManager.clients.values()];
+  if (local.length) {
+    // music + voice: discord-player needs the voice session, so the player lives where the gateway is
+    try { await initMusicSystem(local[0], { worker: true }); } catch (err) { logger.warn(`[Worker ${id}] music: ${err.message}`); }
+    try {
+      const { joinCampChannels } = await import('./core/voice-camp-manager.js');
+      for (const c of local) await joinCampChannels(c, global.player).catch((err) => logger.warn(`[Worker ${id}] camp ${c.botId}: ${err.message}`));
+    } catch (err) { logger.warn(`[Worker ${id}] voice camp: ${err.message}`); }
+    startVoiceCampReconciler(global.player);
+    // `!play`, `?ban`, `@bot play`: the text-command index over the shared command collection
+    import('./core/universal-commands.js').then(({ buildIndex }) => buildIndex(local[0])).catch((err) => logger.warn(`[Worker ${id}] universal commands: ${err.message}`));
+  }
+  // per-client managers (initializeManagers attached them to this worker's clients only); the default-bot branch of
+  // each skips the main bot, which is a REST client here
+  for (const [name, fn] of Object.entries({ initReminderScheduler, startPollScheduler, startGiveawayScheduler, startStatDisplayScheduler, startGamePatchScheduler })) {
+    try { fn(null); } catch (err) { logger.warn(`[Worker ${id}] ${name}: ${err.message}`); }
+  }
+  // in-memory game engines fed by this worker's messages: Cat Bot spawns (core/catbot/spawn-manager.js arms only the
+  // channels of guilds this process owns) and active word games
+  import('./core/catbot/spawn-manager.js').then(({ startSpawnEngine }) => startSpawnEngine()).catch((err) => logger.warn(`[Worker ${id}] Cat Bot: ${err.message}`));
+  import('./core/word-game-manager.js').then((m) => m.rehydrateWordGames()).catch((err) => logger.warn(`[Worker ${id}] word games: ${err.message}`));
+  // slash commands: per-server shortcuts and blocked-deploy retries for this worker's bots (the main bot is not here)
+  (await import('./core/guild-shortcuts.js')).startGuildShortcuts(botManager);
+  setInterval(() => botManager.retryBlockedDeployments(), 5 * 60 * 1000);
+  setTimeout(() => botManager.retryBlockedDeployments(), 30 * 1000);
+  logger.info(`[Worker ${id}] ready: ${botManager.clients.size} bot(s) connected here`);
+}
+
 async function start() {
+  // A custom-bot worker runs only its share of the custom bots (startWorker above).
+  if (processRole() === 'worker') {
+    try { await startWorker(); } catch (error) { logger.error(`[Worker] fatal: ${error.message}`, { stack: error.stack }); process.exit(1); }
+    return;
+  }
   try {
     logger.info('═══════════════════════════════════════════════');
     logger.info('  CertiFried Utility Bot - Starting Up');
@@ -1457,6 +1683,10 @@ async function start() {
     await uptimeTracker.logStart('Bot startup');
     uptimeTracker.setupGracefulShutdown();
     global.uptimeTracker = uptimeTracker;
+
+    // Cache bus (reliability phase 2, core/cache-bus.js): invalidations from the dashboard and other processes reach
+    // this one over Redis. Never throws; without Redis caches stay process-local as before.
+    import('./core/cache-bus.js').then((m) => m.startCacheBus({ log: logger })).catch(() => {});
     logger.info('[UptimeTracker] Uptime tracking initialized');
 
     // Set up bot manager loaders
@@ -1476,6 +1706,16 @@ async function start() {
 
     // Make botManager globally accessible for dashboard
     global.botManager = botManager;
+
+    // Bot bridge (reliability phase 2, core/bot-bridge/server.js): 127.0.0.1:3041 (staging 13041), so processes without
+    // gateway sessions (the cf-dashboard app, custom-bot workers) can read guild snapshots and call whitelisted actions.
+    // Never throws; costs nothing until a consumer connects.
+    import('./core/bot-bridge/server.js')
+      .then((m) => m.startBridgeForProcess({ botManager, log: logger }))
+      .then((b) => { global.botBridge = b; if (b) logger.info(`[BotBridge] serving ${botManager.clients.size} local bot(s) on 127.0.0.1:${b.port}`); })
+      .catch((err) => logger.warn('[BotBridge] not started', { error: err.message }));
+    // Staging only: the custom-bot workers as children of this unit (core/staging-workers.js; production uses pm2 cf-bots)
+    import('./core/staging-workers.js').then((m) => m.startStagingWorkers({ log: logger })).catch((err) => logger.warn(`[StagingWorkers] ${err.message}`));
 
     // Initialize managers for default bot
     await initializeManagers(client);
@@ -1499,7 +1739,12 @@ async function start() {
 
     // Prepare all custom bot configs (DB queries are fast, do them sequentially)
     const botLoadTasks = [];
+    let inWorkers = 0;
+    const perWorker = {};
     for (const botConfig of customBots) {
+      // CF_BOT_WORKERS > 0: this bot's session lives in a worker (core/bot-workers.js); reached over its bridge
+      const w = assignedWorker(botConfig.bot_id);
+      if (w !== null) { inWorkers++; perWorker[`w${w}`] = (perWorker[`w${w}`] || 0) + 1; continue; }
       const [mappings] = await pool.execute(
         'SELECT guild_id FROM guild_bot_mapping WHERE bot_id = ?',
         [botConfig.bot_id]
@@ -1528,6 +1773,10 @@ async function start() {
     // Login all custom bots with a small stagger so we don't fire 26 DNS
     // lookups for gateway.discord.gg simultaneously — that race previously
     // caused one bot per startup to fail with ENOTFOUND.
+    if (inWorkers) {
+      logger.info(`[BotManager] ${inWorkers} custom bot(s) run in ${workerCount()} worker process(es) (cf-bots: ${Object.entries(perWorker).map(([k, v]) => `${k} ${v}`).join(', ')}); reaching them over their bridges`);
+      attachRemoteBridges(workerEndpointSpec(), 'bot-process', { keepMembers: true }).catch((err) => logger.warn(`[BotBridge] worker bridges: ${err.message}`));
+    }
     logger.info(`[BotManager] Logging in ${botLoadTasks.length} custom bot(s) (staggered 150ms)...`);
     const LOGIN_STAGGER_MS = 150;
     // Each bot's manager-init is chained INSIDE its own promise so it runs
@@ -1542,7 +1791,7 @@ async function start() {
           logger.info(`[BotManager] Loading custom bot: ${botConfig.bot_name} (${guildIds.length} guild(s))`);
           let customClient;
           try {
-            customClient = await botManager.addCustomBot({
+            customClient = await addCustomBotWhenFree({
               bot_id: botConfig.bot_id,
               bot_name: botConfig.bot_name,
               bot_token: tokenObj,
@@ -1680,6 +1929,10 @@ async function shutdown() {
   logger.info('[Shutdown] Shutting down gracefully...');
 
   try {
+    // Buffered message_logs rows first (at most ~1 s of messages; utils/message-cache.js write-behind buffer): from
+    // here on every message is written at once, and the pool closes only after the final flush below.
+    try { await shutdownMessageCache(3000); } catch (e) { logger.warn(`[MessageCache] Flush on shutdown failed: ${e.message}`); }
+
     // Music first, while voice is still up: final queue snapshots for the restore (and the client
     // teardown below can no longer delete those rows); close recordings (delivered on next boot).
     try {
@@ -1901,6 +2154,8 @@ async function shutdown() {
       logger.info(`[Discord] Client ${botClient.botId || 'default'} destroyed`);
     }
 
+    // Anything stored while the clients were closing, then the pool
+    try { const left = await shutdownMessageCache(3000); if (left) logger.warn(`[MessageCache] ${left} buffered message(s) not written at shutdown`); } catch { /* never block shutdown */ }
     // Close database pool
     await pool.end();
     logger.info('[Database] Connection pool closed');
@@ -1917,7 +2172,8 @@ async function shutdown() {
 process.on('SIGINT', shutdown);
 process.on('SIGTERM', shutdown);
 process.on('unhandledRejection', (error) => {
-  logger.error('[Process] Unhandled Promise Rejection', { error: error.message, stack: error.stack });
+  logger.error('[Process] Unhandled Promise Rejection', { error: error?.message, stack: error?.stack });
+  captureError('bot', error, { tags: { handler: 'unhandledRejection' } });   // GlitchTip (utils/error-tracking.js)
 });
 process.on('uncaughtException', (error) => {
   // mysql2 pool can cause stack overflow under heavy concurrent load — non-fatal, don't crash
@@ -1926,8 +2182,10 @@ process.on('uncaughtException', (error) => {
     return;
   }
   logger.error('[Process] Uncaught Exception', { error: error.message, stack: error.stack });
-  shutdown();
+  captureError('bot', error, { tags: { handler: 'uncaughtException' }, level: 'fatal' });
+  flushErrorTracking(1500).finally(() => shutdown());
 });
 
 // Start the bot
+if (errorTrackingConfigured('bot')) logger.info('[Process] Error tracking on (GlitchTip, scrubbed)');
 start();

@@ -149,11 +149,12 @@ test('Helix: category search, redemption list and update use the documented endp
     await assert.rejects(() => helix.updateRedemption(profile.id, { rewardId: 'a', redemptionId: 'b', status: 'DELETED' }), (e) => e.code === 'bad_status');
 });
 
-test('scopes: the grant asks for the ban scope and still never follows or revenue', () => {
+test('scopes: the grant asks for the ban scope and still never analytics or payout scopes', () => {
     assert.ok(STREAM_BOT_SCOPES.includes('moderator:manage:banned_users'));
     assert.ok(STREAM_BOT_SCOPES.includes('channel:manage:redemptions'));
     for (const s of FORBIDDEN_SCOPES) assert.equal(STREAM_BOT_SCOPES.includes(s), false);
-    assert.equal(STREAM_BOT_SCOPES.some((s) => /follows|revenue|payout|subscriptions:read|^analytics:/.test(s)), false);
+    // user:read:follows is asked for since 2026-11-23 (owner lifted the ban; core/stream-bot/scope-plan.js).
+    assert.equal(STREAM_BOT_SCOPES.some((s) => /revenue|payout|subscriptions:read|^analytics:/.test(s)), false);
 });
 
 // ── dock routes ─────────────────────────────────────────────────────────────────────────────

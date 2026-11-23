@@ -1,0 +1,79 @@
+<%#
+  GET /stream/bot/page/:key (dashboard/routes/studio-web-basics.js), public, no sign-in: a streamer's channel page (wave A,
+  core/stream-bot/channel-basics/public-page.js buildPublicView). Read-only; holds no viewer data, tokens or keys.
+  Locals: view { name, about, channels[], commandSets[], schedule[], tipsUrl, points, youtubeLinked }.
+%>
+<!DOCTYPE html>
+<html data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>" lang="en">
+<head>
+<%- include('partials/site-head', { title: view.name + ' · Chat commands · CertiFried', description: 'Chat commands and stream info for ' + view.name + '.', noindex: true }) %>
+    <link rel="stylesheet" href="/css/cf-settings.css">
+    <link rel="stylesheet" href="/css/studio-web.css">
+    <link rel="stylesheet" href="/css/studio-web-basics.css">
+</head>
+<body class="cfs-body cf-site">
+<%- include('partials/site-header', { user: locals.user || null }) %>
+<main id="main-content" class="cf-main" tabindex="-1">
+<div class="cf-page sw-page swb-public">
+    <div class="cf-page-head">
+        <div>
+            <h1 class="cf-page-title"><%= view.name %></h1>
+            <% if (view.about) { %><p class="cf-page-sub"><%= view.about %></p><% } %>
+            <% if (view.channels.length) { %>
+            <p class="swb-chan-links"><% view.channels.forEach((c, i) => { %><% if (i) { %> · <% } %><% if (c.url) { %><a href="<%= c.url %>" rel="noopener noreferrer" target="_blank"><%= c.name %> on <%= c.platform === 'kick' ? 'Kick' : 'Twitch' %></a><% } else { %><span><%= c.name %> on <%= c.platform === 'youtube' ? 'YouTube' : c.platform %></span><% } %><% }) %></p>
+            <% } %>
+        </div>
+    </div>
+
+    <% if (view.schedule.length) { %>
+    <section class="cf-section" aria-labelledby="pp-sch">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="pp-sch">Next streams</h2><p class="cf-section-desc">Shown in your own time zone.</p></div></header>
+        <ul class="sw-list swb-sched">
+            <% view.schedule.forEach((s) => { %><li><time datetime="<%= s.start %>" data-local><%= s.start %></time><% if (s.title) { %> · <%= s.title %><% } %><% if (s.category) { %> <span class="swb-muted">(<%= s.category %>)</span><% } %></li><% }) %>
+        </ul>
+    </section>
+    <% } %>
+
+    <% if (!view.commandSets.length) { %>
+    <section class="cf-section"><div class="cf-state cf-state--compact"><p class="cf-state-title">No chat commands listed here yet.</p></div></section>
+    <% } %>
+    <% view.commandSets.forEach((set) => { %>
+    <section class="cf-section" aria-label="Commands in <%= set.channel %>">
+        <header class="cf-section-head"><div><h2 class="cf-section-title">Chat commands<% if (view.commandSets.length > 1) { %> on <%= set.platform === 'kick' ? 'Kick' : 'Twitch' %><% } %></h2>
+            <p class="cf-section-desc">Type these in <%= set.channel %>'s chat.</p></div></header>
+        <div class="cf-rows"><div class="cf-table-wrap"><table class="cf-table cf-table--stack swb-cmds">
+            <thead><tr><th scope="col">Command</th><th scope="col">What it does</th><th scope="col">Wait between uses</th></tr></thead>
+            <tbody>
+            <% set.commands.forEach((c) => { %>
+                <tr><td data-label="Command"><code><%= set.prefix %><%= c.name %></code><% if (c.aliases.length) { %> <span class="swb-muted">also <%= c.aliases.map((a) => set.prefix + a).join(', ') %></span><% } %></td>
+                    <td data-label="What it does"><%= c.description || (c.kind === 'custom' ? 'A command of this channel' : '') %></td>
+                    <td data-label="Wait between uses"><%= c.cooldown ? c.cooldown + ' s' : 'none' %></td></tr>
+            <% }) %>
+            </tbody>
+        </table></div></div>
+    </section>
+    <% }) %>
+
+    <% if (view.points) { %>
+    <section class="cf-section" aria-labelledby="pp-pts">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="pp-pts">Earning <%= view.points.currency %></h2></div></header>
+        <ul class="sw-list">
+            <li><%= view.points.per %> <%= view.points.currency %> for every <%= view.points.every %> minutes you watch on Twitch or Kick</li>
+            <% if (view.points.follow) { %><li><%= view.points.follow %> for following</li><% } %>
+            <% if (view.points.sub) { %><li><%= view.points.sub %> for subscribing</li><% } %>
+            <% if (view.points.raid) { %><li><%= view.points.raid %> for raiding</li><% } %>
+        </ul>
+        <p class="swb-note"><%= view.points.currency %> are just for fun: they cannot be bought or cashed out.<% if (view.youtubeLinked) { %> Watching or chatting on YouTube does not earn any.<% } %></p>
+    </section>
+    <% } %>
+
+    <% if (view.tipsUrl) { %>
+    <section class="cf-section"><p class="swb-links"><a href="<%= view.tipsUrl %>">Support <%= view.name %></a></p></section>
+    <% } %>
+    <p class="sw-tops">This page is run by <%= view.name %> with CertiFried. It shows no information about viewers.</p>
+</div>
+</main>
+<%- include('partials/site-footer') %>
+<script src="/js/studio-web/public-page.js" defer></script>
+</body>
+</html>

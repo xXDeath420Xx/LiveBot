@@ -132,6 +132,24 @@ fieldset.sb-field { border: 0; margin: 0; padding: 0; min-width: 0; }
 .sb-voice-teach { min-width: 12rem; }
 .sb-voice-teach .btn, .sb-voice-teach .sb-voice-pick { margin: 0 4px 4px 0; }
 .sb-voice-pick { max-width: 14rem; font-size: var(--cf-text-sm, 0.85rem); }
+/* 2026-11-22: the voice log a page at a time, with a filter row and "N new, back to newest" */
+.cf-rows > form.sb-filters[hidden], .sb-pager[hidden] { display: none; }
+.sb-voice-newer { margin: 0; padding: var(--cf-2) var(--cf-5); font-size: var(--cf-text-sm); }
+.sb-link-btn { font: inherit; background: none; border: 0; padding: 0; color: var(--cf-accent-fg); cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
+.sb-link-btn:hover { color: var(--cf-text); }
+.sb-link-btn:focus-visible { outline: 2px solid var(--cf-accent); outline-offset: 2px; border-radius: 2px; }
+.cf-rows .sb-pager { justify-content: space-between; }
+.sb-pager .cf-list-meta { margin: 0; }
+.sb-pager-pages { display: inline-flex; align-items: center; gap: var(--cf-3); font-variant-numeric: tabular-nums; }
+.sb-pager-per { display: inline-flex; align-items: center; gap: var(--cf-2); }
+.sb-pager-per select { width: auto; }
 .sb-heard-as { display: flex; flex-direction: column; gap: 6px; border-top: 1px solid var(--cf-border, rgba(127,127,127,.25)); }
 .sb-heard-list { list-style: none; margin: 0 0 8px; padding: 0; display: flex; flex-direction: column; gap: 4px; }
 .sb-heard-list li { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+
+/* Wave 3: webhook addresses (automation editor, Connections tip services) */
+.sb-hook-url { display: block; margin: 4px 0 0; padding: 6px 8px; border-radius: var(--cf-radius); background: var(--cf-surface-2); color: var(--cf-text); font-size: var(--cf-text-sm); word-break: break-all; user-select: all; }
+.sb-hook-tools { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 6px; }
+.sbx-currency-fields { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px; }
+.sbx-currency-fields > label { display: flex; flex-direction: column; gap: 4px; font-size: var(--cf-text-sm); color: var(--cf-text-2); }
+.sbx-currency-fields > label.sb-check { flex-direction: row; align-items: center; }

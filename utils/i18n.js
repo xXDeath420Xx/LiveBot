@@ -1,3 +1,4 @@
+import { registerInvalidator, publishInvalidate } from '../core/cache-bus.js';
 import pool from './db.js';
 import configCache from './configCache.js';
 import logger from './logger.js';
@@ -203,7 +204,7 @@ export async function getStoredLocale(scope, id) {
 }
 
 /** Drop cached prefs after a change so the next call sees it immediately. */
-export function invalidateLocaleCache({ userId, guildId } = {}) {
+function invalidateLocaleCacheInProcess({ userId, guildId } = {}) {
     if (userId) configCache.invalidate('user_language_prefs', userId);
     if (guildId) configCache.invalidate('guild_language_prefs', guildId);
 }
@@ -224,3 +225,7 @@ export default {
     invalidateLocaleCache,
     DEFAULT_LOCALE,
 };
+
+// Every process drops its copy when any process invalidates (cache bus (reliability phase 2), core/cache-bus.js).
+export function invalidateLocaleCache(...args) { const r = invalidateLocaleCacheInProcess(...args); publishInvalidate('utils/i18n.js#invalidateLocaleCache', args); return r; }
+registerInvalidator('utils/i18n.js#invalidateLocaleCache', invalidateLocaleCacheInProcess);

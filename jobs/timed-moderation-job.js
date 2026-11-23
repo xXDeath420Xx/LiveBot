@@ -3,7 +3,9 @@
  *
  * Every minute:  lift temporary bans and remove temporary roles whose time is up
  *                (core/timed-moderation-manager.js), and end raid lockdowns whose time is up
- *                (core/raid-lockdown.js — summary, invites back on, channels unlocked). Reads only
+ *                (core/raid-lockdown.js — summary, invites back on, channels unlocked), and put back the
+ *                slow mode / lock a raid wave set on its channels (core/auto-escalation.js sweepWaveGuards,
+ *                for a guard whose in-process timer a restart lost). Reads only
  *                due rows, so a restart simply picks up whatever came due while the bot was down —
  *                the first sweep runs shortly after boot, once the bot clients have their guild
  *                caches. A lockdown still running after a restart needs nothing: its row is the state.
@@ -48,7 +50,11 @@ export async function runTimedModerationSweep() {
             logger.error('[TimedModerationJob] Raid lockdown sweep failed', { error: err.message, stack: err.stack });
             return 0;
         });
-        if (bans || roles || lockdowns) logger.info('[TimedModerationJob] Sweep done', { bansLifted: bans, rolesRemoved: roles, lockdownsEnded: lockdowns });
+        const waveGuards = await import('../core/auto-escalation.js').then(m => m.sweepWaveGuards()).catch(err => {
+            logger.error('[TimedModerationJob] Raid-wave guard sweep failed', { error: err.message });
+            return 0;
+        });
+        if (bans || roles || lockdowns || waveGuards) logger.info('[TimedModerationJob] Sweep done', { bansLifted: bans, rolesRemoved: roles, lockdownsEnded: lockdowns, waveGuardsReleased: waveGuards });
     } finally {
         sweeping = false;
     }

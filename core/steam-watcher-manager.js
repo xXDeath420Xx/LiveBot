@@ -597,7 +597,7 @@ export default class SteamWatcherManager {
     if (global.botManager) {
       const botId = global.botManager.guildBotMapping.get(watcher.guild_id);
       if (botId) {
-        botClient = global.botManager.clients.get(botId) || this.client;
+        botClient = global.botManager.getClient(botId) || this.client;
       }
     }
 

@@ -35,6 +35,7 @@
  *
  * Settings: the phishing_config row (migration 327), all off until a server switches a stage on.
  */
+import { registerInvalidator, publishInvalidate } from './cache-bus.js';
 import { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle, PermissionFlagsBits, MessageFlags } from 'discord.js';
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
@@ -54,6 +55,9 @@ import {
     OCR_ACTIONS, DELETE_SECONDS, MAX_OCR_RULES, AUTOMOD_RULE_NAME,
     BREAKER_LIMIT, BREAKER_WINDOW_MS,
 } from './message-threat-logic.js';
+import { pickAction } from './auto-escalation-logic.js';
+import { messageImageFingerprints } from './image-fingerprint.js';
+import { imageAttachments } from './message-images.js';
 
 const TTL = 60_000;
 const settingsCache = new Map();   // guildId -> { at, row, settings }
@@ -70,9 +74,13 @@ const SOURCE_LABEL = {
     scam_text: 'Scam text (AI second opinion)',
     word_filter: 'Filtered word',
     ai_moderation: 'AI moderation',
+    auto_escalation: 'Auto-enforcement',
 };
 // name_filter_reviews.field is VARCHAR(12).
-const SOURCE_FIELD = { obfuscated_url: 'obfuscated', automod_escalation: 'automod', anti_everyone: 'everyone', qr: 'qr', image_rule: 'image_rule', nsfw_image: 'nsfw', scam_text: 'scam_text', ai_moderation: 'ai_mod' };
+const SOURCE_FIELD = { obfuscated_url: 'obfuscated', automod_escalation: 'automod', anti_everyone: 'everyone', qr: 'qr', image_rule: 'image_rule', nsfw_image: 'nsfw', scam_text: 'scam_text', ai_moderation: 'ai_mod', auto_escalation: 'auto_esc' };
+// Stages whose hits count as a "flag" for automatic escalation (core/auto-escalation.js). AI moderation, phishing, the
+// image blocklist and the commission filter call it themselves.
+const ESCALATE_FROM = new Set(['obfuscated_url', 'qr', 'image_rule', 'scam_text', 'automod_escalation']);
 const STAFF_PERMS = [
     PermissionFlagsBits.Administrator, PermissionFlagsBits.ManageGuild, PermissionFlagsBits.BanMembers,
     PermissionFlagsBits.KickMembers, PermissionFlagsBits.ModerateMembers, PermissionFlagsBits.ManageMessages,
@@ -97,7 +105,7 @@ export async function getSettings(guildId) {
     return entry;
 }
 
-export function invalidate(guildId) {
+function invalidateInProcess(guildId) {
     settingsCache.delete(guildId);
     rulesCache.delete(guildId);
     try { configCache.invalidate('phishing_config', guildId); } catch { /* cache not loaded */ }
@@ -332,18 +340,64 @@ async function queueReview(guild, { user, member, source, detectionId, detail })
 }
 
 const OUTCOME_TEXT = {
-    banned: 'Banned (last hour of messages deleted)', timeout: 'Timed out', deleted: 'Message deleted', flagged: 'Flagged for review',
+    banned: 'Banned (last hour of messages deleted)', kicked: 'Kicked', timeout: 'Timed out', deleted: 'Message deleted', flagged: 'Flagged for review',
     review: 'Review alert (message left up)', logged: 'Logged only', held: 'Held (exempt or paused)', staff: 'Logged only (staff)',
     failed: 'Could not act', webhook_deleted: 'Webhook message deleted', webhook_logged: 'Webhook message logged',
 };
 
-async function postCard(guild, settings, { source, outcome, user, member, channel, content, reasons, signals, score, links, detectionId, buttons, messageUrl, attachments }) {
+// Cards posted in this process, by detection id, so a later automatic action can update them (supersedeCards). The
+// same reference is written to the detection row (evidence.card), so cards from before a restart are found too.
+const cards = new Map();   // detectionId -> { channelId, messageId, at }
+const CARDS_MAX = 2000;
+
+async function rememberCard(guildId, detectionId, channelId, messageId) {
+    cards.set(detectionId, { channelId, messageId, at: Date.now() });
+    while (cards.size > CARDS_MAX) cards.delete(cards.keys().next().value);
+    await pool.execute(
+        "UPDATE phishing_detections SET evidence = JSON_SET(COALESCE(evidence, '{}'), '$.card', JSON_OBJECT('channel', ?, 'message', ?)) WHERE id = ? AND guild_id = ?",
+        [String(channelId), String(messageId), detectionId, guildId]).catch(err => logger.debug(`[MessageThreats] card ref not saved for #${detectionId}: ${err.message}`));
+}
+
+/** Where a detection's card is: this process's list, else the detection row (posted before a restart). */
+async function cardRef(guildId, detectionId) {
+    const hit = cards.get(detectionId);
+    if (hit) return hit;
+    try {
+        const [[r]] = await pool.execute(
+            "SELECT JSON_UNQUOTE(JSON_EXTRACT(evidence, '$.card.channel')) AS ch, JSON_UNQUOTE(JSON_EXTRACT(evidence, '$.card.message')) AS msg FROM phishing_detections WHERE id = ? AND guild_id = ?",
+            [detectionId, guildId]);
+        return r?.ch && r?.msg && r.ch !== 'null' ? { channelId: r.ch, messageId: r.msg } : null;
+    } catch { return null; }
+}
+
+/**
+ * The member's open review cards from the database: the review-queue row's detection (name_filter_reviews.filter_id)
+ * and their detections of the last day that posted a card and were not acted on or rewritten yet.
+ */
+async function openCardDetections(guildId, userId) {
+    const ids = new Set();
+    try {
+        const [q] = await pool.execute(
+            "SELECT filter_id FROM name_filter_reviews WHERE guild_id = ? AND user_id = ? AND kind = 'message' AND status = 'pending' AND filter_id IS NOT NULL",
+            [guildId, String(userId)]);
+        for (const r of q) ids.add(Number(r.filter_id));
+        const [d] = await pool.execute(
+            `SELECT id FROM phishing_detections WHERE guild_id = ? AND user_id = ? AND created_at > NOW() - INTERVAL 1 DAY
+                AND action_taken IN ('review','flagged','failed','deleted') AND JSON_EXTRACT(evidence, '$.card') IS NOT NULL
+                AND JSON_EXTRACT(evidence, '$.superseded_at') IS NULL ORDER BY id DESC LIMIT 20`,
+            [guildId, String(userId)]);
+        for (const r of d) ids.add(Number(r.id));
+    } catch { /* evidence not JSON, or the tables are missing: nothing more to find */ }
+    return [...ids].filter(id => Number.isInteger(id) && id > 0);
+}
+
+async function postCard(guild, settings, { source, outcome, user, member, channel, content, reasons, signals, score, links, detectionId, buttons, messageUrl, attachments, undo = false, auto = null }) {
     const ch = cardChannel(guild, settings);
     if (!ch) return false;
-    const danger = ['banned', 'timeout', 'deleted', 'webhook_deleted'].includes(outcome);
+    const danger = ['banned', 'kicked', 'timeout', 'deleted', 'webhook_deleted'].includes(outcome);
     const embed = new EmbedBuilder()
         .setColor(themeColor(guild.id, danger ? 'danger' : 'warning'))
-        .setTitle(`${danger ? '🛡️' : '🚩'} ${SOURCE_LABEL[source] || source}: ${OUTCOME_TEXT[outcome] || outcome}`)
+        .setTitle(`${danger ? '🛡️' : '🚩'} ${SOURCE_LABEL[source] || source}: ${OUTCOME_TEXT[outcome] || outcome}${auto ? ` automatically (${auto})` : ''}`.slice(0, 256))
         .setTimestamp();
     const clean = String(content || '').replace(/```/g, "'''").slice(0, 900);
     if (clean) embed.setDescription('```\n' + clean + '\n```');
@@ -371,9 +425,95 @@ async function postCard(guild, settings, { source, outcome, user, member, channe
             new ButtonBuilder().setCustomId(`mthreat_ban:${user.id}`).setLabel('Ban').setEmoji('🔨').setStyle(ButtonStyle.Danger),
             new ButtonBuilder().setCustomId(`mthreat_ok:${user.id}`).setLabel('Dismiss').setEmoji('✅').setStyle(ButtonStyle.Secondary),
         ));
+    } else if (undo && detectionId && ['banned', 'kicked', 'timeout'].includes(outcome)) {
+        // Automatic actions (core/auto-escalation.js): one button to reverse it (interactions/buttons/message_threats.js).
+        const label = { banned: 'Undo: unban', timeout: 'Undo: lift timeout', kicked: 'Mark as a mistake' }[outcome];
+        components.push(new ActionRowBuilder().addComponents(
+            new ButtonBuilder().setCustomId(`mthreat_undo:${detectionId}`).setLabel(label).setEmoji('↩️').setStyle(ButtonStyle.Secondary),
+        ));
     }
     const sent = await ch.send({ embeds: [embed], components, allowedMentions: { parse: [] } }).catch(() => null);
+    if (sent && detectionId) await rememberCard(guild.id, detectionId, sent.channelId ?? ch.id, sent.id);
     return !!sent;
+}
+
+/**
+ * An automatic action replaced earlier review alerts of this member (core/auto-escalation.js): edit those cards so
+ * they no longer say "message left up" or offer Ban / Dismiss, and close the member's review-queue row. With a
+ * userId and an action, the member's open cards in the database are rewritten too (cards posted before a restart).
+ * @param {number[]} detectionIds
+ * @param {{ text:string, userId?:string, outcome?:string, byId?:string|null, detectionId?:number|null }} opts
+ *        detectionId: the automatic action's own detection (never rewritten)
+ * @returns {Promise<number[]>} the detections whose card was rewritten
+ */
+export async function supersedeCards(guild, detectionIds, { text, userId = null, outcome = null, byId = null, detectionId = null } = {}) {
+    const ids = new Set((detectionIds || []).filter(id => Number.isInteger(id) && id > 0));
+    if (userId && ['banned', 'kicked', 'timeout', 'deleted'].includes(outcome)) for (const id of await openCardDetections(guild.id, userId)) ids.add(id);
+    if (detectionId) ids.delete(detectionId);
+    const rewritten = [];
+    for (const id of ids) {
+        const ref = await cardRef(guild.id, id);
+        if (!ref) continue;
+        try {
+            const ch = guild.channels.cache.get(ref.channelId) || await guild.channels.fetch?.(ref.channelId).catch(() => null);
+            const msg = await ch?.messages?.fetch(ref.messageId).catch(() => null);
+            const original = msg?.embeds?.[0];
+            if (!original) continue;
+            const title = String(original.title || '').replace(/^🚩\s*/, '🛡️ ').replace(/:\s*[^:]*$/, ': acted on automatically');
+            const embed = EmbedBuilder.from(original).setColor(themeColor(guild.id, 'danger')).setTitle(title.slice(0, 256))
+                .addFields({ name: 'Then', value: String(text || 'Acted on automatically.').slice(0, 1024), inline: false });
+            await msg.edit({ embeds: [embed], components: [] }).catch(() => {});
+            rewritten.push(id);
+            await pool.execute(
+                "UPDATE phishing_detections SET evidence = JSON_SET(COALESCE(evidence, '{}'), '$.superseded_at', ?) WHERE id = ? AND guild_id = ?",
+                [new Date().toISOString(), id, guild.id]).catch(() => {});
+        } catch { /* the card is gone */ }
+    }
+    if (userId && ['banned', 'kicked', 'timeout', 'deleted'].includes(outcome)) {
+        const status = outcome === 'banned' ? 'banned' : outcome === 'kicked' ? 'kicked' : 'actioned';
+        await pool.execute(
+            "UPDATE name_filter_reviews SET status = ?, decided_by = ?, decided_at = NOW() WHERE guild_id = ? AND user_id = ? AND kind = 'message' AND status = 'pending'",
+            [status, byId, guild.id, String(userId)]).catch(() => {});
+    }
+    return rewritten;
+}
+
+/**
+ * The raid-wave summary card (core/auto-escalation.js actWave): one card for every member of the wave, with one
+ * Undo button for all of them. Posted where the evidence cards go. @returns {Promise<{channelId,messageId}|null>}
+ */
+export async function postWaveCard(guild, { waveId, title, description, fields = [], undo = true }) {
+    const { settings } = await getSettings(guild.id);
+    const ch = cardChannel(guild, settings);
+    if (!ch) return null;
+    const embed = new EmbedBuilder().setColor(themeColor(guild.id, 'danger')).setTitle(String(title).slice(0, 256)).setTimestamp();
+    if (description) embed.setDescription(String(description).slice(0, 4000));
+    for (const f of fields.filter(f => f?.value)) embed.addFields({ name: String(f.name).slice(0, 256), value: String(f.value).slice(0, 1024), inline: !!f.inline });
+    embed.setFooter({ text: `Raid wave #${waveId}` });
+    const components = undo ? [new ActionRowBuilder().addComponents(
+        new ButtonBuilder().setCustomId(`mthreat_wundo:${waveId}`).setLabel('Undo for everyone').setEmoji('↩️').setStyle(ButtonStyle.Secondary),
+    )] : [];
+    const sent = await ch.send({ embeds: [embed], components, allowedMentions: { parse: [] } }).catch(() => null);
+    if (sent) import('./web-push/index.js').then((m) => m.pushModAlert(guild.id)).catch(() => {});
+    return sent ? { channelId: sent.channelId ?? ch.id, messageId: sent.id } : null;
+}
+
+/** Edit the wave's card (more members joined the wave, or it was undone). Fields with the same name are replaced. */
+export async function editWaveCard(guild, ref, { title = null, fields = [], removeButtons = false, color = null } = {}) {
+    if (!ref?.channelId || !ref?.messageId) return false;
+    try {
+        const ch = guild.channels.cache.get(ref.channelId) || await guild.channels.fetch?.(ref.channelId).catch(() => null);
+        const msg = await ch?.messages?.fetch(ref.messageId).catch(() => null);
+        const original = msg?.embeds?.[0];
+        if (!original) return false;
+        const embed = EmbedBuilder.from(original);
+        if (title) embed.setTitle(String(title).slice(0, 256));
+        if (color != null) embed.setColor(color);
+        const keep = (original.fields || []).filter(f => !fields.some(n => n.name === f.name));
+        embed.setFields(...keep, ...fields.filter(f => f?.value).map(f => ({ name: String(f.name).slice(0, 256), value: String(f.value).slice(0, 1024), inline: !!f.inline })));
+        await msg.edit({ embeds: [embed], ...(removeButtons ? { components: [] } : {}) });
+        return true;
+    } catch { return false; }
 }
 
 /**
@@ -393,6 +533,11 @@ async function postCard(guild, settings, { source, outcome, user, member, channe
  * @param {boolean} [d.queue]        false: no 'message' review row and no Ban / Dismiss buttons (the caller queues)
  * @param {boolean} [d.sweep]        false: a timeout does not also delete the member's other recent messages
  * @param {boolean} [d.quiet]        true: no evidence card (the detection is still recorded and logged)
+ * @param {boolean} [d.fallback]     true: when the bot cannot ban / kick / time out, fall back (ban/kick → timeout →
+ *                                   delete only) and say so on the card (automatic escalation)
+ * @param {boolean} [d.alreadyRemoved] the detector already deleted the message (no delete attempt, counts as removed)
+ * @param {boolean} [d.undo]         an Undo button on the card when the action went ahead (automatic escalation)
+ * @param {{trigger:string,label:string}} [d.escalation]  set by core/auto-escalation.js (never escalated again)
  * @returns {Promise<{ outcome:string, removed:boolean, detectionId:number|null }>}
  */
 export async function enforce(d) {
@@ -402,20 +547,49 @@ export async function enforce(d) {
     let outcome = 'logged';
     let removed = false;
     let failure = null;
+    const notes = [];
 
     // A review alert is only a question for staff: none for staff themselves or exempt members.
     if (action === 'review' && member && (isStaffMember(member) || (await isExempt(member)).exempt)) {
         return { outcome: 'skipped', removed: false, detectionId: null };
     }
-    if (['ban', 'timeout', 'delete', 'flag'].includes(action) && member && isStaffMember(member)) { action = 'log'; outcome = 'staff'; }
+    if (['ban', 'kick', 'timeout', 'delete', 'flag'].includes(action) && member && isStaffMember(member)) { action = 'log'; outcome = 'staff'; }
 
-    const holdAction = { ban: 'ban', timeout: 'timeout', delete: 'delete', flag: 'delete' }[action];
+    const holdAction = { ban: 'ban', kick: 'kick', timeout: 'timeout', delete: 'delete', flag: 'delete' }[action];
     const held = holdAction && member ? await protectionHold(member, holdAction, SOURCE_LABEL[source] || 'Message threats') : null;
     if (held) { action = 'log'; outcome = 'held'; }
 
-    if (action === 'ban' && await breakerBlocks(guild)) action = underBreaker('ban', true);
+    // Automatic escalation: the first action of the fallback chain the bot can carry out.
+    if (d.fallback && ['ban', 'kick', 'timeout'].includes(action)) {
+        const pick = pickAction(action, (a) => {
+            if (!member && a !== 'ban') return 'they are no longer a member of the server';
+            return member ? diagnose(guild, { action: a, member, channel }) : (botPermsIn(guild, channel).ban ? null : 'I am missing the **Ban Members** permission.');
+        });
+        if (pick.fellBack) {
+            notes.push(...pick.notes);
+            if (pick.first) failure = { action: pick.first.action, why: pick.first.why };
+        }
+        action = pick.action;
+    }
+
+    if (action === 'ban' && await breakerBlocks(guild)) {
+        action = underBreaker('ban', true);
+        notes.push('Automatic bans are paused by the circuit breaker, so this was flagged for a human instead.');
+    }
+
+    // The pictures of a message a detector flagged: their fingerprint keys go on the detection (evidence.image_hashes),
+    // never the pictures, so a later "confirmed" teaches the same picture under any name or size. Started now, before
+    // the message is deleted (the download is shared with the scanners that already fetched it).
+    const imgKeys = Array.isArray(d.imageHashes) ? Promise.resolve(d.imageHashes)
+        : (message && source !== 'nsfw_image' && action !== 'log' && imageAttachments(message).length)
+            ? Promise.race([
+                messageImageFingerprints(message).then(l => l.map(f => f.key)),
+                new Promise(r => { const t = setTimeout(() => r([]), 4000); t.unref?.(); }),
+            ]).catch(() => [])
+            : Promise.resolve([]);
 
     const tryDelete = async () => {
+        if (d.alreadyRemoved) return true;
         if (!message) return false;
         const ok = await message.delete().then(() => true).catch(() => false);
         if (!ok) failure = failure || { action: 'delete', why: diagnose(guild, { action: 'delete', member, channel }) || 'Discord refused to delete the message.' };
@@ -431,6 +605,15 @@ export async function enforce(d) {
                 banTimes.set(guild.id, breakerRecord(banTimes.get(guild.id), Date.now()));
                 outcome = 'banned';
                 removed = true;
+            }
+        } else if (action === 'kick') {
+            removed = await tryDelete();
+            const why = member ? diagnose(guild, { action: 'kick', member, channel }) : 'They are no longer a member of the server.';
+            if (why) { failure = { action: 'kick', why }; outcome = removed ? 'deleted' : 'failed'; }
+            else {
+                await member.kick(threatReason(d.reasonKind, d.reasonExtra));
+                if (d.sweep !== false) await sweepRecent(channel, user.id);
+                outcome = 'kicked';
             }
         } else if (action === 'timeout') {
             removed = await tryDelete();
@@ -458,13 +641,17 @@ export async function enforce(d) {
 
     // AI second opinion (core/ai-judge.js), when the stage asked for one: on the card, the record and the queue row.
     const aiVerdict = d.ai?.verdict ?? null;
-    const reasons = aiVerdict ? [...(d.reasons || []), `AI second opinion: ${aiJudge.verdictLine('text', aiVerdict)}${d.ai.decision === 'act' ? ' (confirmed: acted)' : ''}`] : d.reasons;
+    const baseReasons = notes.length ? [...(d.reasons || []), ...notes] : d.reasons;
+    const reasons = aiVerdict ? [...(baseReasons || []), `AI second opinion: ${aiJudge.verdictLine('text', aiVerdict)}${d.ai.decision === 'act' ? ' (confirmed: acted)' : ''}`] : baseReasons;
     const aiEvidence = aiVerdict ? { ai: { verdict: aiJudge.verdictWord('text', aiVerdict), confidence: aiVerdict.confidence, reason: aiVerdict.reason, decision: d.ai.decision } } : {};
+    const imageHashes = ((await imgKeys) || []).filter(Boolean).slice(0, 4);
     const detectionId = await recordDetection({
         guild, userId: user.id, channelId: channel?.id, source, label: d.label, links: (d.links || []).join(' '), outcome,
-        messageId: message?.id ?? d.messageId ?? null, content: d.content, evidence: { ...d.evidence, ...aiEvidence, outcome, held: held?.why ?? null }, score: d.score,
+        messageId: message?.id ?? d.messageId ?? null, content: d.content,
+        evidence: { ...d.evidence, ...aiEvidence, outcome, held: held?.why ?? null, ...(imageHashes.length ? { image_hashes: imageHashes } : {}) }, score: d.score,
     });
-    const wantsReview = d.queue !== false && (outcome === 'flagged' || outcome === 'review' || (outcome === 'failed' && action === 'ban'));
+    const wantsReview = d.queue !== false && (outcome === 'flagged' || outcome === 'review' || (outcome === 'failed' && action === 'ban')
+        || (d.fallback && notes.length > 0 && outcome === 'deleted'));   // fell back to delete only: a human can still ban
     if (wantsReview) {
         await queueReview(guild, { user, member, source, detectionId, detail: (reasons || []).join('; ') || d.label });
         if (aiVerdict) await aiJudge.saveReviewVerdict(guild.id, user.id, 'message', 'text', aiVerdict);
@@ -474,8 +661,9 @@ export async function enforce(d) {
     if (!d.quiet) await postCard(guild, settings, {
         source, outcome, user, member, channel, content: d.content, reasons, signals: d.signals, score: d.score,
         links: d.links, detectionId, buttons: wantsReview, messageUrl: !removed && message ? message.url : null,
-        attachments: d.attachments,
+        attachments: d.attachments, undo: !!d.undo, auto: d.escalation && !['flagged', 'failed', 'held', 'staff'].includes(outcome) ? d.escalation.label : null,
     });
+    if (!d.quiet) import('./web-push/index.js').then((m) => m.pushModAlert(guild.id)).catch(() => {});   // "New mod alert in <server>" (no content)
     if (failure?.why) await manualActionNeeded(guild, settings, { action: failure.action, member, userId: user.id, channel, why: failure.why, source, messageUrl: !removed && message ? message.url : null });
 
     void logFeatureEvent(() => (guild), () => (outcome === 'banned' ? 'automod.threatBanned'
@@ -487,6 +675,16 @@ export async function enforce(d) {
         avoidChannelIds: [settings.threatChannelId, settings.alertChannelId],
     }));
     logger.warn(`[MessageThreats] ${source} → ${outcome} for ${user.id} in ${guild.id}${held ? ` (${held.why})` : ''}`);
+
+    // A hit of one of these stages is a flag for automatic escalation (multiple channels / known signature), when the
+    // server has it on. Not for escalation's own enforce, staff, held members or webhooks.
+    if (!d.escalation && ESCALATE_FROM.has(source) && message?.author && !['staff', 'held', 'skipped', 'logged'].includes(outcome)) {
+        const known = source === 'qr' && (d.evidence?.phishingHosts?.length || 0) > 0;
+        import('./auto-escalation.js').then(m => m.onFlag(message, {
+            detector: source, strength: known ? 'known' : 'flag', signature: known ? `a QR code linking to a known phishing domain (${d.evidence.phishingHosts[0]})` : null,
+            category: 'scam', label: SOURCE_LABEL[source] || source, detectionId: detectionId ?? null, removed,
+        })).catch(() => {});
+    }
     return { outcome, removed, detectionId };
 }
 
@@ -979,5 +1177,10 @@ export default {
     getSettings, invalidate, saveSettings, cleanSettingsPatch, loadOcrRules, listOcrRules, addOcrRule, updateOcrRule, removeOcrRule,
     obfuscationStage, qrStage, imageRulesStage, checkEveryone, handleAutoModExecution, listAutomodRules, setRuleEnforced,
     installAutomodRule, resetBreaker, breakerState, listReviews, reviewCounts, decideReviews, checkUrl, recentDetections,
-    detectionStats, manualActionNeeded, diagnose, enforce, isStaffMember, askAiAboutReview, aiScamTextReview,
+    detectionStats, manualActionNeeded, diagnose, enforce, isStaffMember, askAiAboutReview, aiScamTextReview, supersedeCards,
+    postWaveCard, editWaveCard,
 };
+
+// Every process drops its copy when any process invalidates (cache bus (reliability phase 2), core/cache-bus.js).
+export function invalidate(...args) { const r = invalidateInProcess(...args); publishInvalidate('core/message-threats.js#invalidate', args); return r; }
+registerInvalidator('core/message-threats.js#invalidate', invalidateInProcess);

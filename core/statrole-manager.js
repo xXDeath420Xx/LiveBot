@@ -15,6 +15,7 @@
  * Guilds without rules cost one cached lookup per minute and nothing else. Rules come from the
  * dashboard (?page=stat-roles); replaceGuildRules() is the save path.
  */
+import { registerInvalidator, publishInvalidate } from './cache-bus.js';
 import { PermissionFlagsBits } from 'discord.js';
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
@@ -58,7 +59,7 @@ export async function getRules(guildId) {
     return rules;
 }
 
-export function invalidateRules(guildId) {
+function invalidateRulesInProcess(guildId) {
     ruleCache.delete(guildId);
 }
 
@@ -114,31 +115,47 @@ export async function replaceGuildRules(guildId, input, { guild = null } = {}) {
 
 // ── Stats ───────────────────────────────────────────────────────────────────────────────────
 
+// Messages and voice time are all-time: the rows inside the retention window plus what the retention sweep rolled up
+// into member_activity_totals before deleting older rows (jobs/retention-sweeper.js ROLLUPS, privacy 2026-11-22).
+// Queries whose placeholders are a multiple of the call's params get the params repeated (see paramsFor).
 const MEMBER_QUERIES = {
-    messages: 'SELECT COALESCE(SUM(message_count), 0) AS v FROM message_stats WHERE guild_id = ? AND user_id = ?',
-    voice_minutes: 'SELECT COALESCE(FLOOR(SUM(duration) / 60), 0) AS v FROM voice_activity WHERE guild_id = ? AND user_id = ?',
+    messages: `SELECT COALESCE((SELECT SUM(message_count) FROM message_stats WHERE guild_id = ? AND user_id = ?), 0)
+                    + COALESCE((SELECT messages FROM member_activity_totals WHERE guild_id = ? AND user_id = ?), 0) AS v`,
+    voice_minutes: `SELECT FLOOR((COALESCE((SELECT SUM(duration) FROM voice_activity WHERE guild_id = ? AND user_id = ?), 0)
+                    + COALESCE((SELECT voice_seconds FROM member_activity_totals WHERE guild_id = ? AND user_id = ?), 0)) / 60) AS v`,
     level: 'SELECT COALESCE(MAX(level), 0) AS v FROM user_levels WHERE guild_id = ? AND user_id = ?',
     invites: "SELECT COUNT(*) AS v FROM invite_tracker_logs WHERE guild_id = ? AND inviter_id = ? AND event_type = 'join'",
 };
 
 /** Members at or above `min` for a DB-backed stat, with their value. */
 const SWEEP_QUERIES = {
-    messages: `SELECT user_id, SUM(message_count) AS v FROM message_stats
-                WHERE guild_id = ? GROUP BY user_id HAVING v >= ?`,
-    voice_minutes: `SELECT user_id, FLOOR(SUM(duration) / 60) AS v FROM voice_activity
-                     WHERE guild_id = ? AND user_id IS NOT NULL GROUP BY user_id HAVING v >= ?`,
+    messages: `SELECT user_id, SUM(n) AS v FROM (
+                    SELECT user_id, SUM(message_count) AS n FROM message_stats WHERE guild_id = ? GROUP BY user_id
+                    UNION ALL SELECT user_id, messages AS n FROM member_activity_totals WHERE guild_id = ?) x
+                GROUP BY user_id HAVING v >= ?`,
+    voice_minutes: `SELECT user_id, FLOOR(SUM(n) / 60) AS v FROM (
+                    SELECT user_id, SUM(duration) AS n FROM voice_activity WHERE guild_id = ? AND user_id IS NOT NULL GROUP BY user_id
+                    UNION ALL SELECT user_id, voice_seconds AS n FROM member_activity_totals WHERE guild_id = ?) x
+                GROUP BY user_id HAVING v >= ?`,
     level: `SELECT user_id, MAX(level) AS v FROM user_levels
              WHERE guild_id = ? AND level >= ? GROUP BY user_id`,
     invites: `SELECT inviter_id AS user_id, COUNT(*) AS v FROM invite_tracker_logs
                WHERE guild_id = ? AND event_type = 'join' GROUP BY inviter_id HAVING v >= ?`,
 };
 
+const placeholders = (sql) => (sql.match(/\?/g) || []).length;
+/** The params repeated to fill every placeholder (a member query reading two tables takes [guild, user] twice). */
+export function paramsFor(sql, params) {
+    const n = placeholders(sql);
+    return n > params.length && n % params.length === 0 ? Array.from({ length: n / params.length }, () => params).flat() : params;
+}
+
 async function loadMemberStats(member, types) {
     const stats = memberTimeStats({ createdTimestamp: member.user?.createdTimestamp, joinedTimestamp: member.joinedTimestamp }, Date.now());
     for (const t of MEMBER_STAT_TYPES) if (!types.includes(t)) delete stats[t];
     for (const t of types) {
         if (!MEMBER_QUERIES[t]) continue;
-        const [[row]] = await pool.execute(MEMBER_QUERIES[t], [member.guild.id, member.id]);
+        const [[row]] = await pool.execute(MEMBER_QUERIES[t], paramsFor(MEMBER_QUERIES[t], [member.guild.id, member.id]));
         stats[t] = Number(row?.v) || 0;
     }
     return stats;
@@ -300,7 +317,7 @@ export async function sweepGuild(guild) {
 
     for (const t of DB_STAT_TYPES) {
         if (!types.has(t)) continue;
-        const [rows] = await pool.execute(SWEEP_QUERIES[t], [guild.id, mins[t]]);
+        const [rows] = await pool.execute(SWEEP_QUERIES[t], placeholders(SWEEP_QUERIES[t]) === 3 ? [guild.id, guild.id, mins[t]] : [guild.id, mins[t]]);
         for (const row of rows) {
             const id = String(row.user_id);
             if (!dbValues.has(id)) dbValues.set(id, {});
@@ -389,3 +406,7 @@ export default {
     getRules, invalidateRules, replaceGuildRules, evaluateGuildMember, noteMemberActivity,
     sweepGuild, sweepAllGuilds,
 };
+
+// Every process drops its copy when any process invalidates (cache bus (reliability phase 2), core/cache-bus.js).
+export function invalidateRules(...args) { const r = invalidateRulesInProcess(...args); publishInvalidate('core/statrole-manager.js#invalidateRules', args); return r; }
+registerInvalidator('core/statrole-manager.js#invalidateRules', invalidateRulesInProcess);

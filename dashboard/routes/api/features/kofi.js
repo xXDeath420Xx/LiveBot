@@ -10,7 +10,7 @@ import express from 'express';
 import pool from '../../../../utils/db.js';
 import logger from '../../../../utils/logger.js';
 import {
-    setup, getConfig, getTiers, addTier, removeTier, listSupporters, DEFAULT_DURATION_DAYS,
+    setup, getConfig, getTiers, addTier, removeTier, listSupporters, DEFAULT_DURATION_DAYS, decryptVerificationToken,
 } from '../../../../core/kofi-manager.js';
 
 const router = express.Router({ mergeParams: true });
@@ -28,7 +28,9 @@ function publicConfig(config) {
         announce_channel_id: config.announce_channel_id,
         role_duration_days: Number(config.role_duration_days),
         thank_you_message: config.thank_you_message,
-        has_verification_token: !!config.verification_token,
+        // Usable, not just stored: a token that no longer decrypts makes the webhook refuse every payment
+        // (audit 2026-11-22 M11), so the page asks for it again.
+        has_verification_token: !!decryptVerificationToken(config),
         webhook_url: webhookUrl(config.webhook_token),
     };
 }
@@ -128,6 +130,12 @@ router.post('/test', async (req, res) => {
 router.post('/toggle', async (req, res) => {
     try {
         const enabled = req.body?.enabled ? 1 : 0;
+        if (enabled) {
+            const cfg = await getConfig(req.params.guildId);
+            if (cfg && !decryptVerificationToken(cfg)) {
+                return res.status(400).json({ error: "Save Ko-fi's verification token first. Without it payments are refused." });
+            }
+        }
         const [r] = await pool.execute('UPDATE kofi_config SET enabled = ? WHERE guild_id = ?',
             [enabled, req.params.guildId]);
         if (!r.affectedRows) return res.status(404).json({ error: 'Ko-fi is not set up here yet.' });

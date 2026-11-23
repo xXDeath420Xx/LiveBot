@@ -74,23 +74,28 @@ function validateBinding(b) {
     if (!accelerator) return { ok: false, error: 'Use a combination like Ctrl+Shift+F1 (a key on its own only for F13-F24 and numpad keys).' };
     const id = /^[a-z0-9_-]{1,40}$/i.test(String(b.id || '')) ? String(b.id) : `h${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
     const label = String(b.label || '').trim().slice(0, 80);
-    const a = b.action || {};
-    let action;
+    const a = validateAction(b.action, 'Pick what the hotkey does.');
+    if (!a.ok) return a;
+    return { ok: true, value: { id, accelerator, label, action: a.value, enabled: b.enabled !== false } };
+}
+
+/** What a hotkey or a 0.2.15 trigger does: run an automation, or one of Studio's own actions (ACTION_KINDS). */
+function validateAction(raw, missing = 'Pick what it does.') {
+    const a = raw || {};
     if (a.kind === 'automation') {
         const automationId = Number(a.automationId);
         if (!Number.isInteger(automationId) || automationId <= 0) return { ok: false, error: 'Pick an automation.' };
-        action = { kind: 'automation', automationId, automationName: String(a.automationName || '').slice(0, 100) };
-    } else if (a.kind === 'action') {
-        if (!ACTION_KINDS.has(a.type)) return { ok: false, error: 'Pick what the hotkey does.' };
+        return { ok: true, value: { kind: 'automation', automationId, automationName: String(a.automationName || '').slice(0, 100) } };
+    }
+    if (a.kind === 'action') {
+        if (!ACTION_KINDS.has(a.type)) return { ok: false, error: missing };
         const params = {};
         for (const [k, v] of Object.entries(a.params && typeof a.params === 'object' ? a.params : {})) {
             if (/^[a-zA-Z]{1,20}$/.test(k) && ['string', 'number', 'boolean'].includes(typeof v)) params[k] = typeof v === 'string' ? v.slice(0, 300) : v;
         }
-        action = { kind: 'action', type: a.type, params };
-    } else {
-        return { ok: false, error: 'Pick what the hotkey does.' };
+        return { ok: true, value: { kind: 'action', type: a.type, params } };
     }
-    return { ok: true, value: { id, accelerator, label, action, enabled: b.enabled !== false } };
+    return { ok: false, error: missing };
 }
 
 function createHotkeys({ globalShortcut, onTrigger, logger = null }) {
@@ -183,4 +188,4 @@ function createKeySender({ load = () => require('uiohook-napi'), logger = null }
     };
 }
 
-module.exports = { normaliseAccelerator, validateBinding, createHotkeys, parseKeys, createKeySender, ACTION_KINDS };
+module.exports = { normaliseAccelerator, validateBinding, validateAction, createHotkeys, parseKeys, createKeySender, ACTION_KINDS };

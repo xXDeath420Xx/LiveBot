@@ -268,13 +268,14 @@ export function createTimerStore({ db, table = 'tokes_timers', channelsTable = '
         async setEnabled(id, enabled) { await q(`UPDATE ${T} SET is_enabled = ? WHERE id = ?`, [enabled ? 1 : 0, id]); },
         async remove(id) { return (await q(`DELETE FROM ${T} WHERE id = ?`, [id])).affectedRows > 0; },
 
-        /** Every due timer: Kick page timers on an enrolled Kick channel (as before), and every stream bot timer. */
+        /** Every due timer: Kick page timers on an enrolled Kick channel (as before), and every stream bot timer not in a group (migration 503). */
         async due() {
             return q(`SELECT ${COLS}, c.channel_id AS kick_channel_id, c.channel_name
                       FROM ${T} t LEFT JOIN ${C} c ON c.id = t.channel_id
                       WHERE t.is_enabled = 1
                         AND (t.last_sent_at IS NULL OR t.last_sent_at <= (NOW() - INTERVAL t.interval_min MINUTE))
                         AND ((t.profile_id IS NULL AND c.platform = 'kick' AND c.is_enabled = 1 AND c.defender_enabled = 1) OR t.profile_id IS NOT NULL)
+                        AND t.group_id IS NULL   -- wave A: a timer in a group posts only when its group's turn comes (channel-basics/timer-groups.js)
                       ORDER BY t.id LIMIT 500`);
         },
         async markSent(id, nextIndex) {

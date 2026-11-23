@@ -26,6 +26,8 @@
     <meta name="darkreader-lock">
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="csrf-token" content="<%= typeof csrfToken !== 'undefined' ? csrfToken : '' %>">
+    <script src="/js/csrf.js"></script>
     <title><%= card.card_name || (card.username + "'s Card") %> | CertiFried</title>
     <meta property="og:title" content="<%= card.card_name || ('Sign ' + card.username + "'s Card!") %>">
     <meta property="og:description" content="<%= signatures.length %> people have signed so far. Add your message!">
@@ -346,6 +348,7 @@
         .card-toolbar .btn-outline.active { --bs-btn-bg: color-mix(in srgb, var(--bc-ink) 12%, transparent); --bs-btn-color: var(--bc-ink); --bs-btn-border-color: color-mix(in srgb, var(--bc-ink) 40%, transparent); }
         .avatar-placeholder i { font-size: 1.8rem; color: color-mix(in srgb, var(--bc-head-ink) 80%, transparent); }
     </style>
+<% if (locals.turnstileSiteKey) { %><script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script><% } %>
 </head>
 <body>
     <div class="container">
@@ -519,7 +522,7 @@
                 resolving = true;
                 titleEl.textContent = 'Resolving audio...';
                 playBtn.innerHTML = '<i class="fas fa-spinner fa-spin"></i>';
-                return fetch('/card/resolve-audio?url=' + encodeURIComponent('<%= musicUrl %>'))
+                return fetch('/card/resolve-audio?card=' + encodeURIComponent('<%= card.slug || card.share_token %>'))
                     .then(function(r) { return r.json(); })
                     .then(function(data) {
                         if (data.audioUrl) {
@@ -604,10 +607,15 @@
         <div class="sign-form" style="text-align: center; margin-bottom: 20px;">
             <h3><i class="fas fa-lock" style="color: var(--accent); margin-right: 8px;"></i>This Card is Protected</h3>
             <p style="color: var(--muted); margin-bottom: 16px; font-size: 0.9rem;">Enter the password to view this birthday card</p>
-            <form method="POST" action="/card/<%= card.slug || card.share_token %>/unlock" style="display: flex; gap: 8px; justify-content: center; max-width: 300px; margin: 0 auto;">
+            <form method="POST" action="/card/<%= card.slug || card.share_token %>/unlock" style="display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; max-width: 300px; margin: 0 auto;">
                 <input type="password" name="password" placeholder="Password" required style="flex: 1; background: color-mix(in srgb, var(--cf-text) 5%, transparent); border: 1px solid var(--border); border-radius: 8px; padding: 8px 12px; color: var(--text); font-size: 0.9rem;">
                 <button type="submit" class="btn btn-primary" style="padding: 8px 16px;"><i class="fas fa-unlock"></i></button>
+                <% if (locals.turnstileSiteKey) { %>
+                <div class="cf-turnstile" data-sitekey="<%= locals.turnstileSiteKey %>" data-theme="auto" data-size="flexible" data-action="card-unlock" style="flex-basis: 100%;"></div>
+                <% } %>
             </form>
+            <p id="unlock-error" role="alert" style="display: none; color: #ef4444; font-size: 0.85rem; margin-top: 10px;"></p>
+            <script>(function(){var e=new URLSearchParams(location.search).get('error'),m={wrong_password:'That password is not right.',verification:'Please complete the "I am human" check and try again.'};if(e&&m[e]){var p=document.getElementById('unlock-error');p.textContent=m[e];p.style.display='block';}})();</script>
         </div>
         <% } %>
 
@@ -1033,6 +1041,9 @@
                         <button type="button" onclick="clearMedia()" style="position: absolute; top: -8px; right: -8px; width: 24px; height: 24px; border-radius: 50%; background: #ef4444; border: none; color: white; cursor: pointer; font-size: 0.7rem; display: flex; align-items: center; justify-content: center;"><i class="fas fa-times"></i></button>
                     </div>
                     <input type="hidden" id="sign-gif" value="">
+                    <% if (locals.turnstileSiteKey) { %>
+                    <div class="cf-turnstile" id="sign-turnstile" data-sitekey="<%= locals.turnstileSiteKey %>" data-theme="auto" data-size="flexible" data-action="card-sign" style="margin-bottom: 12px;"></div>
+                    <% } %>
                     <div style="display: flex; gap: 10px; align-items: center;">
                         <button type="submit" id="sign-btn" class="btn btn-primary"><i class="fas fa-pen-nib"></i> Sign Card</button>
                         <div style="font-size: 0.7rem; color: var(--muted);">Explicit or NSFW content is prohibited.</div>
@@ -1781,6 +1792,9 @@
         if (cardShadow) body.card_shadow = cardShadow;
         if (noteEffect) body.note_effect = noteEffect;
         if (!isLoggedIn) { body.guest_name = guestName; if (guestPassword) body.guest_password = guestPassword; }
+        var tsInput = signForm.querySelector('[name="cf-turnstile-response"]');
+        if (!isLoggedIn && tsInput) body['cf-turnstile-response'] = tsInput.value;
+        var resetTurnstile = function() { try { if (window.turnstile && document.getElementById('sign-turnstile')) window.turnstile.reset('#sign-turnstile'); } catch (_) { /* widget gone */ } };
 
         fetch('/card/<%= card.slug || card.share_token %>/sign', {
             method: 'POST',
@@ -1796,6 +1810,7 @@
             } else {
                 errorDiv.textContent = data.error || 'Failed to sign.';
                 errorDiv.style.display = 'block';
+                resetTurnstile();
                 btn.disabled = false;
                 btn.querySelector('i').className = 'fas fa-pen-nib';
             }
@@ -2124,7 +2139,7 @@
     // gift_code_encrypted and guest_password_hash must never reach the page source, and
     // gift details are withheld unless the viewer is the note's signed-in author, so the
     // recipient can't read a gift's platform off the page before the reveal.
-    var SIG_EDIT_DATA = <%-
+    var SIG_EDIT_DATA = <%- (
         JSON.stringify(Object.fromEntries(
             signatures
                 .filter(s => (user && user.id === s.signer_user_id) || s.guest_password_hash)
@@ -2147,7 +2162,7 @@
                         has_gift: owned ? !!s.gift_code_encrypted : null,
                     }];
                 })
-        )).replace(/</g, '\\u003c')
+        )) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'))
     %>;
 
     // Mirrors the sign form's picker. The server's allowlist is the authority — anything

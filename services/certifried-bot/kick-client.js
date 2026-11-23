@@ -14,6 +14,12 @@ const KICK_PUSHER_URL = 'wss://ws-us2.pusher.com/app/32cbd69e4b950bf97679?protoc
 const KICK_API_BASE = 'https://api.kick.com/public/v1';
 const KICK_AUTH_BASE = 'https://id.kick.com';
 
+/** Whether a Kick chat sender carries a badge type ('subscriber', 'founder', 'vip', 'moderator', …). */
+export function kickBadge(sender, type) {
+    const list = sender?.identity?.badges;
+    return Array.isArray(list) && list.some((b) => String(b?.type || '').toLowerCase() === type);
+}
+
 export class KickBot {
     constructor() {
         this.socket = null;
@@ -328,8 +334,8 @@ export class KickBot {
 
             logger.info('[KickBot] Processing chat message', {
                 channel: message.channel,
-                sender: data.sender?.username,
-                content: data.content?.substring(0, 50)
+                senderId: data.sender?.id,
+                contentLength: data.content?.length ?? 0
             });
 
             // Extract channel info from Pusher channel name (chatrooms.{id}.v2)
@@ -363,6 +369,9 @@ export class KickBot {
                 isBroadcaster: data.sender?.id != null
                     && String(data.sender.id) === String(channelInfo.broadcasterId),
                 isMod: data.sender?.is_moderator || data.sender?.is_staff,
+                // Kick sends the chatter's badges as sender.identity.badges [{ type: 'subscriber' | 'founder' | 'vip' | 'moderator' … }].
+                isVip: kickBadge(data.sender, 'vip'),
+                isSubscriber: kickBadge(data.sender, 'subscriber') || kickBadge(data.sender, 'founder'),
                 reply: (text) => this.sendMessage(chatroomId, text)
             });
 

@@ -1,0 +1,1716 @@
+{
+ "generated": "2026-11-22 from production information_schema by scripts/privacy/schema-snapshot.mjs (names only)",
+ "tables": {
+  "achievement_stats": [
+   "first_completed_by",
+   "last_completed_by"
+  ],
+  "activity_audits": [
+   "requested_by"
+  ],
+  "activity_audit_actions": [
+   "requested_by"
+  ],
+  "activity_audit_action_targets": [
+   "user_id"
+  ],
+  "activity_audit_members": [
+   "user_id"
+  ],
+  "activity_logs": [
+   "user_id"
+  ],
+  "activity_watch_sessions": [
+   "user_id"
+  ],
+  "afk_statuses": [
+   "user_id"
+  ],
+  "ai_dj_blacklist": [
+   "added_by"
+  ],
+  "ai_dj_favorites": [
+   "added_by"
+  ],
+  "ai_dj_playlists": [
+   "created_by"
+  ],
+  "ai_mod_labels": [
+   "labelled_by",
+   "user_id"
+  ],
+  "animal_image_history": [
+   "user_id"
+  ],
+  "announcement_posts": [
+   "created_by"
+  ],
+  "anti_nuke_whitelist": [
+   "user_id"
+  ],
+  "audit_logs": [
+   "moderator_id",
+   "target_id",
+   "user_id"
+  ],
+  "audit_watch_channels": [
+   "updated_by"
+  ],
+  "audit_watch_roles": [
+   "updated_by"
+  ],
+  "automod_link_whitelist": [
+   "added_by",
+   "target_id"
+  ],
+  "automod_patterns": [
+   "auto_user_id",
+   "created_by"
+  ],
+  "automod_user_whitelist": [
+   "added_by",
+   "user_id"
+  ],
+  "autoresponders": [
+   "created_by"
+  ],
+  "autoroles_config": [
+   "backfill_started_by"
+  ],
+  "auto_role_categories": [
+   "added_by"
+  ],
+  "ban_requests": [
+   "decided_by",
+   "requested_by",
+   "target_id"
+  ],
+  "birthday_cards": [
+   "creator_user_id",
+   "thank_you_user_id",
+   "user_id"
+  ],
+  "birthday_card_likes": [
+   "user_id"
+  ],
+  "birthday_card_replies": [
+   "user_id"
+  ],
+  "birthday_card_signatures": [
+   "signer_user_id"
+  ],
+  "blacklisted_users": [
+   "blacklisted_by",
+   "confirmed_by",
+   "discord_user_id",
+   "platform_user_id"
+  ],
+  "blocked_images": [
+   "added_by",
+   "protected_user_id"
+  ],
+  "blocked_image_hits": [
+   "user_id"
+  ],
+  "bmc_announce": [
+   "added_by",
+   "user_id"
+  ],
+  "bmc_user_links": [
+   "account_id",
+   "user_id"
+  ],
+  "bot_creator_permissions": [
+   "user_id"
+  ],
+  "bot_messages": [
+   "last_edited_by"
+  ],
+  "bug_reports": [
+   "user_id"
+  ],
+  "cah_decks": [
+   "imported_by_user_id",
+   "owner_user_id"
+  ],
+  "cah_games": [
+   "current_czar_user_id",
+   "host_user_id"
+  ],
+  "card_collection": [
+   "user_id"
+  ],
+  "card_energy": [
+   "user_id"
+  ],
+  "catbot_achievements": [
+   "user_id"
+  ],
+  "catbot_catches": [
+   "user_id"
+  ],
+  "catbot_catnip": [
+   "user_id"
+  ],
+  "catbot_game_profile": [
+   "user_id"
+  ],
+  "catbot_game_stats": [
+   "user_id"
+  ],
+  "catbot_packs": [
+   "user_id"
+  ],
+  "catbot_prisms": [
+   "creator_id"
+  ],
+  "catbot_profiles": [
+   "user_id"
+  ],
+  "catbot_quests": [
+   "target",
+   "user_id"
+  ],
+  "catbot_season": [
+   "claimed",
+   "user_id"
+  ],
+  "catbot_wallets": [
+   "user_id"
+  ],
+  "cf_bot_thoughts": [
+   "submitted_by_user_id"
+  ],
+  "channel_access_watch": [
+   "converted_users",
+   "created_by"
+  ],
+  "channel_post_cooldowns": [
+   "user_id"
+  ],
+  "channel_purge_rules": [
+   "created_by",
+   "exempt_user_ids"
+  ],
+  "chatgpt_memory": [
+   "user_id"
+  ],
+  "chatgpt_persona": [
+   "set_by"
+  ],
+  "cinema_state": [
+   "started_by"
+  ],
+  "color_roles": [
+   "created_by"
+  ],
+  "colour_picker_roles": [
+   "added_by"
+  ],
+  "command_usage": [
+   "user_id"
+  ],
+  "command_usage_daily": [
+   "unique_users"
+  ],
+  "commission_spam_decisions": [
+   "decided_by",
+   "restored_by",
+   "user_id"
+  ],
+  "commission_spam_exemptions": [
+   "created_by"
+  ],
+  "community_goals": [
+   "created_by"
+  ],
+  "community_goal_payouts": [
+   "user_id"
+  ],
+  "community_support_entries": [
+   "target_twitch_id",
+   "user_id"
+  ],
+  "community_support_shoutouts": [
+   "user_id"
+  ],
+  "community_twitch_links": [
+   "discord_user_id",
+   "twitch_user_id"
+  ],
+  "competition_entries": [
+   "user_id"
+  ],
+  "confession_senders": [
+   "user_id"
+  ],
+  "counting_channels": [
+   "last_user_id"
+  ],
+  "counting_sabotage_guards": [
+   "user_id"
+  ],
+  "counting_stats": [
+   "user_id"
+  ],
+  "critter_autohunt": [
+   "user_id"
+  ],
+  "critter_battle_settings": [
+   "user_id"
+  ],
+  "critter_boss_hits": [
+   "user_id"
+  ],
+  "critter_boxes": [
+   "user_id"
+  ],
+  "critter_cookies": [
+   "user_id"
+  ],
+  "critter_cooldowns": [
+   "user_id"
+  ],
+  "critter_duels": [
+   "escrow_receiver",
+   "escrow_sender",
+   "sender",
+   "user1",
+   "user2"
+  ],
+  "critter_gems": [
+   "user_id"
+  ],
+  "critter_give_limits": [
+   "user_id"
+  ],
+  "critter_ledger": [
+   "receiver",
+   "sender"
+  ],
+  "critter_lottery_entries": [
+   "user_id"
+  ],
+  "critter_lottery_rounds": [
+   "last_winner"
+  ],
+  "critter_luck": [
+   "user_id"
+  ],
+  "critter_marriages": [
+   "user1",
+   "user2"
+  ],
+  "critter_owned": [
+   "user_id"
+  ],
+  "critter_points_member": [
+   "user_id"
+  ],
+  "critter_points_user": [
+   "user_id"
+  ],
+  "critter_prayers": [
+   "receiver",
+   "sender"
+  ],
+  "critter_profiles": [
+   "user_id"
+  ],
+  "critter_proposals": [
+   "receiver",
+   "sender"
+  ],
+  "critter_quests": [
+   "target",
+   "user_id"
+  ],
+  "critter_rings": [
+   "user_id"
+  ],
+  "critter_teams": [
+   "user_id"
+  ],
+  "critter_team_active": [
+   "user_id"
+  ],
+  "critter_team_slots": [
+   "user_id"
+  ],
+  "critter_tier_counts": [
+   "user_id"
+  ],
+  "critter_wallet": [
+   "user_id"
+  ],
+  "critter_wallpapers_owned": [
+   "user_id"
+  ],
+  "critter_weapons": [
+   "user_id"
+  ],
+  "critter_weapon_perks": [
+   "user_id"
+  ],
+  "cross_channel_spam": [
+   "user_id"
+  ],
+  "custom_bots": [
+   "owner_user_id"
+  ],
+  "custom_commands_kv": [
+   "user_id"
+  ],
+  "custom_embeds": [
+   "created_by"
+  ],
+  "daily_joints": [
+   "user_id"
+  ],
+  "digimon_dna": [
+   "from_id",
+   "to_id"
+  ],
+  "digimon_evolutions": [
+   "from_id",
+   "to_id"
+  ],
+  "digimon_inventory": [
+   "user_id"
+  ],
+  "digimon_market": [
+   "buyer_id",
+   "seller_id"
+  ],
+  "digimon_quiz_results": [
+   "user_id"
+  ],
+  "digimon_trades": [
+   "from_user",
+   "to_user"
+  ],
+  "discord_app_installs": [
+   "user_id"
+  ],
+  "dm_spam_reports": [
+   "reported_user_id",
+   "reporter_user_id",
+   "reviewed_by"
+  ],
+  "dnd_active_conditions": [
+   "participant_id"
+  ],
+  "dnd_campaigns": [
+   "dm_user_id"
+  ],
+  "dnd_campaign_players": [
+   "user_id"
+  ],
+  "dnd_characters": [
+   "imported_from",
+   "user_id"
+  ],
+  "dnd_dice_rolls": [
+   "user_id"
+  ],
+  "dnd_parties": [
+   "leader_user_id"
+  ],
+  "dnd_party_invites": [
+   "invited_by_user_id",
+   "invited_user_id"
+  ],
+  "dnd_party_members": [
+   "user_id"
+  ],
+  "dnd_pvp_matches": [
+   "challenger_id",
+   "challenger_user_id",
+   "defender_user_id",
+   "winner_id"
+  ],
+  "dnd_session_messages": [
+   "user_id"
+  ],
+  "economy": [
+   "user_id"
+  ],
+  "economy_transactions": [
+   "related_user_id",
+   "user_id"
+  ],
+  "emoji_hunts": [
+   "host_id"
+  ],
+  "emoji_hunt_leaderboard": [
+   "user_id"
+  ],
+  "emoji_hunt_participants": [
+   "user_id"
+  ],
+  "emoji_usage": [
+   "user_id"
+  ],
+  "epic_sprite_accounts": [
+   "account_id"
+  ],
+  "epic_sprite_buyback": [
+   "account_id"
+  ],
+  "epic_sprite_discord_embeds": [
+   "posted_by_discord_id",
+   "sprite_account_id"
+  ],
+  "epic_sprite_discord_links": [
+   "discord_user_id",
+   "sprite_account_id"
+  ],
+  "epic_sprite_events": [
+   "account_id"
+  ],
+  "event_reminder_optouts": [
+   "user_id"
+  ],
+  "event_schedule_events": [
+   "user_id"
+  ],
+  "event_schedule_posts": [
+   "user_id"
+  ],
+  "event_subscriptions": [
+   "user_id"
+  ],
+  "fishing_guild_stats": [
+   "user_id"
+  ],
+  "fishing_inventory": [
+   "user_id"
+  ],
+  "fishing_players": [
+   "user_id"
+  ],
+  "fishing_records": [
+   "user_id"
+  ],
+  "fishing_tournaments": [
+   "started_by",
+   "winner_id"
+  ],
+  "fishing_tournament_entries": [
+   "user_id"
+  ],
+  "form_dm_deliveries": [
+   "user_id"
+  ],
+  "form_replies": [
+   "recipient_id",
+   "sender_id"
+  ],
+  "form_sessions": [
+   "user_id"
+  ],
+  "form_submissions": [
+   "user_id"
+  ],
+  "fourthwall_connections": [
+   "connected_by"
+  ],
+  "fourthwall_tracked_shops": [
+   "added_by"
+  ],
+  "fourtwenty_panels": [
+   "bot_user_id",
+   "created_by"
+  ],
+  "gambling_history": [
+   "user_id"
+  ],
+  "game_achievements": [
+   "user_id"
+  ],
+  "game_history": [
+   "opponent_id",
+   "user_id"
+  ],
+  "game_patch_watchers": [
+   "created_by"
+  ],
+  "game_stats": [
+   "user_id"
+  ],
+  "gat_contributors": [
+   "user_id"
+  ],
+  "gat_encounters": [
+   "caught_by"
+  ],
+  "gat_players": [
+   "user_id"
+  ],
+  "gat_stickers": [
+   "user_id"
+  ],
+  "gat_trees": [
+   "last_watered_by",
+   "planted_by"
+  ],
+  "gh_account_achievements": [
+   "account_id"
+  ],
+  "gh_account_cosmetics": [
+   "account_id"
+  ],
+  "gh_account_quests": [
+   "account_id",
+   "target"
+  ],
+  "gh_account_staff": [
+   "account_id"
+  ],
+  "gh_account_stats": [
+   "account_id",
+   "quests_claimed"
+  ],
+  "gh_account_upgrades": [
+   "account_id"
+  ],
+  "gh_account_varieties": [
+   "account_id"
+  ],
+  "gh_breeding": [
+   "account_id"
+  ],
+  "gh_challenges": [
+   "target"
+  ],
+  "gh_config": [
+   "updated_by"
+  ],
+  "gh_daily_claims": [
+   "account_id"
+  ],
+  "gh_identities": [
+   "account_id",
+   "platform_user_id"
+  ],
+  "gh_identity_events": [
+   "account_id"
+  ],
+  "gh_inventory": [
+   "account_id"
+  ],
+  "gh_ledger": [
+   "account_id"
+  ],
+  "gh_link_codes": [
+   "account_id"
+  ],
+  "gh_notifications": [
+   "account_id"
+  ],
+  "gh_orders": [
+   "account_id"
+  ],
+  "gh_plots": [
+   "account_id"
+  ],
+  "gh_replants": [
+   "account_id"
+  ],
+  "gh_season_standings": [
+   "account_id"
+  ],
+  "gh_sessions": [
+   "account_id"
+  ],
+  "gh_varieties": [
+   "first_bred_by"
+  ],
+  "giveaways": [
+   "created_by",
+   "last_rerolled_by"
+  ],
+  "giveaway_host_roles": [
+   "added_by"
+  ],
+  "giveaway_panels": [
+   "updated_by"
+  ],
+  "global_ban_action_log": [
+   "performed_by",
+   "user_id"
+  ],
+  "global_ban_appeals": [
+   "user_id"
+  ],
+  "global_ban_auto_aggregate": [
+   "guild_owner_id",
+   "moderator_id",
+   "user_id"
+  ],
+  "global_ban_entries": [
+   "reporter_id",
+   "user_id"
+  ],
+  "global_ban_reports": [
+   "reporter_id",
+   "reviewed_by",
+   "target_user_id"
+  ],
+  "global_ban_votes": [
+   "voter_id"
+  ],
+  "grow_competitions": [
+   "winner_user_id"
+  ],
+  "grow_harvest_stats": [
+   "user_id"
+  ],
+  "grow_journals": [
+   "user_id"
+  ],
+  "grow_reminders": [
+   "user_id"
+  ],
+  "grow_timers": [
+   "user_id"
+  ],
+  "guilds": [
+   "owner_id",
+   "protection_paused_by"
+  ],
+  "guild_bot_mapping": [
+   "assigned_by"
+  ],
+  "guild_feature_config": [
+   "updated_by"
+  ],
+  "guild_feature_flags": [
+   "configured_by"
+  ],
+  "guild_join_requests": [
+   "user_id"
+  ],
+  "guild_language_prefs": [
+   "set_by"
+  ],
+  "guild_live_channel_rules": [
+   "excluded_user_ids",
+   "included_user_ids"
+  ],
+  "guild_retire_state": [
+   "retired_by"
+  ],
+  "guild_scans": [
+   "started_by"
+  ],
+  "guild_scan_templates": [
+   "attributed_by",
+   "attributed_to"
+  ],
+  "guild_streamer_blocklist": [
+   "added_by",
+   "platform_user_id",
+   "streamer_discord_id"
+  ],
+  "guild_theme": [
+   "updated_by"
+  ],
+  "habits": [
+   "user_id"
+  ],
+  "heists": [
+   "host_id"
+  ],
+  "heist_participants": [
+   "user_id"
+  ],
+  "heist_results": [
+   "user_id"
+  ],
+  "heist_rewards": [
+   "user_id"
+  ],
+  "heist_stats": [
+   "user_id"
+  ],
+  "holiday_countdown_auto_replies": [
+   "posted_by_user_id"
+  ],
+  "infractions": [
+   "moderator_id",
+   "user_id"
+  ],
+  "invite_tracker_logs": [
+   "inviter_id",
+   "user_id"
+  ],
+  "invite_tracking": [
+   "inviter_id"
+  ],
+  "joint_claims": [
+   "user_id"
+  ],
+  "join_gate_applications": [
+   "decided_by",
+   "user_id"
+  ],
+  "join_gate_config": [
+   "inactive_exempt_users"
+  ],
+  "join_gate_events": [
+   "user_id"
+  ],
+  "join_rejoin_resets": [
+   "reset_by",
+   "user_id"
+  ],
+  "kbd_banlist": [
+   "added_by",
+   "platform_user_id"
+  ],
+  "kbd_enforcement_log": [
+   "target_user_id"
+  ],
+  "kbd_link_offenses": [
+   "platform_user_id"
+  ],
+  "kbd_malicious_sites": [
+   "added_by"
+  ],
+  "kbd_managers": [
+   "added_by",
+   "tokes_user_id"
+  ],
+  "kbd_unbanlist": [
+   "added_by",
+   "platform_user_id"
+  ],
+  "kofi_claim_codes": [
+   "user_id"
+  ],
+  "kofi_links": [
+   "user_id"
+  ],
+  "kofi_supporters": [
+   "user_id"
+  ],
+  "kofi_transactions": [
+   "user_id"
+  ],
+  "lastfm_accounts": [
+   "discord_id"
+  ],
+  "leveling": [
+   "user_id"
+  ],
+  "level_voice_sessions": [
+   "user_id"
+  ],
+  "lfg_participants": [
+   "user_id"
+  ],
+  "lfg_posts": [
+   "creator_id"
+  ],
+  "link_policy_decisions": [
+   "decided_by",
+   "host",
+   "user_id"
+  ],
+  "link_policy_domains": [
+   "created_by"
+  ],
+  "live_announcements": [
+   "discord_user_id"
+  ],
+  "live_role_grants": [
+   "user_id"
+  ],
+  "lockdowns": [
+   "locked_by"
+  ],
+  "loyalty_points": [
+   "user_id"
+  ],
+  "loyalty_redemptions": [
+   "user_id"
+  ],
+  "loyalty_rewards": [
+   "created_by"
+  ],
+  "member_activity": [
+   "user_id"
+  ],
+  "member_join_history": [
+   "user_id"
+  ],
+  "member_purge_jobs": [
+   "started_by",
+   "user_id"
+  ],
+  "mentors": [
+   "user_id"
+  ],
+  "message_highlights": [
+   "author_id",
+   "pinned_by_user_id"
+  ],
+  "message_logs": [
+   "author_id"
+  ],
+  "message_revisions": [
+   "author_id"
+  ],
+  "message_stats": [
+   "user_id"
+  ],
+  "moderation_reason_aliases": [
+   "created_by"
+  ],
+  "modmail_blocked_users": [
+   "blocked_by",
+   "user_id"
+  ],
+  "modmail_messages": [
+   "author_id"
+  ],
+  "modmail_threads": [
+   "closed_by",
+   "user_id"
+  ],
+  "music_config": [
+   "max_playlists_per_user"
+  ],
+  "music_play_log": [
+   "author",
+   "requester_id",
+   "skipped_by",
+   "spotify_account"
+  ],
+  "music_queues": [
+   "bot_user_id"
+  ],
+  "music_quiz_scores": [
+   "user_id"
+  ],
+  "music_quiz_sessions": [
+   "host_id"
+  ],
+  "music_user_metrics": [
+   "user_id"
+  ],
+  "music_user_skip_stats": [
+   "user_id"
+  ],
+  "name_filter_reviews": [
+   "decided_by",
+   "user_id"
+  ],
+  "network_member_activity": [
+   "guilds_banned_from",
+   "guilds_kicked_from",
+   "user_id"
+  ],
+  "owo_cooldowns": [
+   "user_id"
+  ],
+  "owo_lottery_round": [
+   "last_winner"
+  ],
+  "owo_marriage": [
+   "user1",
+   "user2"
+  ],
+  "owo_points_member": [
+   "user_id"
+  ],
+  "owo_points_user": [
+   "user_id"
+  ],
+  "owo_propose": [
+   "receiver",
+   "sender"
+  ],
+  "owo_transaction": [
+   "sender"
+  ],
+  "owo_user_battle": [
+   "escrow_receiver",
+   "escrow_sender",
+   "sender",
+   "user1",
+   "user2"
+  ],
+  "owo_user_pray": [
+   "receiver",
+   "sender"
+  ],
+  "owo_zoo": [
+   "user_id"
+  ],
+  "peak_activity_hours": [
+   "active_users"
+  ],
+  "phishing_detections": [
+   "user_id"
+  ],
+  "pokemon_battles": [
+   "challenger_id",
+   "opponent_id",
+   "winner_id"
+  ],
+  "pokemon_data": [
+   "evolution_from",
+   "evolution_to"
+  ],
+  "pokemon_market": [
+   "seller_user_id"
+  ],
+  "pokemon_trades": [
+   "user1_id",
+   "user2_id"
+  ],
+  "polls": [
+   "creator_id"
+  ],
+  "poll_bets": [
+   "user_id"
+  ],
+  "poll_votes": [
+   "user_id"
+  ],
+  "prefix_command_aliases": [
+   "created_by"
+  ],
+  "privacy_actions_log": [
+   "user_id"
+  ],
+  "productivity_tasks": [
+   "user_id"
+  ],
+  "protection_allowlist": [
+   "added_by",
+   "target_id"
+  ],
+  "push_preferences": [
+   "discord_user_id"
+  ],
+  "push_subscriptions": [
+   "discord_user_id"
+  ],
+  "qotd_cards": [
+   "created_by"
+  ],
+  "qotd_decks": [
+   "created_by"
+  ],
+  "qotd_queue": [
+   "added_by"
+  ],
+  "qotd_suggestions": [
+   "reviewed_by",
+   "user_id"
+  ],
+  "quarantined_users": [
+   "quarantined_by",
+   "user_id"
+  ],
+  "quotes_enhanced": [
+   "added_by",
+   "user_id"
+  ],
+  "raid_incidents": [
+   "resolved_by"
+  ],
+  "raid_lockdowns": [
+   "ended_by",
+   "started_by"
+  ],
+  "raid_waves": [
+   "undone_by"
+  ],
+  "rank_card_settings": [
+   "user_id"
+  ],
+  "recurring_events": [
+   "creator_id"
+  ],
+  "reminders": [
+   "user_id"
+  ],
+  "role_persistence": [
+   "user_id"
+  ],
+  "rumble_stream_keys": [
+   "added_by",
+   "discord_user_id"
+  ],
+  "scammer_watchlist": [
+   "added_by",
+   "user_id"
+  ],
+  "scam_reports": [
+   "reported_user_id",
+   "reporter_id",
+   "resolved_by"
+  ],
+  "scheduled_announcements": [
+   "created_by"
+  ],
+  "scheduled_events_config": [
+   "creator_id"
+  ],
+  "scheduled_purges": [
+   "created_by"
+  ],
+  "schedule_events": [
+   "created_by",
+   "user_id"
+  ],
+  "schedule_templates": [
+   "added_by"
+  ],
+  "schedule_users": [
+   "discord_id",
+   "twitch_id"
+  ],
+  "seedbank_directory": [
+   "ships_to",
+   "user_id"
+  ],
+  "selfbot_detections": [
+   "user_id"
+  ],
+  "server_backups": [
+   "created_by_id"
+  ],
+  "server_stats": [
+   "active_users"
+  ],
+  "server_transfers": [
+   "initiated_by"
+  ],
+  "shop_inventory": [
+   "user_id"
+  ],
+  "shop_items": [
+   "max_per_user"
+  ],
+  "showcase_channels": [
+   "added_by"
+  ],
+  "showcase_items": [
+   "creator_id"
+  ],
+  "smoke_circles": [
+   "host_id"
+  ],
+  "smoke_circle_participants": [
+   "user_id"
+  ],
+  "social_profiles": [
+   "user_id"
+  ],
+  "spam_profiles": [
+   "user_id"
+  ],
+  "spotify_links": [
+   "spotify_user",
+   "user_id"
+  ],
+  "statrole_grants": [
+   "user_id"
+  ],
+  "steam_game_nights": [
+   "host_id"
+  ],
+  "steam_game_night_rsvps": [
+   "discord_user_id"
+  ],
+  "steam_library_members": [
+   "discord_user_id"
+  ],
+  "steam_links": [
+   "discord_user_id"
+  ],
+  "steam_owned_games": [
+   "discord_user_id"
+  ],
+  "steam_watchers": [
+   "mention_user_ids"
+  ],
+  "sticky_messages": [
+   "created_by"
+  ],
+  "stoned_thoughts": [
+   "user_id"
+  ],
+  "strain_database": [
+   "user_id"
+  ],
+  "streamers": [
+   "discord_user_id",
+   "platform_user_id"
+  ],
+  "stream_bot_channels": [
+   "platform_user_id"
+  ],
+  "stream_bot_currency_balances": [
+   "viewer_id"
+  ],
+  "stream_bot_dispatch_queue": [
+   "target"
+  ],
+  "stream_bot_event_people": [
+   "platform_user_id"
+  ],
+  "stream_bot_group_members": [
+   "added_by",
+   "viewer_id"
+  ],
+  "stream_bot_media_requests": [
+   "decided_by",
+   "viewer_id"
+  ],
+  "stream_bot_music_bans": [
+   "created_by"
+  ],
+  "stream_bot_music_likes": [
+   "viewer_id"
+  ],
+  "stream_bot_music_playlist_items": [
+   "added_by"
+  ],
+  "stream_bot_music_requests": [
+   "decided_by",
+   "viewer_id"
+  ],
+  "stream_bot_profiles": [
+   "owner_discord_id"
+  ],
+  "stream_bot_quotes": [
+   "added_by",
+   "added_by_id",
+   "imported_from",
+   "said_by"
+  ],
+  "stream_bot_store_redemptions": [
+   "platform_user_id",
+   "viewer_id"
+  ],
+  "stream_bot_twitch_grants": [
+   "twitch_user_id"
+  ],
+  "stream_bot_variables": [
+   "owner"
+  ],
+  "stream_bot_viewers": [
+   "imported_from",
+   "platform_user_id"
+  ],
+  "stream_bot_viewer_history": [
+   "viewer_id"
+  ],
+  "stream_bot_widget_moderation": [
+   "blocked_by"
+  ],
+  "stream_bot_youtube_gate": [
+   "updated_by"
+  ],
+  "stream_destinations": [
+   "account_id"
+  ],
+  "stream_keys": [
+   "owner_id"
+  ],
+  "stream_platform_accounts": [
+   "owner_discord_id",
+   "platform_user_id"
+  ],
+  "stream_render_style": [
+   "updated_by"
+  ],
+  "suggestions": [
+   "reviewed_by",
+   "user_id"
+  ],
+  "suggestion_tags": [
+   "created_by"
+  ],
+  "suggestion_tag_assignments": [
+   "assigned_by"
+  ],
+  "suggestion_votes": [
+   "user_id"
+  ],
+  "tags": [
+   "creator_id"
+  ],
+  "takeover_archived_messages": [
+   "author_id"
+  ],
+  "takeover_profiles": [
+   "approved_by"
+  ],
+  "temp_access_config": [
+   "created_by"
+  ],
+  "temp_access_invites": [
+   "created_by"
+  ],
+  "temp_access_members": [
+   "user_id"
+  ],
+  "temp_roles": [
+   "assigned_by",
+   "user_id"
+  ],
+  "temp_voice_channels": [
+   "owner_id"
+  ],
+  "throne_guild_config": [
+   "set_by"
+  ],
+  "throne_notifications": [
+   "added_by"
+  ],
+  "throne_user_links": [
+   "user_id"
+  ],
+  "throne_webhook_subscriptions": [
+   "created_by"
+  ],
+  "tickets": [
+   "user_id"
+  ],
+  "ticket_feedback": [
+   "user_id"
+  ],
+  "ticket_forms": [
+   "dm_user_ids"
+  ],
+  "ticket_notes": [
+   "author_id"
+  ],
+  "ticket_panels": [
+   "extra_viewer_id"
+  ],
+  "ticket_transcripts": [
+   "user_id"
+  ],
+  "timed_moderation": [
+   "moderator_id",
+   "user_id"
+  ],
+  "time_capsules": [
+   "creator_id"
+  ],
+  "todo_items": [
+   "added_by",
+   "completed_by"
+  ],
+  "todo_lists": [
+   "created_by"
+  ],
+  "tokes": [
+   "user_id"
+  ],
+  "tokes_auto_responders": [
+   "created_by"
+  ],
+  "tokes_channels": [
+   "cooldown_user",
+   "owner_id"
+  ],
+  "tokes_channel_stats": [
+   "platform_user_id"
+  ],
+  "tokes_custom_commands": [
+   "created_by"
+  ],
+  "tokes_giveaways": [
+   "created_by"
+  ],
+  "tokes_giveaway_entries": [
+   "platform_user_id"
+  ],
+  "tokes_global_command_config": [
+   "updated_by"
+  ],
+  "tokes_moderation_actions": [
+   "issued_by",
+   "user_id"
+  ],
+  "tokes_platform_connections": [
+   "user_id"
+  ],
+  "tokes_profiles": [
+   "claimed_by_user_id",
+   "platform_user_id"
+  ],
+  "tokes_sessions": [
+   "started_by"
+  ],
+  "tokes_session_logs": [
+   "user_id"
+  ],
+  "tokes_session_participants": [
+   "platform_user_id"
+  ],
+  "tokes_spark_claims": [
+   "platform_user_id"
+  ],
+  "tokes_thoughts": [
+   "reviewed_by",
+   "submitted_by"
+  ],
+  "tokes_timers": [
+   "created_by"
+  ],
+  "tokes_trivia_active": [
+   "asked_by"
+  ],
+  "tokes_web_sessions": [
+   "user_id"
+  ],
+  "toke_group_sesh": [
+   "host_id"
+  ],
+  "toke_preferences": [
+   "user_id"
+  ],
+  "toke_sesh_participants": [
+   "user_id"
+  ],
+  "toke_sessions": [
+   "user_id"
+  ],
+  "toke_user_achievements": [
+   "user_id"
+  ],
+  "toke_user_stats": [
+   "user_id"
+  ],
+  "tournaments": [
+   "winner_id"
+  ],
+  "tournament_matches": [
+   "decided_by",
+   "reported_by",
+   "reported_winner_id",
+   "winner_id"
+  ],
+  "tournament_participants": [
+   "user_id"
+  ],
+  "trader_reputation": [
+   "user_id"
+  ],
+  "trades": [
+   "recipient_id"
+  ],
+  "trade_escrow": [
+   "buyer_id",
+   "resolved_by",
+   "seller_id"
+  ],
+  "trade_reviews": [
+   "reviewed_user_id"
+  ],
+  "trivia_scores": [
+   "user_id"
+  ],
+  "twitch_account_cache": [
+   "user_id"
+  ],
+  "twitch_action_audit_log": [
+   "triggered_by_discord_id"
+  ],
+  "twitch_ai_mod_queue": [
+   "chatter_user_id",
+   "reviewed_by_discord_id"
+  ],
+  "twitch_analytics_alerts_config": [
+   "email_digest_to",
+   "weekly_digest_dm_user_id"
+  ],
+  "twitch_analytics_share_tokens": [
+   "created_by_discord_id"
+  ],
+  "twitch_analytics_user_prefs": [
+   "discord_user_id"
+  ],
+  "twitch_anomaly_alerts": [
+   "resolved_by_discord_id"
+  ],
+  "twitch_automod_held": [
+   "moderator_user_id",
+   "user_id"
+  ],
+  "twitch_backfill_history": [
+   "trigger_user_id"
+  ],
+  "twitch_banned_summary": [
+   "total_banned"
+  ],
+  "twitch_bits_usage": [
+   "user_id"
+  ],
+  "twitch_channel_editors": [
+   "user_id"
+  ],
+  "twitch_chatter_sightings": [
+   "chatter_user_id"
+  ],
+  "twitch_chat_message_samples": [
+   "chatter_user_id"
+  ],
+  "twitch_chat_notifications": [
+   "chatter_user_id"
+  ],
+  "twitch_clips_catalog": [
+   "creator_id"
+  ],
+  "twitch_emote_usage": [
+   "owner_id"
+  ],
+  "twitch_follower_changes": [
+   "user_id"
+  ],
+  "twitch_guest_star_sessions": [
+   "moderator_user_id"
+  ],
+  "twitch_known_bot_bans": [
+   "user_id"
+  ],
+  "twitch_known_bot_checks": [
+   "user_id"
+  ],
+  "twitch_mod_actions": [
+   "moderator_user_id",
+   "target_user_id"
+  ],
+  "twitch_oauth_accounts": [
+   "discord_user_id",
+   "twitch_user_id"
+  ],
+  "twitch_raid_events": [
+   "other_user_id"
+  ],
+  "twitch_resub_messages": [
+   "user_id"
+  ],
+  "twitch_role_sync_config": [
+   "broadcaster_twitch_id"
+  ],
+  "twitch_role_sync_members": [
+   "discord_user_id",
+   "twitch_user_id"
+  ],
+  "twitch_schedule_custom_days": [
+   "updated_by"
+  ],
+  "twitch_shield_mode_events": [
+   "moderator_user_id"
+  ],
+  "twitch_shoutout_events": [
+   "counterpart_user_id"
+  ],
+  "twitch_sub_endings": [
+   "user_id"
+  ],
+  "twitch_suspicious_users": [
+   "user_id"
+  ],
+  "twitch_unban_events": [
+   "moderator_user_id",
+   "target_user_id"
+  ],
+  "twitch_unban_requests": [
+   "moderator_user_id",
+   "user_id"
+  ],
+  "twitch_user_follows": [
+   "follower_id"
+  ],
+  "twitch_vip_mod_changes": [
+   "target_user_id"
+  ],
+  "twitch_vod_transcripts": [
+   "requested_by_discord_id"
+  ],
+  "twitch_warnings": [
+   "moderator_user_id",
+   "user_id"
+  ],
+  "tz_users": [
+   "user_id"
+  ],
+  "user_achievements": [
+   "user_id"
+  ],
+  "user_alert_zones": [
+   "user_id"
+  ],
+  "user_birthdays": [
+   "user_id"
+  ],
+  "user_consents": [
+   "user_id"
+  ],
+  "user_daily_challenges": [
+   "user_id"
+  ],
+  "user_digimon": [
+   "dna_partner_id",
+   "user_id"
+  ],
+  "user_digimon_dex": [
+   "user_id"
+  ],
+  "user_economy": [
+   "user_id"
+  ],
+  "user_flag_observations": [
+   "user_id"
+  ],
+  "user_inventory": [
+   "user_id"
+  ],
+  "user_language_prefs": [
+   "user_id"
+  ],
+  "user_levels": [
+   "user_id"
+  ],
+  "user_linked_role_tokens": [
+   "discord_user_id"
+  ],
+  "user_pets": [
+   "user_id"
+  ],
+  "user_playlists": [
+   "user_id"
+  ],
+  "user_pokedex": [
+   "user_id"
+  ],
+  "user_pokemon": [
+   "user_id"
+  ],
+  "user_preferences": [
+   "discord_user_id"
+  ],
+  "user_privacy_settings": [
+   "user_id"
+  ],
+  "user_suggestion_stats": [
+   "user_id"
+  ],
+  "vault_files": [
+   "owner_id"
+  ],
+  "vault_members": [
+   "added_by",
+   "user_id"
+  ],
+  "vault_share_links": [
+   "created_by"
+  ],
+  "vault_uploads": [
+   "owner_id"
+  ],
+  "vc_sound_files": [
+   "added_by"
+  ],
+  "voice_activity": [
+   "user_id"
+  ],
+  "voice_channel_guards": [
+   "allowed_user_id",
+   "allowed_user_ids"
+  ],
+  "voice_clone_consents": [
+   "attested_by",
+   "recorded_by",
+   "region_exception_by",
+   "user_id"
+  ],
+  "voice_clone_events": [
+   "user_id"
+  ],
+  "voice_clone_invites": [
+   "invited_by",
+   "revoked_by",
+   "user_id"
+  ],
+  "voice_clone_usage_daily": [
+   "user_id"
+  ],
+  "voice_clone_voices": [
+   "live_owner",
+   "owner_user_id"
+  ],
+  "voice_pins": [
+   "pinned_by"
+  ],
+  "voice_reader_user_voices": [
+   "user_id"
+  ],
+  "voice_recordings": [
+   "bot_user_id",
+   "started_by",
+   "stopped_by"
+  ],
+  "voice_transcription_optouts": [
+   "user_id"
+  ],
+  "voice_transcription_segments": [
+   "user_id"
+  ],
+  "voice_transcription_sessions": [
+   "starter_user_id"
+  ],
+  "webhook_config": [
+   "created_by"
+  ],
+  "weekly_recap_config": [
+   "created_by"
+  ],
+  "wellness_mood_tracking": [
+   "user_id"
+  ],
+  "wellness_pomodoro_sessions": [
+   "user_id"
+  ],
+  "windrose_audit": [
+   "discord_id"
+  ],
+  "windrose_backups": [
+   "created_by"
+  ],
+  "windrose_pending_config": [
+   "staged_by"
+  ],
+  "windrose_users": [
+   "discord_id",
+   "granted_by"
+  ],
+  "word_game_channels": [
+   "created_by"
+  ],
+  "word_game_sessions": [
+   "host_user_id"
+  ],
+  "word_game_stats": [
+   "user_id"
+  ],
+  "word_list": [
+   "added_by"
+  ],
+  "member_activity_totals": [
+   "user_id"
+  ]
+ }
+}

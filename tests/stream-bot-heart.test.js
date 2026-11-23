@@ -22,8 +22,10 @@ import { overlayDemo } from '../scripts/site-shots/stream-bot-overlays-demo.mjs'
 /*
  * Heart rate (Studio 0.2.14; core/stream-bot/heart): readings from the owner's watch through Studio, Pulsoid as the fallback.
  *   rules     above / below / crossing, held for N seconds, cooldown, re-arming, gaps; the trigger's settings and match
- *   service   Studio readings, Pulsoid kept aside until Studio is silent for 10 s and back again, this stream's figures,
- *             {heart.*}, rules → one unstored heart.rate event per rule, Studio's heart.rate request and its refusals
+ *   service   Studio readings, Pulsoid kept aside through a normal pause (60 s, Studio 0.2.20) and taking over 10 s after
+ *             Studio says the link is down, and back again, this stream's figures, {heart.*}, rules → one unstored
+ *             heart.rate event per rule, Studio's heart.rate request and its refusals; a 25 s pause stays live and
+ *             unmarked until 20 s, 'off' ends the number at once
  *   pulsoid   a fake WebSocket: the token in a header (never the URL), v2 messages, a refused token stops, a drop reconnects
  *   overlay   the heartrate type, its settings, the live frames, Test frames, the OBS page, the route's CSRF exemption
  *   storage   the Pulsoid token encrypted, masked in the privacy export, never in a reading table
@@ -133,18 +135,31 @@ function harness(automations = []) {
 }
 const settle = () => new Promise((r) => setImmediate(r));
 
-test('service: Pulsoid waits while Studio is fresh, takes over after 10 s of silence, and hands back', async () => {
+test('service: Pulsoid waits through a normal pause, takes over once Studio says the link is down, and hands back', async () => {
     const h = harness();
+    const conn = { kind: 'studio', profileId: 2 };
     assert.equal(h.svc.currentSource(2), null);
     assert.equal(h.svc.reading(2, 'studio', { bpm: 80 }), 'ok');
     h.at(1000);
     assert.equal(h.svc.reading(2, 'pulsoid', { bpm: 95 }), 'standby', 'Studio sent something within 10 s');
     assert.equal(h.svc.view(2).bpm, 80);
     assert.equal(h.svc.currentSource(2), 'studio');
+    // Studio 0.2.20: a 25 s pause with the link held is not a reason to switch
+    h.at(24_000);
+    assert.equal(h.svc.reading(2, 'pulsoid', { bpm: 96 }), 'standby', 'a 25 s pause: no flip');
+    assert.deepEqual([h.svc.view(2).bpm, h.svc.view(2).source, h.svc.currentSource(2)], [80, 'studio', 'studio']);
+    h.at(34_900);
+    assert.equal(h.svc.reading(2, 'pulsoid', { bpm: 96 }), 'standby', '59.9 s still counts as Studio');
+    h.at(200);
+    assert.equal(h.svc.reading(2, 'pulsoid', { bpm: 96 }), 'ok', 'a minute of silence: Pulsoid is used');
+    assert.equal(h.svc.reading(2, 'studio', { bpm: 81 }), 'ok', 'Studio again at once');
+    // a real link loss: Studio says reconnecting, and Pulsoid may take over 10 s after the last reading (the 0.2.19 rule)
+    h.at(1000);
+    await h.svc.onRequest(conn, 'heart.link', { state: 'reconnecting' });
     h.at(8500);
     assert.equal(h.svc.reading(2, 'pulsoid', { bpm: 96 }), 'standby', '9.5 s still counts as fresh');
     h.at(600);
-    assert.equal(h.svc.reading(2, 'pulsoid', { bpm: 97 }), 'ok', 'over 10 s: Pulsoid is used');
+    assert.equal(h.svc.reading(2, 'pulsoid', { bpm: 97 }), 'ok', 'over 10 s after a real link loss: Pulsoid is used');
     assert.deepEqual([h.svc.view(2).bpm, h.svc.view(2).source, h.svc.currentSource(2)], [97, 'pulsoid', 'pulsoid']);
     h.at(1000);
     assert.equal(h.svc.reading(2, 'studio', { bpm: 82 }), 'ok');
@@ -153,7 +168,7 @@ test('service: Pulsoid waits while Studio is fresh, takes over after 10 s of sil
     assert.equal(h.svc.reading(2, 'pulsoid', { bpm: 99 }), 'standby');
     assert.equal(h.svc.reading(2, 'bluetooth', { bpm: 99 }), 'bad');
     assert.equal(h.svc.reading(2, 'studio', { bpm: 'fast' }), 'bad');
-    h.at(HEART_LIMITS.freshMs + 1);
+    h.at(HEART_LIMITS.studioHoldMs + 1);
     assert.equal(h.svc.currentSource(2), null, 'nothing fresh from either');
     assert.equal(h.svc.view(3).bpm, null, 'another profile has nothing');
 });
@@ -167,19 +182,127 @@ test('service: this stream\'s figures, the graph, {heart.*}, the overlay feed an
     h.svc.reading(2, 'studio', { bpm: 121 });
     h.svc.reading(2, 'studio', { bpm: 122 });
     assert.equal(h.svc.view(2).history.length, 5, 'two readings in one second share a point');
-    assert.deepEqual(h.svc.templateValues(2), { 'heart.bpm': '122', 'heart.max': '122', 'heart.min': '90', 'heart.avg': '111' });
+    assert.deepEqual(h.svc.templateValues(2), { 'heart.bpm': '122', 'heart.max': '122', 'heart.min': '90', 'heart.avg': '111', 'heart.status': 'live' });
     assert.ok(h.views.length >= 4 && h.views.every(([pid]) => pid === 2), 'the overlays are fed');
     assert.ok(h.views.length <= 5, 'at most about once a second');
     h.svc.resetStream(2);
     assert.deepEqual([h.svc.view(2).min, h.svc.view(2).max, h.svc.view(2).count], [122, 122, 1], 'live: the figures start again from now');
-    h.at(16_000);
+    h.at(25_000);
+    assert.equal(h.svc.view(2).live, true, 'Studio 0.2.20: a 25 s pause keeps the number');
+    h.at(36_000);
     assert.equal(h.svc.view(2).live, false);
     assert.equal(h.svc.templateValues(2)['heart.bpm'], '', 'no current number without a recent reading');
     assert.equal(h.svc.templateValues(2)['heart.max'], '122', 'the stream figures stay');
     h.at(HEART_LIMITS.statsResetMs);
     h.svc.reading(2, 'studio', { bpm: 70 });
     assert.deepEqual([h.svc.view(2).min, h.svc.view(2).max, h.svc.view(2).count], [70, 70, 1], '6 h later the figures start again by themselves');
-    assert.deepEqual(h.svc.templateValues(9), { 'heart.bpm': '', 'heart.max': '', 'heart.min': '', 'heart.avg': '' });
+    assert.deepEqual(h.svc.templateValues(9), { 'heart.bpm': '', 'heart.max': '', 'heart.min': '', 'heart.avg': '', 'heart.status': '' });
+});
+
+test('service (Studio 0.2.19, 0.2.20 hold): heart.link marks the last reading reconnecting for up to 60 s, then it goes', async () => {
+    const h = harness();
+    const conn = { kind: 'studio', profileId: 2 };
+    await h.svc.onRequest(conn, 'heart.rate', { bpm: 88 });
+    assert.equal(h.svc.view(2).reconnecting, false);
+    const before = h.views.length;
+    h.at(1500);
+    assert.deepEqual(await h.svc.onRequest(conn, 'heart.link', { state: 'reconnecting' }), { ok: true });
+    assert.equal(h.views.length, before + 1, 'the overlay hears it at once');
+    assert.deepEqual([h.views.at(-1)[1].bpm, h.views.at(-1)[1].reconnecting, h.views.at(-1)[1].live], [88, true, true]);
+    assert.deepEqual([h.svc.templateValues(2)['heart.bpm'], h.svc.templateValues(2)['heart.status']], ['88', 'reconnecting'], '{heart.bpm} keeps the last value');
+    await h.svc.onRequest(conn, 'heart.link', { state: 'reconnecting' });
+    assert.equal(h.views.length, before + 1, 'no frame without a change');
+    h.at(57_000);
+    assert.deepEqual([h.svc.view(2).live, h.svc.templateValues(2)['heart.bpm']], [true, '88'], 'still held at 58.5 s');
+    h.at(1_600);
+    assert.deepEqual([h.svc.view(2).live, h.svc.templateValues(2)['heart.bpm'], h.svc.templateValues(2)['heart.status']], [false, '', ''], 'after 60 s there is no current number');
+    // the link comes back: a new reading clears it even before Studio says live
+    await h.svc.onRequest(conn, 'heart.rate', { bpm: 90 });
+    assert.equal(h.svc.view(2).reconnecting, false);
+    // no word from Studio, but no reading for gapMs (20 s since 0.2.20): reconnecting too; a shorter pause is not marked
+    h.at(HEART_LIMITS.gapMs - 1000);
+    assert.equal(h.svc.view(2).reconnecting, false, 'a 19 s pause is shown as it is');
+    assert.equal(h.svc.templateValues(2)['heart.status'], 'live');
+    h.at(1000);
+    assert.equal(h.svc.view(2).reconnecting, true);
+    assert.equal(h.svc.templateValues(2)['heart.status'], 'reconnecting');
+    // refusals
+    await assert.rejects(h.svc.onRequest({ kind: 'overlay', profileId: 2 }, 'heart.link', { state: 'live' }), (e) => e.code === 'bad_params');
+    await assert.rejects(h.svc.onRequest(conn, 'heart.link', { state: 'sideways' }), (e) => e.code === 'bad_params');
+    // (the two words above are over a minute old now that the number is held 60 s, so all linkPerMinute go in here)
+    for (let i = 0; i < HEART_LIMITS.linkPerMinute; i++) await h.svc.onRequest(conn, 'heart.link', { state: i % 2 ? 'live' : 'off' });
+    await assert.rejects(h.svc.onRequest(conn, 'heart.link', { state: 'live' }), (e) => e.code === 'rate');
+    // a link word for a profile with no reading never invents one
+    await h.svc.onRequest({ kind: 'studio', profileId: 7 }, 'heart.link', { state: 'reconnecting' });
+    assert.deepEqual([h.svc.view(7).bpm, h.svc.view(7).reconnecting, h.svc.templateValues(7)['heart.status']], [null, false, '']);
+});
+
+test('overlay (Studio 0.2.19): the heart widget marks a reconnecting link and keeps the number; Studio sends only the state', () => {
+    const js = read('dashboard/public/js/stream-bot-overlay.js');
+    assert.match(js, /var linkNode = el\('span', 'sbo-heart-status', 'reconnecting'\);/);
+    assert.match(js, /var HEART_HOLD = 60000;/, 'Studio 0.2.20: held 60 s');
+    assert.match(js, /var m = heartMarks\(W\.lastAt \? Date\.now\(\) - W\.lastAt : null, W\.reconnecting, cfg\.pauseToleranceSec\);/);
+    assert.match(js, /W\.box\.classList\.toggle\('is-stale', m\.stale\);/);
+    assert.match(js, /if \(h\.live && !h\.reconnecting\) W\.lastAt =/, 'a reconnecting frame keeps the time of the last reading');
+    const css = read('dashboard/public/css/stream-bot-overlay.css');
+    assert.match(css, /\.sbo-heart\.is-reconnecting \.sbo-heart-num \{ opacity: 0\.6; \}/);
+    assert.match(css, /\.sbo-heart-status\[hidden\] \{ display: none; \}/);
+    const studioMain = read('desktop/studio/src/main/main.js');
+    const call = studioMain.match(/engine\.request\('heart\.link', \{([^}]*)\}/);
+    assert.ok(call, 'Studio sends heart.link');
+    assert.deepEqual(call[1].split(',').map((x) => x.split(':')[0].trim()), ['state'], 'only the state, as the privacy page says');
+    assert.match(read('dashboard/views/studio-privacy.ejs'), /Whether the heart-rate link is live, being restored, or off \(one word, nothing else\)/);
+    assert.match(read('dashboard/views/studio-how-it-works.ejs'), /Studio 0\.2\.19 holds the link to the watch/);
+    assert.match(read('core/stream-bot/heart/index.js'), /\{ token: '\{heart\.status\}'/);
+});
+
+test('overlay (2026-11-22): a held pause shorter than pauseToleranceSec is not marked; reconnecting is marked at once; 60 s is stale', () => {
+    const js = read('dashboard/public/js/stream-bot-overlay.js');
+    const src = js.slice(js.indexOf('var HEART_HOLD = 60000;'), js.indexOf('function heartHide()'));
+    assert.match(src, /function heartMarks\(age, reconnecting, toleranceSec\)/);
+    const heartMarks = new Function(`${src}; return heartMarks;`)();
+    const at = (sec, rc = false, tol = 45) => { const m = heartMarks(sec == null ? null : sec * 1000, rc, tol); return [m.beating, m.marked, m.stale]; };
+    // [beating, marked, stale]
+    assert.deepEqual(at(0), [true, false, false]);
+    assert.deepEqual(at(25), [true, false, false], 'a 25 s pause on a held link: number kept, heart beating, not marked');
+    assert.deepEqual(at(44.9), [true, false, false], 'a 43 s Always On Display pause is not marked');
+    assert.deepEqual(at(45), [false, true, false], 'past the tolerance: marked');
+    assert.deepEqual(at(59.9), [false, true, false]);
+    assert.deepEqual(at(5, true), [false, true, false], 'the link is reconnecting: marked at once');
+    assert.deepEqual(at(60), [false, false, true], 'past 60 s: stale');
+    assert.deepEqual(at(60, true), [false, false, true]);
+    assert.deepEqual(at(null), [false, false, false], 'no reading yet');
+    assert.deepEqual([at(20, false, 15), at(20, false, 30)], [[false, true, false], [true, false, false]], 'the tolerance is the widget setting');
+    assert.deepEqual([at(9, false, 1), at(10, false, 1), at(54, false, 99), at(55, false, 99), at(44, false, undefined), at(45, false, undefined)],
+        [[true, false, false], [false, true, false], [true, false, false], [false, true, false], [true, false, false], [false, true, false]], 'clamped 10 to 55, 45 by default');
+    assert.match(js, /if \(W\.icon\) W\.icon\.classList\.toggle\('is-beating', m\.beating\);/);
+    assert.match(js, /var hide = Number\(cfg\.hideAfterSec\) \|\| 0;/, 'hideAfterSec unchanged');
+});
+
+test('service (Studio 0.2.20): the hold matches Studio and the overlay; off ends the number at once', async () => {
+    assert.deepEqual([HEART_LIMITS.liveMs, HEART_LIMITS.studioHoldMs, HEART_LIMITS.gapMs, HEART_LIMITS.freshMs], [60_000, 60_000, 20_000, 10_000]);
+    const studio = fs.readFileSync(path.join(root, 'desktop/studio/src/main/heart-rate.js'), 'utf8');
+    assert.match(studio, /resubscribeMs = staleMs, lostMs = 60000, holdMs = 60000/, 'Studio holds the same 60 s');
+    assert.match(studio, /staleMs = 20000/, 'and re-subscribes at 20 s (the overlay marks a held pause only after its pauseToleranceSec)');
+    const h = harness();
+    const conn = { kind: 'studio', profileId: 2 };
+    await h.svc.onRequest(conn, 'heart.rate', { bpm: 101 });
+    h.at(3000);
+    await h.svc.onRequest(conn, 'heart.link', { state: 'off' });
+    assert.deepEqual([h.svc.view(2).live, h.svc.templateValues(2)['heart.bpm']], [false, ''], 'heart rate switched off in Studio');
+    await h.svc.onRequest(conn, 'heart.rate', { bpm: 102 });
+    assert.equal(h.svc.view(2).live, true, 'a reading after it is live again');
+    // a pause on the held link: Studio stays 'live', and so does the number. 2026-11-22: a held link is never reported
+    // as reconnecting (a watch on Always On Display pauses 20 to 43 s a minute); the overlay marks a long pause itself.
+    await h.svc.onRequest(conn, 'heart.link', { state: 'live' });
+    h.at(15_000);
+    assert.deepEqual([h.svc.view(2).live, h.svc.view(2).reconnecting, h.svc.templateValues(2)['heart.status']], [true, false, 'live']);
+    h.at(28_000);
+    assert.deepEqual([h.svc.view(2).live, h.svc.view(2).reconnecting, h.svc.templateValues(2)['heart.bpm'], h.svc.templateValues(2)['heart.status']], [true, false, '102', 'live'], '43 s on a held link: kept, not marked');
+    await h.svc.onRequest(conn, 'heart.link', { state: 'reconnecting' });
+    assert.deepEqual([h.svc.view(2).live, h.svc.view(2).reconnecting, h.svc.templateValues(2)['heart.status']], [true, true, 'reconnecting'], 'Studio says the link is being restored: marked at once');
+    h.at(17_000);
+    assert.deepEqual([h.svc.view(2).live, h.svc.templateValues(2)['heart.bpm']], [false, ''], 'past 60 s: no current number');
 });
 
 test('service: rules raise one unstored heart.rate event per rule, with its settings', async () => {
@@ -194,7 +317,7 @@ test('service: rules raise one unstored heart.rate event per rule, with its sett
     assert.equal(pid, 2);
     assert.deepEqual([ev.type, ev.platform, ev.amount, ev.currency, ev.user], ['heart.rate', 'studio', 147, 'bpm', null]);
     assert.deepEqual(ev.metadata, { bpm: 147, line: 140, mode: 'above', direction: 'up', holdSec: 2, source: 'studio', rule: 'above:140:2:60' });
-    h.at(11_000);
+    h.at(HEART_LIMITS.studioHoldMs);   // Studio 0.2.20: Pulsoid takes over after a minute without Studio (was 10 s)
     h.svc.reading(2, 'pulsoid', { bpm: 55 });
     await settle();
     assert.equal(h.events.length, 2);
@@ -311,7 +434,9 @@ test('overlay: the Heart rate type, its settings and their checks', () => {
     assert.deepEqual([t.label, t.sourceName, t.audio], ['Heart rate', 'CertiFried Heart Rate', false]);
     assert.ok(OVERLAY_TYPES.some((x) => x.type === 'heartrate'));
     const d = defaultConfig('heartrate');
-    assert.deepEqual([d.showHeart, d.showGraph, d.graphSec, d.zones, d.warmAt, d.hotAt, d.hideAfterSec, d.label], [true, true, 60, true, 120, 150, 15, 'BPM']);
+    assert.deepEqual([d.showHeart, d.showGraph, d.graphSec, d.zones, d.warmAt, d.hotAt, d.hideAfterSec, d.label, d.pauseToleranceSec], [true, true, 60, true, 120, 150, 90, 'BPM', 45]);
+    assert.deepEqual([3, 30, 99, 'x', ''].map((p) => validateConfig('heartrate', { pauseToleranceSec: p }).value.pauseToleranceSec), [10, 30, 55, 45, 45], '2026-11-22: pause tolerance 10 to 55 s');
+    assert.ok(d.hideAfterSec * 1000 > HEART_LIMITS.liveMs, 'Studio 0.2.20: the default never hides a held reading');
     assert.equal(validateConfig('heartrate', { warmAt: 150, hotAt: 140 }).ok, false, 'red must be above amber');
     const v = validateConfig('heartrate', { graphSec: 999, hideAfterSec: -4, label: 'x'.repeat(50), accentColor: 'red', position: 'nowhere', warmAt: 110, hotAt: 160 });
     assert.ok(v.ok, v.errors.join());
@@ -351,8 +476,11 @@ test('overlay route and pages: CSRF exemption, settings page, OBS page, editor f
     assert.equal(frames[0][0], 'hello');
     assert.equal(frames[1][0], 'heart');
     const edit = read('dashboard/views/stream-bot/overlay-edit.ejs');
-    for (const k of ['showHeart', 'showGraph', 'graphSec', 'graphWidth', 'showStats', 'zones', 'warmAt', 'hotAt', 'warmColor', 'hotColor', 'hideAfterSec']) assert.ok(edit.includes(`data-cfg="${k}"`), k);
-    assert.match(edit, /'viewers', 'heartrate', 'events', 'chat'\]\.includes\(t\)/, 'it has a Test button');
+    for (const k of ['showHeart', 'showGraph', 'graphSec', 'graphWidth', 'showStats', 'zones', 'warmAt', 'hotAt', 'warmColor', 'hotColor', 'hideAfterSec', 'pauseToleranceSec']) assert.ok(edit.includes(`data-cfg="${k}"`), k);
+    assert.match(edit, /data-cfg="pauseToleranceSec" min="10" max="55"/);
+    // The Test section renders for every type in the _widget list (wave 4b added more types), so assert heartrate is in it and the button is there.
+    assert.match(edit, /const _widget = \[[^\]]*'heartrate'[^\]]*\]\.includes\(t\)/, 'heartrate is a widget type');
+    assert.match(edit, /<% if \(_widget\) \{ %>[\s\S]*data-test-widget>Send a test<\/button>/, 'it has a Test button');
     const js = read('dashboard/public/js/stream-bot-overlay.js');
     assert.match(js, /heart: function \(d\) \{ if \(type === 'heartrate'\)/);
     assert.match(js, /animationDuration = \(60 \/ Math\.max\(30, Math\.min\(240, bpm\)\)\)/, 'the beat follows the BPM');
@@ -400,7 +528,11 @@ test('privacy and help: the Studio pages say what is sent and kept; Studio sends
     assert.match(priv, /two small Bluetooth helpers/);
     const how = read('dashboard/views/studio-how-it-works.ejs');
     assert.match(how, /install <strong>Heart for Bluetooth<\/strong>/);
-    assert.match(how, /start broadcasting/);
+    // 0.2.17 rewrote this part: Heart for Bluetooth starts by itself, so the page tells the streamer what to do on the watch instead of "start broadcasting".
+    assert.match(how, /allow it <strong>Nearby devices<\/strong>/);
+    assert.match(how, /Open it and wait until it shows your heart rate/);
+    assert.match(how, /<strong>Always on<\/strong>/);
+    assert.match(how, /Find my watch/);
     const studioMain = read('desktop/studio/src/main/main.js');
     const call = studioMain.match(/engine\.request\('heart\.rate', \{([^}]*)\}/);
     assert.ok(call, 'Studio sends heart.rate');

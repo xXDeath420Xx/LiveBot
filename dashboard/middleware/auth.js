@@ -4,6 +4,7 @@ import logger from '../../utils/logger.js';
 import { isSuperAdmin } from '../../utils/constants.js';
 import { liveConfigAccess } from '../../core/protection-exempt.js';
 import { pendingReason, sendReconnecting } from '../services/bot-readiness.js';
+import { liveGuildAccess } from '../services/guild-access.js';
 
 /** The bot's Guild for this id, from whichever bot is in it. */
 function botGuild(req, guildId) {
@@ -159,8 +160,18 @@ export function checkGuildAdmin(req, res, next) {
             return res.redirect(`https://discord.com/oauth2/authorize?client_id=${botClientId}&permissions=1643797540086&scope=bot+applications.commands&guild_id=${req.params.guildId}&disable_guild_select=true`);
         }
 
-        req.guildObject = guildObject;
-        return next();
+        // The bitfield above is from login: confirm live (5-minute cache) that they still manage this server.
+        return liveGuildAccess(guildObject, req.user.id).then(live => {
+            if (live.ok === false) {
+                return res.status(403).render('error', { user: req.user, error: 'You no longer have permission to manage this server.' });
+            }
+            if (live.ok === null) logger.warn(`[checkGuildAdmin] live check unavailable for ${req.user.id} in ${req.params.guildId}: ${live.error}`);
+            req.guildObject = guildObject;
+            return next();
+        }).catch(e => {
+            logger.error('[checkGuildAdmin live check Error]', e);
+            res.status(500).render('error', { user: req.user, error: 'An unexpected error occurred while checking permissions.' });
+        });
     } catch (e) {
         logger.error('[checkGuildAdmin Error]', e);
         res.status(500).render('error', {
@@ -287,8 +298,16 @@ export function apiCheckGuildAdmin(req, res, next) {
             return res.status(403).json({ error: 'Bot is not in this server' });
         }
 
-        req.guildObject = guildObject;
-        next();
+        // The bitfield above is from login: confirm live (5-minute cache) that they still manage this server.
+        return liveGuildAccess(guildObject, req.user.id).then(live => {
+            if (live.ok === false) return res.status(403).json({ error: 'Insufficient permissions' });
+            if (live.ok === null) logger.warn(`[apiCheckGuildAdmin] live check unavailable for ${req.user.id} in ${req.params.guildId}: ${live.error}`);
+            req.guildObject = guildObject;
+            return next();
+        }).catch(e => {
+            logger.error('[apiCheckGuildAdmin live check Error]', e);
+            res.status(500).json({ error: 'Permission check failed' });
+        });
     } catch (e) {
         logger.error('[apiCheckGuildAdmin Error]', e);
         res.status(500).json({ error: 'Permission check failed' });

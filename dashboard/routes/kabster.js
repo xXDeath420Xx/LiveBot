@@ -24,6 +24,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import pool from '../../utils/db.js';
 import logger from '../../utils/logger.js';
+import { sealSecret, lookupHash } from '../../utils/secret-field.js';
 import { validateAnswerFor, MAX_NOTE } from '../../core/takeover-questions.js';
 import { getQuestionnaire } from '../../core/takeover-questionnaire.js';
 
@@ -45,7 +46,8 @@ function tooFast(token) {
 async function resolveToken(token) {
   if (typeof token !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(token)) return null;
   const [[row]] = await pool.execute(
-    'SELECT guild_id FROM takeover_questionnaire_links WHERE token = ? AND revoked = 0', [token]);
+    // Sealed at rest, found by its hash (privacy 2026-11-22); the plain match covers rows not migrated yet.
+    'SELECT guild_id FROM takeover_questionnaire_links WHERE (token_hash = ? OR token = ?) AND revoked = 0', [lookupHash(token), token]);
   return row?.guild_id ?? null;
 }
 
@@ -127,8 +129,8 @@ router.post('/:token/save', async (req, res) => {
 export async function createLink(guildId, label = null) {
   const token = crypto.randomBytes(32).toString('base64url'); // 43 chars, 256 bits
   await pool.execute(
-    'INSERT INTO takeover_questionnaire_links (token, guild_id, label) VALUES (?, ?, ?)',
-    [token, guildId, label]);
+    'INSERT INTO takeover_questionnaire_links (token, token_hash, guild_id, label) VALUES (?, ?, ?, ?)',
+    [await sealSecret(token), lookupHash(token), guildId, label]);
   return token;
 }
 

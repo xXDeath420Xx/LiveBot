@@ -1,0 +1,48 @@
+<%#
+  GET /studio/web/tips (dashboard/routes/studio-web.js), signed in: tip links (core/stream-bot/tip-links.js). Links out to the
+  streamer's OWN pages on Ko-fi, Throne, Streamlabs, StreamElements and the others; CertiFried never takes, holds or forwards
+  money and never charges anyone. /js/studio-web/tips.js reads and saves /stream/bot/api/tip-links (studio-web-tools.js).
+  The optional public page is /stream/bot/tips/<key> (views/studio-web-tip-page.ejs).
+%>
+<!DOCTYPE html>
+<html data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>" lang="en">
+<head>
+<%- include('partials/site-head', { title: 'Tip links · Studio Web · CertiFried', description: 'Links to your own Ko-fi, Throne, Streamlabs or StreamElements tip pages, for chat and a public page.', noindex: true }) %>
+    <link rel="stylesheet" href="/css/cf-settings.css">
+    <link rel="stylesheet" href="/css/studio-web.css">
+</head>
+<%- include('partials/studio-web-page-open', { current: 'tips', swTitle: 'Tip links',
+
+    swSub: 'Point viewers to the tip pages you already have. CertiFried never takes, holds or forwards money and never charges you or your viewers; tips paid on those pages show up in your alerts and stats when the service is connected on Connections.' }) %>
+
+    <form id="swt-form" novalidate>
+    <section class="cf-section" aria-labelledby="swt-links-title">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="swt-links-title">Your links</h2>
+            <p class="cf-section-desc">Up to 10, in the order viewers see them. Only https addresses on the chosen service are accepted.</p></div>
+            <div class="cf-section-actions"><button type="button" class="btn btn-secondary btn-sm" id="swt-add">Add a link</button></div></header>
+        <div class="cf-rows" id="swt-links"><div class="cf-state cf-state--compact"><p class="cf-state-title">Loading…</p></div></div>
+        <div class="cf-rows">
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="swt-note">A line above the links</label><p class="cf-row-desc">Optional, for the public page.</p></div>
+                <div class="cf-row-control"><textarea id="swt-note" rows="2" maxlength="300" placeholder="Thank you for keeping the stream going."></textarea></div></div>
+        </div>
+    </section>
+
+    <section class="cf-section" aria-labelledby="swt-pub-title">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="swt-pub-title">Sharing them</h2></div></header>
+        <div class="cf-rows">
+            <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="swt-public">Public page</label><p class="cf-row-desc">A simple page with your name, the line above and these links, for your Twitch panels or a !tip command. Off by default.</p></div>
+                <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="swt-public"></div></div>
+            <div class="cf-row" id="swt-url-row" hidden><div class="cf-row-text"><label class="cf-row-label" for="swt-url">Page address</label></div>
+                <div class="cf-row-control"><div class="cf-input-group"><input type="text" id="swt-url" readonly><button type="button" class="btn btn-secondary btn-sm" data-copy="swt-url" aria-label="Copy the page address">Copy</button></div>
+                    <button type="button" class="btn btn-secondary btn-sm" id="swt-newkey">New address</button></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="swt-chat">Chat line</label><p class="cf-row-desc">Paste it as the reply of a <a href="/stream/bot/commands">!tip command</a>.</p></div>
+                <div class="cf-row-control"><div class="cf-input-group"><input type="text" id="swt-chat" readonly><button type="button" class="btn btn-secondary btn-sm" data-copy="swt-chat" aria-label="Copy the chat line">Copy</button></div></div></div>
+        </div>
+        <div class="cf-section-foot">
+            <span class="cf-status-line" id="swt-status" role="status" aria-live="polite"></span>
+            <button type="submit" class="btn btn-primary">Save</button>
+        </div>
+    </section>
+    </form>
+
+<%- include('partials/studio-web-page-close', { swScript: 'tips.js' }) %>

@@ -7,7 +7,9 @@
  *   obs.scene_items     { scenes? }  → { scenes: { <scene>: [{ id, source, enabled, index, kind, certifried? }] } }
  *                       read only; a CertiFried browser source also reports { overlayId, replaces } from its own settings
  *   obs.add_browser_source  { name, overlayId, width, height, replaces?, restartWhenActive?, shutdown?, monitor?,
- *                             placements: [{ scene, nextTo?, transform }] }
+ *                             createScene?, placements: [{ scene, nextTo?, transform }] }
+ *                       0.2.19: createScene: true first creates a placement scene that does not exist yet, only when its
+ *                       name starts with "CertiFried " (CreateScene never changes the scene on air; nothing is removed).
  *                       adds ONE browser source for a CertiFried overlay, switched off (hidden) in every placement, with the
  *                       given transform, directly above `nextTo` (the source it will replace). The address comes from the
  *                       server's overlays.list by overlay id (never from the dispatch), so it is always a CertiFried overlay.
@@ -134,10 +136,21 @@ async function addBrowserSource(obs, params = {}, { resolveOverlay } = {}) {
     if (!placements.length || placements.length > LIMITS.placements) throw fail('bad_params', `1 to ${LIMITS.placements} placements`);
     const plan = placements.map((p) => ({ scene: str(p?.scene, 'scene'), nextTo: p?.nextTo ? str(p.nextTo, 'nextTo') : null, transform: cleanTransform(p?.transform || {}) }));
     const monitor = MONITOR[params.monitor] || null;
+    const createScene = params.createScene === true;
+    if (createScene && plan.some((p) => !/^CertiFried /.test(p.scene))) throw fail('bad_params', 'only a scene whose name starts with "CertiFried " can be created');
     const ov = typeof resolveOverlay === 'function' ? await resolveOverlay(overlayId) : null;
     if (!ov?.url) throw fail('overlay_not_found', 'that overlay is not in your CertiFried overlays list');
 
     const before = await refuseWhenLive(obs);
+    const scenesCreated = [];
+    if (createScene) {
+        const have = new Set(((await call(obs, 'GetSceneList')).scenes || []).map((s) => s.sceneName));
+        for (const sc of [...new Set(plan.map((p) => p.scene))]) {
+            if (have.has(sc)) continue;
+            await call(obs, 'CreateScene', { sceneName: sc });
+            scenesCreated.push(sc);
+        }
+    }
     const inputs = ((await call(obs, 'GetInputList')).inputs || []);
     const existing = inputs.find((i) => i.inputName === name);
     let created = false;
@@ -151,7 +164,7 @@ async function addBrowserSource(obs, params = {}, { resolveOverlay } = {}) {
         url: ov.url, width, height, reroute_audio: true, shutdown: !!params.shutdown, restart_when_active: !!params.restartWhenActive,
         certifried_overlay: overlayId, ...(replaces ? { certifried_replaces: replaces } : {}),
     };
-    const result = { name, created: false, placements: [] };
+    const result = { name, created: false, placements: [], scenesCreated };
     for (const p of plan) {
         const items = await itemsOf(obs, p.scene);
         let mine = items.find((i) => i.source === name);

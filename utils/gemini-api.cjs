@@ -35,17 +35,25 @@ var __generator = (this && this.__generator) || function (thisArg, body) {
         if (op[0] & 5) throw op[1]; return { value: op[0] ? op[1] : void 0, done: true };
     }
 };
-var generative_ai_1 = require("@google/generative-ai");
 var logger_1 = require("./logger.cjs");
-var GEMINI_API_KEY = process.env.GOOGLE_API_KEY || process.env.GOOGLE_AI_KEY;
+// Any Google AI key; which one is used (free first, paid only on quota errors, capped monthly) is utils/gemini-client.js.
+var GEMINI_API_KEY = process.env.GOOGLE_AI_KEY || process.env.GOOGLE_AI_KEY_2 || process.env.GOOGLE_API_KEY;
 if (!GEMINI_API_KEY) {
     logger_1.default.error("[Gemini API] GOOGLE_API_KEY is not set in environment variables.");
 }
 else {
     logger_1.default.info("[Gemini API] GOOGLE_API_KEY is loaded.");
 }
-var genAI = new generative_ai_1.GoogleGenerativeAI(GEMINI_API_KEY || "");
-var model = genAI.getGenerativeModel({ model: process.env.GEMINI_MODEL || "gemini-2.5-flash" });
+// The shared ESM client, loaded on first use (this file is CommonJS). Same generateContent() shape as the SDK model.
+var sharedModel = null;
+var model = {
+    generateContent: function (prompt) {
+        return import("./gemini-client.js").then(function (g) {
+            sharedModel = sharedModel || g.geminiModel({ model: process.env.GEMINI_MODEL || "gemini-2.5-flash" }, { feature: "music_recommendations" });
+            return sharedModel.generateContent(prompt);
+        });
+    },
+};
 function withRetry(fn_1) {
     return __awaiter(this, arguments, void 0, function (fn, retries, delay) {
         var lastError, _loop_1, i, state_1;

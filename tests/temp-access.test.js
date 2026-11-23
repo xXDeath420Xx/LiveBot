@@ -15,7 +15,10 @@ import dotenv from 'dotenv';
 
 dotenv.config();
 
-const GUILD = '999999999999999901';
+// Every row is keyed by guild id, and this file talks to the real database, so each process gets its own
+// synthetic guild (18 digits, 9999 prefix + pid + a random tail). A fixed id made two concurrent runs (CI
+// beside a local run, or node --test with several workers) delete and rewrite each other's rows mid-test.
+const GUILD = '9999' + String(process.pid % 100000).padStart(5, '0') + String(Math.floor(Math.random() * 1e9)).padStart(9, '0');
 const TEMP_ROLE = '888888888888888801';
 const ACCESS_ROLE = '888888888888888802';
 const OTHER_ROLE = '888888888888888803';

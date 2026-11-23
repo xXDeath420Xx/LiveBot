@@ -84,6 +84,9 @@ export const TEXT_ALIASES = Object.freeze({
     charts: 'stats',
     hunt: 'owo hunt',
     zoo: 'owo zoo',
+    // /voice join (pin the bot to a voice channel). Crispy's server also has it as a per-server slash
+    // shortcut (core/guild-shortcuts.js SHORTCUTS.joinvc); typed as a message it works in every server.
+    joinvc: 'voice join',
 });
 
 // Run as text, these paths send their private (ephemeral) replies by DM instead of in the channel.

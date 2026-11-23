@@ -1,0 +1,37 @@
+<%#
+  Server overview banner: what the bot's daily permission check found (core/perm-drift.js, stored in
+  guild_feature_config security_drift; loaded by services/manage-sections.js LOADERS.overview as permDrift).
+  Nothing renders when the last check found no problem or none has run yet. Problem texts are written for
+  Discord, so markdown and mentions are turned into plain text here (output is escaped).
+%>
+<% const pd = locals.permDrift; %>
+<% if (pd && pd.problems && pd.problems.length) {
+     const plain = (t) => String(t || '')
+       .replace(/\*\*/g, '')
+       .replace(/<#\d+> \(#([^)]+)\)/g, '#$1')
+       .replace(/<#(\d+)>/g, 'channel $1')
+       .replace(/<@&(\d+)>/g, 'role $1');
+     const when = pd.checkedAt ? new Date(pd.checkedAt) : null;
+     const shown = pd.problems.slice(0, 6);
+%>
+<div class="cf-notice is-warn cf-drift" role="status" aria-labelledby="cf-drift-title">
+    <i class="fas fa-triangle-exclamation" aria-hidden="true"></i>
+    <div class="cf-notice-body">
+        <% const onlySetup = pd.problems.every((p) => String(p.key || '').startsWith('setup:')); %>
+        <span class="cf-notice-title" id="cf-drift-title"><%= onlySetup ? 'Some features you turned on are not set up' : 'Some features need attention: missing permissions or setup' %> (<%= pd.total %>)</span>
+        <ul class="cf-drift-list">
+            <% shown.forEach((p) => { %>
+            <li><%= plain(p.text) %> <span class="cf-drift-fix"><%= p.fix %></span></li>
+            <% }); %>
+        </ul>
+        <% if (pd.total > shown.length) { %><p><%= pd.total - shown.length %> more not shown.</p><% } %>
+        <p class="cf-drift-meta">Checked <% if (when && !isNaN(when)) { %><time datetime="<%= when.toISOString() %>"><%= when.toISOString().slice(0, 16).replace('T', ' ') %> UTC</time><% } else { %>recently<% } %>; checked again every day. Settings: <a href="/manage/<%= guild.id %>?page=security">Join gate and anti-nuke</a>.</p>
+    </div>
+</div>
+<style>
+    .cf-drift-list { margin: 4px 0 6px; padding-left: 1.1em; }
+    .cf-drift-list li + li { margin-top: 3px; }
+    .cf-drift-fix { display: block; color: var(--cf-text-3, var(--cf-text-2)); }
+    .cf-drift-meta { color: var(--cf-text-3, var(--cf-text-2)); }
+</style>
+<% } %>

@@ -18,7 +18,7 @@ export function startAutoMemeScheduler(client) {
 
   // Initialize managers for all custom bots
   if (global.botManager?.clients) {
-    for (const [botId, botClient] of global.botManager.clients.entries()) {
+    for (const [botId, botClient] of (global.botManager.allClientEntries?.() || global.botManager.clients.entries())) {
       if (botId === 'default') continue;
       if (!managers.has(botId)) {
         managers.set(botId, new AutoMemeManager(botClient));
@@ -36,6 +36,10 @@ export function startAutoMemeScheduler(client) {
   // Schedule meme posting every hour (checks which guilds are due)
   scheduledTask = cron.schedule('0 * * * *', async () => {
     logger.info('[AutoMemeScheduler] Running auto-meme check');
+    // bots that loaded after start-up, and bots in custom-bot workers (reliability phase 3; REST clients here)
+    for (const [botId, botClient] of global.botManager?.allClientEntries?.() || []) {
+      if (botId !== 'default' && !managers.has(botId)) managers.set(botId, new AutoMemeManager(botClient));
+    }
 
     // Process memes for all bots
     for (const [botId, manager] of managers.entries()) {

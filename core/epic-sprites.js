@@ -676,6 +676,11 @@ export const FAMILY_LABEL = {
   piratecalamari: 'Squiplash',        // ability: deploys a Healing Smoke Bomb at low health (calamari/squid pun)
   whitetiger: 'Sir Oscar the Second', // ability: +Pickaxe damage; speed boost when Shield breaks
   daffodilchurn: 'Mini Miku',         // ability: Friendship Bubble when emoting with others (Hatsune Miku collab)
+  // YortMelee ItemName resolves to \"Zee\" in ExtractionCore/ST_SpriteBoons --
+  // a secret Mythic sprite hidden from the in-game #1-57 collection book (via
+  // Lucky Locator / looted from players), yet owned by 12+ tracked accounts.
+  // Verbatim StringTable name; supersedes the DELIBERATELY-absent note above.
+  yortmelee: 'Zee',
 };
 // Tier order matters: it drives the column order in the sprite grid.
 // Basic/Gold/Gummy/Galaxy are the four the game has actually shipped so far.
@@ -693,7 +698,7 @@ export const TIERS = [
   // was disabled at launch per the patch notes; the live availability signal
   // (unmapped variant) handles that automatically, no hard gate needed.
   { key: 'cursed', label: 'Cursed', match: ['cursed'], color: '#7c3aed' },
-  { key: 'jeweled', label: 'Jeweled', match: ['jeweled'], color: '#e11d48' },
+  { key: 'jeweled', label: 'Fortune', match: ['jeweled'], color: '#e11d48' },
   // 'liquidgold' = Epic's raw token for the v43.10 (2026-11-12) Treasure Hunters
   // Gold return. Folded onto the canonical Gold tier so it reuses the Gold label +
   // color + icon slug (<fam>_gold.png) instead of the muddy auto-discovered styling.

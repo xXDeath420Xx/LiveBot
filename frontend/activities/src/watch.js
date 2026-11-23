@@ -8,7 +8,7 @@
 import Hls from 'hls.js/dist/hls.light.mjs';
 import { h, fill, fmtTime, sleep, avatarUrl, initials, icon } from './dom.js';
 import { openEvents } from './api.js';
-import { targetPosition, clockOffset, correction } from './sync.js';
+import { targetPosition, clockOffset, correction, isStale, playerKey } from './sync.js';
 import { createWatchDiag } from './watch-diag.js';
 
 const VOL_KEY = 'cf.watch.volume';
@@ -51,15 +51,35 @@ export function openWatch(root, ctx, { back, intent = null, demo = null }) {
     const playBtn = h('button', { type: 'button', class: 'ctl', 'aria-label': 'Play', on: { click: () => onPlayPause() } }, icon('play'));
     const nextBtn = h('button', { type: 'button', class: 'ctl', 'aria-label': 'Next in the queue', title: 'Next', hidden: true, on: { click: () => onNext() } }, icon('next'));
     const seek = h('input', { type: 'range', class: 'seek', min: '0', max: '1000', value: '0', step: '1', 'aria-label': 'Position in the film',
-        on: { input: () => { dragging = true; showTime(seekValue()); }, change: () => onSeekCommit() } });
+        on: {
+            // While a finger or the mouse is on the bar, the clock must not move the thumb out from under it.
+            pointerdown: () => { dragging = true; },
+            pointerup: () => { if (dragging) setTimeout(() => { if (dragging) { dragging = false; } }, 400); },
+            pointercancel: () => { dragging = false; },
+            input: () => { dragging = true; showTime(seekValue()); },
+            change: () => onSeekCommit(),
+        } });
     const timeEl = h('span', { class: 'time', 'aria-live': 'off' }, '0:00 / 0:00');
     const vol = h('input', { type: 'range', class: 'vol', min: '0', max: '100', value: String(readVol()), 'aria-label': 'Your volume',
         on: { input: () => { video.volume = Number(vol.value) / 100; video.muted = Number(vol.value) === 0; if (!video.muted) autoplayMuted = false; saveVol(vol.value); updateSoundBtn(); } } });
     const subSel = h('select', { class: 'sel', 'aria-label': 'Your subtitles', on: { change: () => { preferredSub = subSel.value === '' ? null : Number(subSel.value); applySubs(); } } });
     const fsBtn = h('button', { type: 'button', class: 'ctl', 'aria-label': 'Full screen', title: 'Full screen',
-        on: { click: () => (document.fullscreenElement ? document.exitFullscreen() : stage.requestFullscreen?.())?.catch?.(() => {}) } }, icon('fullscreen'));
+        on: { click: () => toggleFullscreen() } }, icon('fullscreen'));
     const syncDot = h('span', { class: 'sync', role: 'img', 'aria-label': 'Connecting' });
     const controls = h('div', { class: 'controls' }, playBtn, nextBtn, timeEl, seek, h('span', { class: 'vol-wrap' }, icon('volume', 16), vol), subSel, fsBtn, syncDot);
+    // Full screen holds the picture AND the controls: with only the picture full screen the host had no way to pause.
+    const playerEl = h('section', { class: 'w-player' });
+    function toggleFullscreen() {
+        const p = document.fullscreenElement ? document.exitFullscreen?.() : playerEl.requestFullscreen?.();
+        p?.catch?.(() => {});
+    }
+    // Clicking the picture plays or pauses (for whoever may control), as in every other player; a double click is full screen.
+    let pictureClick = null;
+    video.addEventListener('click', () => {
+        clearTimeout(pictureClick);
+        pictureClick = setTimeout(() => { pictureClick = null; onPlayPause(); }, 220);
+    });
+    video.addEventListener('dblclick', () => { clearTimeout(pictureClick); pictureClick = null; toggleFullscreen(); });
 
     // Sound help: Activity sound plays through the device's own output, not Discord's voice output setting.
     const soundHelp = h('details', { class: 'sound-help' }, h('summary', null, "Can't hear anything?"),
@@ -67,6 +87,7 @@ export function openWatch(root, ctx, { back, intent = null, demo = null }) {
             h('li', null, 'Check the volume slider here, next to the speaker icon. If you see Tap for sound, tap it.'),
             h('li', null, "On Windows, the film plays through Discord's output in the Windows volume mixer, not the output picked in Discord's Voice settings. Open Settings → System → Sound → Volume mixer, find Discord and check its output device and volume."),
             h('li', null, 'On a phone, turn up the media volume with the volume buttons while the film plays.')));
+    fill(playerEl, stage, controls, soundHelp);
 
     const titleEl = h('div', { class: 'w-title' }, 'Watch Together');
     const hostEl = h('div', { class: 'w-host muted' });
@@ -83,7 +104,7 @@ export function openWatch(root, ctx, { back, intent = null, demo = null }) {
             h('button', { type: 'button', class: 'btn btn-ghost btn-sm', on: { click: () => { close(); back(); } } }, '← Activities'),
             h('div', { class: 'w-heading' }, titleEl, hostEl)),
         banner,
-        h('main', { class: 'w-main' }, h('section', { class: 'w-player' }, stage, controls, soundHelp), panel)));
+        h('main', { class: 'w-main' }, playerEl, panel)));
 
     // ── helpers ─────────────────────────────────────────────────────────────────────────────
     const serverNow = () => Date.now() + offset;
@@ -291,6 +312,7 @@ export function openWatch(root, ctx, { back, intent = null, demo = null }) {
     // ── state ───────────────────────────────────────────────────────────────────────────────
     function applyState(st) {
         if (closed) return;
+        if (isStale(st, state)) return; // an older copy arriving late must not undo a newer pause, play or jump
         state = st;
         renderHeader();
         renderControls();
@@ -358,12 +380,12 @@ export function openWatch(root, ctx, { back, intent = null, demo = null }) {
         if (canControl() && state?.media) send('api/watch/control', { action: 'seek', position: pos });
     }
     const keys = (e) => {
-        if (closed || !canControl() || !state?.media || ['INPUT', 'SELECT', 'TEXTAREA'].includes(e.target?.tagName)) return;
-        if (e.key === ' ' || e.key === 'k') { e.preventDefault(); onPlayPause(); }
-        else if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
-            e.preventDefault();
-            send('api/watch/control', { action: 'seek', position: Math.max(0, currentTarget() + (e.key === 'ArrowRight' ? 10 : -10)) });
-        }
+        if (closed || e.ctrlKey || e.metaKey || e.altKey || !canControl() || !state?.media) return;
+        const what = playerKey(e.key, e.target || {});
+        if (!what) return;
+        e.preventDefault();
+        if (what === 'toggle') onPlayPause();
+        else send('api/watch/control', { action: 'seek', position: Math.max(0, currentTarget() + (what === 'forward' ? 10 : -10)) });
     };
     document.addEventListener('keydown', keys);
 

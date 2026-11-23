@@ -136,7 +136,7 @@ const ttVarsHint = 'Variables: {username}, {title}, {description}, {url}, {every
                         <div class="tt-msg-grid">
                             <div class="cf-field">
                                 <label for="f-tiktok-custom_message">Message</label>
-                                <textarea id="f-tiktok-custom_message" name="custom_message" class="form-control" rows="3" maxlength="2000" placeholder="{username} posted a new TikTok" data-tt-msg aria-describedby="f-tiktok-custom_message-desc"><%= sub.custom_message || '' %></textarea>
+                                <textarea id="f-tiktok-custom_message" name="custom_message" class="form-control" rows="3" maxlength="2000" placeholder="{username} posted a new TikTok" data-tt-msg data-announce-template="tiktok" aria-describedby="f-tiktok-custom_message-desc"><%= sub.custom_message || '' %></textarea>
                                 <span class="cf-field-hint" id="f-tiktok-custom_message-desc">Text above new-video posts and live alerts. <%= ttVarsHint %></span>
                             </div>
                             <div class="cf-field">
@@ -203,7 +203,7 @@ const ttVarsHint = 'Variables: {username}, {title}, {description}, {url}, {every
                         <p class="cf-row-desc" id="f-tiktok-custom_message-2-desc">Optional. <%= ttVarsHint %></p>
                     </div>
                     <div class="cf-row-control">
-                        <textarea id="f-tiktok-custom_message-2" name="custom_message" class="form-control" rows="2" maxlength="2000" placeholder="{username} posted a new TikTok" data-tt-msg aria-describedby="f-tiktok-custom_message-2-desc"></textarea>
+                        <textarea id="f-tiktok-custom_message-2" name="custom_message" class="form-control" rows="2" maxlength="2000" placeholder="{username} posted a new TikTok" data-tt-msg data-announce-template="tiktok" aria-describedby="f-tiktok-custom_message-2-desc"></textarea>
                     </div>
                 </div>
                 <div class="cf-row cf-row--stack">
@@ -292,9 +292,10 @@ const ttVarsHint = 'Variables: {username}, {title}, {description}, {url}, {every
 </div>
 
 <script src="/js/cf-msgpreview.js"></script>
+<script type="module" src="/js/announce-template-check.js"></script>
 <script>
 (function () {
-    const TT = <%- JSON.stringify({ roles: ttRoles.map(r => ({ id: r.id, name: r.name, color: r.color })), channels: (channels || []).map(c => ({ id: c.id, name: c.name })), bot: { name: ttBotName, avatar: ttBotAvatar } }).replace(/</g, '\\u003c') %>;
+    const TT = <%- (JSON.stringify({ roles: ttRoles.map(r => ({ id: r.id, name: r.name, color: r.color })), channels: (channels || []).map(c => ({ id: c.id, name: c.name })), bot: { name: ttBotName, avatar: ttBotAvatar } }) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %>;
     const CTX = { roles: TT.roles, channels: TT.channels };
 
     // A new-video post as jobs/tiktok-video-checker.js builds it: the ping and message as text,
@@ -305,9 +306,11 @@ const ttVarsHint = 'Variables: {username}, {title}, {description}, {url}, {every
         const user = (scope.dataset.ttUser || scope.querySelector('[data-tt-username]')?.value || 'creator').replace(/^@/, '').trim() || 'creator';
         const url = `https://www.tiktok.com/@${user}/video/7000000000000000000`;
         const caption = 'Sample video caption #fyp';
-        let content = CFMsgPreview.fill(scope.querySelector('[data-tt-msg]')?.value || '', {
-            username: user, streamer: user, url, title: 'Sample video', description: caption, everyone: '@everyone', here: '@here',
-        }).trim();
+        const ttVars = {
+            username: user, streamer: user, platform: 'TikTok', url, title: 'Sample video', game: '', description: caption, everyone: '@everyone', here: '@here',
+        };
+        const ttMsg = scope.querySelector('[data-tt-msg]')?.value || '';
+        let content = (window.CFAnnounceTemplate ? CFAnnounceTemplate.render(ttMsg, ttVars) : CFMsgPreview.fill(ttMsg, ttVars)).trim();
         const ping = scope.querySelector('[data-tt-ping]')?.value || '';
         if (ping) content = (ping === 'everyone' ? '@everyone' : `<@&${ping}>`) + (content ? ' ' + content : '');
         // With "Upload the video file" on, the file is attached (videos up to 8 MB); otherwise the link is added.
@@ -335,6 +338,7 @@ const ttVarsHint = 'Variables: {username}, {title}, {description}, {url}, {every
         });
     });
 
+    document.addEventListener('cf-announce-template-ready', () => document.querySelectorAll('.tiktok-creator-row').forEach(draw));
     document.querySelectorAll('.tiktok-creator-row').forEach((row) => {
         draw(row);
         row.addEventListener('input', () => draw(row));

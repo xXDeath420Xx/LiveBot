@@ -50,7 +50,7 @@ export const PAGE_HELP = Object.freeze({
 
     // ---------------------------------------------------------------- protection
     'protection-settings': { help: 'Who the automatic protections never act on, which roles may configure the bot, and a single switch that pauses every protection at once.' },
-    security: { help: 'Anti-nuke stops one person deleting channels or roles, or banning members, in bulk. The account age gate, Discord\'s spammer flag and network intel screen accounts as they join.' },
+    security: { help: 'Anti-nuke stops one person or bot wrecking the server in bulk, leaked tokens are removed from chat and risky changes get priority alerts. The age gate, Discord\'s spammer flag and network intel screen accounts as they join.' },
     'advanced-protection': { help: 'Spots raids from waves of new accounts joining and can lock the server down until they pass. Also catches self-bots, spam that slips past fixed filters, and Discord invite links.' },
     quarantine: { help: 'Takes a suspicious member\'s roles away and holds them in a restricted role until a moderator reviews them.' },
     'global-ban': { help: 'A ban list shared between servers that use this bot. Known scammers and raiders can be banned before they cause trouble here.' },
@@ -58,6 +58,7 @@ export const PAGE_HELP = Object.freeze({
     'avatar-protection': { help: 'Catches members using a copy of a staff member\'s avatar or a known scam profile picture.' },
     'nsfw-protection': { help: 'Checks avatars and posted images for adult content and either removes them or holds them for a moderator to review.' },
     'message-threats': { help: 'Looks inside messages for disguised scam links, mass mentions, QR codes and text hidden in images.' },
+    'mod-accuracy': { help: 'What each detector caught here, what the bot did by itself, and how often your staff undid it or marked a flag as fine, week by week.' },
     'ai-moderation': { help: 'Has an AI look again at messages the other filters were unsure about, and learns from what your moderators confirm or mark as fine.' },
     phishing: { help: 'Deletes messages that link to known phishing and scam sites, using a list that updates on its own.' },
     'link-filter': { help: 'Controls which links members may post: allow the sites you trust, block the rest, and approve new ones from a queue.' },
@@ -323,7 +324,9 @@ export const PAGE_HELP = Object.freeze({
     },
     'action-log': { help: 'What the bot recorded in this server, newest first: role, nickname, voice, channel, invite and moderation events and command use, with the full before and after values. Kept for 365 days, or less if you set it on Log retention.' },
     analytics: { help: 'Charts of members joining and leaving, and message activity over time.' },
+    'message-lookup': { help: 'Paste a message ID or link from this server to see what CertiFried stored: who sent it, the text and embeds, attachments, every edit, and who deleted it. Members who opted out of message logging show as withheld.' },
     'activity-audit': { help: 'Who is active and who is not, by messages sent and time in voice, to find members who have gone quiet.' },
+    insights: { help: 'When your server is busy in its own timezone, which channels carry it and which have gone silent, and how many new members are still here after 7 and 30 days.' },
     serverstats: { help: 'Messages, joins and leaves, voice time and command use for the last 7, 30 or 90 days, with the most active members, channels and hours.' },
     'stat-displays': { help: 'Voice channels whose names show stats, the time or the date, updated automatically.' },
     emojistats: { help: 'Which of your server\'s emoji are used most, and which are never used.' },

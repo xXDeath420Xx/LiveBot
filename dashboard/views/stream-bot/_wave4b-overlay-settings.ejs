@@ -1,0 +1,55 @@
+<%#
+  Settings rows for the wave 4b overlay types, included by overlay-edit.ejs inside its Settings section. Locals: t (type), c
+  (complete settings), _e, _opts, _on (overlay-edit's helpers). Every control carries data-cfg like the rest of the page, so
+  /js/stream-bot-overlays.js saves them. A custom widget's code is plain text in textareas; it only ever runs in its sandboxed
+  frame (core/stream-bot/wave4b/widgets.js).
+%>
+<%
+  const _lbMetrics = [['points', 'Points (all time)'], ['watch', 'Watch time (all time)'], ['messages', 'Top chatters'], ['bits', 'Bits (Twitch)'], ['kicks', 'Kicks (Kick)'], ['tips', 'Tips (your tip services)'], ['gifts', 'Gifted subs (Twitch and Kick)']];
+  const _lbPeriods = [{ value: 'week', label: 'This week, from Monday' }, { value: 'month', label: 'This month' }, { value: 'stream', label: 'This stream' }, { value: 'all', label: 'All time' }];
+%>
+<% if (t === 'leaderboard') { %>
+<fieldset class="cf-row cf-row--stack"><div class="cf-row-text"><legend class="cf-row-label">Boards</legend><p class="cf-row-desc">Tick more than one and they take turns. Twitch and Kick only: YouTube activity does not rank.</p></div>
+    <div class="cf-row-control sb-checks"><% _lbMetrics.forEach(([v, label]) => { %><label class="sb-check"><input type="checkbox" data-cfg="metrics" data-multi value="<%= v %>"<%= _on((c.metrics || []).includes(v)) %>> <%= label %></label><% }) %></div></fieldset>
+<div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sbo-lb-period">Counts from</label><p class="cf-row-desc">The weekly board starts again every Monday at midnight, the monthly one on the 1st, in the time zone below. Points and watch time are always all time.</p></div>
+    <div class="cf-row-control"><select id="sbo-lb-period" data-cfg="period"><%- _opts(_lbPeriods, c.period) %></select></div></div>
+<div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sbo-lb-tz">Time zone</label><p class="cf-row-desc">Such as Europe/London or America/Chicago. Empty uses UTC.</p></div>
+    <div class="cf-row-control"><input type="text" id="sbo-lb-tz" data-cfg="timeZone" maxlength="64" spellcheck="false" value="<%= c.timeZone %>"></div></div>
+<div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sbo-lb-title">Title</label><p class="cf-row-desc">Empty shows none.</p></div>
+    <div class="cf-row-control"><input type="text" id="sbo-lb-title" data-cfg="title" maxlength="60" value="<%= c.title %>"></div></div>
+<div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sbo-lb-count">How many</label></div>
+    <div class="cf-row-control"><input type="number" id="sbo-lb-count" data-cfg="count" min="3" max="20" value="<%= c.count %>"></div></div>
+<div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sbo-lb-rotate">Each board shows for (seconds)</label></div>
+    <div class="cf-row-control"><input type="number" id="sbo-lb-rotate" data-cfg="rotateSec" min="5" max="120" value="<%= c.rotateSec %>"></div></div>
+<div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="sbo-lb-values">Show the numbers</label></div>
+    <div class="cf-row-control"><input type="checkbox" id="sbo-lb-values" data-cfg="showValues"<%= _on(c.showValues) %>></div></div>
+<div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sbo-lb-cur">Tip currency</label><p class="cf-row-desc">A three-letter code such as USD. Empty uses the one your tips arrive in most. Tips in other currencies are not added in.</p></div>
+    <div class="cf-row-control"><input type="text" id="sbo-lb-cur" data-cfg="currency" maxlength="3" spellcheck="false" value="<%= c.currency %>"></div></div>
+<div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sbo-lb-hide">Leave out</label><p class="cf-row-desc">Logins never listed, such as your own bots, separated by commas. CertiFried's chat bot is always left out.</p></div>
+    <div class="cf-row-control"><input type="text" id="sbo-lb-hide" data-cfg="hide" maxlength="600" spellcheck="false" value="<%= c.hide %>"></div></div>
+<div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sbo-lb-pos">Where on screen</label></div>
+    <div class="cf-row-control"><select id="sbo-lb-pos" data-cfg="position"><%- _opts(form.positions, c.position) %></select></div></div>
+<div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sbo-lb-margin">Distance from the edge (px)</label></div>
+    <div class="cf-row-control"><input type="number" id="sbo-lb-margin" data-cfg="margin" min="0" max="400" value="<%= c.margin %>"></div></div>
+<div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sbo-lb-width">Width (px)</label></div>
+    <div class="cf-row-control"><input type="number" id="sbo-lb-width" data-cfg="width" min="160" max="1920" value="<%= c.width %>"></div></div>
+<% } %>
+<% if (t === 'widget') { %>
+<link rel="stylesheet" href="/css/stream-bot-wave4b.css">
+<div class="cf-row cf-row--stack"><div class="cf-row-text"><span class="cf-row-label">How your code runs</span>
+    <p class="cf-row-desc">In a sealed frame the size of the screen: it cannot reach the internet, your CertiFried account or this dashboard. It gets your events, chat and values from <code>CertiFried.on('event' | 'chat' | 'chat_remove' | 'variable' | 'ready', fn)</code>; <code>CertiFried.field('name')</code> reads a field below and <code>CertiFried.media('name.png')</code> gives the address of one of your uploaded images or videos. Pictures and fonts from other sites do not load. HTML up to 64,000 characters, CSS 32,000, JavaScript 64,000. A CertiFried admin can switch a widget off; the preview then says so.</p></div></div>
+<div class="cf-row cf-row--stack"><div class="cf-row-text"><label class="cf-row-label" for="sbo-w-html">HTML</label></div>
+    <div class="cf-row-control"><textarea id="sbo-w-html" data-cfg="html" rows="8" maxlength="64000" spellcheck="false" class="sbo-code"><%= c.html %></textarea></div></div>
+<div class="cf-row cf-row--stack"><div class="cf-row-text"><label class="cf-row-label" for="sbo-w-css">CSS</label></div>
+    <div class="cf-row-control"><textarea id="sbo-w-css" data-cfg="css" rows="8" maxlength="32000" spellcheck="false" class="sbo-code"><%= c.css %></textarea></div></div>
+<div class="cf-row cf-row--stack"><div class="cf-row-text"><label class="cf-row-label" for="sbo-w-js">JavaScript</label></div>
+    <div class="cf-row-control"><textarea id="sbo-w-js" data-cfg="js" rows="12" maxlength="64000" spellcheck="false" class="sbo-code"><%= c.js %></textarea></div></div>
+<div class="cf-row cf-row--stack"><div class="cf-row-text"><label class="cf-row-label" for="sbo-w-fields">Fields</label><p class="cf-row-desc" id="sbo-w-fields-desc">One per line, name = value, such as goal = 100. Up to 20.</p></div>
+    <div class="cf-row-control"><textarea id="sbo-w-fields" data-cfg="fields" rows="4" maxlength="12000" spellcheck="false" class="sbo-code" aria-describedby="sbo-w-fields-desc"><%= c.fields %></textarea></div></div>
+<div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="sbo-w-events">Events</label><p class="cf-row-desc">Follows, subs, Bits, raids, tips and the rest.</p></div>
+    <div class="cf-row-control"><input type="checkbox" id="sbo-w-events" data-cfg="events"<%= _on(c.events) %>></div></div>
+<div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="sbo-w-chat">Chat</label><p class="cf-row-desc">Every chat line, with emotes, and deletions.</p></div>
+    <div class="cf-row-control"><input type="checkbox" id="sbo-w-chat" data-cfg="chat"<%= _on(c.chat) %>></div></div>
+<div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="sbo-w-vars">Channel values</label><p class="cf-row-desc">Your counters and {sdb:…} values, and each change.</p></div>
+    <div class="cf-row-control"><input type="checkbox" id="sbo-w-vars" data-cfg="variables"<%= _on(c.variables) %>></div></div>
+<% } %>

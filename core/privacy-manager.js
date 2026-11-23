@@ -30,8 +30,9 @@ import { purgeUserEvidenceCache } from './evidence-capture.js';
 import { purgeCachedMessagesForUser } from '../utils/message-cache.js';
 import {
     USER_ID_COLUMNS, classifyTable, redactRow, DELETE_PLAN, ANONYMISE_PLAN, KEPT_CATEGORIES, plannedTables,
-    fitExportToBudget, EXPORT_EXTRA,
+    fitExportToBudget, EXPORT_EXTRA, MODULE_TABLES,
 } from './privacy-tables.js';
+import { platformExport, platformDelete } from './platform-account-privacy.js';
 import { createPersonPrivacy } from '../services/cfx/privacy/index.js';
 import { createStreamBotPrivacy } from './stream-bot/privacy.js';
 import { createStore as createStreamBotStore } from './stream-bot/store.js';
@@ -172,6 +173,8 @@ async function discoverUserTables() {
     const tables = new Map();
     for (const { t, c } of rows) {
         if (!SAFE_IDENTIFIER.test(t) || !SAFE_IDENTIFIER.test(c)) continue;
+        // Keyed by Twitch / Kick ids or a game account, not a Discord id: their modules export them (core/privacy-map.js).
+        if (MODULE_TABLES.has(t) || /^gh_/.test(t)) continue;
         if (!tables.has(t)) tables.set(t, []);
         tables.get(t).push(c);
     }
@@ -295,6 +298,18 @@ async function buildExportNow(userId) {
     } catch (error) {
         errors.push('twitch_user_follows');
         logger.warn('[Privacy] Export skipped the historical Twitch follows', { error: error.message });
+    }
+
+    // Twitch / Kick keyed data (core/platform-account-privacy.js): Twitch analytics viewer data, the Tokes chat bot,
+    // the KumaBot Defender lists (counts), through the Twitch and Kick accounts linked to this Discord account.
+    try {
+        const accounts = (await streamBotPrivacy().viewerAccounts(userId)).filter((a) => a.platform === 'twitch' || a.platform === 'kick');
+        const p = await platformExport(pool, accounts, { rowLimit: EXPORT_ROWS_PER_TABLE });
+        for (const [table, sec] of Object.entries(p.tables)) sections[`${table}${sections[table] ? '_by_platform_account' : ''}`] = { truncated: false, ...sec };
+        for (const [table, n] of Object.entries(p.withheld)) withheld[table] = (withheld[table] || 0) + n;
+    } catch (error) {
+        errors.push('platform_accounts');
+        logger.warn('[Privacy] Export skipped the Twitch / Kick account data', { error: error.message });
     }
 
     const settings = await getPrivacySettings(userId).catch(() => null);
@@ -438,8 +453,8 @@ export async function deleteUserData(userId) {
 
     // H-820: the stream bot delete ends with the member's Twitch and Kick sign-ins (stream_platform_accounts), so the
     // Twitch accounts for the followed-channels step below are read first.
-    const linkedTwitchIds = await streamBotPrivacy().viewerAccounts(userId)
-        .then((list) => list.filter((a) => a.platform === 'twitch').map((a) => a.id)).catch(() => null);
+    const linkedAccounts = await streamBotPrivacy().viewerAccounts(userId).catch(() => null);
+    const linkedTwitchIds = linkedAccounts ? linkedAccounts.filter((a) => a.platform === 'twitch').map((a) => a.id) : null;
 
     // Stream bot: the member's profile and everything under it, and events / {db:} values about them as a viewer.
     try {
@@ -458,6 +473,16 @@ export async function deleteUserData(userId) {
     } catch (error) {
         failed.push('twitch_user_follows');
         logger.error('[Privacy] Historical Twitch follows delete failed', { userId, error: error.message });
+    }
+
+    // Twitch / Kick keyed data (core/platform-account-privacy.js), by the accounts read before the sign-ins went.
+    try {
+        const accounts = (linkedAccounts ?? []).filter((a) => a.platform === 'twitch' || a.platform === 'kick');
+        const p = await platformDelete(pool, accounts);
+        for (const [table, n] of Object.entries(p.deleted)) deleted[table] = (deleted[table] || 0) + n;
+    } catch (error) {
+        failed.push('platform_accounts');
+        logger.error('[Privacy] Twitch / Kick account data delete failed', { userId, error: error.message });
     }
 
     const rows = Object.values(deleted).reduce((s, n) => s + n, 0) + Object.values(anonymised).reduce((s, n) => s + n, 0);

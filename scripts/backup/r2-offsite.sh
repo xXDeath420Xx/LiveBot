@@ -1,11 +1,19 @@
 #!/bin/bash
+# RETIRED 2026-11-22 (ops audit): R2 now holds ONE off-site system, root's restic repository (restic/, nightly
+# 08:40 UTC, /usr/local/sbin/restic-backup), which covers this database, these files and the extras plus the rest of
+# the server, deduplicated and encrypted, inside the 10 GB free tier. The backups/ prefix this script wrote (plain
+# gzip, ~3.8 GB a night) was deleted and its cron line removed. The script now exits at once unless
+# R2_OFFSITE_ENABLE=1 is set (or a TEST_DIR run); if it is ever re-enabled, every archive is age-encrypted on the
+# server (remote.sh `age MODE`, files named *.age) and must fit the free tier next to restic (check r2-usage.sh).
+# The workstation pull (Backup-CertiFried.ps1) is the second, age-encrypted copy; see docs/backups.md.
+#
 # Nightly off-site copy of CertiFried's backup to Cloudflare R2.
 #
 # Streams the same three archives the workstation backup pulls (scripts/backup/remote.sh modes `db`, `files` and
 # `extras`) straight into the R2 bucket, so nothing large is written to this server's disk. Each run writes one folder:
-#   r2:<bucket>/backups/<UTC YYYY-MM-DD_HHMM>/db.sql.gz      gzip of mysqldump --single-transaction
-#   r2:<bucket>/backups/<UTC YYYY-MM-DD_HHMM>/files.tar.gz   gzip tar of the file set (remote.sh FILESET)
-#   r2:<bucket>/backups/<UTC YYYY-MM-DD_HHMM>/extras.tar.gz  YourMafia DBs, /var/vmail, newest mongodump (staged by
+#   r2:<bucket>/backups/<UTC YYYY-MM-DD_HHMM>/db.sql.gz.age      gzip of mysqldump --single-transaction
+#   r2:<bucket>/backups/<UTC YYYY-MM-DD_HHMM>/files.tar.gz.age   gzip tar of the file set (remote.sh FILESET)
+#   r2:<bucket>/backups/<UTC YYYY-MM-DD_HHMM>/extras.tar.gz.age  YourMafia DBs, /var/vmail, newest mongodump (staged by
 #                                                            root's offsite-stage.timer, 09:20 UTC) + Windrose saves
 #   r2:<bucket>/backups/<UTC YYYY-MM-DD_HHMM>/manifest.json  sizes, SHA-256, table count, git HEAD, timestamps
 # manifest.json is written last, only after all archives are uploaded, their sizes checked with
@@ -60,6 +68,12 @@ if [ -n "$TEST_DIR" ]; then
   BREAK="${R2_OFFSITE_TEST_BREAK:-}"
 fi
 NO_NOTIFY="${R2_OFFSITE_NO_NOTIFY:-}"
+if [ -z "$TEST_DIR" ] && [ "${R2_OFFSITE_ENABLE:-}" != 1 ]; then
+  mkdir -p "$LOG_DIR"
+  printf '%s r2-offsite is retired (restic is the R2 off-site copy); set R2_OFFSITE_ENABLE=1 to run it anyway\n' \
+    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$LOG"
+  exit 0
+fi
 
 mkdir -p "$LOG_DIR"
 
@@ -270,12 +284,12 @@ if [ -n "$(rcl lsf "$DEST" 2>/dev/null)" ]; then
 fi
 
 # ---------------------------------------------------------------- stream one archive
-# stream NAME MODE: remote.sh MODE | hasher | rclone rcat DEST/NAME, at low CPU and IO priority.
+# stream NAME MODE: remote.sh age MODE (age-encrypted on this server) | hasher | rclone rcat DEST/NAME, low priority.
 stream() {
   local name=$1 mode=$2 st
   [ -n "$BREAK" ] && [ "$BREAK" = "${name%%.*}" ] && mode="broken-on-purpose"
   WROTE=1
-  ( cd / && nice -n 10 ionice -c2 -n7 bash "$REMOTE_SH" "$mode" ) 2>"$WORK/$name.err" \
+  ( cd / && nice -n 10 ionice -c2 -n7 bash "$REMOTE_SH" age "$mode" ) 2>"$WORK/$name.err" \
     | nice -n 10 ionice -c2 -n7 python3 -c "$PY_HASH" "$WORK/$name.stats" \
     | nice -n 10 python3 -c "$PY_R2" rclone "$ENV_FILE" "$TEST_DIR" rcat "$DEST/$name" 2>"$WORK/$name.rclone"
   st=("${PIPESTATUS[@]}")
@@ -306,10 +320,10 @@ log "database has $TABLES_BEFORE tables; git HEAD $GIT_HEAD"
 
 # ---------------------------------------------------------------- 2. database
 t=$SECONDS
-stream db.sql.gz db || fail "the database dump or its upload failed"
+stream db.sql.gz.age db || fail "the database dump or its upload failed"
 DB_SECONDS=$((SECONDS - t))
-read -r DB_BYTES DB_SHA < "$WORK/db.sql.gz.stats"
-log "db.sql.gz: $DB_BYTES bytes in ${DB_SECONDS}s, sha256 $DB_SHA"
+read -r DB_BYTES DB_SHA < "$WORK/db.sql.gz.age.stats"
+log "db.sql.gz.age: $DB_BYTES bytes in ${DB_SECONDS}s, sha256 $DB_SHA"
 [ "$DB_BYTES" -ge "$MIN_DB_BYTES" ] || fail "the database dump was far too small ($DB_BYTES bytes)"
 TABLES_AFTER=$(bash "$REMOTE_SH" tablecount 2>/dev/null || echo "")
 [[ "$TABLES_AFTER" =~ ^[0-9]+$ ]] || TABLES_AFTER=""
@@ -317,27 +331,27 @@ TABLES_AFTER=$(bash "$REMOTE_SH" tablecount 2>/dev/null || echo "")
 
 # ---------------------------------------------------------------- 3. files
 t=$SECONDS
-stream files.tar.gz files || fail "the files archive or its upload failed"
+stream files.tar.gz.age files || fail "the files archive or its upload failed"
 FILES_SECONDS=$((SECONDS - t))
-read -r FILES_BYTES FILES_SHA < "$WORK/files.tar.gz.stats"
-log "files.tar.gz: $FILES_BYTES bytes in ${FILES_SECONDS}s, sha256 $FILES_SHA"
+read -r FILES_BYTES FILES_SHA < "$WORK/files.tar.gz.age.stats"
+log "files.tar.gz.age: $FILES_BYTES bytes in ${FILES_SECONDS}s, sha256 $FILES_SHA"
 [ "$FILES_BYTES" -ge "$MIN_FILES_BYTES" ] || fail "the files archive was far too small ($FILES_BYTES bytes)"
 
 # ---------------------------------------------------------------- 3b. extras (YourMafia DBs, mail, mongodump, Windrose saves)
 t=$SECONDS
-stream extras.tar.gz extras || fail "the extras archive (YourMafia DBs, mail, MongoDB, Windrose saves) or its upload failed"
+stream extras.tar.gz.age extras || fail "the extras archive (YourMafia DBs, mail, MongoDB, Windrose saves) or its upload failed"
 EXTRAS_SECONDS=$((SECONDS - t))
-read -r EXTRAS_BYTES EXTRAS_SHA < "$WORK/extras.tar.gz.stats"
-log "extras.tar.gz: $EXTRAS_BYTES bytes in ${EXTRAS_SECONDS}s, sha256 $EXTRAS_SHA"
+read -r EXTRAS_BYTES EXTRAS_SHA < "$WORK/extras.tar.gz.age.stats"
+log "extras.tar.gz.age: $EXTRAS_BYTES bytes in ${EXTRAS_SECONDS}s, sha256 $EXTRAS_SHA"
 [ "$EXTRAS_BYTES" -ge "$MIN_EXTRAS_BYTES" ] || fail "the extras archive was far too small ($EXTRAS_BYTES bytes)"
 
 # ---------------------------------------------------------------- 4. verify the objects
-if ! rcl lsjson "$DEST" 2>"$WORK/ls.err" | python3 -c "$PY_VERIFY" "db.sql.gz=$DB_BYTES" "files.tar.gz=$FILES_BYTES" "extras.tar.gz=$EXTRAS_BYTES"; then
+if ! rcl lsjson "$DEST" 2>"$WORK/ls.err" | python3 -c "$PY_VERIFY" "db.sql.gz.age=$DB_BYTES" "files.tar.gz.age=$FILES_BYTES" "extras.tar.gz.age=$EXTRAS_BYTES"; then
   sed 's/^/  rclone: /' "$WORK/ls.err"
   fail "the uploaded archives could not be verified in the bucket"
 fi
 # Read every object back from the bucket and compare SHA-256 with what was streamed (R2 egress is free).
-for pair in "db.sql.gz:$DB_SHA" "files.tar.gz:$FILES_SHA" "extras.tar.gz:$EXTRAS_SHA"; do
+for pair in "db.sql.gz.age:$DB_SHA" "files.tar.gz.age:$FILES_SHA" "extras.tar.gz.age:$EXTRAS_SHA"; do
   name=${pair%%:*}; want=${pair#*:}; t=$SECONDS
   rcl cat "$DEST/$name" 2>"$WORK/cat.err" | nice -n 10 python3 -c "$PY_HASH" "$WORK/$name.reread" >/dev/null
   st=("${PIPESTATUS[@]}")
@@ -361,10 +375,10 @@ m = {
     'started_utc': '$STARTED',
     'finished_utc': '$FINISHED',
     'host': socket.gethostname(),
-    'database': {'file': 'db.sql.gz', 'bytes': $DB_BYTES, 'sha256': '$DB_SHA', 'seconds': $DB_SECONDS,
+    'database': {'file': 'db.sql.gz.age', 'bytes': $DB_BYTES, 'sha256': '$DB_SHA', 'seconds': $DB_SECONDS,
                  'table_count': $TABLES_BEFORE, 'table_count_after_dump': ${TABLES_AFTER:-None}},
-    'files': {'file': 'files.tar.gz', 'bytes': $FILES_BYTES, 'sha256': '$FILES_SHA', 'seconds': $FILES_SECONDS},
-    'extras': {'file': 'extras.tar.gz', 'bytes': $EXTRAS_BYTES, 'sha256': '$EXTRAS_SHA', 'seconds': $EXTRAS_SECONDS,
+    'files': {'file': 'files.tar.gz.age', 'bytes': $FILES_BYTES, 'sha256': '$FILES_SHA', 'seconds': $FILES_SECONDS},
+    'extras': {'file': 'extras.tar.gz.age', 'bytes': $EXTRAS_BYTES, 'sha256': '$EXTRAS_SHA', 'seconds': $EXTRAS_SECONDS,
                'contents': 'offsite-stage/ (YourMafia DBs, vmail.tar.gz, mongodb-kbd.archive.gz, manifest.txt) + windrose/ (R5/Saved, compose files)'},
     'git_head': '$GIT_HEAD',
     'git_head_date': '$GIT_HEAD_DATE',
@@ -376,7 +390,7 @@ PY
 MANIFEST_BYTES=$(stat -c %s "$WORK/manifest.json")
 rcl rcat "$DEST/manifest.json" < "$WORK/manifest.json" 2>&1 | sed 's/^/  rclone: /'
 [ "${PIPESTATUS[0]}" = 0 ] || fail "manifest.json could not be uploaded"
-if ! rcl lsjson "$DEST" 2>"$WORK/ls.err" | python3 -c "$PY_VERIFY" "db.sql.gz=$DB_BYTES" "files.tar.gz=$FILES_BYTES" "extras.tar.gz=$EXTRAS_BYTES" "manifest.json=$MANIFEST_BYTES"; then
+if ! rcl lsjson "$DEST" 2>"$WORK/ls.err" | python3 -c "$PY_VERIFY" "db.sql.gz.age=$DB_BYTES" "files.tar.gz.age=$FILES_BYTES" "extras.tar.gz.age=$EXTRAS_BYTES" "manifest.json=$MANIFEST_BYTES"; then
   sed 's/^/  rclone: /' "$WORK/ls.err"
   fail "manifest.json could not be verified in the bucket"
 fi

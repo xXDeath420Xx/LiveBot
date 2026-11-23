@@ -14,7 +14,7 @@
   const _when = (iso) => iso ? new Date(iso).toISOString().slice(0, 16).replace('T', ' ') + ' UTC' : '';
   const _via = { stream_bot_grant: 'Stream bot grant', twitch_oauth_accounts: 'Linked Twitch account', stream_platform_accounts: 'Platform sign-in' };
   const _tone = { ok: 'is-ok', warn: 'is-warn', error: 'is-bad' };
-  const _tipStatus = { new: ['', 'Waiting for the first event'], ok: ['is-ok', 'Working'], listening: ['is-ok', 'Connected'], reconnecting: ['is-warn', 'Reconnecting'], error: ['is-bad', 'Error'], token_rejected: ['is-bad', 'Token refused: add it again'] };
+  const _tipStatus = { new: ['', 'Waiting for the first event'], setup: ['is-warn', 'Setup needed'], ok: ['is-ok', 'Working'], listening: ['is-ok', 'Connected'], reconnecting: ['is-warn', 'Reconnecting'], error: ['is-bad', 'Error'], token_rejected: ['is-bad', 'Token refused: add it again'] };
   const _hasTwitch = channels.some((c) => c.platform === 'twitch');
   const _hasKick = channels.some((c) => c.platform === 'kick');
   const _hasYouTube = channels.some((c) => c.platform === 'youtube');
@@ -201,6 +201,7 @@
                 <div class="cf-list-main">
                     <p class="cf-list-title"><%= t.label %> <span class="cf-pill <%= ts[0] %>"><%= ts[1] %></span></p>
                     <p class="cf-list-meta"><span><%= t.refLabel %></span><span><% if (t.lastEventAt) { %>Last event <time datetime="<%= t.lastEventAt %>"><%= _when(t.lastEventAt) %></time><% } else { %>No events yet<% } %></span></p>
+                    <% if (t.hookUrl) { %><p class="cf-list-body">Webhook address: <code class="sb-hook-url"><%= t.hookUrl %></code></p><% } %>
                     <% if (t.lastError) { %><p class="cf-list-body"><%= t.lastError %></p><% } %>
                 </div>
                 <div class="cf-list-actions">
@@ -223,13 +224,30 @@
                         <option value="fourthwall">Fourthwall</option>
                         <option value="throne">Throne</option>
                         <option value="bmac">Buy Me a Coffee</option>
+                        <option value="tipeee">Tipeee</option>
+                        <option value="patreon">Patreon</option>
+                        <option value="shopify">Shopify</option>
+                        <option value="donordrive">Extra Life / DonorDrive</option>
                     </select>
                 </div>
             </div>
-            <div class="cf-row" data-tip-for="streamelements streamlabs">
+            <div class="cf-row" data-tip-for="tipeee" hidden>
+                <div class="cf-row-text"><label class="cf-row-label" for="sb-tip-tipeee-user">Tipeee username</label>
+                    <p class="cf-row-desc">The name of your Tipeee page. The API key goes in the field below.</p></div>
+                <div class="cf-row-control"><input type="text" id="sb-tip-tipeee-user" autocomplete="off" maxlength="60" spellcheck="false"></div>
+            </div>
+            <div class="cf-row" data-tip-for="donordrive" hidden>
+                <div class="cf-row-text"><label class="cf-row-label" for="sb-tip-donordrive">Participant or team page</label>
+                    <p class="cf-row-desc">The link of your Extra Life page (or another DonorDrive charity site), such as https://www.extra-life.org/participants/123456. New donations are checked once a minute; they arrive as Charity donation events.</p></div>
+                <div class="cf-row-control"><input type="url" id="sb-tip-donordrive" autocomplete="off" maxlength="300" spellcheck="false" inputmode="url"></div>
+            </div>
+            <div class="cf-row" data-tip-for="streamelements streamlabs tipeee patreon shopify">
                 <div class="cf-row-text"><label class="cf-row-label" for="sb-tip-token">Token</label>
                     <p class="cf-row-desc" id="sb-tip-token-desc" data-tip-help="streamelements">StreamElements: your JWT token, in your StreamElements account under Channels, Show secrets. It is stored encrypted and never shown again.</p>
-                    <p class="cf-row-desc" data-tip-help="streamlabs" hidden>Streamlabs: your Socket API token, in Streamlabs under Settings, API Settings. It is stored encrypted and never shown again.</p></div>
+                    <p class="cf-row-desc" data-tip-help="streamlabs" hidden>Streamlabs: your Socket API token, in Streamlabs under Settings, API Settings. It is stored encrypted and never shown again. Streamlabs Charity donations arrive too.</p>
+                    <p class="cf-row-desc" data-tip-help="tipeee" hidden>Tipeee: your API key, in Tipeee under Settings, API. It is stored encrypted and never shown again.</p>
+                    <p class="cf-row-desc" data-tip-help="patreon" hidden>Patreon: add it, then copy the webhook address shown here into Patreon (Developer portal, My Webhooks) with the "members:pledge:create" trigger, and paste Patreon's secret for that webhook here. New patrons arrive as Membership events; no email or address is kept.</p>
+                    <p class="cf-row-desc" data-tip-help="shopify" hidden>Shopify: in Settings, Notifications, Webhooks, add an "Order creation" webhook (JSON) to the address shown here once added, and paste the signing secret Shopify shows. Orders arrive as Merch order events with the total only, no customer details.</p></div>
                 <div class="cf-row-control"><input type="password" id="sb-tip-token" name="token" autocomplete="off" maxlength="2000" aria-describedby="sb-tip-token-desc"></div>
             </div>
             <div class="cf-row" data-tip-for="kofi" hidden>
@@ -320,5 +338,5 @@
     </div>
 </section>
 
-<script type="application/json" id="sb-data"><%- JSON.stringify({ hasTwitch: _hasTwitch }).replace(/</g, '\\u003c') %></script>
+<script type="application/json" id="sb-data"><%- (JSON.stringify({ hasTwitch: _hasTwitch }) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %></script>
 <%- include('_foot') %>

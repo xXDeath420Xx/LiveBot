@@ -13,7 +13,8 @@
  *                                         'expired' (here or in the sweep); called after that status is written
  *   hub.sweep()                           heartbeat and hello timeouts, expired queue rows (every 5 s once attached)
  *   hub.use({ onState, onEvent, onRequest, onConnect })  Phase 2 handlers for CertiFried Studio (core/stream-bot/studio.js);
- *                                         onConnect(conn) runs after each welcome (the "CertiFried Studio connected" event)
+ *                                         onConnect(conn) runs after each welcome (the "CertiFried Studio connected" event);
+ *                                         onDisconnect(conn, closeCode) when a device's connection ends (core/web-push/studio-hook.js)
  *   hub.close()
  *
  * Protocol (JSON text frames, proto 1):
@@ -38,7 +39,20 @@
  * ackTimeoutMs → resent (another device of that kind when there is one) up to maxAttempts, then failed. No
  * device → queued until expiresAt and delivered in order at the next hello, else expired.
  *
- * Tested in tests/stream-bot-realtime.test.js (throwaway tables, a real ws server on 127.0.0.1).
+ * Studio Web (2026-11-21, /studio/web, dashboard/public/js/studio-web): a browser page that connects as a 'studio' device
+ * with client { app: 'certifried-studio-web' }. The desktop app always comes first: while a desktop Studio of the same
+ * profile is connected, the web connection is on standby. With several Studio Web pages (a browser tab and an OBS dock),
+ * only the newest one works; the others are on standby too (they may still send heart rate, which only a tab can read). A standby web connection gets no actions (devicesFor), is left
+ * out of hub.connected() (so every "the profile's Studio" lookup finds the desktop app), sends no state or OBS events
+ * (dropped, state_ok { standby: true }), may only make the read requests in WEB_STANDBY_REQUESTS, and gets no queued
+ * actions at hello. Web connections are told when that changes: ← peers { desktop: bool } (also welcome.desktop).
+ *   isWebClient(conn)                     the connection announced certifried-studio-web
+ *   hub.desktopOnline(profileId)          a desktop Studio of that profile is connected
+ * peers { desktop, standby }: standby true while this page waits (for the desktop app, or for a newer Studio Web page).
+ *   hub.connected(profileId, { includeStandby: true })  also lists standby web connections (the Devices page)
+ *
+ * Tested in tests/stream-bot-realtime.test.js (throwaway tables, a real ws server on 127.0.0.1) and
+ * tests/studio-web-hub.test.js (Studio Web next to the desktop app, fake sockets).
  */
 import crypto from 'node:crypto';
 import { WebSocketServer as DefaultWSS } from 'ws';
@@ -50,6 +64,19 @@ export const WS_PATH = '/stream/bot/ws';
 const MAX_PAYLOAD = 64 * 1024;
 const MAX_SOCKETS_PER_PROFILE = 20;
 const MAX_SOCKETS = 2000;
+/** Capability names kept per device (wave 4: was 20, which Studio 0.2.15's 18 nearly filled). */
+export const MAX_CAPABILITIES = 48;
+/** Studio Web's client name in hello (dashboard/public/js/studio-web/engine.js). */
+export const WEB_CLIENT_APP = 'certifried-studio-web';
+/** What a standby Studio Web may still ask while the desktop app is connected: reads only. */
+export const WEB_STANDBY_REQUESTS = Object.freeze(new Set(['overlays.list', 'automations.list', 'sounds.list']));
+/** ... and while only a newer Studio Web page is (no desktop app): also heart rate (Bluetooth works in a tab, not in a dock). */
+export const WEB_SECOND_REQUESTS = Object.freeze(new Set([...WEB_STANDBY_REQUESTS, 'heart.rate', 'heart.link']));
+/** Whether a connection (or a hub.connected() entry) is Studio Web rather than the desktop app. */
+export function isWebClient(conn) {
+    const c = String(conn?.client || '');
+    return c === WEB_CLIENT_APP || c.startsWith(`${WEB_CLIENT_APP} `);
+}
 
 export function createHub({
     store, logger = null, now = () => Date.now(), heartbeatMs = 20_000, helloTimeoutMs = 10_000, ackTimeoutMs = 10_000,
@@ -82,10 +109,33 @@ export function createHub({
         setTimeout(() => { try { conn.ws.terminate(); } catch { /* gone */ } }, 2000).unref?.();
     };
 
+    /** A desktop Studio (not Studio Web) of this profile is connected. */
+    function desktopOnline(profileId) {
+        for (const c of byDevice.values()) if (c.profileId === profileId && c.kind === 'studio' && !isWebClient(c)) return true;
+        return false;
+    }
+    /** Studio Web waits while the desktop app of the same profile is connected. */
+    const isWeb = (c) => c.kind === 'studio' && isWebClient(c);
+    /** Another Studio Web page of the same profile connected after this one (it does the work). */
+    function newerWeb(c) {
+        for (const o of byDevice.values()) {
+            if (o === c || o.profileId !== c.profileId || !isWeb(o)) continue;
+            if (o.connectedAt > c.connectedAt || (o.connectedAt === c.connectedAt && o.deviceId > c.deviceId)) return true;
+        }
+        return false;
+    }
+    const standby = (c) => isWeb(c) && (desktopOnline(c.profileId) || newerWeb(c));
+
     function devicesFor(profileId, target, capability) {
         return [...byDevice.values()]
-            .filter((c) => c.profileId === profileId && c.kind === target && (!capability || !c.capabilities.length || c.capabilities.includes(capability)))
+            .filter((c) => c.profileId === profileId && c.kind === target && (!capability || !c.capabilities.length || c.capabilities.includes(capability)) && !standby(c))
             .sort((a, b) => b.connectedAt - a.connectedAt);
+    }
+
+    /** Tell the profile's Studio Web connections whether the desktop app is connected (it takes over at once). */
+    function notifyPeers(profileId) {
+        const desktop = desktopOnline(profileId);
+        for (const c of byDevice.values()) if (c.profileId === profileId && isWeb(c)) send(c, { type: 'peers', desktop, standby: standby(c) });
     }
 
     async function sendDispatch(record, conn, attempt) {
@@ -140,6 +190,7 @@ export function createHub({
     }
 
     async function flushQueue(conn) {
+        if (standby(conn)) return;   // the desktop app is connected and took the queue
         let rows = [];
         try { rows = await store.queuedDispatches(conn.profileId, conn.kind, new Date(now())); } catch (e) { log('warn', 'queue read failed', { error: e.message }); return; }
         for (const r of rows) {
@@ -163,15 +214,18 @@ export function createHub({
         if (sameProfile.length >= MAX_SOCKETS_PER_PROFILE && !byDevice.has(device.id)) { send(conn, { type: 'error', code: 'too_many', message: 'Too many devices connected' }); return shut(conn, CLOSE.rate, 'too many'); }
         const old = byDevice.get(device.id);
         if (old && old !== conn) { send(old, { type: 'error', code: 'replaced', message: 'Connected again from somewhere else' }); shut(old, CLOSE.replaced, 'replaced'); }
-        const caps = (Array.isArray(msg.capabilities) ? msg.capabilities : []).map((c) => String(c).toLowerCase()).filter((c) => /^[a-z0-9_.-]{1,20}$/.test(c)).slice(0, 20);
+        const caps = (Array.isArray(msg.capabilities) ? msg.capabilities : []).map((c) => String(c).toLowerCase()).filter((c) => /^[a-z0-9_.-]{1,20}$/.test(c)).slice(0, MAX_CAPABILITIES);
         const client = msg.client && typeof msg.client === 'object' ? `${String(msg.client.app || '').slice(0, 40)} ${String(msg.client.version || '').slice(0, 20)}`.trim() : null;
         Object.assign(conn, { authed: true, deviceId: device.id, profileId: device.profileId, kind: device.kind, name: device.name, capabilities: caps, connectedAt: now(), client });
         byDevice.set(device.id, conn);
         store.touchDevice(device.id, { clientInfo: client, capabilities: caps }).catch(() => {});
         const feats = features();
-        send(conn, { type: 'welcome', proto: PROTO, deviceId: device.id, kind: device.kind, heartbeatMs, serverTime: now(), ...(feats.length ? { features: feats } : {}) });
-        log('info', 'device connected', { deviceId: device.id, profileId: device.profileId, kind: device.kind });
-        if (handlers.onConnect) Promise.resolve().then(() => handlers.onConnect(conn)).catch((e) => log('warn', 'connect hook failed', { error: e?.message }));
+        const web = device.kind === 'studio' && isWebClient(conn);
+        send(conn, { type: 'welcome', proto: PROTO, deviceId: device.id, kind: device.kind, heartbeatMs, serverTime: now(), ...(feats.length ? { features: feats } : {}),
+            ...(web ? { desktop: desktopOnline(device.profileId), standby: standby(conn) } : {}) });
+        log('info', 'device connected', { deviceId: device.id, profileId: device.profileId, kind: device.kind, ...(web ? { web: true } : {}) });
+        if (device.kind === 'studio') notifyPeers(device.profileId);
+        if (handlers.onConnect && !standby(conn)) Promise.resolve().then(() => handlers.onConnect(conn)).catch((e) => log('warn', 'connect hook failed', { error: e?.message }));
         await flushQueue(conn);
     }
 
@@ -211,6 +265,7 @@ export function createHub({
             case 'hello': return undefined;   // already authenticated
             case 'state':
                 if (!handlers.onState) break;
+                if (standby(conn)) { send(conn, { type: 'state_ok', standby: true }); return undefined; }   // the desktop app's report counts
                 try {
                     if (handlers.onState(conn, msg)) send(conn, { type: 'state_ok' });
                     else send(conn, { type: 'error', code: 'bad_state', message: 'State must be an object' });
@@ -218,6 +273,7 @@ export function createHub({
                 return undefined;
             case 'event':
                 if (!handlers.onEvent) break;
+                if (standby(conn)) return undefined;   // the desktop app sends the same OBS events; never twice
                 Promise.resolve(handlers.onEvent(conn, msg.event)).then((r) => {
                     if (r === 'unknown') send(conn, { type: 'error', code: 'unknown_event', message: 'Unknown event type' });
                     else if (r === 'rate') send(conn, { type: 'error', code: 'event_rate', message: 'Too many events; some were dropped' });
@@ -228,6 +284,12 @@ export function createHub({
                 const id = String(msg.id ?? '');
                 if (!REQ_ID.test(id)) { send(conn, { type: 'error', code: 'bad_request', message: 'A request needs an id of 1 to 40 letters, numbers, _ or -' }); return undefined; }
                 const method = String(msg.method ?? '').slice(0, 40);
+                if (standby(conn) && !(desktopOnline(conn.profileId) ? WEB_STANDBY_REQUESTS : WEB_SECOND_REQUESTS).has(method)) {
+                    const desk = desktopOnline(conn.profileId);
+                    send(conn, { type: 'response', id, ok: false, error: desk ? 'desktop_active' : 'web_active',
+                        message: desk ? 'CertiFried Studio (the desktop app) is connected, so it does this; Studio Web is standing by' : 'Studio Web is open in a newer tab or OBS dock, which does this' });
+                    return undefined;
+                }
                 Promise.resolve().then(() => handlers.onRequest(conn, method, msg.params && typeof msg.params === 'object' ? msg.params : {}))
                     .then((result) => send(conn, { type: 'response', id, ok: true, result: result ?? {} }))
                     .catch((e) => {
@@ -242,7 +304,7 @@ export function createHub({
         return shut(conn, CLOSE.bad, 'unknown type');
     }
 
-    function onClose(conn) {
+    function onClose(conn, code = null) {
         sockets.delete(conn);
         if (conn.deviceId && byDevice.get(conn.deviceId) === conn) {
             byDevice.delete(conn.deviceId);
@@ -250,6 +312,8 @@ export function createHub({
             for (const [id, p] of pending) if (p.deviceId === conn.deviceId) { clearTimeout(p.timer); onAckTimeout(id).catch(() => {}); }
             store.touchDevice(conn.deviceId, {}).catch(() => {});
             log('info', 'device disconnected', { deviceId: conn.deviceId });
+            if (conn.kind === 'studio') notifyPeers(conn.profileId);   // a Studio Web page takes over again
+            if (handlers.onDisconnect) Promise.resolve().then(() => handlers.onDisconnect(conn, code)).catch(() => {});   // Web Push: Studio lost (core/web-push/studio-hook.js)
         }
     }
 
@@ -258,7 +322,7 @@ export function createHub({
         const conn = { ws, authed: false, connectedAt: now(), lastSeen: now(), times: [], subs: new Set(), capabilities: [] };
         sockets.add(conn);
         ws.on('message', (data, isBinary) => onMessage(conn, data, isBinary));
-        ws.on('close', () => onClose(conn));
+        ws.on('close', (code) => onClose(conn, code));
         ws.on('error', () => { /* close follows */ });
     }
 
@@ -277,7 +341,14 @@ export function createHub({
         }
     }
 
-    const newId = () => `d_${crypto.randomBytes(12).toString('hex')}`;
+    // Queued actions are delivered ORDER BY created_at, id, and created_at has millisecond precision, so two actions queued in
+    // the same millisecond would be ordered by their random ids: wrong half the time. The first 12 hex digits are a strictly
+    // increasing millisecond counter (never repeats inside this process), the last 12 are random; same shape as before.
+    let lastIdMs = 0;
+    const newId = () => {
+        lastIdMs = Math.max(Date.now(), lastIdMs + 1);
+        return `d_${lastIdMs.toString(16).padStart(12, '0')}${crypto.randomBytes(6).toString('hex')}`;
+    };
 
     return {
         attach(server, path = WS_PATH) {
@@ -320,11 +391,13 @@ export function createHub({
         publishEvent(profileId, event) {
             for (const c of byDevice.values()) if (c.profileId === profileId && c.subs.has('events')) send(c, { type: 'event', event });
         },
-        connected(profileId) {
-            return [...byDevice.values()].filter((c) => c.profileId === profileId)
+        /** Devices online now. A standby Studio Web (the desktop app is connected) is left out unless includeStandby. */
+        connected(profileId, { includeStandby = false } = {}) {
+            return [...byDevice.values()].filter((c) => c.profileId === profileId && (includeStandby || !standby(c)))
                 .map((c) => ({ deviceId: c.deviceId, kind: c.kind, name: c.name, capabilities: c.capabilities, connectedAt: new Date(c.connectedAt),
-                    client: c.client || null, state: c.state || null }));
+                    client: c.client || null, state: c.state || null, ...(c.kind === 'studio' && isWebClient(c) ? { web: true, standby: standby(c) } : {}) }));
         },
+        desktopOnline,
         /** Phase 2: handlers for Studio's state, event and request frames (each optional; welcome lists those set). */
         use(h = {}) { handlers = { ...handlers, ...h }; return this; },
         hasDevice(profileId, target, capability = null) { return devicesFor(profileId, target, capability).length > 0; },
@@ -363,4 +436,4 @@ export function createHub({
     };
 }
 
-export default { createHub, PROTO, CLOSE, WS_PATH };
+export default { createHub, PROTO, CLOSE, WS_PATH, isWebClient, WEB_CLIENT_APP, WEB_STANDBY_REQUESTS, WEB_SECOND_REQUESTS };

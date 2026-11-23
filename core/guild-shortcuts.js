@@ -19,6 +19,11 @@
  *    deletes shortcut names only. What it last registered is kept in guild_shortcut_deploys so restarts don't
  *    repeat the work.
  * reconcileShortcuts() runs every 5 minutes and right after a feature is switched (refreshSoon).
+ *
+ * `guilds` limits a shortcut to the listed servers (a per-server request, e.g. /joinvc for one server). A shortcut
+ * may stand for a path of a text-only command (core/command-registration.js; /voice is text): its JSON is then cut
+ * from the command module itself (buildShortcutJson's `modules`), since the parent is not in the deployed list.
+ * Typed as a message such a path keeps working everywhere through the bridge (a TEXT_ALIASES entry).
  */
 import { REST, Routes } from 'discord.js';
 import { createHash } from 'crypto';
@@ -50,6 +55,9 @@ export const SHORTCUTS = {
     kofi: { parent: 'creator', sub: 'kofi' },
     throne: { parent: 'creator', sub: 'throne' },
     charts: { parent: 'server', sub: 'charts' },
+    // One server
+    // Crispy (owner of 1218757190559596585, served by Vinny the Veemon) asked for /joinvc, 2026-11-21: /voice join.
+    joinvc: { parent: 'voice', sub: 'join', guilds: ['1218757190559596585'] },
 };
 
 const FEATURE_KEYS = [...new Set(Object.values(SHORTCUTS).map(s => s.feature).filter(Boolean))];
@@ -61,13 +69,13 @@ const sleep = (ms) => new Promise(r => setTimeout(r, ms));
  * shortcut is always identical to what members see nested). A name that is already a top-level command, or whose
  * target is missing, is skipped.
  */
-export function buildShortcutJson(topLevel, names) {
+export function buildShortcutJson(topLevel, names, { modules = null } = {}) {
     const byName = new Map(topLevel.map(c => [c.name, c]));
     const out = [];
     for (const name of names) {
         const s = SHORTCUTS[name];
         if (!s || byName.has(name)) continue;
-        const parent = byName.get(s.parent);
+        const parent = byName.get(s.parent) ?? textParentJson(modules, s.parent);
         const target = parent?.options?.find(o => o.name === s.sub && (o.type === SUB || o.type === GROUP));
         if (!target) continue;
         out.push({
@@ -80,6 +88,13 @@ export function buildShortcutJson(topLevel, names) {
         });
     }
     return out;
+}
+
+/** A text-only parent's JSON, straight from its module (localized like the deployed list), or null. */
+function textParentJson(modules, name) {
+    const mod = modules?.get?.(name);
+    if (!mod?.data?.toJSON) return null;
+    try { return localizeCommands([mod.data.toJSON()])[0] ?? null; } catch { return null; }
 }
 
 /**
@@ -119,9 +134,13 @@ async function activeFeatures() {
 }
 
 /** Shortcut names a guild should have, given activeFeatures(). */
-function namesFor(guildId, active) {
+export function namesFor(guildId, active) {
     const on = active.get(String(guildId));
-    return Object.keys(SHORTCUTS).filter(n => !SHORTCUTS[n].feature || on?.has(SHORTCUTS[n].feature));
+    return Object.keys(SHORTCUTS).filter(n => {
+        const s = SHORTCUTS[n];
+        if (s.guilds && !s.guilds.includes(String(guildId))) return false;
+        return !s.feature || on?.has(s.feature);
+    });
 }
 
 /** guildId → shortcut names, for the custom-bot deploy. */
@@ -182,9 +201,13 @@ async function runReconcile(botManager, { onlyGuild = null } = {}) {
     const customGuilds = new Set();
     botManager.shortcutSigs ??= new Map();
 
+    // Every custom bot's servers, wherever its session runs (reliability phase 3), so the main bot never gets
+    // shortcuts in a server a custom bot serves; deploys only for the bots THIS process runs (a worker does its own).
+    for (const [, client] of botManager.allClientEntries?.() || botManager.clients) {
+        if (!client.isDefaultBot && client.assignedGuilds?.length) for (const g of client.assignedGuilds) customGuilds.add(String(g));
+    }
     for (const [botId, client] of botManager.clients) {
         if (client.isDefaultBot || !client.assignedGuilds?.length) continue;
-        for (const g of client.assignedGuilds) customGuilds.add(String(g));
         const guilds = client.assignedGuilds.map(String).filter(g => !onlyGuild || g === onlyGuild);
         const stale = guilds.some(g => botManager.shortcutSigs.get(`${botId}:${g}`) !== namesFor(g, active).join(','));
         if (stale) await botManager.deployCommandsForBot(client, botId);
@@ -192,7 +215,8 @@ async function runReconcile(botManager, { onlyGuild = null } = {}) {
 
     const main = botManager.getDefaultClient?.();
     const appId = main?.application?.id || process.env.DISCORD_CLIENT_ID;
-    if (!main?.isReady?.() || !appId) return;
+    // a custom-bot worker leaves the main bot's servers to the bot process (cf-dashboard still updates them over REST)
+    if (!main?.isReady?.() || !appId || String(process.env.CF_PROCESS_ROLE || '') === 'worker') return;
     const topLevel = localizeCommands(buildDeployJson(Array.from(main.commands.values())
         .filter(c => !c.guildScoped && c.data?.toJSON)));
     const rest = new REST().setToken(main.token);
@@ -200,7 +224,7 @@ async function runReconcile(botManager, { onlyGuild = null } = {}) {
     for (const guildId of main.guilds.cache.keys()) {
         if (customGuilds.has(guildId) || (onlyGuild && guildId !== onlyGuild)) continue;
         try {
-            if (await syncMainBotGuild(rest, appId, guildId, buildShortcutJson(topLevel, namesFor(guildId, active)))) changed++;
+            if (await syncMainBotGuild(rest, appId, guildId, buildShortcutJson(topLevel, namesFor(guildId, active), { modules: main.commands }))) changed++;
         } catch (e) {
             failed++;
             logger.warn(`${LOG} guild ${guildId}: ${e.status || ''} ${e.message}`);

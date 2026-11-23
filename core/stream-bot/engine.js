@@ -27,7 +27,7 @@
  * Tested in tests/stream-bot-engine.test.js (throwaway tables, fake io).
  */
 import { triggerMatches, checkConditions, createLimiter, loadConditionData } from './conditions.js';
-import { actionType, isClientAction, isStreamAction, clientParams, LIMITS as ACTION_LIMITS, TARGET_LABEL } from './actions.js';
+import { actionType, isClientAction, isStreamAction, clientParams, listItems, FLOW_TYPES, LIMITS as ACTION_LIMITS, TARGET_LABEL } from './actions.js';
 import { runContext } from './counters.js';
 import { publicEvent } from './events.js';
 
@@ -181,11 +181,34 @@ export function createEngine({
         }
     }
 
+    /** An If / Repeat-while check on the event's details plus this run's arguments (metadata path args.<name>). */
+    function runCheck(check, ctx) {
+        const args = {};
+        for (const [k, v] of Object.entries(ctx.vars || {})) if (k.startsWith('args.')) args[k.slice(5)] = v;
+        const evc = { ...ctx.ev, metadata: { ...(ctx.ev?.metadata || {}), args } };
+        return checkConditions(check ? [check] : [], evc, {});
+    }
+    const renderIn = (ctx, t) => render(t, { ev: ctx.ev, profileId: ctx.profile.id, automationId: ctx.automation.id, channelName: ctx.channelName, vars: ctx.vars,
+        stream: io.streamInfo ? () => io.streamInfo(ctx.profile.id, ctx.ev) : null });
+    // A run's log keeps at most this many lines (a Repeat step can run many steps); the result still counts every step.
+    const MAX_LOGGED = 400;
+    function record(ctx, out, line) {
+        if (!FLOW_TYPES.includes(line.type)) { ctx.tally.real++; if (line.status === 'failed') ctx.tally.failed++; }
+        if (out.length < MAX_LOGGED) out.push(line);
+        else if (out.length === MAX_LOGGED) out.push({ at: line.at, type: 'log', status: 'ok', detail: `later steps are not listed (more than ${MAX_LOGGED})`, ms: 0 });
+        return line;
+    }
+
+    /**
+     * Run a step list. Returns a flow signal for the caller: 'break' (leave the Repeat step), 'continue' (next round),
+     * 'stop' (end the run), or undefined when the list ran to its end.
+     */
     async function runSteps(list, ctx, out, path = '') {
         for (let i = 0; i < list.length; i++) {
             const step = list[i];
             const at = path ? `${path}.${i + 1}` : String(i + 1);
-            if (now() > ctx.deadline) { out.push({ at, type: step.type, status: 'failed', detail: 'run took too long; stopped', ms: 0 }); return; }
+            if (now() > ctx.deadline) { record(ctx, out, { at, type: step.type, status: 'failed', detail: 'run took too long; stopped', ms: 0 }); return 'stop'; }
+            if (++ctx.stepRuns > ACTION_LIMITS.stepRuns) { record(ctx, out, { at, type: step.type, status: 'failed', detail: `more than ${ACTION_LIMITS.stepRuns} steps in one run; stopped`, ms: 0 }); return 'stop'; }
             const started = now();
             if (step.type === 'random') {
                 const branches = step.branches || [];
@@ -193,36 +216,78 @@ export function createEngine({
                 let roll = rng() * total;
                 let pick = branches.length - 1;
                 for (let b = 0; b < branches.length; b++) { roll -= Number(branches[b].weight) || 1; if (roll < 0) { pick = b; break; } }
-                out.push({ at, type: 'random', status: 'ok', detail: `picked choice ${pick + 1} of ${branches.length}`, ms: 0 });
-                await runSteps(branches[pick]?.actions || [], ctx, out, `${at}.${pick + 1}`);
+                record(ctx, out, { at, type: 'random', status: 'ok', detail: `picked choice ${pick + 1} of ${branches.length}`, ms: 0 });
+                const sig = await runSteps(branches[pick]?.actions || [], ctx, out, `${at}.${pick + 1}`);
+                if (sig) return sig;
                 continue;
             }
             if (step.type === 'if') {
-                // Event details plus this run's arguments (metadata path args.<name>).
-                const args = {};
-                for (const [k, v] of Object.entries(ctx.vars || {})) if (k.startsWith('args.')) args[k.slice(5)] = v;
-                const evc = { ...ctx.ev, metadata: { ...(ctx.ev?.metadata || {}), args } };
-                const r = checkConditions(step.check ? [step.check] : [], evc, {});
-                out.push({ at, type: 'if', status: 'ok', detail: `${r.results[0]?.detail || 'no check'}: ${r.ok ? 'then' : 'otherwise'}`, ms: 0 });
-                await runSteps((r.ok ? step.then : step.else) || [], ctx, out, `${at}.${r.ok ? 1 : 2}`);
+                const r = runCheck(step.check, ctx);
+                record(ctx, out, { at, type: 'if', status: 'ok', detail: `${r.results[0]?.detail || 'no check'}: ${r.ok ? 'then' : 'otherwise'}`, ms: 0 });
+                const sig = await runSteps((r.ok ? step.then : step.else) || [], ctx, out, `${at}.${r.ok ? 1 : 2}`);
+                if (sig) return sig;
                 continue;
+            }
+            if (step.type === 'loop') {
+                const items = step.mode === 'each' ? listItems(await renderIn(ctx, step.items)) : null;
+                const max = step.mode === 'times' ? Math.min(ACTION_LIMITS.loopMax, Number(step.count) || 1) : step.mode === 'each' ? items.length : ACTION_LIMITS.loopMax;
+                const line = record(ctx, out, { at, type: 'loop', status: 'ok', detail: '', ms: 0 });
+                const saved = { index: ctx.vars['args.index'], item: ctx.vars['args.item'] };
+                let rounds = 0;
+                let sig;
+                let why = '';
+                while (rounds < max) {
+                    if (step.mode === 'while') {
+                        const r = runCheck(step.check, ctx);
+                        if (!r.ok) { why = `; the check no longer passed (${r.results[0]?.detail || 'no check'})`; break; }
+                    }
+                    rounds++;
+                    ctx.vars['args.index'] = String(rounds);
+                    if (items) ctx.vars['args.item'] = items[rounds - 1];
+                    sig = await runSteps(step.do || [], ctx, out, `${at}.${rounds}`);
+                    if (sig === 'continue') { sig = undefined; continue; }
+                    if (sig === 'break') { sig = undefined; why = '; stopped by a Stop step'; break; }
+                    if (sig) break;
+                }
+                if (step.mode === 'while' && rounds >= max && !why) why = ` (the most: ${max})`;
+                if (step.mode === 'each' && !items.length) why = '; the list was empty';
+                line.detail = `ran ${rounds} round${rounds === 1 ? '' : 's'}${why}`;
+                line.ms = now() - started;
+                for (const k of ['index', 'item']) { if (saved[k] === undefined) delete ctx.vars[`args.${k}`]; else ctx.vars[`args.${k}`] = saved[k]; }
+                if (sig) return sig;
+                continue;
+            }
+            if (step.type === 'switch') {
+                const v = String(await renderIn(ctx, step.value)).trim().toLowerCase();
+                const cases = step.cases || [];
+                const idx = cases.findIndex((c) => String(c.match || '').split('|').map((x) => x.trim().toLowerCase()).filter(Boolean).includes(v));
+                record(ctx, out, { at, type: 'switch', status: 'ok', detail: `"${v.slice(0, 60)}": ${idx >= 0 ? `case ${idx + 1} (${String(cases[idx].match).slice(0, 60)})` : 'otherwise'}`, ms: 0 });
+                const sig = await runSteps(idx >= 0 ? cases[idx].actions || [] : step.otherwise || [], ctx, out, `${at}.${idx >= 0 ? idx + 1 : cases.length + 1}`);
+                if (sig) return sig;
+                continue;
+            }
+            if (step.type === 'flow.break' || step.type === 'flow.continue') {
+                const sig = step.type === 'flow.continue' ? 'continue' : step.what === 'run' ? 'stop' : 'break';
+                record(ctx, out, { at, type: step.type, status: 'ok', detail: { continue: 'skipped to the next round', stop: 'stopped the run', break: 'stopped the Repeat step' }[sig], ms: 0 });
+                return sig;
             }
             let r;
             try { r = await runStep(step, ctx); } catch (err) {
                 r = { status: 'failed', detail: err?.message ? String(err.message).slice(0, 300) : 'error' };
                 log('warn', 'step threw', { type: step.type, error: err?.message });
             }
-            out.push({ at, type: step.type, status: r.status, detail: r.detail ? String(r.detail).slice(0, 500) : '', ms: now() - started,
+            record(ctx, out, { at, type: step.type, status: r.status, detail: r.detail ? String(r.detail).slice(0, 500) : '', ms: now() - started,
                 ...(r.dispatchId ? { dispatchId: r.dispatchId } : {}), ...(r.childRunId ? { childRunId: r.childRunId } : {}) });
+            if (r.flow === 'stop') return 'stop';   // a registered step may end the run (wave 3: none yet beyond Stop)
         }
+        return undefined;
     }
 
-    const overall = (steps) => {
-        const real = steps.filter((s) => s.type !== 'random' && s.type !== 'if');
-        if (!real.length) return 'ok';
-        const failed = real.filter((s) => s.status === 'failed').length;
-        if (!failed) return 'ok';
-        return failed === real.length ? 'failed' : 'partial';
+    const overall = (steps, tally = null) => {
+        const real = tally ? tally.real : steps.filter((s) => !FLOW_TYPES.includes(s.type)).length;
+        const failed = tally ? tally.failed : steps.filter((s) => !FLOW_TYPES.includes(s.type) && s.status === 'failed').length;
+        if (!real || !failed) return 'ok';
+        return failed === real ? 'failed' : 'partial';
     };
 
     async function runAutomation(profile, automation, ev, o = {}) {
@@ -252,11 +317,12 @@ export function createEngine({
             const ctx = {
                 profile, automation, ev, eventId, runId, depth, chain: [...chain, automation.id], test, dryRun,
                 delayUsed: 0, deadline: now() + L.runWallMs, channelName: await channelName(profile.id, ev.platform), vars: { ...(vars || {}) },
+                stepRuns: 0, tally: { real: 0, failed: 0 },
             };
             const steps = [];
             const eventDepth = ev?.type === 'variable.changed' ? Number(ev.metadata?.depth) || 1 : 0;
             await runContext.run({ profileId: profile.id, eventDepth }, () => runSteps(automation.actions || [], ctx, steps));
-            const status = overall(steps);
+            const status = overall(steps, ctx.tally);
             await store.finishRun(runId, { status, steps });
             return { runId, status, steps };
         } catch (err) {
