@@ -143,7 +143,7 @@
         var q = find.value.trim().toLowerCase();
         Array.prototype.forEach.call(body.rows, function (tr) { tr.hidden = !!q && tr.getAttribute('data-find').indexOf(q) === -1; });
     });
-    var data = <%- JSON.stringify(videos.map(v => [v.video_id, v.title || '', v.posted_at || '', Number(v.view_count || 0), Number(v.like_count || 0), Number(v.comment_count || 0), Number(v.share_count || 0), v.video_url || ''])).replace(/</g, '\\u003c') %>;
+    var data = <%- (JSON.stringify(videos.map(v => [v.video_id, v.title || '', v.posted_at || '', Number(v.view_count || 0), Number(v.like_count || 0), Number(v.comment_count || 0), Number(v.share_count || 0), v.video_url || ''])) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %>;
     document.getElementById('csvBtn').addEventListener('click', function () {
         function cell(v) { var s = v == null ? '' : String(v); if (/^[=+\-@\t\r]/.test(s)) s = "'" + s; s = s.replace(/"/g, '""'); return /[",\n\r]/.test(s) ? '"' + s + '"' : s; }
         var lines = [['video_id', 'title', 'posted_at', 'views', 'likes', 'comments', 'shares', 'url']].concat(data);

@@ -12,7 +12,9 @@
  *
  * What it covers: core/stream-bot/privacy.js exportForAccounts / deleteForAccounts (events where they are the actor,
  * chat included where a streamer keeps chat; {db:} values; song requests and likes) and, for Twitch, the historical
- * followed-channels list (core/twitch-follows-archive.js). Redirect URLs to register on the apps:
+ * followed-channels list (core/twitch-follows-archive.js), and (2026-11-22, `platform`: core/platform-account-privacy.js)
+ * Twitch analytics viewer data (sampled chat, chat notifications, chatter sightings, follows, subs, Bits), the Tokes chat
+ * bot's records, and counts of moderation records and KumaBot Defender list entries (kept). Redirect URLs to register on the apps:
  *   <DASHBOARD_URL>/privacy/viewer/twitch/callback   (Twitch app TWITCH_CLIENT_ID)
  *   <DASHBOARD_URL>/privacy/viewer/kick/callback     (Kick app KICK_BOT_CLIENT_ID or KICK_CLIENT_ID)
  *   <DASHBOARD_URL>/privacy/viewer/youtube/callback  (Google client GOOGLE_OAUTH_CLIENT_ID; H-741)
@@ -46,9 +48,16 @@ export function sessionAccounts(session, now = Date.now()) {
 
 /**
  * The router. deps: signIn (createViewerSignIn result), privacy (createStreamBotPrivacy result), follows
- * ({ followsExport, followsDelete } with db bound), now, limits (false turns the rate limits off for tests).
+ * ({ followsExport, followsDelete } with db bound), youtubeLinked (async channelId → true when that channel is linked
+ * to a stream bot or multicast as a CertiFried YouTube sign-in), now, limits (false turns the rate limits off for tests).
+ *
+ * Google access: nothing here revokes a Google grant, not on sign-in, sign-out or delete (viewer-signin.js says why: a
+ * Google revoke also unlinks the stream bot's YouTube link for that account). No Google token is kept, so there is
+ * nothing to revoke anyway. The page tells a YouTube viewer how to remove the youtube.readonly grant themselves: on
+ * Google's third-party connections page, or, when the channel is also linked to CertiFried, from Connections (removing
+ * CertiFried on Google's page would unlink the stream bot too).
  */
-export function createPrivacyViewerRouter({ signIn, privacy, follows = null, now = () => Date.now(), limits = true } = {}) {
+export function createPrivacyViewerRouter({ signIn, privacy, follows = null, platform = null, youtubeLinked = null, now = () => Date.now(), limits = true } = {}) {
     const router = express.Router();
     const lim = (windowMs, max) => (limits ? rateLimit({ windowMs, max, standardHeaders: true, legacyHeaders: false, message: 'Too many tries. Wait a few minutes.' }) : (req, res, next) => next());
     const startLimiter = lim(10 * 60_000, 20);
@@ -67,7 +76,30 @@ export function createPrivacyViewerRouter({ signIn, privacy, follows = null, now
             const rows = await follows.followsExport(twitchIds);
             if (rows.length) tables.twitch_user_follows = { total: rows.length, rows, note: 'Historical: the channels you followed, read once on 2026-10-28; no longer collected' };
         }
+        if (platform) {
+            const p = await platform.platformExport(plain(accounts));
+            for (const [name, t] of Object.entries(p.tables)) tables[tables[name] ? `${name}_by_platform_account` : name] = t;
+            const counts = Object.entries(p.withheld || {});
+            if (counts.length) {
+                tables.moderation_records_withheld = {
+                    total: counts.reduce((sum, [, n]) => sum + n, 0),
+                    rows: counts.map(([table, n]) => ({ table, rows: n })),
+                    note: 'Moderation records about these accounts in a streamer\'s channel, and KumaBot Defender ban-list entries, are kept and not included; these are the counts. Ask the streamer\'s moderators, or email support@certifriedmultitool.com to appeal a ban-list entry.',
+                };
+            }
+        }
         return { tables, note: out.note };
+    }
+
+    /** For a signed-in YouTube account: { linked } (null when none). A failed check says linked, the safe advice. */
+    async function youtubeAccess(accounts) {
+        const yt = accounts.find((a) => a.platform === 'youtube');
+        if (!yt) return null;
+        if (!youtubeLinked) return { linked: false };
+        try { return { linked: !!(await youtubeLinked(String(yt.id))) }; } catch (err) {
+            logger.warn(`${LOG} linked-channel check failed`, { error: err?.message });
+            return { linked: true };
+        }
     }
 
     function render(req, res, locals = {}) {
@@ -78,7 +110,7 @@ export function createPrivacyViewerRouter({ signIn, privacy, follows = null, now
             user: req.user || null,
             accounts: accounts.map(({ platform, login, name }) => ({ platform, login, name })),
             providers: { twitch: signIn.configured('twitch'), kick: signIn.configured('kick'), youtube: signIn.configured('youtube') },
-            counts: null, message: null, error: null, deleted: null, ...locals,
+            counts: null, message: null, error: null, deleted: null, youtubeAccess: null, ...locals,
         });
     }
 
@@ -96,7 +128,7 @@ export function createPrivacyViewerRouter({ signIn, privacy, follows = null, now
                 return render(req, res, { error: 'Your data could not be read just now. Try again in a minute.' });
             }
         }
-        return render(req, res, { counts, message: flash?.message || null, error: flash?.error || null, deleted: flash?.deleted || null });
+        return render(req, res, { counts, youtubeAccess: await youtubeAccess(accounts), message: flash?.message || null, error: flash?.error || null, deleted: flash?.deleted || null });
     });
 
     router.get('/privacy/viewer/export', exportLimiter, async (req, res) => {
@@ -107,7 +139,7 @@ export function createPrivacyViewerRouter({ signIn, privacy, follows = null, now
             const payload = {
                 generated_at: new Date(now()).toISOString(),
                 accounts: accounts.map(({ platform, id, login }) => ({ platform, id, login })),
-                about: 'Stream bot data CertiFried holds about these Twitch, Kick and YouTube accounts, in every streamer\'s channel. ' + g.note,
+                about: 'Data CertiFried holds about these Twitch, Kick and YouTube accounts in every streamer\'s channel: stream bot records, Twitch analytics viewer data and the Tokes chat bot. ' + g.note,
                 tables: g.tables,
             };
             logger.info(`${LOG} export`, { platforms: accounts.map((a) => a.platform), tables: Object.keys(g.tables).length });
@@ -134,6 +166,10 @@ export function createPrivacyViewerRouter({ signIn, privacy, follows = null, now
             if (follows && twitchIds.length) {
                 const n = await follows.followsDelete(twitchIds);
                 if (n) deleted.twitch_user_follows = (deleted.twitch_user_follows || 0) + n;
+            }
+            if (platform) {
+                const p = await platform.platformDelete(plain(accounts));
+                for (const [t, n] of Object.entries(p.deleted)) deleted[t] = (deleted[t] || 0) + n;
             }
             logger.info(`${LOG} delete`, { platforms: accounts.map((a) => a.platform), rows: Object.values(deleted).reduce((s, n) => s + n, 0) });
             req.session.privacyViewerFlash = { message: MESSAGES.deleted, deleted: Object.entries(deleted).map(([table, n]) => ({ table, n })) };
@@ -191,6 +227,7 @@ export async function createLiveRouter() {
         import('../../utils/db.js'), import('../../core/stream-bot/privacy.js'), import('../../core/stream-bot/store.js'),
         import('../../core/twitch-follows-archive.js'),
     ]);
+    const platformPrivacy = await import('../../core/platform-account-privacy.js');
     const signIn = createViewerSignIn({
         baseUrl: (process.env.DASHBOARD_URL || 'https://certifriedmultitool.com').replace(/\/+$/, ''),
         creds: {
@@ -203,7 +240,22 @@ export async function createLiveRouter() {
     });
     const privacy = createStreamBotPrivacy({ store: createStore({ db: pool }), db: pool, rowLimit: 1000 });
     const follows = { followsExport: (ids) => archive.followsExport(pool, ids), followsDelete: (ids) => archive.followsDelete(pool, ids) };
-    return createPrivacyViewerRouter({ signIn, privacy, follows });
+    // Is this YouTube channel also a CertiFried YouTube sign-in (stream bot "Link YouTube" or multicast)? Then the page
+    // sends the viewer to Connections rather than Google's page, which would remove that link as well.
+    const youtubeLinked = async (channelId) => {
+        try {
+            const [rows] = await pool.query("SELECT 1 FROM stream_platform_accounts WHERE platform = 'youtube' AND platform_user_id = ? LIMIT 1", [channelId]);
+            return rows.length > 0;
+        } catch (err) {
+            if (err?.code === 'ER_NO_SUCH_TABLE') return false;
+            throw err;
+        }
+    };
+    const platform = {
+        platformExport: (accounts) => platformPrivacy.platformExport(pool, accounts, { rowLimit: 1000 }),
+        platformDelete: (accounts) => platformPrivacy.platformDelete(pool, accounts),
+    };
+    return createPrivacyViewerRouter({ signIn, privacy, follows, platform, youtubeLinked });
 }
 
 /** Mounted by dashboard/server.js: builds the live router on the first /privacy/viewer request. */

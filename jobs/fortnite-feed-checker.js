@@ -165,7 +165,7 @@ async function runFeed(client) {
         const wanted = JSON.parse(feed.sources || '[]');
         let guild = client.guilds.cache.get(feed.guild_id);
         if (!guild && global.botManager?.clients) {
-            for (const [, c] of global.botManager.clients) {
+            for (const [, c] of global.botManager.allClientEntries()) {
                 const g = c.guilds.cache.get(feed.guild_id);
                 if (g) { guild = g; break; }
             }

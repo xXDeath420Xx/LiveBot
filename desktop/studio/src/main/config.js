@@ -1,7 +1,7 @@
 'use strict';
 /*
- * Settings (plain JSON) and secrets (the device token, the OBS password, the Stream Deck pairing token, and one token per
- * paired light: dev:hue:<bridge id>, dev:nanoleaf:<id>).
+ * Settings (plain JSON) and secrets (the device token, the OBS password, the Stream Deck pairing token, one token per
+ * paired light: dev:hue:<bridge id>, dev:nanoleaf:<id>, and 0.2.15's app keys: dev:vts:token, dev:voicemod:key, dev:lumia:token).
  *
  *   createConfig({ dir, safeStorage, logger?, localKey? })
  *     get()                 a copy of the settings
@@ -34,7 +34,8 @@ const { SITE } = require('./site');
 const DEFAULTS = Object.freeze({
     server: SITE,
     device: { id: null, name: null, pairedAt: null },
-    obs: { enabled: true, host: '127.0.0.1', port: 4455 },
+    // 0.2.15: allowRaw lets an automation's "OBS: raw request" step through (off; some requests are never allowed, obs-actions.js).
+    obs: { enabled: true, host: '127.0.0.1', port: 4455, allowRaw: false },
     sound: { outputDeviceId: 'default', masterVolume: 100, defaultMode: 'overlap', syncDashboard: true },
     hotkeys: [],
     app: { startWithWindows: false, startMinimised: true, theme: 'dark', checkUpdates: true },
@@ -62,10 +63,24 @@ const DEFAULTS = Object.freeze({
     // 0.2.14: heart rate over Bluetooth LE: off until a device is chosen. device: { address, name } of the watch or strap;
     // share: send the readings to CertiFried (overlays, automations, {heart.bpm}); nothing is written to disk but the device.
     heart: { enabled: false, device: null, share: true },
+    // Starter scenes (setup step 5): { [starter name]: OBS scene that plays its part | '' automatic | '__create__' make one }.
+    obsSetup: { starterPicks: {} },
     // Voicemeeter control: off until turned on; the DLL is loaded only then.
     voicemeeter: { enabled: false },
     // The Stream Deck plugin's local connection: off until turned on; 127.0.0.1 only.
     streamdeck: { enabled: false, port: 39720 },
+    // 0.2.15 (extras.js), all off: MIDI (inputs: device names to listen to), game controllers, mouse-button triggers, the folders
+    // file steps and triggers may use, the local triggers themselves, and the apps on this PC Studio may talk to (127.0.0.1 only;
+    // their keys are secrets: dev:vts:token, dev:voicemod:key, dev:lumia:token).
+    midi: { enabled: false, inputs: [] },
+    gamepad: { enabled: false },
+    mouse: { enabled: false },
+    files: { folders: [] },
+    triggers: [],
+    integrations: {
+        vts: { enabled: false, port: 8001 }, voicemod: { enabled: false }, wavelink: { enabled: false },
+        lumia: { enabled: false, port: 39231 }, tits: { enabled: false, port: 42069 }, obsbot: { enabled: false, port: 16284, device: 0 },
+    },
 });
 
 const SECRET_NAMES = new Set(['deviceToken', 'obsPassword', 'streamdeckToken']);

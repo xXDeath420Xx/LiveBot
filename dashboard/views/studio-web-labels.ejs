@@ -1,0 +1,32 @@
+<%#
+  GET /studio/web/labels (dashboard/routes/studio-web.js), signed in: every stream label (latest follower, sub, tip, cheer, raid
+  and gifter; top cheer, donor and gifter; this stream's followers, subs, Bits and tips; a goal's progress) with its value now
+  and its addresses: each label alone as a browser source (?label=) and as plain text (/text/<label>). /js/studio-web/labels.js
+  reads GET /stream/bot/api/labels (dashboard/routes/studio-web-tools.js). The look is set on the Stream labels overlay itself.
+%>
+<!DOCTYPE html>
+<html data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>" lang="en">
+<head>
+<%- include('partials/site-head', { title: 'Stream labels · Studio Web · CertiFried', description: 'Latest follower, sub, tip, cheer and raid, top donor, this stream\'s counts and goal progress as OBS sources.', noindex: true }) %>
+    <link rel="stylesheet" href="/css/cf-settings.css">
+    <link rel="stylesheet" href="/css/studio-web.css">
+</head>
+<%- include('partials/studio-web-page-open', { current: 'labels', swTitle: 'Stream labels',
+
+    swSub: 'Each label can be its own browser source in OBS, or plain text for a tool that fills an OBS text source from an address. Font, colours and what shows before the first event are set on the Stream labels overlay.' }) %>
+
+    <section class="cf-section" aria-labelledby="swb-ov-title">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="swb-ov-title">Stream labels overlay</h2>
+            <p class="cf-section-desc" id="swb-ov-desc">The addresses below belong to this overlay. Keep them private: anyone with one can show your labels.</p></div>
+            <div class="cf-section-actions"><select id="swb-overlay" aria-label="Stream labels overlay" hidden></select>
+                <a class="btn btn-secondary btn-sm" id="swb-edit" href="/stream/bot/overlays" hidden>Look and settings</a>
+                <button type="button" class="btn btn-primary btn-sm" id="swb-new" hidden>New labels overlay</button></div></header>
+    </section>
+
+    <section class="cf-section" aria-labelledby="swb-list-title">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="swb-list-title">Labels</h2>
+            <p class="cf-section-desc">Values update in OBS as events arrive. "Top" labels count this stream or all time, as the overlay is set.</p></div></header>
+        <div class="cf-rows" id="swb-list"><div class="cf-state cf-state--compact"><p class="cf-state-title">Loading…</p></div></div>
+    </section>
+
+<%- include('partials/studio-web-page-close', { swScript: 'labels.js' }) %>

@@ -192,9 +192,10 @@ test('AI rate window, daily cap and keys', () => {
 test('AI judge: no key means no request and no verdict (fail open)', async () => {
     // Imported first: the db module loads .env, which would put the key straight back.
     const judge = await import('../core/ai-judge.js');
-    const saved = [process.env.GOOGLE_API_KEY, process.env.GOOGLE_AI_KEY];
+    const saved = [process.env.GOOGLE_API_KEY, process.env.GOOGLE_AI_KEY, process.env.GOOGLE_AI_KEY_2];
     delete process.env.GOOGLE_API_KEY;
     delete process.env.GOOGLE_AI_KEY;
+    delete process.env.GOOGLE_AI_KEY_2;
     try {
         assert.equal(judge.isConfigured(), false);
         const r = await judge.judgeScamText('1', { text: 'free nitro' });
@@ -207,6 +208,7 @@ test('AI judge: no key means no request and no verdict (fail open)', async () =>
     } finally {
         if (saved[0] !== undefined) process.env.GOOGLE_API_KEY = saved[0];
         if (saved[1] !== undefined) process.env.GOOGLE_AI_KEY = saved[1];
+        if (saved[2] !== undefined) process.env.GOOGLE_AI_KEY_2 = saved[2];
     }
 });
 

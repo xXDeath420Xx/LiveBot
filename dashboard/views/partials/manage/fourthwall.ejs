@@ -74,7 +74,7 @@ const fwText = (channels || []).filter(c => c.type === 0 || c.type === 5 || c.ty
     const root = document.getElementById('fwPage');
     if (!root) return;
     const api = '/api/guilds/' + root.dataset.guildId + '/fourthwall/tracked';
-    const CHANNELS = <%- JSON.stringify(fwText.map(c => ({ id: String(c.id), name: c.name }))).replace(/</g, '\\u003c') %>;
+    const CHANNELS = <%- (JSON.stringify(fwText.map(c => ({ id: String(c.id), name: c.name }))) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %>;
     const $ = (id) => document.getElementById(id);
     // Grouped as core/fourthwall-shop-tracker.js maps its events (EVENT_FLAG_MAP).
     const GROUPS = [

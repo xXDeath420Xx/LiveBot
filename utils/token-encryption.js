@@ -15,14 +15,30 @@ function getEncryptionKey() {
     if (!key) {
         throw new Error('BOT_ENCRYPTION_KEY environment variable is not set');
     }
+    return keyFromRaw(key);
+}
 
-    // If key is hex string, convert to buffer
-    if (key.length === 64 && /^[0-9a-fA-F]+$/.test(key)) {
-        return Buffer.from(key, 'hex');
+/** A 64-hex key is used as is; anything else is a passphrase run through PBKDF2. */
+export function keyFromRaw(raw) {
+    if (raw.length === 64 && /^[0-9a-fA-F]+$/.test(raw)) {
+        return Buffer.from(raw, 'hex');
     }
+    return crypto.pbkdf2Sync(raw, 'tokes-bot-salt', 100000, 32, 'sha256');
+}
 
-    // Otherwise derive key from passphrase using PBKDF2
-    return crypto.pbkdf2Sync(key, 'tokes-bot-salt', 100000, 32, 'sha256');
+// Key rotation: encrypt always uses BOT_ENCRYPTION_KEY; decrypt falls back to
+// BOT_ENCRYPTION_KEY_PREVIOUS (when set) until scripts/reencrypt-bot-secrets.mjs has run.
+function getPreviousKey() {
+    const raw = process.env.BOT_ENCRYPTION_KEY_PREVIOUS;
+    return raw && raw !== process.env.BOT_ENCRYPTION_KEY ? keyFromRaw(raw) : null;
+}
+
+function decryptWith(key, iv, authTag, ciphertext) {
+    const decipher = crypto.createDecipheriv(ALGORITHM, key, iv);
+    decipher.setAuthTag(authTag);
+    let decrypted = decipher.update(ciphertext, 'base64', 'utf8');
+    decrypted += decipher.final('utf8');
+    return decrypted;
 }
 
 /**
@@ -74,13 +90,17 @@ export function decryptToken(encryptedData) {
         const iv = Buffer.from(ivB64, 'base64');
         const authTag = Buffer.from(authTagB64, 'base64');
 
-        const decipher = crypto.createDecipheriv(ALGORITHM, key, iv);
-        decipher.setAuthTag(authTag);
-
-        let decrypted = decipher.update(ciphertext, 'base64', 'utf8');
-        decrypted += decipher.final('utf8');
-
-        return decrypted;
+        try {
+            return decryptWith(key, iv, authTag, ciphertext);
+        } catch (currentKeyError) {
+            const previous = getPreviousKey();
+            if (!previous) throw currentKeyError;
+            try {
+                return decryptWith(previous, iv, authTag, ciphertext);
+            } catch {
+                throw currentKeyError;
+            }
+        }
     } catch (error) {
         logger.error('[TokenEncryption] Decryption failed', { error: error.message });
         // Return null instead of throwing to handle corrupted data gracefully

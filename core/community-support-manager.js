@@ -1,3 +1,4 @@
+import { registerInvalidator, publishInvalidate } from './cache-bus.js';
 import logger from '../utils/logger.js';
 import pool from '../utils/db.js';
 import { isSnowflake } from './streamer-departure.js';
@@ -28,7 +29,7 @@ export async function getConfig(guildId) {
 /**
  * Invalidate config cache for a guild
  */
-export function invalidateConfig(guildId) {
+function invalidateConfigInProcess(guildId) {
     configCache.delete(guildId);
 }
 
@@ -618,3 +619,7 @@ export default {
     getLeaderboard, getUserStats, performMonthlyRotation, cleanupExpiredShoutouts,
     generateCandidateUsernames, findBestTwitchMatch
 };
+
+// Every process drops its copy when any process invalidates (cache bus (reliability phase 2), core/cache-bus.js).
+export function invalidateConfig(...args) { const r = invalidateConfigInProcess(...args); publishInvalidate('core/community-support-manager.js#invalidateConfig', args); return r; }
+registerInvalidator('core/community-support-manager.js#invalidateConfig', invalidateConfigInProcess);

@@ -41,6 +41,65 @@ async function legacyRun({ pool, logger, sendKick }) {
     return { due: rows.length, sent };
 }
 
+/**
+ * Fire one timer row (a due timer, or a timer group's member with the group's settings): where it posts, render, send.
+ * → fireTimer's { sent, detail, nextIndex }, or null when its profile is gone or switched off. Exported for timer groups.
+ */
+export async function fireRow(t, { sb, sendKick, logger = null }) {
+    let profile = null;
+    let targets = [];
+    if (t.profile_id != null) {
+        if (!sb) return null;
+        profile = await sb.store.getProfile(Number(t.profile_id));
+        if (!profile?.enabled) return null;
+        const channels = await sb.io.channelsFor(profile.id);
+        let youtubeLevel = 'normal';
+        try { youtubeLevel = sb.youtube?.quota?.level?.() || 'normal'; } catch { /* no guard: YouTube is off */ }
+        targets = timerTargets(t.platforms, channels, { youtube: youtubeBotConfig().enabled && !!sb.youtube?.service, youtubeLevel })
+            // A YouTube chat exists only during a broadcast: skip YouTube while it is not live (the service's own state, no API call).
+            .filter((tg) => tg.platform !== 'youtube' || !!sb.youtube.service.streamInfo?.({ profileId: profile.id, channelId: tg.channelId })?.live);
+    } else {
+        targets = [{ platform: 'kick', channelId: String(t.kick_channel_id), login: t.channel_name || '' }];
+    }
+    const info = (platform, channelId) => (sb ? sb.streamInfo.get({ profileId: profile?.id ?? null, platform, channelId }) : Promise.resolve(null));
+    return fireTimer(t, {
+        targets,
+        streamInfo: info,
+        async render(text, target, known) {
+            if (profile && sb) {
+                return sb.render(legacyTokens(text), {
+                    ev: timerEvent(t, target), profileId: profile.id, automationId: 0, channelName: target.login,
+                    stream: async () => known || info(target.platform, target.channelId),
+                });
+            }
+            const wantsInfo = /\{stream\./i.test(text);
+            return renderPlain(text, { channelName: target.login, info: known || (wantsInfo ? await info(target.platform, target.channelId) : null) });
+        },
+        async send({ platform, channelId, login, text }) {
+            if (platform === 'kick') {
+                sb?.ingest?.noteSent('kick', channelId, text);
+                // Wave A: the streamer's own Kick bot account when one is linked; CertiFried's Kick bot otherwise or when it fails.
+                const { ownBotReply } = await import('./channel-basics/bot-accounts.js');
+                const r = await ownBotReply('kick', channelId, async (m) => !!(await sendKick(channelId, m)))(text);
+                return !!(r && typeof r === 'object' ? r.ok : r);
+            }
+            if (!sb) return false;
+            const res = await sb.io.sendChat({ profileId: profile?.id, platform: platform === 'youtube' ? 'youtube' : 'twitch', channelId, login, text });
+            // Not live on YouTube is not a failure: the timer is checked again next minute (no YouTube call was made).
+            if (!res.ok && !res.notLive) logger?.warn?.(`[KickTimers] ${platform === 'youtube' ? 'YouTube' : 'Twitch'} send failed`, { timerId: t.id, error: res.error });
+            return !!res.ok;
+        },
+        async runAutomation(target) {
+            const a = await sb.store.getAutomation(profile.id, Number(t.automation_id));
+            if (!a) return { status: 'failed' };
+            if (!a.enabled) return { status: 'skipped' };
+            sb.engine.runAutomation(profile, a, timerEvent(t, target, a.trigger_type), { source: 'timer', manual: true })
+                .catch((err) => logger?.warn?.('[KickTimers] automation run failed', { timerId: t.id, error: err?.message }));
+            return { status: 'running' };
+        },
+    });
+}
+
 /** @returns {Promise<{ due, sent }>} */
 export async function runDueTimers({ pool, logger = null, sendKick, getStreamBot = null } = {}) {
     const store = createTimerStore({ db: pool });
@@ -54,62 +113,16 @@ export async function runDueTimers({ pool, logger = null, sendKick, getStreamBot
         }
         throw err;
     }
-    if (!rows.length) return { due: 0, sent: 0 };
     let sb = null;
+    const groupsDue = await (async () => { try { return (await import('./channel-basics/timer-groups.js')).anyGroupDue(pool); } catch { return false; } })();
+    if (!rows.length && !groupsDue) return { due: 0, sent: 0 };
     try { sb = await (getStreamBot || (await import('./index.js')).getStreamBot)(); } catch (err) { logger?.warn?.('[KickTimers] stream bot unavailable', { error: err?.message }); }
 
     let sent = 0;
     for (const t of rows) {
         try {
-            let profile = null;
-            let targets = [];
-            if (t.profile_id != null) {
-                if (!sb) continue;
-                profile = await sb.store.getProfile(Number(t.profile_id));
-                if (!profile?.enabled) continue;
-                const channels = await sb.io.channelsFor(profile.id);
-                let youtubeLevel = 'normal';
-                try { youtubeLevel = sb.youtube?.quota?.level?.() || 'normal'; } catch { /* no guard: YouTube is off */ }
-                targets = timerTargets(t.platforms, channels, { youtube: youtubeBotConfig().enabled && !!sb.youtube?.service, youtubeLevel })
-                    // A YouTube chat exists only during a broadcast: skip YouTube while it is not live (the service's own state, no API call).
-                    .filter((tg) => tg.platform !== 'youtube' || !!sb.youtube.service.streamInfo?.({ profileId: profile.id, channelId: tg.channelId })?.live);
-            } else {
-                targets = [{ platform: 'kick', channelId: String(t.kick_channel_id), login: t.channel_name || '' }];
-            }
-            const info = (platform, channelId) => (sb ? sb.streamInfo.get({ profileId: profile?.id ?? null, platform, channelId }) : Promise.resolve(null));
-            const r = await fireTimer(t, {
-                targets,
-                streamInfo: info,
-                async render(text, target, known) {
-                    if (profile && sb) {
-                        return sb.render(legacyTokens(text), {
-                            ev: timerEvent(t, target), profileId: profile.id, automationId: 0, channelName: target.login,
-                            stream: async () => known || info(target.platform, target.channelId),
-                        });
-                    }
-                    const wantsInfo = /\{stream\./i.test(text);
-                    return renderPlain(text, { channelName: target.login, info: known || (wantsInfo ? await info(target.platform, target.channelId) : null) });
-                },
-                async send({ platform, channelId, login, text }) {
-                    if (platform === 'kick') {
-                        sb?.ingest?.noteSent('kick', channelId, text);
-                        return !!(await sendKick(channelId, text));
-                    }
-                    if (!sb) return false;
-                    const res = await sb.io.sendChat({ profileId: profile?.id, platform: platform === 'youtube' ? 'youtube' : 'twitch', channelId, login, text });
-                    // Not live on YouTube is not a failure: the timer is checked again next minute (no YouTube call was made).
-                    if (!res.ok && !res.notLive) logger?.warn?.(`[KickTimers] ${platform === 'youtube' ? 'YouTube' : 'Twitch'} send failed`, { timerId: t.id, error: res.error });
-                    return !!res.ok;
-                },
-                async runAutomation(target) {
-                    const a = await sb.store.getAutomation(profile.id, Number(t.automation_id));
-                    if (!a) return { status: 'failed' };
-                    if (!a.enabled) return { status: 'skipped' };
-                    sb.engine.runAutomation(profile, a, timerEvent(t, target, a.trigger_type), { source: 'timer', manual: true })
-                        .catch((err) => logger?.warn?.('[KickTimers] automation run failed', { timerId: t.id, error: err?.message }));
-                    return { status: 'running' };
-                },
-            });
+            const r = await fireRow(t, { sb, sendKick, logger });
+            if (!r) continue;
             if (r.sent) {
                 await store.markSent(t.id, r.nextIndex);
                 sent++;
@@ -120,7 +133,15 @@ export async function runDueTimers({ pool, logger = null, sendKick, getStreamBot
             logger?.warn?.('[KickTimers] Timer error', { timerId: t.id, error: err?.message });
         }
     }
+    // Wave A timer groups (channel-basics/timer-groups.js, migration 503): one member of each due group per interval, in turn.
+    if (groupsDue) try {
+        const { runDueGroups } = await import('./channel-basics/timer-groups.js');
+        const g = await runDueGroups({ pool, logger, fireRow: (row) => fireRow(row, { sb, sendKick, logger }), timerStore: store });
+        sent += g.sent;
+    } catch (err) {
+        if (err?.code !== 'ER_NO_SUCH_TABLE') logger?.warn?.('[KickTimers] timer groups failed', { error: err?.message });
+    }
     return { due: rows.length, sent };
 }
 
-export default { runDueTimers };
+export default { runDueTimers, fireRow };

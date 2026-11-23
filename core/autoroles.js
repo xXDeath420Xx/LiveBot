@@ -24,6 +24,7 @@
  * (resumeBackfills). It never touches the server owner or anyone whose top role is level with or above
  * the bot's, and stops by itself if the bot keeps being refused.
  */
+import { registerInvalidator, publishInvalidate } from './cache-bus.js';
 import { PermissionFlagsBits } from 'discord.js';
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
@@ -64,7 +65,7 @@ export function clampDelay(value) {
 const configCache = new Map();
 const CONFIG_TTL_MS = 60000;
 
-export function invalidateAutoroleConfig(guildId) {
+function invalidateAutoroleConfigInProcess(guildId) {
     if (guildId) configCache.delete(String(guildId)); else configCache.clear();
 }
 
@@ -508,3 +509,7 @@ export default {
     getAutoroleConfig, invalidateAutoroleConfig, planFor, assignAutoroles, onRolesAdded, resolveAutoroleDeadline,
     getBackfillStatus, startBackfill, cancelBackfill, resumeBackfills, roleIdList, clampDelay,
 };
+
+// Every process drops its copy when any process invalidates (cache bus (reliability phase 2), core/cache-bus.js).
+export function invalidateAutoroleConfig(...args) { const r = invalidateAutoroleConfigInProcess(...args); publishInvalidate('core/autoroles.js#invalidateAutoroleConfig', args); return r; }
+registerInvalidator('core/autoroles.js#invalidateAutoroleConfig', invalidateAutoroleConfigInProcess);

@@ -454,8 +454,21 @@
             { s: 'channel:read:predictions', msg: 'Predictions' },
             { s: 'moderator:read:shoutouts', msg: 'Shoutouts' },
             { s: 'moderator:read:chatters', msg: 'Unique chatter counts' },
+            // 2026-11-23 scope plan (core/stream-bot/scope-plan.js TWITCH_ADDED.analytics): every moderator action (channel.moderate v2).
+            { s: 'moderator:read:moderators', msg: 'Full moderation history' },
+            { s: 'moderator:read:vips', msg: 'Full moderation history' },
+            { s: 'moderator:read:banned_users', msg: 'Full moderation history' },
+            { s: 'moderator:read:chat_messages', msg: 'Full moderation history' },
+            { s: 'moderator:read:chat_settings', msg: 'Full moderation history' },
         ];
         const missingScopes = scopeNeeds.filter(x => !broadcaster.scopes.includes(x.s));
+        // The write connection's 2026-11-23 additions (TWITCH_ADDED.write); only asked about once write access was granted.
+        const writeNeeds = [
+            { s: 'moderator:manage:automod_settings', msg: 'AutoMod level changes (Lockdown)' },
+            { s: 'moderator:manage:suspicious_users', msg: 'Mark or clear suspicious users' },
+        ];
+        const missingWrite = broadcaster.tier_b_granted && Array.isArray(broadcaster.tier_b_scopes) && broadcaster.tier_b_scopes.length
+            ? writeNeeds.filter(x => !broadcaster.tier_b_scopes.includes(x.s)) : [];
         const bfStatus = typeof backfillStatus !== 'undefined' ? backfillStatus : null;
         const deltas = d.deltas || {};
         const milestones = d.milestones || {};
@@ -607,6 +620,13 @@
         <strong>Partial coverage:</strong> this broadcaster hasn't granted <%= missingScopes.length %> scope<%= missingScopes.length === 1 ? '' : 's' %> yet
         (<%= missingScopes.map(x => '<code title="Grants: ' + x.msg + '">' + x.s + '</code>').join(', ') %>).
         <a href="/auth/twitch/broadcaster/<%= guildId %>" style="color: var(--accent); margin-left: 0.5rem;">Reconnect to grant them →</a>
+    </div>
+    <% } %>
+    <% if (missingWrite.length) { %>
+    <div class="scope-missing" role="status">
+        <strong>CertiFried needs updated permissions for new features:</strong> reconnect write access to enable
+        <%= [...new Set(missingWrite.map(x => x.msg))].join(', ') %>. Everything you use today keeps working until then.
+        <a href="/auth/twitch/broadcaster-write/<%= guildId %>" style="color: var(--accent); margin-left: 0.5rem;">Reconnect Twitch</a>
     </div>
     <% } %>
     <% if (broadcaster.just_connected) { %>
@@ -2272,19 +2292,23 @@
                         <input type="checkbox" name="ai_pii_redaction" value="1" <%= alertCfg.ai_pii_redaction ? 'checked' : '' %>>
                         Redact PII from AI outputs before storing (recommended on)
                     </label>
-                    <% const geminiReady = !!process.env.GOOGLE_API_KEY; const ollamaConfigured = !!(alertCfg.ai_ollama_url && String(alertCfg.ai_ollama_url).trim()); %>
+                    <% const geminiReady = !!(process.env.GOOGLE_AI_KEY || process.env.GOOGLE_AI_KEY_2 || process.env.GOOGLE_API_KEY); const ollamaConfigured = !!(alertCfg.ai_ollama_url && String(alertCfg.ai_ollama_url).trim()); %>
                     <div style="display: flex; gap: 6px; margin: 0.4rem 0 0.3rem; flex-wrap: wrap;">
-                        <span class="cf-status <%= geminiReady ? 'is-on' : 'is-warn' %>">Gemini <%= geminiReady ? 'ready' : 'missing API key' %></span>
+                        <span class="cf-status <%= Number(alertCfg.ai_cloud_consent) === 1 ? (geminiReady ? 'is-on' : 'is-warn') : 'is-muted' %>">Gemini <%= Number(alertCfg.ai_cloud_consent) === 1 ? (geminiReady ? 'allowed' : 'allowed, no API key') : 'not allowed' %></span>
                         <span class="cf-status <%= ollamaConfigured ? 'is-info' : 'is-muted' %>">Ollama <%= ollamaConfigured ? 'configured' : 'optional' %></span>
                     </div>
                     <label style="font-size: 0.75rem; color: var(--muted); display: block; margin: 0.4rem 0 0.2rem;">Provider preference</label>
                     <select name="ai_provider_preference" style="width: 100%; padding: 0.3rem; background: var(--field-bg); border: 1px solid var(--panel-border); border-radius: 4px; color: var(--ink); font-size: 0.75rem;">
-                        <option value="gemini" <%= (!alertCfg.ai_provider_preference || alertCfg.ai_provider_preference === 'gemini') ? 'selected' : '' %>>Gemini (recommended — uses shared server API key)</option>
-                        <option value="fallback_chain" <%= alertCfg.ai_provider_preference === 'fallback_chain' ? 'selected' : '' %>>Ollama → Gemini fallback (only if Ollama URL set below)</option>
-                        <option value="ollama" <%= alertCfg.ai_provider_preference === 'ollama' ? 'selected' : '' %>>Ollama only (requires URL below; no fallback)</option>
+                        <option value="ollama" <%= (!alertCfg.ai_provider_preference || alertCfg.ai_provider_preference === 'ollama') ? 'selected' : '' %>>Local AI only (recommended: nothing leaves CertiFried's own computers)</option>
+                        <option value="fallback_chain" <%= alertCfg.ai_provider_preference === 'fallback_chain' ? 'selected' : '' %>>Local AI first, Google Gemini when it is down (needs the box below)</option>
+                        <option value="gemini" <%= alertCfg.ai_provider_preference === 'gemini' ? 'selected' : '' %>>Google Gemini first (needs the box below)</option>
                     </select>
+                    <label style="display: flex; align-items: flex-start; gap: 0.5rem; font-size: 0.8rem; margin-top: 0.5rem;">
+                        <input type="checkbox" name="ai_cloud_consent" value="1" <%= Number(alertCfg.ai_cloud_consent) === 1 ? 'checked' : '' %> style="margin-top: 0.15rem;">
+                        <span>Allow Google Gemini. When this is ticked, your chat messages and stream details can be sent to Google to be read by its AI. When it is not ticked, they never leave CertiFried: if the local AI is down, the AI features just wait until it is back. Clip picture analysis only works with this ticked.</span>
+                    </label>
                     <details style="margin-top: 0.4rem;" <%= ollamaConfigured ? 'open' : '' %>>
-                        <summary style="font-size: 0.75rem; color: var(--muted); cursor: pointer;">Local Ollama (optional — leave blank to use Gemini)</summary>
+                        <summary style="font-size: 0.75rem; color: var(--muted); cursor: pointer;">Local AI address (optional: leave blank to use CertiFried's own)</summary>
                         <label style="font-size: 0.72rem; color: var(--muted); display: block; margin: 0.3rem 0 0.15rem;">Ollama URL</label>
                         <input type="text" name="ai_ollama_url" value="<%= alertCfg.ai_ollama_url || '' %>" placeholder="http://your-local-ip:11434" style="width: 100%; padding: 0.3rem; background: var(--field-bg); border: 1px solid var(--panel-border); border-radius: 4px; color: var(--ink); font-size: 0.75rem;">
                         <label style="font-size: 0.72rem; color: var(--muted); display: block; margin: 0.3rem 0 0.15rem;">Ollama model</label>
@@ -2378,16 +2402,16 @@
         const legendOpts = { labels: { color: axisTxt, usePointStyle: true, boxWidth: 6, font: { size: 11 } } };
         const purple = S[0], blue = S[1], green = S[2], gold = S[3], pink = S[4], cyan = S[1], red = V.status.critical;
 
-        const timeline       = <%- JSON.stringify(d.viewerTimeline).replace(/</g, '\\u003c') %>;
-        const growth         = <%- JSON.stringify(d.dailyGrowth).replace(/</g, '\\u003c') %>;
-        const chatVelocity   = <%- JSON.stringify(d.chatVelocity || []).replace(/</g, '\\u003c') %>;
-        const dowStats       = <%- JSON.stringify(d.dowStats || []).replace(/</g, '\\u003c') %>;
-        const subTier        = <%- JSON.stringify(d.subTierBreakdown || null).replace(/</g, '\\u003c') %>;
-        const followerAge    = <%- JSON.stringify(d.followerAgeHistogram || null).replace(/</g, '\\u003c') %>;
-        const bitsLeaderData = <%- JSON.stringify(d.bitsLeaderboard || []).replace(/</g, '\\u003c') %>;
-        const topClips       = <%- JSON.stringify(d.topClips || []).replace(/</g, '\\u003c') %>;
-        const topGames       = <%- JSON.stringify(d.topGames || []).replace(/</g, '\\u003c') %>;
-        const anomalies      = <%- JSON.stringify(d.recentAlerts || []).replace(/</g, '\\u003c') %>;
+        const timeline       = <%- (JSON.stringify(d.viewerTimeline) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %>;
+        const growth         = <%- (JSON.stringify(d.dailyGrowth) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %>;
+        const chatVelocity   = <%- (JSON.stringify(d.chatVelocity || []) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %>;
+        const dowStats       = <%- (JSON.stringify(d.dowStats || []) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %>;
+        const subTier        = <%- (JSON.stringify(d.subTierBreakdown || null) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %>;
+        const followerAge    = <%- (JSON.stringify(d.followerAgeHistogram || null) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %>;
+        const bitsLeaderData = <%- (JSON.stringify(d.bitsLeaderboard || []) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %>;
+        const topClips       = <%- (JSON.stringify(d.topClips || []) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %>;
+        const topGames       = <%- (JSON.stringify(d.topGames || []) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %>;
+        const anomalies      = <%- (JSON.stringify(d.recentAlerts || []) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %>;
 
         // === VIEWER TIMELINE (line, dual-series) ===
         if (timeline.length && document.getElementById('viewerChart')) {
@@ -2513,7 +2537,7 @@
         }
 
         // === HISTORICAL PEAK TRAJECTORY (viewership) ===
-        const peakTrack = <%- JSON.stringify(peakTrack).replace(/</g, '\\u003c') %>;
+        const peakTrack = <%- (JSON.stringify(peakTrack) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %>;
         if (peakTrack.length >= 2 && document.getElementById('peakTrajectoryChart')) {
             // Compute a simple linear-regression trend line so the broadcaster can see
             // trajectory direction at a glance. y = m*x + b over normalised x = index.
@@ -2539,7 +2563,7 @@
         }
 
         // === FUNNEL CHART (community) — horizontal bar with decreasing stages ===
-        const funnelData = <%- JSON.stringify(funnelData).replace(/</g, '\\u003c') %>;
+        const funnelData = <%- (JSON.stringify(funnelData) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %>;
         if (funnelData && funnelData.followers > 0 && document.getElementById('funnelChart')) {
             new Chart(document.getElementById('funnelChart'), {
                 type: 'bar',

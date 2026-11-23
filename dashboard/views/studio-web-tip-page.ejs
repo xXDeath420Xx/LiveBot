@@ -1,0 +1,38 @@
+<%#
+  GET /stream/bot/tips/:key (dashboard/routes/studio-web-tools.js), public: a streamer's tip links (core/stream-bot/tip-links.js
+  publicView). Links out only; CertiFried takes no money. Locals: view { name, note, links [{ url, label, service }] }.
+%>
+<!DOCTYPE html>
+<html data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>" lang="en">
+<head>
+<%- include('partials/site-head', { title: 'Support ' + view.name + ' · CertiFried', description: 'Where to tip ' + view.name + '.', noindex: true }) %>
+    <link rel="stylesheet" href="/css/cf-settings.css">
+    <link rel="stylesheet" href="/css/studio-web.css">
+</head>
+<body class="cfs-body cf-site">
+<%- include('partials/site-header', { user: locals.user || null }) %>
+<main id="main-content" class="cf-main" tabindex="-1">
+<div class="cf-page sw-page sw-tip-page">
+    <div class="cf-page-head">
+        <div>
+            <h1 class="cf-page-title">Support <%= view.name %></h1>
+            <% if (view.note) { %><p class="cf-page-sub"><%= view.note %></p><% } %>
+        </div>
+    </div>
+    <section class="cf-section" aria-label="Tip links">
+        <% if (!view.links.length) { %>
+        <div class="cf-state cf-state--compact"><p class="cf-state-title">No links here yet.</p></div>
+        <% } else { %>
+        <ul class="sw-tip-links">
+            <% view.links.forEach((l) => { %>
+            <li><a class="sw-tip-link" href="<%= l.url %>" rel="noopener noreferrer nofollow ugc" target="_blank"><span class="sw-tip-name"><%= l.label %></span><span class="sw-tip-host"><%= l.service %></span></a></li>
+            <% }) %>
+        </ul>
+        <% } %>
+        <p class="sw-tops">These links go to <%= view.name %>'s own pages on those services. CertiFried does not take or handle any money.</p>
+    </section>
+</div>
+</main>
+<%- include('partials/site-footer') %>
+</body>
+</html>

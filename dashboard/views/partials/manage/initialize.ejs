@@ -97,7 +97,7 @@
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
 
   // Text channels for the one-click steps that need one.
-  const CHANNELS = <%- JSON.stringify((locals.channels || []).filter(c => c.type === 0 || c.type === 'GUILD_TEXT' || c.type === 5).map(c => ({ id: c.id, name: c.name }))).replace(/</g, '\\u003c') %>;
+  const CHANNELS = <%- (JSON.stringify((locals.channels || []).filter(c => c.type === 0 || c.type === 'GUILD_TEXT' || c.type === 5).map(c => ({ id: c.id, name: c.name }))) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %>;
 
   const GROUPS = [
     { key: 'essential',   label: 'Essential',   desc: 'The basics every server should have.' },

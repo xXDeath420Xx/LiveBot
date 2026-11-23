@@ -16,7 +16,7 @@ import logger from '../../utils/logger.js';
 function allClients(client) {
     const out = [];
     if (client) out.push(client);
-    const extra = globalThis.botManager?.clients;
+    const extra = globalThis.botManager?.allClientEntries ? new Map(globalThis.botManager.allClientEntries()) : globalThis.botManager?.clients;
     const list = extra instanceof Map ? [...extra.values()] : Array.isArray(extra) ? extra : extra && typeof extra === 'object' ? Object.values(extra) : [];
     for (const c of list) {
         const cl = c?.client || c;

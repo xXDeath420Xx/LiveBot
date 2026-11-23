@@ -14,6 +14,8 @@ import { recordObservation, closeStaleSessions } from './stream-session-recorder
 import { recordLiveRoleGrant, forgetLiveRoleGrant, cleanupLeftoverLiveRoles } from './live-role-grants.js';
 import { attachGoLiveFilters, goLivePasses } from './stream-alert-filters.js';
 import { dropBlockedSubscriptions } from './streamer-blocklist.js';
+import { clientsForGuilds } from './feeds/fanout.js';
+import { recordGoLive, noteLiveDetected, liveDetection, goLivePosted, isLateRepost } from './feeds/latency-ledger.js';
 
 
 // Platform backoff tracking for rate limit handling
@@ -100,6 +102,8 @@ const liveAnnouncements = new Map();
 // Prevents duplicates from Twitch API hiccups causing false offline→online cycles.
 const RE_ANNOUNCE_COOLDOWN_MS = 10 * 60 * 1000; // 10 minutes
 const reAnnounceCooldowns = new Map(); // key: announcementKey → timestamp of cleanup
+// Streams already announced once in a channel whose post went missing: logged once each (see isLateRepost).
+const lateRepostLogged = new Set();
 
 // Note: Cycle counting moved to stream-check-scheduler.js to count per-cron-cycle, not per-bot-call
 
@@ -277,7 +281,7 @@ async function cleanupUntrackedDiscordMessages(client, { deep = false } = {}) {
         const ourBotIds = new Set();
         if (client.user?.id) ourBotIds.add(client.user.id);
         if (global.botManager?.clients) {
-            for (const [, botClient] of global.botManager.clients.entries()) {
+            for (const [, botClient] of global.botManager.allClientEntries()) {
                 if (botClient.user?.id) ourBotIds.add(botClient.user.id);
             }
         }
@@ -1062,14 +1066,30 @@ async function checkStreamerNow(streamerId, { forceLive = false } = {}) {
     // botManager.clients holds every bot INCLUDING the default one (keyed 'default'), so iterating
     // it covers whichever bot owns the streamer's guild. checkStreamers already filters each bot to
     // only its own guilds, so bots that don't serve this streamer's guild do nothing.
-    const clients = global.botManager?.clients
-        ? [...global.botManager.clients.values()]
+    // allClientValues: bots in custom-bot workers too (reliability phase 3), as REST clients here
+    const allClients = global.botManager?.clients
+        ? (global.botManager.allClientValues?.() || [...global.botManager.clients.values()])
         : [];
-    if (!clients.length) {
+    if (!allClients.length) {
         logger.warn(`[Stream Manager] EventSub check for ${streamerId}: no bot clients available`, { category: 'streams' });
         return;
     }
-    for (const client of clients) {
+    // Only the bots that own one of this streamer's servers, all at once (core/feeds/fanout.js). Any lookup
+    // failure falls back to every client, as before.
+    let clients = allClients;
+    try {
+        const [subRows] = await pool.execute('SELECT DISTINCT guild_id FROM subscriptions WHERE streamer_id = ? AND paused = 0', [id]);
+        const guildIds = subRows.map(r => String(r.guild_id));
+        let mapping = new Map();
+        if (guildIds.length) {
+            const [mapRows] = await pool.query('SELECT guild_id, bot_id FROM guild_bot_mapping WHERE guild_id IN (?)', [guildIds]);
+            mapping = new Map(mapRows.map(r => [String(r.guild_id), String(r.bot_id)]));
+        }
+        clients = clientsForGuilds(allClients, guildIds, mapping);
+    } catch (error) {
+        logger.debug(`[Stream Manager] fan-out lookup failed for ${streamerId}, checking with every bot: ${error.message}`, { category: 'streams' });
+    }
+    await Promise.all(clients.map(async (client) => {
         try {
             await checkStreamers(client, opts);
         } catch (error) {
@@ -1077,7 +1097,7 @@ async function checkStreamerNow(streamerId, { forceLive = false } = {}) {
                 error: error.message, botId: client.botId || 'default', category: 'streams',
             });
         }
-    }
+    }));
 }
 
 /**
@@ -1162,6 +1182,8 @@ async function processUniqueStreamer(
 
         // Record success for platform backoff tracking
         recordPlatformSuccess(streamer.platform);
+        // First sighting of this broadcast, for the feed latency ledger (a push already noted its own time).
+        if (isLive) noteLiveDetected(streamer.platform, streamer.username, eventsubLive ? 'push' : 'poll');
         logger.debug(`[processUniqueStreamer] isStreamerLive returned: ${isLive} for ${streamer.username}`, {
             category: "streams",
             isLive,
@@ -1579,6 +1601,24 @@ async function processUniqueStreamer(
                             // Clear expired cooldown
                             if (cooldownExpiry) reAnnounceCooldowns.delete(announcementKey);
 
+                            // This broadcast (same started_at) already had its go-live post in this channel and
+                            // started a while ago: the post was deleted by hand or its tracking row was lost, and a
+                            // new post now would be a late "went live" (with pings) for a stream that began hours
+                            // earlier (audit D-4). The ledger keeps the started_at, so this survives restarts.
+                            if (isLateRepost({
+                                startedAt: streamData.started_at,
+                                alreadyPosted: await goLivePosted({ platform: streamer.platform, streamerId: streamer.streamer_id, startedAt: streamData.started_at, channelId }),
+                            })) {
+                                if (!lateRepostLogged.has(announcementKey)) {
+                                    if (lateRepostLogged.size > 5000) lateRepostLogged.clear();
+                                    lateRepostLogged.add(announcementKey);
+                                    logger.info(`[processUniqueStreamer] Not re-posting ${streamer.username} in ${channelId}: this broadcast (started ${streamData.started_at}) was already announced there`, {
+                                        category: "streams", guildId: guild.id, channelId
+                                    });
+                                }
+                                continue;
+                            }
+
                             const reserved = await reserveAnnouncementSlot(
                                 guild.id,
                                 streamer.platform,
@@ -1693,6 +1733,14 @@ async function processUniqueStreamer(
                             // "Last notified" on the dashboard's streamer list: only a new post counts,
                             // not an edit of the one already up. Tolerates the column not existing yet.
                             if (!existingAnnouncement || existingAnnouncement.message_id !== message.id) {
+                                // Feed latency ledger: stream start -> first sighting -> this post (core/feeds/latency-ledger.js).
+                                const seen = liveDetection(streamer.platform, streamer.username);
+                                recordGoLive({
+                                    platform: streamer.platform, streamerId: streamer.streamer_id, startedAt: streamData.started_at || null,
+                                    channelId, guildId: guild.id, messageId: message.id,
+                                    detectedAt: seen?.at || null, path: seen?.path || (eventsubLive ? 'push' : 'poll'),
+                                }).catch(() => {});
+                                import('./web-push/index.js').then((m) => m.pushGoLive(guild.id, streamer.username)).catch(() => {});   // Web Push: go-live post
                                 pool.execute('UPDATE subscriptions SET last_announced_at = NOW() WHERE subscription_id = ?', [subscription.subscription_id])
                                     .catch((e) => { if (e.code !== 'ER_BAD_FIELD_ERROR') logger.warn(`[processUniqueStreamer] Could not record last_announced_at: ${e.message}`, { category: 'streams' }); });
                             }
@@ -1908,7 +1956,7 @@ async function rescanGuildStreamers(guildId, { forceLive = true } = {}) {
 
     const ids = new Set(subs.map(s => String(s.streamer_id)));
     const forceSet = forceLive ? new Set(ids) : null;
-    const allClients = global.botManager?.clients ? [...global.botManager.clients.values()] : [];
+    const allClients = global.botManager?.clients ? (global.botManager.allClientValues?.() || [...global.botManager.clients.values()]) : [];
     // Only the client that owns this guild loads its subscriptions (see the guild filter in
     // checkStreamers): the mapped custom bot, else the default bot. Running every client made a
     // rescan take minutes, because each one re-checked these streamers for its own guilds too.

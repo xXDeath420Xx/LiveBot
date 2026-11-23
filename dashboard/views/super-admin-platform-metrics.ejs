@@ -1,0 +1,209 @@
+<!DOCTYPE html>
+<html data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>" lang="en">
+<head>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
+    <link rel="stylesheet" href="/css/super-admin-music.css?v=5">
+    <style>
+        .pm-root { --pm-s1: #3987e5; }
+        :root[data-theme="light"] .pm-root, :root[data-theme="sand"] .pm-root { --pm-s1: #2a78d6; }
+        .pm-section { margin: 1.5rem 0 0.6rem; }
+        table.pm { min-width: 640px; }
+        table.pm td, table.pm th { font-variant-numeric: tabular-nums; }
+        .over { color: var(--accent-red, #ed4245); font-weight: 600; }
+        .over i { margin-right: 0.25rem; }
+        .ok-ink { color: var(--text-secondary); }
+        .multi { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 19rem), 1fr)); gap: 0.75rem; }
+        .multi .card { padding: 0.75rem 0.9rem; }
+        .multi h3 { font-size: 0.9rem; margin: 0 0 0.15rem; }
+        .multi .sub { font-size: 0.75rem; color: var(--text-muted); margin-bottom: 0.5rem; }
+        .spark { position: relative; display: grid; grid-template-columns: repeat(30, 1fr); gap: 2px; height: 64px; align-items: end; border-bottom: 1px solid var(--border-color); }
+        .spark span { display: block; background: var(--pm-s1); border-radius: 2px 2px 0 0; min-height: 0; }
+        .spark span.none { background: transparent; }
+        .spark .lim { position: absolute; left: 0; right: 0; border-top: 1px dashed var(--text-muted); pointer-events: none; }
+        .spark span:hover { filter: brightness(1.2); }
+        .spark-axis { display: flex; justify-content: space-between; font-size: 0.7rem; color: var(--text-muted); margin-top: 3px; }
+        .share { display: grid; grid-template-columns: 3.4rem minmax(5rem, 1fr); gap: 0.5rem; align-items: center; min-width: 9rem; }
+        .share b { text-align: right; font-weight: 500; }
+        .share .bd-fill { background: var(--pm-s1); }
+        .gid { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.75rem; color: var(--text-muted); }
+        .notes { display: grid; gap: 0.4rem; color: var(--text-muted); font-size: 0.82rem; margin-top: 1rem; max-width: 80ch; }
+        .notes b { color: var(--text-secondary); }
+        .pm-tip { position: fixed; z-index: 1000; pointer-events: none; background: var(--bg-card); color: var(--text-primary); border: 1px solid var(--border-color);
+            border-radius: 6px; padding: 5px 8px; font-size: 0.75rem; box-shadow: 0 6px 18px rgba(0,0,0,.3); }
+    </style>
+<%- include('partials/site-head', { title: 'Platform metrics · Owner console · CertiFried', noindex: true }) %>
+</head>
+<body>
+    <%- include('partials/site-header', { user }) %>
+    <main id="main-content" tabindex="-1">
+        <div class="container pm-root" id="pm-root">
+            <%- include('partials/site/_owner-nav', { ownerActive: 'platform-metrics' }) %>
+            <div class="page-header">
+                <div class="page-header-content">
+                    <div class="page-icon" aria-hidden="true"><i class="fas fa-gauge-high"></i></div>
+                    <div>
+                        <h1 class="page-title">Platform metrics</h1>
+                        <p class="page-subtitle">How fast go-live posts follow the stream start, and which servers write the most to the message store.</p>
+                    </div>
+                </div>
+                <div class="controls">
+                    <div class="seg" role="group" aria-label="Write-volume range">
+                        <button type="button" data-days="7" aria-pressed="true">7 days</button>
+                        <button type="button" data-days="30" aria-pressed="false">30 days</button>
+                    </div>
+                    <button type="button" class="btn" id="refresh"><i class="fas fa-rotate-right" aria-hidden="true"></i> Refresh</button>
+                    <span class="updated" id="updated"></span>
+                </div>
+            </div>
+
+            <div id="error"></div>
+            <div class="kpis" id="kpis" aria-live="polite"></div>
+
+            <h2 class="section-title pm-section">Go-live speed: stream start to our post</h2>
+            <div class="card"><div class="table-wrap">
+                <table class="pm">
+                    <thead><tr>
+                        <th scope="col">Platform</th>
+                        <th scope="col" class="num">Last 30 min (p50 / p95)</th>
+                        <th scope="col" class="num">24 hours</th>
+                        <th scope="col" class="num">7 days</th>
+                        <th scope="col" class="num">30 days</th>
+                        <th scope="col" class="num">Alert when 30-min p95 over</th>
+                    </tr></thead>
+                    <tbody id="speed"><tr><td colspan="6" class="empty">Loading…</td></tr></tbody>
+                </table>
+            </div></div>
+            <h3 class="section-title pm-section" style="font-size:0.95rem">Daily p95, last 30 days</h3>
+            <div class="multi" id="daily"></div>
+
+            <h2 class="section-title pm-section">Who writes the most data</h2>
+            <div class="card"><div class="table-wrap">
+                <table class="pm">
+                    <thead><tr>
+                        <th scope="col">#</th>
+                        <th scope="col">Server</th>
+                        <th scope="col" class="num">Messages stored</th>
+                        <th scope="col" class="num">Edit versions</th>
+                        <th scope="col" class="num">Text written</th>
+                        <th scope="col">Share of all</th>
+                    </tr></thead>
+                    <tbody id="writers"><tr><td colspan="6" class="empty">Loading…</td></tr></tbody>
+                </table>
+            </div></div>
+
+            <div class="notes">
+                <div><b>Go-live speed</b> is the platform's own stream start time to the moment Discord accepted our post, for every go-live post (one per channel). Posts for streams that started over 6 hours before (a new subscription, the bot was away) are left out; so are posts where the platform gave no start time. Each figure shows the number of posts it is taken from.</div>
+                <div>An alert goes to #server-alerts (Loki rule <b>GoLiveSlow</b>) when a platform's p95 over the last 30 minutes is over its limit with at least <span id="minn">3</span> posts. The check runs every 5 minutes.</div>
+                <div><b>Who writes the most</b>: rows added to the message log and to the edit history, and the text they hold (message text, embeds, attachment links), per server, from the nightly rollup. Indexes and row overhead are not counted, so the disk use is higher than this.</div>
+            </div>
+        </div>
+    </main>
+    <%- include('partials/site-footer') %>
+
+    <script>
+    (function () {
+        'use strict';
+        const API = '/api/super-admin/platform-metrics';
+        const state = { days: 7 };
+        let data = null, loadedAt = 0;
+        function h(tag, attrs, ...kids) {
+            const el = document.createElement(tag);
+            for (const [k, v] of Object.entries(attrs || {})) if (v != null && v !== false) el.setAttribute(k, String(v));
+            for (const kid of kids.flat(Infinity)) if (kid != null && kid !== false) el.append(kid instanceof Node ? kid : String(kid));
+            return el;
+        }
+        const $ = (id) => document.getElementById(id);
+        const put = (id, ...nodes) => $(id).replaceChildren(...nodes.flat(Infinity).filter(n => n != null && n !== false));
+        const fmtNum = new Intl.NumberFormat();
+        const dur = (ms) => { if (ms == null) return '–'; const s = Math.round(ms / 1000); return s < 60 ? `${s} s` : s < 3600 ? `${Math.floor(s / 60)} m ${s % 60} s` : `${Math.floor(s / 3600)} h ${Math.round((s % 3600) / 60)} m`; };
+        const bytes = (b) => { const n = Number(b) || 0; return n >= 1073741824 ? `${(n / 1073741824).toFixed(2)} GB` : n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : n >= 1024 ? `${(n / 1024).toFixed(1)} KB` : `${n} B`; };
+        const NAME = { twitch: 'Twitch', kick: 'Kick', youtube: 'YouTube', tiktok: 'TikTok', rumble: 'Rumble', trovo: 'Trovo' };
+        const pname = (p) => NAME[p] || p;
+
+        const tip = h('div', { class: 'pm-tip', role: 'tooltip', hidden: '' });
+        document.body.append(tip);
+        document.addEventListener('mouseover', (e) => { const t = e.target.closest && e.target.closest('[data-tip]'); if (!t) return; tip.textContent = t.dataset.tip; tip.hidden = false; });
+        document.addEventListener('mousemove', (e) => { if (tip.hidden) return; tip.style.left = `${Math.min(window.innerWidth - tip.offsetWidth - 8, e.clientX + 12)}px`; tip.style.top = `${Math.max(8, e.clientY - tip.offsetHeight - 10)}px`; });
+        document.addEventListener('mouseout', (e) => { if (e.target.closest && e.target.closest('[data-tip]')) tip.hidden = true; });
+
+        const cell = (r) => r ? h('td', { class: 'num' }, `${dur(r.p50)} / ${dur(r.p95)}`, h('span', { class: 'muted' }, ` (${fmtNum.format(r.n)})`)) : h('td', { class: 'num muted' }, '–');
+
+        function render() {
+            const s = data.speed, w = data.writers;
+            $('minn').textContent = data.minSamples;
+            const platforms = [...new Set([...s.windows.d30, ...s.windows.m30].map(r => r.platform))].sort();
+            const by = (list) => new Map(list.map(r => [r.platform, r]));
+            const m30 = by(s.windows.m30), h24 = by(s.windows.h24), d7 = by(s.windows.d7), d30 = by(s.windows.d30);
+            const all7 = s.windows.d7.reduce((n, r) => n + r.n, 0);
+            const kpi = (value, label, sub) => h('div', { class: 'kpi' }, h('div', { class: 'kpi-value' }, value), h('div', { class: 'kpi-label' }, label), sub ? h('div', { class: 'kpi-sub' }, sub) : null);
+            const over = s.windows.m30.filter(r => r.over);
+            const tw = d7.get('twitch');
+            put('kpis',
+                kpi(fmtNum.format(all7), 'Go-live posts, 7 days', `${fmtNum.format(s.backlog)} backlog and ${fmtNum.format(s.withoutStart)} without a start time left out (30 days)`),
+                tw ? kpi(dur(tw.p95), 'Twitch p95, 7 days', `p50 ${dur(tw.p50)}`) : null,
+                kpi(over.length ? over.map(r => pname(r.platform)).join(', ') : 'None', 'Over the limit now', 'p95 of the last 30 minutes'),
+                kpi(bytes(w.totalBytes), `Text written, ${w.days} days`, `${fmtNum.format(w.totalRows)} rows from ${fmtNum.format(w.servers)} servers`));
+
+            put('speed', platforms.length ? platforms.map(p => {
+                const cur = m30.get(p);
+                const lim = data.thresholds[p] ?? data.thresholds.default;
+                return h('tr', null,
+                    h('th', { scope: 'row' }, pname(p)),
+                    cur ? h('td', { class: `num${cur.over ? ' over' : ''}` }, cur.over ? h('i', { class: 'fas fa-triangle-exclamation', 'aria-hidden': 'true' }) : null,
+                        `${dur(cur.p50)} / ${dur(cur.p95)}`, h('span', { class: 'muted' }, ` (${fmtNum.format(cur.n)})`), cur.over ? h('span', { class: 'sr-only' }, ' over the limit') : null)
+                        : h('td', { class: 'num muted' }, 'no posts'),
+                    cell(h24.get(p)), cell(d7.get(p)), cell(d30.get(p)),
+                    h('td', { class: 'num ok-ink' }, dur(lim)));
+            }) : h('tr', null, h('td', { colspan: 6, class: 'empty' }, 'No go-live posts in 30 days.')));
+
+            put('daily', s.daily.map(d => {
+                const lim = data.thresholds[d.platform] ?? data.thresholds.default;
+                const vals = d.days.map(x => x.p95).filter(v => v != null);
+                const top = Math.max(lim, ...vals, 1);
+                const spark = h('div', { class: 'spark', role: 'img', 'aria-label': `${pname(d.platform)} daily p95 for 30 days` },
+                    d.days.map(x => h('span', x.p95 == null ? { class: 'none', 'data-tip': `${x.day}: no posts` }
+                        : { style: `height:${Math.max(3, (x.p95 / top) * 100)}%`, 'data-tip': `${x.day}: p95 ${dur(x.p95)} from ${x.n} post${x.n === 1 ? '' : 's'}` })),
+                    h('div', { class: 'lim', style: `bottom:${(lim / top) * 100}%`, 'data-tip': `Limit ${dur(lim)}` }));
+                return h('div', { class: 'card' }, h('h3', null, pname(d.platform)),
+                    h('div', { class: 'sub' }, `Dashed line: alert limit ${dur(lim)}. Highest day ${dur(vals.length ? Math.max(...vals) : null)}.`),
+                    spark, h('div', { class: 'spark-axis' }, h('span', null, d.days[0].day), h('span', null, d.days[d.days.length - 1].day)));
+            }));
+
+            put('writers', w.top.length ? w.top.map((r, i) => h('tr', null,
+                h('td', null, i + 1),
+                h('td', null, r.name || 'Unknown server', h('div', { class: 'gid' }, r.guild_id)),
+                h('td', { class: 'num' }, fmtNum.format(r.log_rows)),
+                h('td', { class: 'num' }, fmtNum.format(r.revision_rows)),
+                h('td', { class: 'num' }, bytes(r.bytes)),
+                h('td', null, h('div', { class: 'share' }, h('b', null, `${(Math.round(r.share * 1000) / 10).toFixed(1)}%`),
+                    h('span', { class: 'bd-track' }, h('span', { class: 'bd-fill', style: `width:${Math.max(1, Math.round(r.share * 100))}%` })))))) : h('tr', null, h('td', { colspan: 6, class: 'empty' }, 'Nothing rolled up yet; the rollup runs nightly at 02:35 UTC.')));
+        }
+
+        async function load(fresh) {
+            try {
+                const r = await fetch(`${API}?days=${state.days}${fresh ? '&fresh=1' : ''}`, { credentials: 'same-origin', headers: { accept: 'application/json' } });
+                if (!(r.headers.get('content-type') || '').includes('application/json')) throw new Error('Your session expired — reload the page to sign in again.');
+                const body = await r.json();
+                if (!r.ok) throw new Error(body.error || `HTTP ${r.status}`);
+                data = body; loadedAt = Date.now();
+                put('error');
+                render();
+                $('updated').textContent = `Updated ${new Date(loadedAt).toLocaleTimeString()}`;
+            } catch (e) {
+                put('error', h('div', { class: 'banner tone-down', role: 'alert' }, h('div', { class: 'banner-icon' }, h('i', { class: 'fas fa-circle-xmark', 'aria-hidden': 'true' })),
+                    h('div', null, h('h2', null, 'Could not load platform metrics'), h('p', null, e.message))));
+            }
+        }
+        document.querySelectorAll('[data-days]').forEach(b => b.addEventListener('click', () => {
+            state.days = Number(b.dataset.days);
+            document.querySelectorAll('[data-days]').forEach(x => x.setAttribute('aria-pressed', String(x === b)));
+            load();
+        }));
+        $('refresh').addEventListener('click', () => load(true));
+        load();
+        setInterval(() => { if (!document.hidden) load(); }, 120000);
+    })();
+    </script>
+</body>
+</html>

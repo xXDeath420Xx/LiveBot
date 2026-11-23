@@ -1,0 +1,74 @@
+<%#
+  GET /super-admin/widgets (dashboard/routes/stream-bot-wave4b.js): the kill switch for custom HTML widgets
+  (core/stream-bot/wave4b/widgets.js). Locals: user, notice ({ tone, text } | null), ready (wave 4b loaded), allOff (row | null),
+  limits (WIDGET_CODE_LIMITS), widgets [{ id, profileId, profileName, ownerId, name, bytes, html, css, js, updatedAt, lastSeenAt,
+  blocked (row | null) }], csrfToken. Plain forms (CSRF token in a hidden field). The code is shown as text only, never run.
+%>
+<!DOCTYPE html>
+<html data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>" lang="en">
+<head>
+<%- include('partials/site-head', { title: 'Custom widgets · Owner console · CertiFried', noindex: true }) %>
+    <link rel="stylesheet" href="/css/cf-settings.css">
+</head>
+<body class="cfs-body cf-site">
+<%- include('partials/site-header', { user }) %>
+<main id="main-content" class="cf-main" tabindex="-1">
+<div class="cf-page">
+    <%- include('partials/site/_owner-nav', { ownerActive: 'widgets' }) %>
+    <% const _csrf = typeof csrfToken !== 'undefined' ? csrfToken : ''; const _when = (iso) => iso ? iso.slice(0, 16).replace('T', ' ') + ' UTC' : 'never'; %>
+    <div class="cf-page-head"><div>
+        <h1 class="cf-page-title">Custom widgets</h1>
+        <p class="cf-page-sub">Streamers' own HTML, CSS and JavaScript overlays. Each runs in a sandboxed frame with no network access and no access to cookies or the dashboard. Switching one off blanks it on stream at once; the streamer keeps the code and sees that it is switched off.</p>
+    </div></div>
+    <% if (notice) { %><div class="cf-notice <%= notice.tone === 'ok' ? 'is-ok' : 'is-bad' %>" role="status"><div class="cf-notice-body"><%= notice.text %></div></div><% } %>
+    <% if (!ready) { %><div class="cf-notice is-warn" role="status"><div class="cf-notice-body">Wave 4b has not loaded on this server yet (migration 486 and a restart).</div></div><% } %>
+
+    <section class="cf-section" aria-labelledby="saw-all-title">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="saw-all-title">Every custom widget</h2>
+            <p class="cf-section-desc">Now: <strong><%= allOff ? 'switched off' : 'on' %></strong><% if (allOff) { %> since <%= _when(allOff.at ? new Date(allOff.at).toISOString() : '') %><% if (allOff.reason) { %> (<%= allOff.reason %>)<% } %><% } %>.</p></div></header>
+        <form method="post" action="/super-admin/widgets/all" class="cf-rows">
+            <input type="hidden" name="_csrf" value="<%= _csrf %>">
+            <div class="cf-row cf-row--switch">
+                <div class="cf-row-text"><label class="cf-row-label" for="saw-all">Switch every custom widget off</label><p class="cf-row-desc">For an incident. Open widgets go blank within seconds.</p></div>
+                <div class="cf-row-control"><input type="checkbox" class="cf-switch" role="switch" id="saw-all" name="off"<%= allOff ? ' checked' : '' %>></div>
+            </div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="saw-all-reason">Reason</label></div>
+                <div class="cf-row-control"><input type="text" id="saw-all-reason" name="reason" maxlength="300" value="<%= allOff ? allOff.reason : '' %>"></div></div>
+            <div class="cf-section-foot"><button type="submit" class="btn btn-primary btn-sm">Save</button></div>
+        </form>
+    </section>
+
+    <section class="cf-section" aria-labelledby="saw-list-title">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="saw-list-title">Widgets</h2>
+            <p class="cf-section-desc"><%= widgets.length %>, newest saved first. Limit <%= (limits.totalBytes / 1024) %> KB each.</p></div></header>
+        <div class="cf-rows">
+            <% if (!widgets.length) { %><p class="cf-row-desc">No custom widgets yet.</p><% } %>
+            <% widgets.forEach((w) => { %>
+            <div class="cf-row cf-row--stack">
+                <div class="cf-row-text">
+                    <p class="cf-row-label"><%= w.name %> <span class="cf-pill<%= w.blocked ? ' is-bad' : '' %>"><%= w.blocked ? 'Switched off' : 'On' %></span></p>
+                    <p class="cf-row-desc">Overlay <%= w.id %>, profile <%= w.profileId %><%= w.profileName ? ` (${w.profileName})` : '' %><%= w.ownerId ? `, Discord ${w.ownerId}` : '' %>. <%= Math.ceil(w.bytes / 1024) %> KB. Saved <%= _when(w.updatedAt) %>, last open in OBS <%= _when(w.lastSeenAt) %>.<% if (w.blocked && w.blocked.reason) { %> Reason: <%= w.blocked.reason %>.<% } %></p>
+                </div>
+                <div class="cf-row-control">
+                    <details><summary>Code</summary>
+                        <p class="cf-row-desc">HTML</p><pre class="cf-code"><%= w.html %></pre>
+                        <p class="cf-row-desc">CSS</p><pre class="cf-code"><%= w.css %></pre>
+                        <p class="cf-row-desc">JavaScript</p><pre class="cf-code"><%= w.js %></pre>
+                    </details>
+                    <% if (w.blocked) { %>
+                    <form method="post" action="/super-admin/widgets/<%= w.id %>/on"><input type="hidden" name="_csrf" value="<%= _csrf %>"><button type="submit" class="btn btn-secondary btn-sm">Switch back on</button></form>
+                    <% } else { %>
+                    <form method="post" action="/super-admin/widgets/<%= w.id %>/off" class="cf-input-group"><input type="hidden" name="_csrf" value="<%= _csrf %>">
+                        <label class="sr-only" for="saw-reason-<%= w.id %>">Reason</label><input type="text" id="saw-reason-<%= w.id %>" name="reason" maxlength="300" placeholder="Reason (the streamer does not see it)">
+                        <button type="submit" class="btn btn-secondary btn-sm">Switch off</button></form>
+                    <% } %>
+                </div>
+            </div>
+            <% }) %>
+        </div>
+    </section>
+</div>
+</main>
+<%- include('partials/site-footer') %>
+</body>
+</html>

@@ -1,0 +1,92 @@
+<%#
+  GET /studio/web/commands (dashboard/routes/studio-web-basics.js), signed in. Wave A: the channel bot's ready-made commands
+  (!uptime !game !title !followage !accountage !lurk !commands; core/stream-bot/channel-basics/defaults.js), the public channel
+  page, your own bot account and the auto shoutout list. /js/studio-web/commands.js reads and saves /stream/bot/api/basics/*.
+  Your own commands, imported ones and keyword replies stay on /stream/bot/commands.
+%>
+<!DOCTYPE html>
+<html data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>" lang="en">
+<head>
+<%- include('partials/site-head', { title: 'Commands · Studio Web · CertiFried', description: 'Ready-made chat commands, your public channel page, your own bot account and auto shoutouts.', noindex: true }) %>
+    <link rel="stylesheet" href="/css/cf-settings.css">
+    <link rel="stylesheet" href="/css/studio-web.css">
+    <link rel="stylesheet" href="/css/studio-web-basics.css">
+</head>
+<%- include('partials/studio-web-page-open', { current: 'commands', swTitle: 'Commands',
+
+    swSub: 'Ready-made commands for CertiFried\'s chat bot on Twitch and Kick. Each one is off until you switch it on, and you can rename it, change its reply or give it a cooldown. Your own commands and keyword replies are on the full commands page.' }) %>
+
+    <p class="swb-links"><a href="/stream/bot/commands">Your own commands and keyword replies</a></p>
+
+    <section class="cf-section" aria-labelledby="swc-ch-title" id="swc-pick" hidden>
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="swc-ch-title">Channel</h2></div></header>
+        <div class="cf-rows">
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="swc-channel">Channel</label></div>
+                <div class="cf-row-control"><select id="swc-channel"></select></div></div>
+        </div>
+    </section>
+
+    <section class="cf-section" aria-labelledby="swc-def-title">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="swc-def-title">Ready-made commands</h2>
+            <p class="cf-section-desc" id="swc-def-desc">Moderators and you skip the cooldowns. In a reply you can use <code>{{username}}</code>, <code>{{channel_name}}</code> and the values each command lists.</p></div>
+            <div class="cf-section-actions"><button type="button" class="btn btn-secondary btn-sm" id="swc-starter" hidden>Add the starter set</button></div></header>
+        <div class="cf-notice swb-warn" id="swc-grant" hidden><div class="cf-notice-body" id="swc-grant-text"></div></div>
+        <div class="cf-rows" id="swc-defaults"><div class="cf-state cf-state--compact"><p class="cf-state-title">Loading…</p></div></div>
+    </section>
+
+    <form id="swc-page-form" novalidate>
+    <section class="cf-section" aria-labelledby="swc-page-title">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="swc-page-title">Public channel page</h2>
+            <p class="cf-section-desc">A read-only page for your viewers with your commands, your next streams and how to earn points. Nobody needs to sign in. Off by default.</p></div></header>
+        <div class="cf-rows">
+            <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="swc-public">Public page</label></div>
+                <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="swc-public"></div></div>
+            <div class="cf-row" id="swc-url-row" hidden><div class="cf-row-text"><label class="cf-row-label" for="swc-url">Page address</label><p class="cf-row-desc">!commands links to it while it is on.</p></div>
+                <div class="cf-row-control"><div class="cf-input-group"><input type="text" id="swc-url" readonly><button type="button" class="btn btn-secondary btn-sm" data-copy="swc-url" aria-label="Copy the page address">Copy</button></div>
+                    <button type="button" class="btn btn-secondary btn-sm" id="swc-newkey">New address</button></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="swc-about">A line at the top</label><p class="cf-row-desc">Optional.</p></div>
+                <div class="cf-row-control"><textarea id="swc-about" rows="2" maxlength="400" placeholder="Cosy farming games, most evenings."></textarea></div></div>
+            <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="swc-sched">Show the next streams</label><p class="cf-row-desc">From your Twitch schedule.</p></div>
+                <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="swc-sched" checked></div></div>
+            <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="swc-tips">Link your tip page</label><p class="cf-row-desc">Only when your <a href="/studio/web/tips">tip links</a> page is public.</p></div>
+                <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="swc-tips" checked></div></div>
+            <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="swc-points">Explain loyalty points</label><p class="cf-row-desc">When loyalty is on. YouTube earns no points, and the page says so.</p></div>
+                <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="swc-points" checked></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="swc-hidden">Leave these commands out</label><p class="cf-row-desc">Names, separated by spaces. Commands for moderators only are always left out.</p></div>
+                <div class="cf-row-control"><input type="text" id="swc-hidden" maxlength="1000" spellcheck="false" placeholder="raid secret"></div></div>
+        </div>
+        <div class="cf-section-foot"><span class="cf-status-line" id="swc-page-status" role="status" aria-live="polite"></span><button type="submit" class="btn btn-primary">Save</button></div>
+    </section>
+    </form>
+
+    <section class="cf-section" aria-labelledby="swc-bot-title">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="swc-bot-title">Your own bot account</h2>
+            <p class="cf-section-desc">Chat replies, timers and alerts in chat can come from a second account you own (for example <em>yourname_bot</em>) instead of CertiFried. If it is not linked, or stops working, CertiFried's bot posts instead and this page says why.</p></div></header>
+        <div class="cf-rows" id="swc-bots"><div class="cf-state cf-state--compact"><p class="cf-state-title">Loading…</p></div></div>
+        <p class="swb-note">Before you link it, sign out of Twitch or Kick in this browser and sign in as the bot account, or use the "Not you?" link on the sign-in page. Linking your channel's own account is refused: that is what "Send as you" already does.</p>
+    </section>
+
+    <form id="swc-so-form" novalidate>
+    <section class="cf-section" aria-labelledby="swc-so-title">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="swc-so-title">Auto shoutouts</h2>
+            <p class="cf-section-desc">Friends who get a shoutout on their first message of each stream, or when they raid you. Once per stream each.</p></div>
+            <div class="cf-section-actions"><button type="button" class="btn btn-secondary btn-sm" id="swc-so-add">Add a channel</button></div></header>
+        <div class="cf-notice swb-warn" id="swc-so-grant" hidden><div class="cf-notice-body" id="swc-so-grant-text"></div></div>
+        <div class="cf-rows">
+            <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="swc-so-on">Auto shoutouts</label></div>
+                <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="swc-so-on"></div></div>
+            <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="swc-so-chat">On their first message</label></div>
+                <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="swc-so-chat" checked></div></div>
+            <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="swc-so-raid">When they raid you</label></div>
+                <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="swc-so-raid" checked></div></div>
+            <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="swc-so-native">Also send the Twitch shoutout</label><p class="cf-row-desc">Twitch's own shoutout card. Twitch allows one every two minutes, so they queue up.</p></div>
+                <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="swc-so-native" checked></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="swc-so-msg">Chat line</label><p class="cf-row-desc"><code>{name}</code> and <code>{url}</code> are filled in. A channel's own line below replaces it.</p></div>
+                <div class="cf-row-control"><input type="text" id="swc-so-msg" maxlength="300"></div></div>
+        </div>
+        <div class="cf-rows" id="swc-so-list"></div>
+        <div class="cf-section-foot"><span class="cf-status-line" id="swc-so-status" role="status" aria-live="polite"></span><button type="submit" class="btn btn-primary">Save</button></div>
+    </section>
+    </form>
+
+<%- include('partials/studio-web-page-close', { swScript: 'commands.js' }) %>

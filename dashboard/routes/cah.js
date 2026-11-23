@@ -34,6 +34,32 @@ import logger from '../../utils/logger.js';
 
 const router = express.Router();
 
+/**
+ * The member, fetched live from the bot (not the login snapshot), and the text channels they can both see and
+ * post in that the bot can post in too (audit 2026-11-22 M3). Null member = not in the server any more.
+ */
+async function liveMember(guild, userId) {
+    return guild.members.fetch(userId).catch(() => null);
+}
+function postableChannels(guild, member) {
+    const me = guild.members.me;
+    return guild.channels.cache.filter(ch => ch.isTextBased()
+        && ch.permissionsFor(me)?.has(['ViewChannel', 'SendMessages'])
+        && ch.permissionsFor(member)?.has(['ViewChannel', 'SendMessages']));
+}
+
+// Guild-tied games post a lobby into a Discord channel: at most 5 per user per 10 minutes.
+const GUILD_GAME_WINDOW_MS = 10 * 60 * 1000, GUILD_GAME_MAX = 5;
+const guildGameLog = new Map(); // userId -> [timestamps]
+export function allowGuildGame(userId, now = Date.now()) {
+    const recent = (guildGameLog.get(userId) || []).filter(t => now - t < GUILD_GAME_WINDOW_MS);
+    if (recent.length >= GUILD_GAME_MAX) { guildGameLog.set(userId, recent); return false; }
+    recent.push(now);
+    guildGameLog.set(userId, recent);
+    if (guildGameLog.size > 10_000) guildGameLog.delete(guildGameLog.keys().next().value);
+    return true;
+}
+
 router.get('/cah', optionalAuth, async (req, res) => {
     const lobbies = await listPublicLobbies();
     // Anonymous users: pass null for forUserId — they see public packs only,
@@ -103,17 +129,17 @@ router.post('/cah/create', authOrGuest, async (req, res) => {
         guildId = String(req.body.guildId || '').trim();
         channelId = req.body.channelId ? String(req.body.channelId).trim() : null;
         if (!guildId) return res.status(400).json({ ok: false, reason: 'guild_required_for_guild_only' });
-        const userInGuild = req.user.guilds?.some(g => g.id === guildId);
-        if (!userInGuild) return res.status(403).json({ ok: false, reason: 'not_in_guild' });
         const client = global.botManager?.getClientForGuild(guildId);
         if (!client || !client.guilds.cache.has(guildId)) {
             return res.status(400).json({ ok: false, reason: 'bot_not_in_guild' });
         }
+        const guild = client.guilds.cache.get(guildId);
+        const member = await liveMember(guild, req.user.id);
+        if (!member) return res.status(403).json({ ok: false, reason: 'not_in_guild' });
         if (channelId) {
-            const ch = client.channels.cache.get(channelId);
-            if (!ch || ch.guildId !== guildId || !ch.isTextBased()) {
-                return res.status(400).json({ ok: false, reason: 'invalid_channel' });
-            }
+            const ch = postableChannels(guild, member).get(channelId);
+            if (!ch) return res.status(400).json({ ok: false, reason: 'invalid_channel' });
+            if (!allowGuildGame(req.user.id)) return res.status(429).json({ ok: false, reason: 'rate_limited' });
         }
     }
 
@@ -218,7 +244,9 @@ router.get('/cah/my-guilds', checkAuth, async (req, res) => {
 // Diagnostic — shows every guild from the user's OAuth list with status info
 // so we can pinpoint why a specific expected server is missing from the picker.
 // Bot-perspective: lists every guild every bot client has cached + which client.
+// Super-admin only (audit 2026-11-22 M2): it lists every server every bot is in.
 router.get('/cah/my-guilds/debug', checkAuth, async (req, res) => {
+    if (!isSuperAdmin(req.user.id)) return res.status(404).json({ ok: false, reason: 'not_found' });
     const fresh = await fetchFreshGuildList(req);
     const sourceGuilds = fresh || req.user.guilds || [];
     const mgr = global.botManager;
@@ -280,15 +308,15 @@ router.get('/cah/my-guilds/debug', checkAuth, async (req, res) => {
     });
 });
 
-router.get('/cah/guild-channels/:guildId', checkAuth, (req, res) => {
+router.get('/cah/guild-channels/:guildId', checkAuth, async (req, res) => {
     const guildId = req.params.guildId;
-    if (!req.user.guilds?.some(g => g.id === guildId)) return res.status(403).json({ ok: false, reason: 'not_in_guild' });
     const client = global.botManager?.getClientForGuild(guildId);
     if (!client || !client.guilds.cache.has(guildId)) return res.status(400).json({ ok: false, reason: 'bot_not_in_guild' });
     const guild = client.guilds.cache.get(guildId);
-    const me = guild.members.me;
-    const channels = guild.channels.cache
-        .filter(ch => ch.isTextBased() && ch.permissionsFor(me)?.has(['ViewChannel', 'SendMessages']))
+    const member = await liveMember(guild, req.user.id);
+    if (!member) return res.status(403).json({ ok: false, reason: 'not_in_guild' });
+    // Only channels this member can see and post in (hidden staff channels are not listed).
+    const channels = postableChannels(guild, member)
         .map(ch => ({ id: ch.id, name: ch.name, type: ch.type, parentName: ch.parent?.name || null }))
         .sort((a, b) => (a.parentName || '').localeCompare(b.parentName || '') || a.name.localeCompare(b.name));
     res.json({ ok: true, channels });

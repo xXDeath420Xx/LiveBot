@@ -1,0 +1,18 @@
+<%#
+  Studio Web hub part 2 (2026-11-22): the frame of a hub page after its <head> (site header, the hub menu, the page heading and a
+  notice line), so views/studio-web-{filters,giveaways,stats,labels,tips}.ejs hold only their own sections. Pair with
+  studio-web-page-close.ejs. Each page writes its own <html> and <head> (nav-polish.test.js reads the theme scripts there). Locals: swTitle, swSub (the line under the h1), current (menu key).
+%>
+<body class="cfs-body cf-site">
+<%- include('site-header', { user: locals.user || null }) %>
+<main id="main-content" class="cf-main" tabindex="-1">
+<div class="cf-page sw-page">
+<%- include('studio-web-shell-open', { current }) %>
+    <div class="cf-page-head">
+        <div>
+            <h1 class="cf-page-title"><%= swTitle %></h1>
+            <p class="cf-page-sub"><%= swSub %></p>
+        </div>
+    </div>
+    <div class="cf-notice" id="sw-msg" role="status" aria-live="polite" hidden><div class="cf-notice-body" id="sw-msg-text"></div></div>
+    <noscript><p class="sw-banner">This page needs JavaScript.</p></noscript>

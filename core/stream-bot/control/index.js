@@ -23,8 +23,23 @@ import { createChatPolls } from './chat-polls.js';
 import { createControlService } from './service.js';
 
 /** Events the stream bot raises itself on a viewer's platform (ingest.internal accepts them). Not stored: high rate. */
-export const INTERNAL_TYPES = Object.freeze(['chat.first_words', 'chat.arrived', 'stream.viewers', 'ad.upcoming', 'poll.begin', 'poll.progress', 'poll.end']);
+export const INTERNAL_TYPES = Object.freeze(['chat.first_words', 'chat.arrived', 'stream.viewers', 'ad.upcoming', 'poll.begin', 'poll.progress', 'poll.end', 'mod.filter']);
 export const UNSTORED_TYPES = Object.freeze(['stream.viewers', 'poll.progress', 'chat.arrived']);
+
+/** The YouTube service's state for one channel. service.status() returns { channels, quota } (a bare list is accepted too). */
+export function liveYouTubeChannel(st, channelId) {
+    const list = Array.isArray(st) ? st : (st?.channels || []);
+    return list.find((c) => String(c.channelId) === String(channelId)) || null;
+}
+/**
+ * The live broadcast id of a linked YouTube channel, or null (the step then lists the channel's active broadcast). Asked of
+ * the service's broadcastFor(): status() is the Connections view ({ channels, quota }, no broadcastId in it), and reading it
+ * as a list is what threw "status(...).find is not a function" on 2026-11-22; even read correctly it never had the id.
+ */
+export function youtubeBroadcastId(service, profileId, channelId) {
+    if (typeof service?.broadcastFor === 'function') return service.broadcastFor(profileId, channelId)?.broadcastId || null;
+    return liveYouTubeChannel(service?.status?.(profileId), channelId)?.broadcastId || null;
+}
 
 /** tokes_timers by name for a profile's own timers. */
 export function timerDb(db) {
@@ -109,8 +124,7 @@ export async function attachControl(box) {
             if (!yt?.service || !yt.auth) return { status: 'skipped', detail: 'YouTube is not set up on this server' };
             const ch = (await box.io.channelsFor(profile.id).catch(() => [])).find((c) => c.platform === 'youtube');
             if (!ch) return { status: 'skipped', detail: 'no linked YouTube channel' };
-            const live = yt.service.status(profile.id).find((c) => String(c.channelId) === String(ch.platform_user_id));
-            const broadcastId = live?.broadcastId || null;
+            const broadcastId = youtubeBroadcastId(yt.service, profile.id, ch.platform_user_id);
             const a = yt.quota.allow('liveBroadcasts.update');
             if (!a.ok) return { status: 'skipped', detail: 'today\'s YouTube allowance is too low for this (50 units)' };
             let tok;

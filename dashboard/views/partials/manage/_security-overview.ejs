@@ -50,7 +50,7 @@
 </section>
 <script>
 (function () {
-    const guildId = <%- JSON.stringify(String(guild.id)).replace(/</g, '\\u003c') %>;
+    const guildId = <%- (JSON.stringify(String(guild.id)) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %>;
     const $ = (id) => document.getElementById(id);
     const el = (tag, props, ...kids) => {
         const node = document.createElement(tag);

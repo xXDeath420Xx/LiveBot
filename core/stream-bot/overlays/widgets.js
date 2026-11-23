@@ -133,8 +133,42 @@ export function labelLine(key, e) {
         case 'latest_sub': return { name, detail: e.type === 'gift_sub' ? `${n(e.metadata?.count) || n(e.amount) || 1} gifted` : '' };
         case 'latest_tip': return { name, detail: money(e.amount, e.currency) };
         case 'top_cheer': return { name, detail: `${n(e.amount).toLocaleString('en-US')} Bits` };
+        // Studio Web (2026-11-22)
+        case 'latest_cheer': return { name, detail: `${n(e.amount).toLocaleString('en-US')} Bits` };
+        case 'latest_raid': { const v = n(e.metadata?.viewers) || n(e.amount); return { name, detail: `${v.toLocaleString('en-US')} viewer${v === 1 ? '' : 's'}` }; }
+        case 'latest_gifter': { const c = n(e.metadata?.count) || n(e.amount) || 1; return { name, detail: `${c} gifted` }; }
+        case 'top_donor': return { name, detail: money(e.amount, e.currency) };
+        case 'top_gifter': return { name, detail: `${n(e.amount).toLocaleString('en-US')} gifted` };
         default: return null;
     }
+}
+
+/**
+ * This stream's numbers as labels (core/stream-bot/session.js summarise()): the number shows where a name would, so it
+ * takes the accent colour. Tips list each currency ("25.00 USD + 10.00 EUR"); none yet is 0.
+ */
+export function sessionLine(key, summary) {
+    const c = summary?.counts || {};
+    const count = (v) => ({ name: n(v).toLocaleString('en-US'), detail: '' });
+    switch (key) {
+        case 'session_followers': return count(c.followers);
+        case 'session_subs': return count(c.subs);
+        case 'session_bits': return count(c.bits);
+        case 'session_tips': {
+            const tips = (summary?.tips || []).filter((t) => n(t.total) > 0);
+            return { name: tips.length ? tips.map((t) => money(t.total, t.currency)).join(' + ') : '0', detail: '' };
+        }
+        default: return null;
+    }
+}
+/** A goal overlay's progress as a label: "45 / 100", with its title as the detail. */
+export function goalLine(goal) {
+    if (!goal) return null;
+    const cur = round2(n(goal.current));
+    const target = round2(n(goal.config?.target));
+    const isMoney = goal.config?.metric === 'tips';
+    const f = (x) => (isMoney ? x.toLocaleString('en-US', { minimumFractionDigits: Number.isInteger(x) ? 0 : 2, maximumFractionDigits: 2 }) : x.toLocaleString('en-US'));
+    return { name: `${f(cur)} / ${f(target)}`, detail: String(goal.config?.title || '').slice(0, 80) };
 }
 /** A label as one line of plain text ("MapleFan_88 (5.00 USD)"), for OBS text sources. */
 export const labelText = (v, empty = '') => (v ? `${v.name}${v.detail ? ` (${v.detail})` : ''}` : empty);
@@ -172,4 +206,4 @@ export function sampleFrames(type, cfg = {}, now = Date.now()) {
 }
 
 export { LABEL_TITLE };
-export default { jarAmount, trainIncrement, hypeView, twitchPollView, predictionView, chatPollView, creditsFrom, labelLine, labelText, money, blockedText, sampleFrames, RECONNECT_TEXT };
+export default { jarAmount, trainIncrement, hypeView, twitchPollView, predictionView, chatPollView, creditsFrom, labelLine, sessionLine, goalLine, labelText, money, blockedText, sampleFrames, RECONNECT_TEXT };

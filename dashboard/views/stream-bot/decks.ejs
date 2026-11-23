@@ -1,0 +1,124 @@
+<%#
+  GET /stream/bot/decks and /stream/bot/decks/:id (dashboard/routes/stream-bot-wave4b.js). Locals: ready (migration 486 has run),
+  decks [deckView] (the list page), deck (deckView, the editor page) or null, limits (DECK_LIMITS); on the editor also choices
+  { automations, overlays, scenes, sounds, inputs, studio }, kinds, colors and data (page JSON). The list is server-rendered; the
+  grid editor and the keys are run by /js/stream-bot-decks.js with createElement and textContent only (CSRF header from /js/csrf.js).
+%>
+<%- include('_head', { pageTitle: deck ? deck.name : 'Phone decks', active: 'devices', sbPage: deck ? 'deck-edit' : 'decks' }) %>
+<link rel="stylesheet" href="/css/stream-bot-wave4b.css">
+<%
+  const _when = (iso) => iso ? new Date(iso).toISOString().slice(0, 16).replace('T', ' ') + ' UTC' : '';
+%>
+<div class="cf-page-head">
+    <div>
+        <p class="sbo-back"><a href="<%= deck ? '/stream/bot/decks' : '/stream/bot/devices' %>"><%= deck ? 'All decks' : 'Devices' %></a></p>
+        <h1 class="cf-page-title"><%= deck ? deck.name : 'Phone decks' %></h1>
+        <p class="cf-page-sub"><%= deck ? 'Lay out the buttons, then make a key for each phone. A limited key shows only the buttons you tick, for a moderator\'s phone.' : 'A grid of buttons on your phone, like a Stream Deck: run automations, switch OBS scenes, play sounds and show or hide overlays. Scenes, sounds and overlays go through CertiFried Studio on your PC.' %></p>
+    </div>
+</div>
+<%- include('_tabs', { active: 'devices' }) %>
+
+<div class="cf-notice" id="sbd-msg" role="status" aria-live="polite" hidden><div class="cf-notice-body" id="sbd-msg-text"></div></div>
+
+<% if (!ready) { %>
+<section class="cf-section"><div class="cf-rows"><div class="cf-state cf-state--compact"><p class="cf-state-title">Phone decks start after the next CertiFried update.</p></div></div></section>
+<% } else if (!deck) { %>
+<section class="cf-section" aria-labelledby="sbd-list-title">
+    <header class="cf-section-head"><div><h2 class="cf-section-title" id="sbd-list-title">Your decks</h2>
+        <p class="cf-section-desc"><%= decks.length %> of <%= limits.decks %>.</p></div></header>
+    <div class="cf-rows">
+        <% if (!decks.length) { %>
+        <div class="cf-state cf-state--compact"><p class="cf-state-title">No decks yet.</p><p class="cf-state-desc">Add one below, put some buttons on it, then make a key for your phone.</p></div>
+        <% } else { %>
+        <div class="cf-list">
+            <% decks.forEach((d) => { const active = d.keys.filter((k) => !k.revoked); %>
+            <div class="cf-list-item cf-list-item--multi">
+                <div class="cf-list-main">
+                    <p class="cf-list-title"><a class="sb-name-link" href="/stream/bot/decks/<%= d.id %>"><%= d.name %></a></p>
+                    <p class="cf-list-meta"><span><%= d.layout.buttons.length %> button<%= d.layout.buttons.length === 1 ? '' : 's' %>, <%= d.layout.cols %> × <%= d.layout.rows %></span><span><%= active.length %> key<%= active.length === 1 ? '' : 's' %></span><% if (d.updatedAt) { %><span>Saved <%= _when(d.updatedAt) %></span><% } %></p>
+                </div>
+                <div class="cf-list-actions"><a class="btn btn-secondary btn-sm" href="/stream/bot/decks/<%= d.id %>">Edit</a></div>
+            </div>
+            <% }) %>
+        </div>
+        <% } %>
+        <form class="cf-row" id="sbd-new" novalidate>
+            <div class="cf-row-text"><label class="cf-row-label" for="sbd-new-name">Add a deck</label></div>
+            <div class="cf-row-control cf-input-group"><input type="text" id="sbd-new-name" maxlength="60" autocomplete="off" placeholder="Such as Main deck" required><button type="submit" class="btn btn-primary btn-sm">Add</button></div>
+        </form>
+    </div>
+</section>
+<% } else { %>
+<section class="cf-section" aria-labelledby="sbd-grid-title">
+    <header class="cf-section-head"><div><h2 class="cf-section-title" id="sbd-grid-title">Buttons</h2>
+        <p class="cf-section-desc">Pick a square to put a button there or change it. <%= choices.studio ? 'CertiFried Studio is connected, so its scenes and sounds are suggested.' : 'Connect CertiFried Studio to have its scenes and sounds suggested; you can type them meanwhile.' %></p></div>
+        <div class="cf-section-actions"><span class="cf-status-line" id="sbd-save-status" role="status" aria-live="polite"></span></div></header>
+    <div class="cf-rows">
+        <div class="cf-row">
+            <div class="cf-row-text"><label class="cf-row-label" for="sbd-name">Name</label></div>
+            <div class="cf-row-control"><input type="text" id="sbd-name" maxlength="60" value="<%= deck.name %>" autocomplete="off"></div>
+        </div>
+        <div class="cf-row">
+            <div class="cf-row-text"><span class="cf-row-label">Grid</span><p class="cf-row-desc">Columns and rows on the phone, <%= limits.cols[0] %> to <%= limits.cols[1] %> across.</p></div>
+            <div class="cf-row-control cf-input-group">
+                <label class="sr-only" for="sbd-cols">Columns</label><input type="number" id="sbd-cols" min="<%= limits.cols[0] %>" max="<%= limits.cols[1] %>" value="<%= deck.layout.cols %>">
+                <span aria-hidden="true">×</span>
+                <label class="sr-only" for="sbd-rows">Rows</label><input type="number" id="sbd-rows" min="<%= limits.rows[0] %>" max="<%= limits.rows[1] %>" value="<%= deck.layout.rows %>">
+            </div>
+        </div>
+        <div class="sbd-editor">
+            <div class="sbd-grid" id="sbd-grid" role="grid" aria-label="Deck layout"></div>
+            <form class="sbd-panel" id="sbd-panel" novalidate hidden aria-labelledby="sbd-panel-title">
+                <h3 class="sbd-panel-title" id="sbd-panel-title">Button</h3>
+                <div class="sb-field"><label for="sbd-b-label">Label</label><input type="text" id="sbd-b-label" maxlength="<%= limits.label %>" autocomplete="off"></div>
+                <div class="sb-field"><label for="sbd-b-kind">What it does</label><select id="sbd-b-kind"><% kinds.forEach((k) => { %><option value="<%= k.value %>"><%= k.label %></option><% }) %></select></div>
+                <div class="sb-field" data-kind="automation"><label for="sbd-b-automation">Automation</label><select id="sbd-b-automation"><% choices.automations.forEach((a) => { %><option value="<%= a.id %>"><%= a.name %><%= a.enabled ? '' : ' (off)' %></option><% }) %></select></div>
+                <div class="sb-field" data-kind="scene overlay source"><label for="sbd-b-scene">Scene</label><input type="text" id="sbd-b-scene" maxlength="<%= limits.text %>" list="sbd-scenes" autocomplete="off"><p class="cf-row-desc" data-kind="overlay source">Empty: the scene on air.</p></div>
+                <div class="sb-field" data-kind="sound"><label for="sbd-b-sound">Sound</label><input type="text" id="sbd-b-sound" maxlength="<%= limits.text %>" list="sbd-sounds" autocomplete="off"></div>
+                <div class="sb-field" data-kind="sound"><label for="sbd-b-volume">Volume</label><input type="number" id="sbd-b-volume" min="0" max="100" value="80"></div>
+                <div class="sb-field" data-kind="overlay"><label for="sbd-b-overlay">Overlay</label><select id="sbd-b-overlay"><% choices.overlays.forEach((o) => { %><option value="<%= o.id %>"><%= o.name %></option><% }) %></select></div>
+                <div class="sb-field" data-kind="overlay source"><label for="sbd-b-source">OBS source name</label><input type="text" id="sbd-b-source" maxlength="<%= limits.text %>" autocomplete="off"><p class="cf-row-desc" data-kind="overlay">Empty: the name Studio gave it, such as CertiFried Alerts.</p></div>
+                <div class="sb-field" data-kind="source"><label for="sbd-b-visible">Make it</label><select id="sbd-b-visible"><option value="toggle">Shown or hidden in turn</option><option value="show">Shown</option><option value="hide">Hidden</option></select></div>
+                <div class="sb-field" data-kind="mute"><label for="sbd-b-input">Audio source</label><input type="text" id="sbd-b-input" maxlength="<%= limits.text %>" list="sbd-inputs" autocomplete="off"></div>
+                <div class="sb-field" data-kind="mute"><label for="sbd-b-state">Action</label><select id="sbd-b-state"><option value="toggle">Mute or unmute in turn</option><option value="mute">Mute</option><option value="unmute">Unmute</option></select></div>
+                <fieldset class="sb-field"><legend>Colour</legend><div class="sbd-colors" id="sbd-b-colors"></div></fieldset>
+                <div class="sbd-panel-actions"><button type="submit" class="btn btn-primary btn-sm">Put it here</button> <button type="button" class="btn btn-secondary btn-sm" id="sbd-b-remove">Remove</button> <button type="button" class="btn btn-secondary btn-sm" id="sbd-b-cancel">Close</button></div>
+            </form>
+        </div>
+        <datalist id="sbd-scenes"><% choices.scenes.forEach((s) => { %><option value="<%= s %>"><% }) %></datalist>
+        <datalist id="sbd-sounds"><% choices.sounds.forEach((s) => { %><option value="<%= s %>"><% }) %></datalist>
+        <datalist id="sbd-inputs"><% choices.inputs.forEach((s) => { %><option value="<%= s %>"><% }) %></datalist>
+        <div class="cf-section-foot"><button type="button" class="btn btn-primary btn-sm" id="sbd-save">Save the deck</button></div>
+    </div>
+</section>
+
+<section class="cf-section" aria-labelledby="sbd-keys-title">
+    <header class="cf-section-head"><div><h2 class="cf-section-title" id="sbd-keys-title">Phones</h2>
+        <p class="cf-section-desc">Each phone gets its own key, up to <%= limits.keys %>. The link opens the deck; the key in it is kept on that phone only, so share it privately. Revoke stops a key at once.</p></div>
+        <div class="cf-section-actions"><span class="cf-status-line" id="sbd-key-status" role="status" aria-live="polite"></span></div></header>
+    <div class="cf-rows">
+        <div class="cf-list" id="sbd-keys"></div>
+        <form class="cf-row cf-row--stack" id="sbd-newkey" novalidate>
+            <div class="cf-row-text"><label class="cf-row-label" for="sbd-key-label">New key</label><p class="cf-row-desc">Name the phone, such as My phone or Sam (mod). Untick buttons a limited key should not have.</p></div>
+            <div class="cf-row-control">
+                <input type="text" id="sbd-key-label" maxlength="60" autocomplete="off" placeholder="Phone name" required>
+                <fieldset class="sbd-allowed"><legend class="sr-only">Buttons this key may press</legend><div class="sb-checks" id="sbd-key-buttons"></div></fieldset>
+                <button type="submit" class="btn btn-primary btn-sm">Make the key</button>
+            </div>
+        </form>
+        <div class="cf-row cf-row--stack" id="sbd-newkey-out" hidden>
+            <div class="cf-row-text"><label class="cf-row-label" for="sbd-newkey-url">Open this on the phone</label><p class="cf-row-desc">Shown once. On the phone, open it in the browser, then Add to home screen to keep the deck like an app.</p></div>
+            <div class="cf-row-control cf-input-group"><input type="text" id="sbd-newkey-url" readonly><button type="button" class="btn btn-secondary btn-sm" id="sbd-newkey-copy">Copy</button></div>
+        </div>
+    </div>
+</section>
+
+<section class="cf-section cf-section--danger" aria-labelledby="sbd-del-title">
+    <header class="cf-section-head"><div><h2 class="cf-section-title" id="sbd-del-title">Delete this deck</h2>
+        <p class="cf-section-desc">Its keys stop working at once.</p></div>
+        <div class="cf-section-actions"><button type="button" class="btn btn-secondary btn-sm" id="sbd-delete" data-name="<%= deck.name %>">Delete</button></div></header>
+</section>
+<script type="application/json" id="sbd-data"><%- data %></script>
+<% } %>
+<script src="/js/stream-bot-decks.js" defer></script>
+<%- include('_foot') %>

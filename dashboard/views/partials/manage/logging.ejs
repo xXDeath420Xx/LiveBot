@@ -440,7 +440,7 @@ const enabledCount = logCategories.filter(c => enabledLogs.includes(c.key)).leng
         </div>
         <script>
         (function () {
-            const url = '/api/guilds/' + <%- JSON.stringify(String(guild.id)).replace(/</g, '\\u003c') %> + '/logging/ignores';
+            const url = '/api/guilds/' + <%- (JSON.stringify(String(guild.id)) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %> + '/logging/ignores';
             const channelsEl = document.getElementById('lg-ign-channels');
             const rolesEl = document.getElementById('lg-ign-roles');
             const botsEl = document.getElementById('lg-ign-bots');

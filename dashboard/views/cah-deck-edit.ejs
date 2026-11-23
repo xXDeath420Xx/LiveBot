@@ -132,7 +132,7 @@
 </main>
 
 <script>
-    const DECK_ID = <%- JSON.stringify(deck.id) %>;
+    const DECK_ID = <%- (JSON.stringify(deck.id) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %>;
 
     function el(tag, props, ...children) {
         const e = document.createElement(tag);

@@ -10,7 +10,7 @@ import './fixtures/test-log-dir.js';
  *   scopes     only youtube.force-ssl and youtube.readonly can be asked for; the multicast connect no longer asks for the
  *              broad youtube scope; no source file names another Google scope
  *   gate       YouTube linking before approval: owner and listed reviewers only, fails closed, one switch to open it
- *   retention  `<table>__youtube` policy rows resolve to fixed conditions; migration 480's rows are all 30 days
+ *   retention  `<table>__youtube` policy rows resolve to fixed conditions; migration 481's rows are all 30 days
  *   pages      Connections in review, the viewer page of a YouTube viewer, /privacy's Google user data section
  *
  * The database half (the viewer store refusing YouTube points, linking, imports, the scoped sweep) is in
@@ -37,7 +37,7 @@ import { getAuthUrl } from '../dashboard/services/platforms/youtube.js';
 import { VIEWER_PROVIDERS } from '../core/stream-bot/viewer-signin.js';
 import { createYouTubeGate, IN_REVIEW_TEXT, OWNER_DISCORD_ID, MAX_REVIEWERS } from '../core/stream-bot/youtube/gate.js';
 import { resolvePolicy, SCOPED_GUARDS, sweepGuard } from '../jobs/retention-sweeper.js';
-import { RETENTION_ROWS } from '../migrations/480_youtube_google_verification.js';
+import { RETENTION_ROWS } from '../migrations/481_youtube_google_verification.js';
 import { youtubePanel, connectionNotice } from '../dashboard/services/stream-bot-view.js';
 import { personView } from '../dashboard/services/stream-bot-viewers-view.js';
 import { reviewNotice } from '../dashboard/routes/youtube-review.js';
@@ -301,7 +301,7 @@ test('retention: YouTube policy rows resolve to fixed conditions; unknown scoped
     }
     const scoped = RETENTION_ROWS.filter(([n]) => n.endsWith('__youtube')).map(([n]) => n.replace(/__youtube$/, '')).sort();
     assert.deepEqual(scoped, Object.keys(SCOPED_GUARDS.youtube).sort(), 'every YouTube guard has a policy row');
-    const mig = read('migrations/480_youtube_google_verification.js');
+    const mig = read('migrations/481_youtube_google_verification.js');
     assert.match(mig, /ON DUPLICATE KEY UPDATE/);
     assert.match(mig, /CREATE TABLE IF NOT EXISTS/);
 });

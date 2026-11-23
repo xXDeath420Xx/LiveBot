@@ -3,6 +3,7 @@ import pool from '../../utils/db.js';
 import logger from '../../utils/logger.js';
 import { themeColor } from '../../core/guild-theme.js';
 import { findBlockedStreamer } from '../../core/streamer-blocklist.js';
+import { validateAnnounceTemplate } from '../../utils/announce-template.js';
 
 export default {
     category: 'admin',
@@ -152,6 +153,8 @@ async function handleClear(interaction, guildId, shoutoutChannelId) {
 async function handleAdd(interaction, guildId, shoutoutChannelId) {
     const usernamesRaw = interaction.options.getString('usernames');
     const customMessage = interaction.options.getString('message') || null;
+    const msgCheck = validateAnnounceTemplate(customMessage);
+    if (!msgCheck.ok) return interaction.editReply(`❌ ${msgCheck.error}\nNothing was added.`);
 
     const usernames = usernamesRaw
         .split(/[,\n]+/)

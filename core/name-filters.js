@@ -29,6 +29,7 @@
  * Off until a server switches name checks on; new filters default to log-only. Unable to act fails
  * open and says so, like the rest of the join protections.
  */
+import { registerInvalidator, publishInvalidate } from './cache-bus.js';
 import { EmbedBuilder, PermissionFlagsBits } from 'discord.js';
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
@@ -155,7 +156,7 @@ export async function saveSettings(guild, patch, by = null) {
 
 const filterCache = new Map();   // guildId -> { at, filters, autoUserIds:Set }
 
-export function invalidate(guildId) {
+function invalidateInProcess(guildId) {
     if (guildId) filterCache.delete(guildId);
     else filterCache.clear();
 }
@@ -1247,3 +1248,7 @@ export default {
     exportFilters, importFilters,
     FLAG_ROLE_NAME,
 };
+
+// Every process drops its copy when any process invalidates (cache bus (reliability phase 2), core/cache-bus.js).
+export function invalidate(...args) { const r = invalidateInProcess(...args); publishInvalidate('core/name-filters.js#invalidate', args); return r; }
+registerInvalidator('core/name-filters.js#invalidate', invalidateInProcess);

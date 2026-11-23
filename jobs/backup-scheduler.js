@@ -66,7 +66,7 @@ async function runBackupCycle(client) {
 
     // Collect all guilds from all bot clients
     const guildMap = new Map(); // guildId -> guild object
-    for (const [, botClient] of botManager.clients) {
+    for (const [, botClient] of (botManager.allClientEntries?.() || botManager.clients)) {
         if (!botClient.isReady()) continue;
         for (const [guildId, guild] of botClient.guilds.cache) {
             if (!guildMap.has(guildId)) guildMap.set(guildId, guild);

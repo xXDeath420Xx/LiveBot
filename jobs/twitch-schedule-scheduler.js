@@ -21,7 +21,7 @@ export function startTwitchScheduleScheduler(client) {
 
   // Initialize managers for all custom bots
   if (global.botManager?.clients) {
-    for (const [botId, botClient] of global.botManager.clients.entries()) {
+    for (const [botId, botClient] of global.botManager.allClientEntries?.() || global.botManager.clients.entries()) {
       if (botId === 'default') continue;
       if (!scheduleManagers.has(botId)) {
         scheduleManagers.set(botId, new TwitchScheduleManager(botClient));
@@ -49,7 +49,8 @@ export function startTwitchScheduleScheduler(client) {
      * exactly what it looked like: a sync that worked one boot and silently did
      * nothing the next. Rebuilding here costs a Map lookup per tick. */
     if (global.botManager?.clients) {
-      for (const [botId, botClient] of global.botManager.clients.entries()) {
+      // allClientEntries: bots in custom-bot workers too (reliability phase 3), through their REST clients here
+      for (const [botId, botClient] of global.botManager.allClientEntries?.() || global.botManager.clients.entries()) {
         if (botId === 'default' || scheduleManagers.has(botId)) continue;
         scheduleManagers.set(botId, new TwitchScheduleManager(botClient));
         logger.info(`[TwitchScheduleScheduler] Added schedule manager for bot ${botId} that joined after start-up`);
@@ -106,6 +107,17 @@ export function stopTwitchScheduleScheduler() {
  * @param {string} guildId - The guild ID
  * @returns {TwitchScheduleManager|null}
  */
+/**
+ * A manager for a command run where this scheduler was never started (a custom-bot worker, reliability phase 3): the
+ * schedule is still synced by the bot process; this one only serves the command (refresh now, preview).
+ */
+function lazyManager(key, client) {
+  if (!client) return null;
+  const m = new TwitchScheduleManager(client);
+  scheduleManagers.set(key, m);
+  return m;
+}
+
 export function getTwitchScheduleManager(guildId) {
   if (!guildId) {
     return scheduleManagers.get('default');
@@ -115,12 +127,13 @@ export function getTwitchScheduleManager(guildId) {
   if (global.botManager) {
     const botId = global.botManager.guildBotMapping.get(guildId);
     if (botId) {
-      const manager = scheduleManagers.get(botId);
+      const manager = scheduleManagers.get(botId) || lazyManager(botId, global.botManager.getClient?.(botId));
       if (manager) {
         return manager;
       }
     }
   }
+  if (!scheduleManagers.has('default')) lazyManager('default', global.botManager?.getDefaultClient?.());
 
   // Fall back to default bot's manager
   return scheduleManagers.get('default');

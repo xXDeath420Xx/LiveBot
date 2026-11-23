@@ -1,0 +1,199 @@
+<%#
+  Moderation accuracy (2026-11-22): what each detector caught in this server, what the bot did by itself, how often
+  staff undid it or marked a flag as fine, scams caught on their first post because a signature already knew them,
+  and the weekly trend. Loaded from GET /manage/:id/mod-accuracy/data (dashboard/routes/features/insights.js,
+  core/insights/insights-logic.js modAccuracy). Sources: phishing_detections, ai_mod_labels, the review queue
+  (name_filter_reviews) and raid waves. Counts only; no member is named.
+%>
+<style>
+    .ma-root { --ma-s1: #3987e5; --ma-s2: #d95926; }
+    :root[data-theme="light"] .ma-root, :root[data-theme="sand"] .ma-root { --ma-s1: #2a78d6; --ma-s2: #eb6834; }
+    .ma-head-actions { display: flex; gap: var(--cf-2); align-items: center; }
+    .ma-head-actions select { width: auto; min-width: 10rem; }
+    .ma-table { width: 100%; border-collapse: collapse; font-size: var(--cf-text-sm); }
+    .ma-table th, .ma-table td { padding: 9px var(--cf-5); text-align: right; border-top: 1px solid var(--cf-border); font-variant-numeric: tabular-nums; }
+    .ma-table th:first-child, .ma-table td:first-child { text-align: left; }
+    .ma-table th { color: var(--cf-text-3); font-weight: 500; font-size: var(--cf-text-xs); }
+    .ma-table .muted { color: var(--cf-text-3); }
+    .ma-scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+    .ma-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr)); gap: 0; }
+    .ma-fact { padding: var(--cf-4) var(--cf-5); border-top: 1px solid var(--cf-border); }
+    .ma-fact b { display: block; font-size: var(--cf-text-lg); color: var(--cf-text); font-variant-numeric: tabular-nums; }
+    .ma-fact span { font-size: var(--cf-text-xs); color: var(--cf-text-3); }
+    .ma-chart { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(10px, 1fr); gap: 4px; height: 150px; align-items: end; padding: var(--cf-4) var(--cf-5) 0; }
+    .ma-wk { display: flex; gap: 2px; align-items: flex-end; height: 100%; }
+    .ma-wk span { flex: 1; border-radius: 3px 3px 0 0; min-height: 0; }
+    .ma-wk .a { background: var(--ma-s1); }
+    .ma-wk .b { background: var(--ma-s2); }
+    .ma-wk:hover span { filter: brightness(1.15); }
+    .ma-axis { display: flex; justify-content: space-between; padding: 6px var(--cf-5) 0; font-size: var(--cf-text-xs); color: var(--cf-text-3); border-top: 1px solid var(--cf-border-strong); margin: 0 var(--cf-5); }
+    .ma-legend { display: flex; flex-wrap: wrap; gap: 6px var(--cf-4); padding: var(--cf-3) var(--cf-5) var(--cf-4); font-size: var(--cf-text-xs); color: var(--cf-text-3); }
+    .ma-legend .sw { display: inline-block; width: 12px; height: 12px; border-radius: 3px; vertical-align: -2px; margin-right: 4px; }
+    details.ma-raw { padding: 0 var(--cf-5) var(--cf-4); font-size: var(--cf-text-sm); }
+    details.ma-raw summary { cursor: pointer; color: var(--cf-text-2); padding: var(--cf-2) 0; }
+    .ma-note { font-size: var(--cf-text-xs); color: var(--cf-text-3); margin: var(--cf-2) 0 0; max-width: 80ch; }
+    .ma-tip { position: fixed; z-index: 1000; pointer-events: none; background: var(--cf-surface-3); color: var(--cf-text); border: 1px solid var(--cf-border-strong);
+        border-radius: var(--cf-radius); padding: 6px 9px; font-size: var(--cf-text-xs); box-shadow: var(--cf-shadow-pop); max-width: 16rem; }
+    @media (max-width: 640px) {
+        .ma-table th, .ma-table td, .ma-fact, .ma-chart, .ma-legend, details.ma-raw { padding-left: var(--cf-4); padding-right: var(--cf-4); }
+        .ma-axis { margin: 0 var(--cf-4); padding-left: 0; padding-right: 0; }
+        .ma-head-actions, .ma-head-actions select { width: 100%; }
+        .ma-head-actions select { min-height: 44px; }
+    }
+</style>
+
+<div class="page-section ma-root" id="ma-root" data-guild="<%= guild.id %>">
+    <div class="page-section-header">
+        <div>
+            <div class="page-section-title"><i class="fas fa-bullseye" aria-hidden="true"></i><span>Moderation accuracy</span></div>
+            <div class="page-section-subtitle">What the detectors caught here, what the bot did by itself, and how often staff had to undo it.</div>
+        </div>
+        <div class="ma-head-actions">
+            <select id="ma-days" class="form-select" aria-label="Period">
+                <option value="30">Last 30 days</option>
+                <option value="90" selected>Last 90 days</option>
+                <option value="180">Last 180 days</option>
+            </select>
+        </div>
+    </div>
+
+    <dl class="cf-kpis" aria-label="Moderation accuracy summary">
+        <div class="cf-kpi"><dt>Detections</dt><dd class="cf-kpi-value" id="ma-k-det">-</dd></div>
+        <div class="cf-kpi"><dt>Automatic actions</dt><dd class="cf-kpi-value" id="ma-k-auto">-</dd></div>
+        <div class="cf-kpi"><dt>Undone by staff</dt><dd class="cf-kpi-value" id="ma-k-undo">-</dd></div>
+        <div class="cf-kpi"><dt>Flags staff confirmed</dt><dd class="cf-kpi-value" id="ma-k-prec">-</dd></div>
+        <div class="cf-kpi"><dt>Caught on first post</dt><dd class="cf-kpi-value" id="ma-k-sig">-</dd></div>
+    </dl>
+
+    <section class="cf-section" aria-labelledby="ma-det-title">
+        <header class="cf-section-head"><div>
+            <h2 class="cf-section-title" id="ma-det-title">By detector</h2>
+            <p class="cf-section-desc"><b>Undone</b>: automatic actions staff reversed (the Undo button, or marking the detection fine). <b>Confirmed</b> and <b>Fine</b>: what staff said about flagged messages; the share confirmed is the detector's precision.</p>
+        </div></header>
+        <div class="cf-rows"><div id="ma-det"><%- include('../kit/_state', { kind: 'loading', title: 'Loading', text: null }) %></div></div>
+    </section>
+
+    <section class="cf-section" aria-labelledby="ma-act-title">
+        <header class="cf-section-head"><div>
+            <h2 class="cf-section-title" id="ma-act-title">Actions and the review queue</h2>
+        </div></header>
+        <div class="cf-rows"><div id="ma-act"><%- include('../kit/_state', { kind: 'loading', title: 'Loading', text: null }) %></div></div>
+    </section>
+
+    <section class="cf-section" aria-labelledby="ma-trend-title">
+        <header class="cf-section-head"><div>
+            <h2 class="cf-section-title" id="ma-trend-title">Weekly trend</h2>
+            <p class="cf-section-desc">Detections and automatic actions undone by staff, per week (weeks start on Monday, UTC).</p>
+        </div></header>
+        <div class="cf-rows"><div id="ma-trend"><%- include('../kit/_state', { kind: 'loading', title: 'Loading', text: null }) %></div></div>
+    </section>
+
+    <p class="ma-note">A scam is <b>caught on its first post</b> when a confirmed signature (exact or similar text, a domain, a picture) flagged the first copy this server saw, so no one here had to report it first; <b>shared</b> ones were learned in another server that shares signatures. Detections up to 400 days old are checked, so a first post can be told from a repeat.</p>
+</div>
+
+<script>
+(function () {
+    'use strict';
+    const root = document.getElementById('ma-root');
+    if (!root) return;
+    const GID = root.dataset.guild;
+    const fmt = (v) => (Number(v) || 0).toLocaleString();
+    const pct = (v) => (v == null ? '-' : `${Math.round(v * 100)}%`);
+    function el(tag, cls, content, attrs) {
+        const n = document.createElement(tag);
+        if (cls) n.className = cls;
+        if (Array.isArray(content)) content.filter((c) => c != null && c !== false).forEach((c) => n.append(c));
+        else if (content != null) n.textContent = String(content);
+        if (attrs) Object.keys(attrs).forEach((k) => n.setAttribute(k, attrs[k]));
+        return n;
+    }
+    function state(kind, title, text) {
+        const box = el('div', `cf-state cf-state--${kind}`, [
+            kind === 'loading' ? el('span', 'cf-spinner', null, { 'aria-hidden': 'true' }) : null,
+            el('p', 'cf-state-title', title), text ? el('p', 'cf-state-text', text) : null]);
+        if (kind === 'error') box.setAttribute('role', 'alert');
+        return box;
+    }
+    const show = (id, node) => document.getElementById(id).replaceChildren(node);
+
+    const tip = el('div', 'ma-tip', null, { role: 'tooltip', hidden: '' });
+    document.body.appendChild(tip);
+    const place = (x, y) => { tip.style.left = `${Math.max(8, Math.min(window.innerWidth - tip.offsetWidth - 8, x + 12))}px`; tip.style.top = `${Math.max(8, y - tip.offsetHeight - 10)}px`; };
+    root.addEventListener('mouseover', (e) => { const t = e.target.closest('[data-tip]'); if (!t) return; tip.textContent = t.dataset.tip; tip.hidden = false; place(e.clientX, e.clientY); });
+    root.addEventListener('mousemove', (e) => { if (!tip.hidden) place(e.clientX, e.clientY); });
+    root.addEventListener('mouseout', (e) => { if (e.target.closest('[data-tip]')) tip.hidden = true; });
+
+    function renderDetectors(rows) {
+        if (!rows.length) return show('ma-det', state('empty', 'Nothing detected in this period', 'Detections from AI moderation, the phishing list, image scans and automatic escalation show here.'));
+        const t = el('table', 'ma-table');
+        t.append(el('thead', null, [el('tr', null, ['Detector', 'Detections', 'Automatic actions', 'Undone', 'Confirmed', 'Fine', 'Precision'].map((h) => el('th', null, h)))]));
+        const tb = el('tbody');
+        rows.forEach((r) => tb.append(el('tr', null, [
+            el('td', null, r.name), el('td', null, fmt(r.detections)), el('td', null, fmt(r.auto)),
+            el('td', r.auto ? null : 'muted', r.auto ? `${fmt(r.undone)} (${pct(r.reversalRate)})` : '-'),
+            el('td', null, fmt(r.confirmed)), el('td', null, fmt(r.fine)),
+            el('td', r.precision == null ? 'muted' : null, r.precision == null ? 'no labels' : pct(r.precision)),
+        ])));
+        t.append(tb);
+        show('ma-det', el('div', 'ma-scroll', [t]));
+    }
+
+    function fact(value, label) { return el('div', 'ma-fact', [el('b', null, value), el('span', null, label)]); }
+    function renderActions(d) {
+        const facts = [];
+        if (d.actions.length) d.actions.forEach((a) => facts.push(fact(fmt(a.n), `${a.action} automatically`)));
+        else facts.push(fact('0', 'automatic actions'));
+        const q = d.reviewQueue;
+        facts.push(fact(fmt(q.pending), 'waiting in the review queue'));
+        facts.push(fact(fmt(q.actioned), 'review-queue items acted on'));
+        facts.push(fact(fmt(q.overturned + q.cleared), 'review-queue items cleared or overturned'));
+        facts.push(fact(`${fmt(d.raidWaves.total)} / ${fmt(d.raidWaves.undone)}`, 'raid waves acted on / undone'));
+        facts.push(fact(`${fmt(d.signatureFirstPost.total)} (${fmt(d.signatureFirstPost.shared)} shared)`, 'scams caught on the first post by a signature'));
+        show('ma-act', el('div', 'ma-facts', facts));
+    }
+
+    function renderTrend(weeks) {
+        if (!weeks.some((w) => w.detections || w.undone)) return show('ma-trend', state('empty', 'No detections in this period'));
+        const max = Math.max(1, ...weeks.map((w) => Math.max(w.detections, w.undone)));
+        const chart = el('div', 'ma-chart', null, { role: 'img', 'aria-label': 'Detections and undone actions per week; the table below has the numbers' });
+        weeks.forEach((w) => chart.append(el('div', 'ma-wk', [
+            el('span', 'a', null, { style: `height:${(w.detections / max) * 100}%` }),
+            el('span', 'b', null, { style: `height:${(w.undone / max) * 100}%` }),
+        ], { 'data-tip': `Week of ${w.week}: ${fmt(w.detections)} detections, ${fmt(w.auto)} automatic actions, ${fmt(w.undone)} undone, ${fmt(w.confirmed)} confirmed, ${fmt(w.fine)} fine` })));
+        const axis = el('div', 'ma-axis', [el('span', null, weeks[0].week), el('span', null, `week of ${weeks[weeks.length - 1].week}`)]);
+        const legend = el('div', 'ma-legend', [
+            el('span', null, [el('span', 'sw', null, { style: 'background:var(--ma-s1)' }), 'Detections']),
+            el('span', null, [el('span', 'sw', null, { style: 'background:var(--ma-s2)' }), 'Undone by staff']),
+            el('span', null, `Top of the chart: ${fmt(max)}`),
+        ]);
+        const t = el('table', 'ma-table');
+        t.append(el('thead', null, [el('tr', null, ['Week of', 'Detections', 'Automatic', 'Undone', 'Confirmed', 'Fine'].map((h) => el('th', null, h)))]));
+        const tb = el('tbody');
+        [...weeks].reverse().forEach((w) => tb.append(el('tr', null, [w.week, fmt(w.detections), fmt(w.auto), fmt(w.undone), fmt(w.confirmed), fmt(w.fine)].map((v) => el('td', null, v)))));
+        t.append(tb);
+        show('ma-trend', el('div', null, [chart, axis, legend, el('details', 'ma-raw', [el('summary', null, 'Show as a table'), el('div', 'ma-scroll', [t])])]));
+    }
+
+    async function load() {
+        const days = document.getElementById('ma-days').value;
+        ['ma-det', 'ma-act', 'ma-trend'].forEach((id) => show(id, state('loading', 'Loading')));
+        try {
+            const r = await fetch(`/manage/${GID}/mod-accuracy/data?days=${encodeURIComponent(days)}`, { credentials: 'same-origin' });
+            if (!r.ok) throw new Error(`HTTP ${r.status}`);
+            const d = await r.json();
+            document.getElementById('ma-k-det').textContent = fmt(d.totals.detections);
+            document.getElementById('ma-k-auto').textContent = fmt(d.totals.auto);
+            document.getElementById('ma-k-undo').textContent = d.totals.auto ? `${fmt(d.totals.undone)} (${pct(d.totals.reversalRate)})` : '-';
+            document.getElementById('ma-k-prec').textContent = pct(d.totals.precision);
+            document.getElementById('ma-k-sig').textContent = fmt(d.signatureFirstPost.total);
+            renderDetectors(d.byDetector);
+            renderActions(d);
+            renderTrend(d.trend);
+        } catch (e) {
+            ['ma-det', 'ma-act', 'ma-trend'].forEach((id) => show(id, state('error', 'Could not load moderation accuracy', 'Reload the page to try again.')));
+        }
+    }
+    document.getElementById('ma-days').addEventListener('change', load);
+    load();
+})();
+</script>

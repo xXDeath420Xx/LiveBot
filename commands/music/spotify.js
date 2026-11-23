@@ -11,6 +11,7 @@ import {
   startLink, finishLink, unlink, isLinked, isOwnerUser,
 } from '../../core/spotify-connect-manager.js';
 import logger from '../../utils/logger.js';
+import { pinnedRefusal } from '../../core/voice-pin.js';
 
 // guildId -> { connection, player, ff, session, channelId, textChannel }
 const live = new Map();
@@ -169,6 +170,9 @@ export default {
 
     const vc = interaction.member?.voice?.channel;
     if (!vc) return interaction.reply({ content: 'Join a voice channel first.', ephemeral: true });
+    // Pinned to another channel with /voice join (core/voice-pin.js): never follow the requester out of it.
+    const pinned = pinnedRefusal(guildId, vc.id, 'Spotify');
+    if (pinned) return interaction.reply({ content: pinned, ephemeral: true, allowedMentions: { parse: [] } });
 
     await interaction.deferReply();
 

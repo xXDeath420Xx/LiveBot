@@ -2,9 +2,13 @@ import { EmbedBuilder } from 'discord.js';
 import axios from 'axios';
 import { themeColor } from '../../core/guild-theme.js';
 
-const JUDGE0_API = 'https://judge0-ce.p.rapidapi.com';
+// Judge0 CE's own free public instance (no key). The RapidAPI route this used answers 403 "You are not subscribed
+// to this API" for our key (2026-11-22 command smoke test), so every /tools code run failed. JUDGE0_URL can point at
+// another Judge0 (for example RapidAPI again: then RAPIDAPI_KEY is sent with it).
+const JUDGE0_API = (process.env.JUDGE0_URL || 'https://ce.judge0.com').replace(/\/+$/, '');
 const RAPID_API_KEY = process.env.RAPIDAPI_KEY || '';
 const RAPID_API_HOST = 'judge0-ce.p.rapidapi.com';
+export const judge0Headers = (base = JUDGE0_API, key = RAPID_API_KEY) => (/rapidapi\.com/.test(base) && key ? { 'X-RapidAPI-Key': key, 'X-RapidAPI-Host': new URL(base).host } : {});
 
 const LANGUAGES = {
   'javascript': { id: 63, name: 'JavaScript (Node.js 12.14.0)' },
@@ -55,7 +59,7 @@ export async function handleRun(interaction) {
         base64_encoded: true
       },
       {
-        headers: { 'Content-Type': 'application/json', 'X-RapidAPI-Key': RAPID_API_KEY, 'X-RapidAPI-Host': RAPID_API_HOST },
+        headers: { 'Content-Type': 'application/json', ...judge0Headers() },
         params: { base64_encoded: 'true', wait: 'false' }
       }
     );
@@ -69,7 +73,7 @@ export async function handleRun(interaction) {
       const resultResponse = await axios.get(
         `${JUDGE0_API}/submissions/${token}`,
         {
-          headers: { 'X-RapidAPI-Key': RAPID_API_KEY, 'X-RapidAPI-Host': RAPID_API_HOST },
+          headers: judge0Headers(),
           params: { base64_encoded: 'true', fields: 'stdout,stderr,status,time,memory,compile_output' }
         }
       );

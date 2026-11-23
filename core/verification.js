@@ -26,6 +26,7 @@
  * roles that are missing, can lock every public channel behind verification and records each
  * overwrite it changed in verify_config.wizard_snapshot, so undo puts back exactly the bit it changed.
  */
+import { registerInvalidator, publishInvalidate } from './cache-bus.js';
 import {
     ActionRowBuilder, AttachmentBuilder, ButtonBuilder, ButtonStyle, ChannelType, EmbedBuilder, ModalBuilder,
     PermissionFlagsBits, Routes, TextInputBuilder, TextInputStyle,
@@ -79,7 +80,7 @@ export async function getVerifyConfig(guildId) {
     return cfg;
 }
 
-export function invalidateVerifyConfig(guildId) { configCache.delete(guildId); }
+function invalidateVerifyConfigInProcess(guildId) { configCache.delete(guildId); }
 
 const COLUMNS = ['enabled', 'verified_role_id', 'unverified_role_id', 'gate_channel_id', 'gate_message_id', 'mode',
     'captcha_attempts', 'captcha_window_minutes', 'fail_action', 'fail_timeout_minutes', 'fail_dm',
@@ -972,3 +973,7 @@ export default {
     handleVerifyButton, handleKeypad, handleAnswerModal, punish, resolveVerifyDeadline, sweepUnverifiedDays,
     verifyQueue, wizardPreview, wizardApply, wizardUndo, wizardProgress, describeConfig, VerificationError,
 };
+
+// Every process drops its copy when any process invalidates (cache bus (reliability phase 2), core/cache-bus.js).
+export function invalidateVerifyConfig(...args) { const r = invalidateVerifyConfigInProcess(...args); publishInvalidate('core/verification.js#invalidateVerifyConfig', args); return r; }
+registerInvalidator('core/verification.js#invalidateVerifyConfig', invalidateVerifyConfigInProcess);

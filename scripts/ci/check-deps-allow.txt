@@ -1,0 +1,32 @@
+# scripts/ci/check-deps.mjs exceptions: "<package> <file glob>  # reason". Baseline of 2026-11-21.
+# Every entry below imports a package that is NOT declared in a package.json but IS installed after `npm ci`, as a
+# dependency of a declared package (discord.js brings @discordjs/rest, node-fetch, form-data...). They work, but
+# would break if that parent stopped shipping them. Fix by declaring the package (pinned exact) and deleting the
+# line; do not add new lines for new code: declare what you import.
+@discord-player/extractor    index.js   # transitive, undeclared
+@discord-player/extractor    scripts/diag-spotify-playlist.mjs   # transitive, undeclared
+@discordjs/rest              scripts/grant-existing-members-verified.js   # transitive, undeclared
+@discordjs/rest              scripts/kick-third-party-bots.js   # transitive, undeclared
+@discordjs/rest              scripts/list-forsaken-warriors-channels.mjs   # transitive, undeclared
+@discordjs/rest              scripts/move-forsaken-warriors-channels.mjs   # transitive, undeclared
+@discordjs/rest              scripts/refresh-forsaken-warriors-stats.mjs   # transitive, undeclared
+@discordjs/rest              scripts/setup-forsaken-warriors-features.js   # transitive, undeclared
+@discordjs/rest              scripts/setup-forsaken-warriors-panels.js   # transitive, undeclared
+@huggingface/transformers    utils/kokoro-worker.js   # transitive, undeclared
+acorn                        scripts/apply-guild-theme.mjs   # transitive, undeclared
+discord-api-types            scripts/grant-existing-members-verified.js   # transitive, undeclared
+discord-api-types            scripts/kick-third-party-bots.js   # transitive, undeclared
+discord-api-types            scripts/list-forsaken-warriors-channels.mjs   # transitive, undeclared
+discord-api-types            scripts/move-forsaken-warriors-channels.mjs   # transitive, undeclared
+discord-api-types            scripts/refresh-forsaken-warriors-stats.mjs   # transitive, undeclared
+discord-api-types            scripts/setup-forsaken-warriors-features.js   # transitive, undeclared
+discord-api-types            scripts/setup-forsaken-warriors-panels.js   # transitive, undeclared
+form-data                    core/twitch-vod-transcripts.js   # transitive, undeclared
+libsodium-wrappers           core/voice-receiver.js   # transitive, undeclared
+mediaplex                    core/voice-recorder.js   # transitive, undeclared
+mediaplex                    core/voice-transcription-manager.js   # transitive, undeclared
+node-fetch                   dashboard/routes/auth-tokes-bot.js   # transitive, undeclared
+node-fetch                   dashboard/routes/auth-twitch.js   # transitive, undeclared
+node-fetch                   dashboard/services/platforms/kick.js   # transitive, undeclared
+node-fetch                   dashboard/services/platforms/twitch.js   # transitive, undeclared
+node-fetch                   dashboard/services/platforms/youtube.js   # transitive, undeclared

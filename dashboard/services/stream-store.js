@@ -1,5 +1,20 @@
 import crypto from 'crypto';
 import { isKnownPlatform } from './stream-platforms.js';
+import { assertPublicUrl } from '../../utils/safe-fetch.js';
+import { sealSecret, openSecret, lookupHash } from '../../utils/secret-field.js';
+
+/**
+ * Stream keys at rest (privacy 2026-11-22): stream_keys.stream_key and stream_destinations.dest_stream_key are sealed
+ * (utils/secret-field.js); stream_keys.stream_key_hash finds a key by its value (the relay, the resolver).
+ */
+export async function openKeyRow(row) {
+  return row ? { ...row, stream_key: await openSecret(row.stream_key) } : row;
+}
+
+/** A destination key as the page may show it: the last 4 characters only. */
+export function maskKey(plain) {
+  return plain ? '••••' + String(plain).slice(-4) : '';
+}
 
 export const MAX_DESTINATIONS = 8;
 
@@ -26,6 +41,21 @@ export function validateDestinationInput(input, currentCount) {
   return { ok: true, value: { platform, name, rtmp_url: rtmpUrl.slice(0, 500), dest_stream_key: destKey } };
 }
 
+/**
+ * Where the relay may push (audit 2026-11-22 M10): rtmp/rtmps on the default port, 1935 or 443, to a host whose
+ * every address is public. Guests get keys too, so without this ffmpeg was a blind port scanner for 127.0.0.1
+ * and the private ranges. Checked when a destination is saved and again when the relay asks for the list at
+ * go-live (routes/stream-internal.js). Resolves { ok } or { ok:false, error }.
+ */
+export async function checkRtmpDestination(rtmpUrl, { resolver } = {}) {
+  try {
+    await assertPublicUrl(rtmpUrl, { protocols: ['rtmp:', 'rtmps:'], ports: ['', '1935', '443'], ...(resolver ? { resolver } : {}) });
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: `That RTMP address is not allowed: ${err.message}` };
+  }
+}
+
 // --- DB-backed helpers (db = utils/db.js's { query }) ---
 
 export async function getOrCreateDiscordKey(db, discordId) {
@@ -33,28 +63,32 @@ export async function getOrCreateDiscordKey(db, discordId) {
     'SELECT * FROM stream_keys WHERE owner_type = "discord" AND owner_id = ? LIMIT 1',
     [discordId]
   );
-  if (rows[0]) return rows[0];
+  if (rows[0]) return openKeyRow(rows[0]);
   const key = generateStreamKey();
   const res = await db.query(
-    'INSERT INTO stream_keys (owner_type, owner_id, stream_key, enabled) VALUES ("discord", ?, ?, 1)',
-    [discordId, key]
+    'INSERT INTO stream_keys (owner_type, owner_id, stream_key, stream_key_hash, enabled) VALUES ("discord", ?, ?, ?, 1)',
+    [discordId, await sealSecret(key), lookupHash(key)]
   );
   const created = await db.query('SELECT * FROM stream_keys WHERE id = ?', [res.insertId]);
-  return created[0];
+  return openKeyRow(created[0]);
 }
 
 export async function createGuestKey(db, ttlHours = 6) {
   const key = generateStreamKey();
   const guestId = 'guest_' + crypto.randomBytes(6).toString('hex');
   const res = await db.query(
-    'INSERT INTO stream_keys (owner_type, owner_id, stream_key, enabled, expires_at) VALUES ("guest", ?, ?, 1, DATE_ADD(NOW(), INTERVAL ? HOUR))',
-    [guestId, key, ttlHours]
+    'INSERT INTO stream_keys (owner_type, owner_id, stream_key, stream_key_hash, enabled, expires_at) VALUES ("guest", ?, ?, ?, 1, DATE_ADD(NOW(), INTERVAL ? HOUR))',
+    [guestId, await sealSecret(key), lookupHash(key), ttlHours]
   );
-  return db.query('SELECT * FROM stream_keys WHERE id = ?', [res.insertId]).then(r => r[0]);
+  return db.query('SELECT * FROM stream_keys WHERE id = ?', [res.insertId]).then(r => openKeyRow(r[0]));
 }
 
 export async function listDestinations(db, streamKeyId) {
-  return db.query('SELECT * FROM stream_destinations WHERE stream_key_id = ? ORDER BY priority ASC, id ASC', [streamKeyId]);
+  const rows = await db.query('SELECT * FROM stream_destinations WHERE stream_key_id = ? ORDER BY priority ASC, id ASC', [streamKeyId]);
+  // The page never gets a destination key back ("never shown again"): only its last 4 characters.
+  const out = [];
+  for (const r of rows) out.push({ ...r, dest_stream_key: maskKey(await openSecret(r.dest_stream_key).catch(() => '')) });
+  return out;
 }
 
 /**

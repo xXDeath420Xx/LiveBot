@@ -14,6 +14,7 @@
  * (core/avatar-protection.js, migration 326), told apart by `kind`. Everything here reads and writes
  * kind 'message' only (the column default), so a staff avatar is never treated as a scam post.
  */
+import { registerInvalidator, publishInvalidate } from './cache-bus.js';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -99,7 +100,7 @@ async function getEntries(guildId) {
 }
 
 /** Drop the cache so a just-added entry takes effect immediately rather than up to a minute later. */
-export function invalidateBlocklistCache() { cache = { at: 0, rows: cache.rows }; }
+function invalidateBlocklistCacheInProcess() { cache = { at: 0, rows: cache.rows }; }
 
 /* ────────────────────────── operator API (/admin blocklist) ────────────────────────── */
 
@@ -237,7 +238,15 @@ export async function checkBlockedImage(message) {
             distinctChannels: channelCount,
         });
 
-        // 3) Spread across MORE THAN 2 channels -> ban (sweep 1 day of their messages).
+        // 3) Automatic escalation (core/auto-escalation.js), when the server has it on: a blocklisted image is a known
+        //    signature, so the member is dealt with at the first copy (server's action, other copies removed).
+        const esc = await import('./auto-escalation.js').then(m => m.onFlag(message, {
+            detector: 'image_blocklist', strength: 'known', category: 'scam', label: 'scam-image blocklist',
+            signature: `a blocklisted scam image (entry #${hit.id}${hit.label ? `, ${hit.label}` : ''})`, removed: true,
+        })).catch(() => null);
+        if (esc?.acted) return true;
+
+        // 4) Spread across MORE THAN 2 channels -> ban (sweep 1 day of their messages).
         //    Each individual match already required two independent fingerprints to agree; needing
         //    three of them, from one user, in three channels, inside the window, is what makes an
         //    automatic ban defensible.
@@ -313,3 +322,7 @@ export async function learnScamImages({ guildId, attachments, label = 'auto: ima
 }
 
 export default checkBlockedImage;
+
+// Every process drops its copy when any process invalidates (cache bus (reliability phase 2), core/cache-bus.js).
+export function invalidateBlocklistCache(...args) { const r = invalidateBlocklistCacheInProcess(...args); publishInvalidate('core/image-blocklist.js#invalidateBlocklistCache', args); return r; }
+registerInvalidator('core/image-blocklist.js#invalidateBlocklistCache', invalidateBlocklistCacheInProcess);

@@ -1,0 +1,117 @@
+<%#
+  GET /stream/bot/community/more (dashboard/routes/stream-bot-extras.js). Locals: ready, currenciesReady, settings (extrasWithDefaults),
+  limits, currency (the points' name), status { auction, bingo }, commands [{ name, command, id, enabled }].
+  Save, Add the chat commands and Close the auction run in /js/stream-bot-extras.js (createElement and textContent only).
+%>
+<%- include('_head', { pageTitle: 'More games', active: 'community', sbPage: 'community-more' }) %>
+<link rel="stylesheet" href="/css/stream-bot-community.css">
+<%
+  const _on = (v) => v ? ' checked' : '';
+  const _cur = currency;
+  const _num = (id, value, lo, hi, step) => `<input type="number" id="${id}" min="${lo}" max="${hi}" step="${step || 1}" inputmode="numeric" value="${value}">`;
+  const _rows = Math.min(limits.currencies, settings.currencies.length + 1);
+%>
+<div class="cf-page-head">
+    <div>
+        <h1 class="cf-page-title">More games</h1>
+        <p class="cf-page-sub">Auctions, emote bingo and vote kick in Twitch and Kick chat, and currencies of your own besides <%= _cur %>. Like <%= _cur %>, they are free and have no money value. YouTube viewers do not take part.</p>
+    </div>
+</div>
+<%- include('_tabs', { active: 'community' }) %>
+<%- include('_community-nav', { section: 'more' }) %>
+
+<div class="cf-notice" id="sbx-msg" role="status" aria-live="polite" hidden><div class="cf-notice-body" id="sbx-msg-text"></div></div>
+<% if (!ready) { %>
+<div class="cf-notice is-warn"><div class="cf-notice-body">These games start after the next CertiFried update.</div></div>
+<% } %>
+
+<form id="sbx-form" novalidate>
+<div class="cf-notice is-bad" id="sbx-errors" role="alert" tabindex="-1" hidden><div class="cf-notice-body"><span class="cf-notice-title">Not saved</span><ul class="sb-msg-list" id="sbx-errors-list"></ul></div></div>
+
+<section class="cf-section" aria-labelledby="sbx-auction-title">
+    <header class="cf-section-head"><div><h2 class="cf-section-title" id="sbx-auction-title">Auctions</h2>
+        <p class="cf-section-desc">A moderator opens one with <code>!auction open 120 Pick the next game</code> (the number is seconds and can be left out). Viewers bid with <code>!bid 500</code>. When it closes, the highest bidder who still has enough <%= _cur %> pays and wins; nobody else pays.</p></div></header>
+    <div class="cf-rows">
+        <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="sbx-auction-on">Auctions</label></div>
+            <div class="cf-row-control"><input type="checkbox" class="cf-switch" role="switch" id="sbx-auction-on"<%= _on(settings.auction.enabled) %>></div></div>
+        <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sbx-auction-min">Smallest bid</label></div><div class="cf-row-control"><%- _num('sbx-auction-min', settings.auction.minBid, 1, limits.bid[1]) %></div></div>
+        <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sbx-auction-sec">Runs for (seconds)</label><p class="cf-row-desc">When the moderator does not give a time.</p></div><div class="cf-row-control"><%- _num('sbx-auction-sec', settings.auction.durationSec, limits.auctionSec[0], limits.auctionSec[1]) %></div></div>
+    </div>
+</section>
+
+<section class="cf-section" aria-labelledby="sbx-bingo-title">
+    <header class="cf-section-head"><div><h2 class="cf-section-title" id="sbx-bingo-title">Emote bingo</h2>
+        <p class="cf-section-desc"><code>!bingo start</code> (or <code>!bingo start 500</code> for another prize) picks one of the emotes below in secret and shows chat the list. The first person to send just that emote wins the prize in <%= _cur %>.</p></div></header>
+    <div class="cf-rows">
+        <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="sbx-bingo-on">Emote bingo</label></div>
+            <div class="cf-row-control"><input type="checkbox" class="cf-switch" role="switch" id="sbx-bingo-on"<%= _on(settings.bingo.enabled) %>></div></div>
+        <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sbx-bingo-emotes">Emotes</label><p class="cf-row-desc" id="sbx-bingo-emotes-desc">Emote names, one per line or separated by spaces, <%= limits.emotes[0] %> to <%= limits.emotes[1] %>.</p></div>
+            <div class="cf-row-control"><textarea id="sbx-bingo-emotes" rows="4" maxlength="1900" aria-describedby="sbx-bingo-emotes-desc"><%= settings.bingo.emotes.join('\n') %></textarea></div></div>
+        <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sbx-bingo-prize">Prize (<%= _cur %>)</label><p class="cf-row-desc">0: only the glory.</p></div><div class="cf-row-control"><%- _num('sbx-bingo-prize', settings.bingo.prize, 0, limits.prize[1]) %></div></div>
+        <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sbx-bingo-sec">Ends after (seconds)</label><p class="cf-row-desc">Then the emote is revealed.</p></div><div class="cf-row-control"><%- _num('sbx-bingo-sec', settings.bingo.durationSec, limits.bingoSec[0], limits.bingoSec[1]) %></div></div>
+    </div>
+</section>
+
+<section class="cf-section" aria-labelledby="sbx-vk-title">
+    <header class="cf-section-head"><div><h2 class="cf-section-title" id="sbx-vk-title">Vote kick</h2>
+        <p class="cf-section-desc"><code>!votekick @name</code>: when enough different viewers ask within the time, that person is timed out. Moderators, VIPs and you can never be vote kicked, and only someone who chatted in the last 15 minutes can be.</p></div></header>
+    <div class="cf-rows">
+        <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="sbx-vk-on">Vote kick</label></div>
+            <div class="cf-row-control"><input type="checkbox" class="cf-switch" role="switch" id="sbx-vk-on"<%= _on(settings.votekick.enabled) %>></div></div>
+        <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sbx-vk-votes">Votes needed</label></div><div class="cf-row-control"><%- _num('sbx-vk-votes', settings.votekick.votes, limits.votes[0], limits.votes[1]) %></div></div>
+        <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sbx-vk-window">Within (seconds)</label></div><div class="cf-row-control"><%- _num('sbx-vk-window', settings.votekick.windowSec, limits.voteWindow[0], limits.voteWindow[1]) %></div></div>
+        <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sbx-vk-timeout">Timeout (seconds)</label><p class="cf-row-desc">Kick counts whole minutes, at least one.</p></div><div class="cf-row-control"><%- _num('sbx-vk-timeout', settings.votekick.timeoutSec, limits.timeout[0], limits.timeout[1]) %></div></div>
+    </div>
+</section>
+
+<section class="cf-section" aria-labelledby="sbx-cur-title">
+    <header class="cf-section-head"><div><h2 class="cf-section-title" id="sbx-cur-title">Your currencies</h2>
+        <p class="cf-section-desc">Up to <%= limits.currencies %> besides <%= _cur %>, each with its own chat command: <code>!gems</code> shows the balance, <code>!gems give @name 10</code> passes some on, <code>!gems top</code> lists the top five; moderators use <code>!gems add @name 10</code> and <code>!gems remove @name 10</code>. Automations give and take them with "Give or take a currency".</p></div></header>
+    <div class="cf-rows">
+        <% if (!currenciesReady) { %><div class="cf-row"><div class="cf-row-text"><p class="cf-row-desc">Balances start after the next CertiFried update. You can set the currencies up now.</p></div></div><% } %>
+        <% for (let i = 0; i < _rows; i++) { const cc = settings.currencies[i] || { key: '', name: '', perMessage: 0, enabled: true }; %>
+        <fieldset class="cf-row cf-row--stack sbx-currency" data-currency-row>
+            <div class="cf-row-text"><legend class="cf-row-label"><%= cc.key ? cc.name : 'Add a currency' %></legend><% if (!cc.key) { %><p class="cf-row-desc">Leave the name empty to skip.</p><% } %></div>
+            <div class="cf-row-control sbx-currency-fields">
+                <label>Name <input type="text" data-cur="name" maxlength="30" value="<%= cc.name %>" placeholder="gems"></label>
+                <label>Command word <input type="text" data-cur="key" maxlength="20" spellcheck="false" value="<%= cc.key %>" placeholder="gems"></label>
+                <label>Each chat message earns <input type="number" data-cur="perMessage" min="0" max="<%= limits.earn[1] %>" value="<%= cc.perMessage %>"></label>
+                <label class="sb-check"><input type="checkbox" data-cur="enabled"<%= _on(cc.enabled) %>> On</label>
+            </div>
+        </fieldset>
+        <% } %>
+        <div class="cf-row"><div class="cf-row-text"><p class="cf-row-desc">A chat message earns at most once a minute per person. Removing a currency here keeps its balances, so adding it back with the same command word brings them back.</p></div></div>
+    </div>
+</section>
+
+<section class="cf-section" aria-labelledby="sbx-combo-title">
+    <header class="cf-section-head"><div><h2 class="cf-section-title" id="sbx-combo-title">Emote combos and pyramids</h2>
+        <p class="cf-section-desc">The "Emote combo ended", "Emote pyramid finished" and "Emote pyramid broken" triggers always work. The bot can also say the combo in chat.</p></div></header>
+    <div class="cf-rows">
+        <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="sbx-combo-on">Say "5x Kappa combo!" in chat</label></div>
+            <div class="cf-row-control"><input type="checkbox" class="cf-switch" role="switch" id="sbx-combo-on"<%= _on(settings.combo.announce) %>></div></div>
+        <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sbx-combo-min">From this many in a row</label></div><div class="cf-row-control"><%- _num('sbx-combo-min', settings.combo.min, 2, 100) %></div></div>
+        <div class="cf-section-foot">
+            <span class="cf-status-line" id="sbx-save-status" role="status" aria-live="polite"></span>
+            <button type="submit" class="btn btn-primary btn-sm"<%= ready ? '' : ' disabled' %>>Save</button>
+        </div>
+    </div>
+</section>
+</form>
+
+<section class="cf-section" aria-labelledby="sbx-live-title">
+    <header class="cf-section-head"><div><h2 class="cf-section-title" id="sbx-live-title">Running now</h2></div></header>
+    <div class="cf-rows">
+        <div class="cf-row cf-row--stack">
+            <div class="cf-row-text"><p class="cf-row-label">Auction</p><p class="cf-row-desc" id="sbx-auction-state"><% if (status.auction) { %><%= status.auction.item %>: <%= status.auction.bids %> bid<%= status.auction.bids === 1 ? '' : 's' %><%= status.auction.high ? `, ${status.auction.high.name} leads with ${status.auction.high.amount}` : '' %>.<% } else { %>No auction is open.<% } %></p></div>
+            <div class="cf-row-control sbc-actions"><button type="button" class="btn btn-secondary btn-sm" id="sbx-auction-close"<%= status.auction ? '' : ' hidden' %>>Close it now</button></div>
+        </div>
+        <div class="cf-row"><div class="cf-row-text"><p class="cf-row-label">Emote bingo</p><p class="cf-row-desc"><%= status.bingo ? `Running: one of ${status.bingo.choices.join(' ')}.` : 'Not running.' %></p></div></div>
+        <p class="cf-status-line" id="sbx-live-status" role="status" aria-live="polite"></p>
+    </div>
+</section>
+
+<%- include('_community-commands', { commands, group: 'more', title: 'Chat commands', desc: 'Each command is an automation you can switch on, rename or give a different cooldown on Automations. They are added switched off, for Twitch and Kick. Save your currencies first, then add their commands.' }) %>
+
+<script src="/js/stream-bot-extras.js" defer></script>
+<%- include('_foot') %>

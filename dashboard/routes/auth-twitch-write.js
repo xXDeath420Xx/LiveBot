@@ -50,6 +50,9 @@ const WRITE_SCOPES = [
     'channel:manage:vips',               // add/remove VIPs via Helix (also on Tier A — kept here
                                          //  so the roles manager stays on a single auth tier)
     'channel:read:vips',                 // list VIPs for the roles manager UI
+    // 2026-11-23 scope plan (core/stream-bot/scope-plan.js TWITCH_ADDED.write).
+    'moderator:manage:automod_settings', // AutoMod level (Lockdown raises it and restores it)
+    'moderator:manage:suspicious_users', // mark or clear suspicious users
 ].join(' ');
 
 router.get('/auth/twitch/broadcaster-write/callback', async (req, res) => {

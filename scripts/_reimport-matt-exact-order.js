@@ -14,7 +14,7 @@ async function main() {
 
     // Use same viewport as user's monitor
     console.log('Launching browser at 2560x1440...');
-    const browser = await puppeteer.launch({ headless: 'new', args: ['--no-sandbox'] });
+    const browser = await puppeteer.launch({ headless: true, args: ['--no-sandbox'] });
     const page = await browser.newPage();
     await page.setViewport({ width: 2560, height: 1440 });
 

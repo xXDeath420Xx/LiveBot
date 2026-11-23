@@ -10,6 +10,15 @@
  *     GET  /stream/bot/api/redemptions                   recent channel point redemptions and whether each is still waiting
  *     POST /stream/bot/api/redemptions/update            { rewardId, redemptionId, action: 'fulfil' | 'refund' }
  *     POST /stream/bot/api/devices/dock-access           { id, chat, channel }  switch the chat and title/category capabilities of one dock key
+ *   Studio Web hub (2026-11-22; the Live page and its pop-outs, dashboard/views/studio-web-live.ejs). These run in the bot
+ *   process (cf-edge sends /stream/bot/api there), so they see the live overlays:
+ *     GET  /stream/bot/api/chat/panel                    which platforms can be written to, and what moderation the grant allows
+ *     POST /stream/bot/api/chat/say                      { platform, text }  send as the streamer (the dock's chat tool)
+ *     POST /stream/bot/api/chat/moderate                 { platform, action: delete|timeout|ban, messageId?, userId?, seconds? }
+ *     POST /stream/bot/api/events/replay                 { id }  show a stored event's alert again on the open alert boxes
+ *     GET  /stream/bot/api/session                       this stream's counts and top supporters (core/stream-bot/session.js)
+ *   The session is the credential, as for every route here (the OBS dock keys keep their own routes). Rate limits per user:
+ *   chat 20 a minute, moderation 30, replays 30.
  *
  * No profile or channel id is read from a request. A redemption can only be acted on when it is one this channel's own
  * event log holds. Twitch only lets CertiFried change rewards that CertiFried created: for any other reward the page says
@@ -22,6 +31,9 @@ import logger from '../../utils/logger.js';
 import { getStreamBot } from '../../core/stream-bot/index.js';
 import { createLiveTools, ToolError } from '../../core/stream-bot/live-tools.js';
 import { DOCK_CHAT, DOCK_CHANNEL } from '../../core/stream-bot/dock.js';
+import { MOD_RECONNECT } from '../../core/stream-bot/live-tools.js';
+import { summarise, SESSION_TYPES } from '../../core/stream-bot/session.js';
+import { youtubeBotConfig } from '../../core/stream-bot/youtube/config.js';
 
 const LOG = '[StreamBotLive]';
 const signedIn = (req) => !!(req.isAuthenticated?.() && req.user?.id);
@@ -32,12 +44,15 @@ function needApi(req, res, next) {
 
 export function createLiveRouter({ getSb = getStreamBot, limits = {} } = {}) {
     const router = express.Router();
-    const lim = { read: 60, edit: 20, redeem: 30, ...limits };
+    const lim = { read: 60, edit: 20, redeem: 30, chat: 20, mod: 30, replay: 30, ...limits };
     const userKey = (req) => `u:${String(req.user?.id || 'anon')}`;
     const limiter = (max, message) => rateLimit({ windowMs: 60_000, max, standardHeaders: true, legacyHeaders: false, keyGenerator: userKey, message: { ok: false, error: 'rate_limited', message } });
     const readLimiter = limiter(lim.read, 'Too many requests. Wait a minute.');
     const editLimiter = limiter(lim.edit, 'Too many changes. Wait a minute.');
     const redeemLimiter = limiter(lim.redeem, 'Too many redemption actions. Wait a minute.');
+    const chatLimiter = limiter(lim.chat, 'Too many chat messages. Wait a minute.');
+    const modLimiter = limiter(lim.mod, 'Too many moderation actions. Wait a minute.');
+    const replayLimiter = limiter(lim.replay, 'Too many replays. Wait a minute.');
 
     const route = (fn) => async (req, res) => {
         try {
@@ -90,6 +105,53 @@ export function createLiveRouter({ getSb = getStreamBot, limits = {} } = {}) {
         await sb.store.setDeviceCapabilities(profile.id, id, next);
         logger.info(`${LOG} dock key access changed`, { profileId: profile.id, deviceId: id, chat: b.chat === true, channel: b.channel === true });
         return res.json({ ok: true, chat: next.includes(DOCK_CHAT), channel: next.includes(DOCK_CHANNEL) });
+    }));
+
+    // ── Studio Web hub: chat, moderation, replay and this stream's numbers ──
+
+    router.get('/stream/bot/api/chat/panel', needApi, readLimiter, route(async (req, res, { profile, tools }) => {
+        const [linked, mod] = await Promise.all([tools.linked(profile), tools.modAbilities(profile)]);
+        res.json({ ok: true, platforms: ['twitch', 'kick'].filter((p) => linked[p]), mod: { delete: mod.delete, ban: mod.ban, connected: mod.connected },
+            reconnect: MOD_RECONNECT, storeChat: !!profile.storeChat, youtube: youtubeBotConfig().enabled });
+    }));
+
+    router.post('/stream/bot/api/chat/say', needApi, chatLimiter, express.json({ limit: '2kb' }), route(async (req, res, { profile, tools }) => {
+        const out = await tools.say(profile, { platform: String(req.body?.platform || ''), text: req.body?.text });
+        res.json({ ok: true, ...out });
+    }));
+
+    router.post('/stream/bot/api/chat/moderate', needApi, modLimiter, express.json({ limit: '2kb' }), route(async (req, res, { profile, tools }) => {
+        const b = req.body || {};
+        const out = await tools.moderate(profile, { platform: String(b.platform || ''), action: String(b.action || ''), messageId: b.messageId, userId: b.userId, seconds: b.seconds });
+        logger.info(`${LOG} moderation from Studio Web`, { profileId: profile.id, platform: out.platform, action: out.action });
+        res.json({ ok: true, ...out });
+    }));
+
+    const REPLAY_TEXT = {
+        not_open: 'No alert box is open right now. Open it in OBS (or its preview on the Alerts page), then replay again.',
+        no_alert: 'None of your alert boxes shows this kind of event. Switch that alert on in Alerts.',
+    };
+    router.post('/stream/bot/api/events/replay', needApi, replayLimiter, express.json({ limit: '1kb' }), route(async (req, res, { sb, profile }) => {
+        const id = /^\d{1,15}$/.test(String(req.body?.id ?? '')) ? Number(req.body.id) : null;
+        const ev = id ? await sb.store.getEvent(profile.id, id) : null;
+        if (!ev) return res.status(404).json({ ok: false, error: 'not_found', message: 'That event is not in your event log.' });
+        if (ev.type === 'chat') return res.status(400).json({ ok: false, error: 'not_alert', message: 'Chat lines have no alert.' });
+        if (!sb.overlays?.service?.replayAlert) return res.status(503).json({ ok: false, error: 'not_ready', message: 'Alerts start after the next CertiFried restart.' });
+        const r = await sb.overlays.service.replayAlert(profile.id, ev);
+        if (r.sent) logger.info(`${LOG} alert replayed`, { profileId: profile.id, eventId: id, type: ev.type });
+        return res.json({ ok: true, sent: r.sent, ...(r.sent ? { message: 'Shown again on your alert box.' } : { reason: r.reason, message: REPLAY_TEXT[r.reason] || 'Nothing to show for this event.' }) });
+    }));
+
+    router.get('/stream/bot/api/session', needApi, readLimiter, route(async (req, res, { sb, profile }) => {
+        const ostore = sb.overlays?.ostore;
+        if (!ostore) return res.status(503).json({ ok: false, error: 'not_ready', message: 'Starts after the next CertiFried restart.' });
+        const started = await ostore.lastStreamStart(profile.id);
+        const [off] = await sb.store.listEvents(profile.id, { type: 'stream.offline', limit: 1, includeTest: false });
+        const live = !!started && !(off && new Date(off.occurredAt) > started);
+        // No stream yet: the last 12 hours, so a first test day still shows something.
+        const since = started || new Date(Date.now() - 12 * 3600_000);
+        const events = await ostore.eventsSince(profile.id, since, SESSION_TYPES, 5000);
+        res.json({ ok: true, live, streamStart: started ? started.toISOString() : null, ...summarise(events, { since }) });
     }));
 
     return router;

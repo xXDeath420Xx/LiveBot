@@ -7,11 +7,23 @@ function int(val, def) {
   return Number.isFinite(n) ? n : def;
 }
 
+// '' / undefined -> the default; '*' -> null (all interfaces); anything else as given.
+function bindHost(val, def) {
+  if (val === undefined || val === null || String(val).trim() === '') return def;
+  const v = String(val).trim();
+  return v === '*' ? null : v;
+}
+
 function loadConfig(env = process.env) {
   return {
     rtmpPort: int(env.RTMP_PORT, 1936),
     statusPort: int(env.STATUS_PORT, 4090),
     httpPort: int(env.RELAY_HTTP_PORT, 8935),   // node-media-server HTTP (loopback pull only; not opened in ufw)
+    // Bind addresses (2026-11-22 audit: ufw was the only layer). NMS HTTP is never needed from outside: loopback.
+    // RTMP ingest is public in production (OBS pushes to :1936); staging (RELAY_STAGING=1) keeps it on loopback.
+    // '*' means all interfaces.
+    httpHost: bindHost(env.RELAY_HTTP_HOST, '127.0.0.1'),
+    rtmpHost: bindHost(env.RELAY_RTMP_HOST, env.RELAY_STAGING === '1' ? '127.0.0.1' : null),
     publicHost: env.PUBLIC_HOST || 'certifriedmultitool.com',
     maxDestinationsPerKey: int(env.MAX_DESTINATIONS, 8),
     maxConcurrentStreams: int(env.MAX_CONCURRENT, 10),
@@ -33,4 +45,4 @@ function loadConfig(env = process.env) {
   };
 }
 
-module.exports = { loadConfig, config: loadConfig() };
+module.exports = { loadConfig, bindHost, config: loadConfig() };

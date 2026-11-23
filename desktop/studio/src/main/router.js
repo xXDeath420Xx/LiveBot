@@ -14,12 +14,12 @@ const { OBS_ACTIONS, runObsAction } = require('./obs-actions');
 
 const LATER = new Set();
 
-function createRouter({ obs, sound, library, keys, screenshotDir, logger = null, defaultSoundMode = () => 'overlap', extra = {} }) {
+function createRouter({ obs, sound, library, keys, screenshotDir, logger = null, defaultSoundMode = () => 'overlap', extra = {}, obsContext = {}, extraCapabilities = () => [] }) {
     const handlers = new Map();
     for (const t of OBS_ACTIONS) {
         handlers.set(t, (p) => {
             if (t === 'obs.screenshot' && screenshotDir) { try { fs.mkdirSync(screenshotDir, { recursive: true }); } catch { /* OBS reports it */ } }
-            return runObsAction(obs, t, p, { screenshotDir });
+            return runObsAction(obs, t, p, { screenshotDir, ...obsContext });
         });
     }
     handlers.set('sound.play', async (p) => {
@@ -41,7 +41,9 @@ function createRouter({ obs, sound, library, keys, screenshotDir, logger = null,
         // 0.2.8: 'voice' once voice.enable is given (the switchover turns voice commands on).
         // 0.2.10: 'alertaudio' once obs.alert_audio is given (Sound Alerts and Blerp audio kept off the VOD track).
         // 0.2.11: 'run' once system.run is given (a program from Studio's own list, programs.js).
-        capabilities: () => ['obs', 'sound', 'hotkey', ...(handlers.has('light.set') ? ['light'] : []), ...(handlers.has('voicemeeter.mute') ? ['voicemeeter'] : []), ...(handlers.has('studio.close_apps') ? ['apps'] : []), ...(handlers.has('voice.enable') ? ['voice'] : []), ...(handlers.has('obs.alert_audio') ? ['alertaudio'] : []), ...(handlers.has('system.run') ? ['run'] : [])],
+        // 0.2.15: 'obsextra' (media, transform, colour, chapters, raw), plus what extraCapabilities() names (midi, files, vts ...).
+        // 0.2.18: 'obsread' (obs.read: a value from OBS into the automation's {args.*}; stream bot wave 4).
+        capabilities: () => ['obs', 'sound', 'hotkey', ...(handlers.has('light.set') ? ['light'] : []), ...(handlers.has('voicemeeter.mute') ? ['voicemeeter'] : []), ...(handlers.has('studio.close_apps') ? ['apps'] : []), ...(handlers.has('voice.enable') ? ['voice'] : []), ...(handlers.has('obs.alert_audio') ? ['alertaudio'] : []), ...(handlers.has('system.run') ? ['run'] : []), 'obsextra', 'obsread', ...extraCapabilities()],
         async run(action, params = {}) {
             const fn = handlers.get(action);
             if (!fn) return { ok: false, error: LATER.has(action) ? 'not_supported_yet' : 'unsupported_action' };

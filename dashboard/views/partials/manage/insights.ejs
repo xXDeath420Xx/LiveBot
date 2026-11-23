@@ -1,0 +1,305 @@
+<%#
+  Server insights (2026-11-22): when the server is busy (in its own timezone), which channels carry it and which
+  are silent, how many people join and leave each week, and how many of them are still here 7 and 30 days later.
+  Loaded from GET /manage/:id/insights/data (dashboard/routes/features/insights.js), which reads the nightly rollups
+  of migration 495. Built on the settings kit (cf-settings.css); every list is built with createElement/textContent.
+  Counts only: no member is named on this page.
+%>
+<style>
+    .ins-root { --ins-s1: #3987e5; --ins-s2: #d95926; }
+    :root[data-theme="light"] .ins-root, :root[data-theme="sand"] .ins-root { --ins-s1: #2a78d6; --ins-s2: #eb6834; }
+    .ins-two { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 var(--cf-6); }
+    .ins-pad { padding: var(--cf-4) var(--cf-5); }
+    .ins-note { font-size: var(--cf-text-xs); color: var(--cf-text-3); margin: var(--cf-2) 0 0; }
+    .ins-list { list-style: none; margin: 0; padding: 0; }
+    .ins-list li { display: grid; grid-template-columns: minmax(0, 1fr) minmax(4rem, 34%) auto; align-items: center; gap: var(--cf-3); padding: 9px var(--cf-5); font-size: var(--cf-text-sm); }
+    .ins-list li + li { border-top: 1px solid var(--cf-border); }
+    .ins-list .nm { color: var(--cf-text); overflow-wrap: anywhere; }
+    .ins-list .nm i { color: var(--cf-text-3); margin-right: 6px; font-size: 0.75rem; }
+    .ins-list .val { font-variant-numeric: tabular-nums; color: var(--cf-text); font-weight: 600; text-align: right; }
+    .ins-track { height: 6px; border-radius: 3px; background: var(--cf-surface-3); overflow: hidden; }
+    .ins-track > span { display: block; height: 100%; border-radius: 0 3px 3px 0; background: var(--ins-s1); }
+    .ins-dead { display: flex; flex-wrap: wrap; gap: 6px; padding: var(--cf-4) var(--cf-5); }
+    .ins-chip { font-size: var(--cf-text-xs); padding: 3px 8px; border-radius: 999px; border: 1px solid var(--cf-border); color: var(--cf-text-2); background: var(--cf-surface-2); }
+
+    .ins-heat-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; padding: var(--cf-4) var(--cf-5); }
+    .ins-heat { display: grid; grid-template-columns: 36px repeat(24, minmax(14px, 1fr)); gap: 2px; min-width: 520px; font-size: 0.65rem; }
+    .ins-heat .hd { text-align: center; color: var(--cf-text-3); }
+    .ins-heat .dl { color: var(--cf-text-3); text-align: right; padding-right: 6px; align-self: center; }
+    .ins-heat .c { aspect-ratio: 1; border-radius: 3px; }
+    .ins-lv { background: var(--cf-surface-2); }
+    .ins-lv.l1 { background: color-mix(in srgb, var(--ins-s1) 18%, var(--cf-surface-2)); }
+    .ins-lv.l2 { background: color-mix(in srgb, var(--ins-s1) 36%, var(--cf-surface-2)); }
+    .ins-lv.l3 { background: color-mix(in srgb, var(--ins-s1) 56%, var(--cf-surface-2)); }
+    .ins-lv.l4 { background: color-mix(in srgb, var(--ins-s1) 78%, var(--cf-surface-2)); }
+    .ins-lv.l5 { background: var(--ins-s1); }
+    .ins-legend .ins-lv { display: inline-block; width: 12px; height: 12px; border-radius: 3px; }
+    .ins-heat .c:hover { outline: 2px solid var(--cf-text); outline-offset: -1px; }
+    .ins-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 6px var(--cf-4); margin-top: var(--cf-3); font-size: var(--cf-text-xs); color: var(--cf-text-3); }
+    .ins-legend .sw { display: inline-block; width: 12px; height: 12px; border-radius: 3px; vertical-align: -2px; margin-right: 4px; }
+    .ins-legend .ramp { display: inline-flex; gap: 2px; align-items: center; }
+
+    .ins-flow { position: relative; display: grid; grid-auto-flow: column; grid-auto-columns: minmax(8px, 1fr); gap: 2px; height: 180px; align-items: stretch; }
+    .ins-flow .col { display: grid; grid-template-rows: 1fr 1px 1fr; cursor: default; }
+    .ins-flow .up { display: flex; align-items: flex-end; }
+    .ins-flow .dn { display: flex; align-items: flex-start; }
+    .ins-flow .up span { width: 100%; background: var(--ins-s1); border-radius: 3px 3px 0 0; min-height: 0; }
+    .ins-flow .dn span { width: 100%; background: var(--ins-s2); border-radius: 0 0 3px 3px; min-height: 0; }
+    .ins-flow .base { background: var(--cf-border-strong); }
+    .ins-flow .col:hover .up span, .ins-flow .col:hover .dn span { filter: brightness(1.15); }
+    .ins-axis { display: flex; justify-content: space-between; margin-top: 6px; font-size: var(--cf-text-xs); color: var(--cf-text-3); }
+
+    .ins-table { width: 100%; border-collapse: collapse; font-size: var(--cf-text-sm); }
+    .ins-table th, .ins-table td { padding: 8px var(--cf-5); text-align: right; border-top: 1px solid var(--cf-border); font-variant-numeric: tabular-nums; }
+    .ins-table th:first-child, .ins-table td:first-child { text-align: left; }
+    .ins-table th { color: var(--cf-text-3); font-weight: 500; font-size: var(--cf-text-xs); }
+    .ins-table .pct { display: inline-grid; grid-template-columns: 3.2rem 5rem; gap: 8px; align-items: center; }
+    .ins-table .muted { color: var(--cf-text-3); }
+    .ins-scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+    details.ins-raw { padding: 0 var(--cf-5) var(--cf-4); font-size: var(--cf-text-sm); }
+    details.ins-raw summary { cursor: pointer; color: var(--cf-text-2); padding: var(--cf-2) 0; }
+
+    .ins-tip { position: fixed; z-index: 1000; pointer-events: none; background: var(--cf-surface-3); color: var(--cf-text); border: 1px solid var(--cf-border-strong);
+        border-radius: var(--cf-radius); padding: 6px 9px; font-size: var(--cf-text-xs); box-shadow: var(--cf-shadow-pop); max-width: 16rem; }
+    @media (max-width: 900px) { .ins-two { grid-template-columns: minmax(0, 1fr); } }
+    @media (max-width: 640px) {
+        .ins-list li, .ins-pad, .ins-heat-wrap, .ins-dead, .ins-table th, .ins-table td, details.ins-raw { padding-left: var(--cf-4); padding-right: var(--cf-4); }
+        .ins-flow { height: 140px; }
+    }
+</style>
+
+<div class="page-section ins-root" id="ins-root" data-guild="<%= guild.id %>">
+    <div class="page-section-header">
+        <div>
+            <div class="page-section-title"><i class="fas fa-chart-area" aria-hidden="true"></i><span>Server insights</span></div>
+            <div class="page-section-subtitle">When the server is busy, which channels carry it, and how many new members stay.</div>
+        </div>
+    </div>
+
+    <dl class="cf-kpis" aria-label="Server insights summary">
+        <div class="cf-kpi"><dt>Messages, 28 days</dt><dd class="cf-kpi-value" id="ins-k-msgs">-</dd></div>
+        <div class="cf-kpi"><dt>Channels with messages</dt><dd class="cf-kpi-value" id="ins-k-active">-</dd></div>
+        <div class="cf-kpi"><dt>Joined, 26 weeks</dt><dd class="cf-kpi-value" id="ins-k-joined">-</dd></div>
+        <div class="cf-kpi"><dt>Still here after 7 days</dt><dd class="cf-kpi-value" id="ins-k-r7">-</dd></div>
+        <div class="cf-kpi"><dt>Still here after 30 days</dt><dd class="cf-kpi-value" id="ins-k-r30">-</dd></div>
+    </dl>
+
+    <section class="cf-section" aria-labelledby="ins-heat-title">
+        <header class="cf-section-head"><div>
+            <h2 class="cf-section-title" id="ins-heat-title">Busiest hours</h2>
+            <p class="cf-section-desc" id="ins-heat-desc">Messages by weekday and hour over the last 4 weeks.</p>
+        </div></header>
+        <div class="cf-rows"><div id="ins-heat"><%- include('../kit/_state', { kind: 'loading', title: 'Loading', text: null }) %></div></div>
+    </section>
+
+    <div class="ins-two">
+        <section class="cf-section" aria-labelledby="ins-busy-title">
+            <header class="cf-section-head"><div>
+                <h2 class="cf-section-title" id="ins-busy-title">Busiest channels</h2>
+                <p class="cf-section-desc">Messages in the last 30 days. Thread messages count for their channel.</p>
+            </div></header>
+            <div class="cf-rows"><div id="ins-busy"><%- include('../kit/_state', { kind: 'loading', title: 'Loading', text: null }) %></div></div>
+        </section>
+        <section class="cf-section" aria-labelledby="ins-quiet-title">
+            <header class="cf-section-head"><div>
+                <h2 class="cf-section-title" id="ins-quiet-title">Quietest channels</h2>
+                <p class="cf-section-desc">Channels with at least one message in 30 days, fewest first.</p>
+            </div></header>
+            <div class="cf-rows"><div id="ins-quiet"><%- include('../kit/_state', { kind: 'loading', title: 'Loading', text: null }) %></div></div>
+        </section>
+    </div>
+
+    <section class="cf-section" aria-labelledby="ins-dead-title">
+        <header class="cf-section-head"><div>
+            <h2 class="cf-section-title" id="ins-dead-title">Silent channels</h2>
+            <p class="cf-section-desc" id="ins-dead-desc">Text, announcement and forum channels with no message in 30 days. Channels the bot cannot read, and channels made in the last 30 days, are left out.</p>
+        </div></header>
+        <div class="cf-rows"><div id="ins-dead"><%- include('../kit/_state', { kind: 'loading', title: 'Loading', text: null }) %></div></div>
+    </section>
+
+    <section class="cf-section" aria-labelledby="ins-flow-title">
+        <header class="cf-section-head"><div>
+            <h2 class="cf-section-title" id="ins-flow-title">Joins and leaves</h2>
+            <p class="cf-section-desc">Members who joined (above the line) and left (below it) each week, last 26 weeks. A kick or ban counts as a leave.</p>
+        </div></header>
+        <div class="cf-rows"><div id="ins-flow"><%- include('../kit/_state', { kind: 'loading', title: 'Loading', text: null }) %></div></div>
+    </section>
+
+    <section class="cf-section" aria-labelledby="ins-ret-title">
+        <header class="cf-section-head"><div>
+            <h2 class="cf-section-title" id="ins-ret-title">Retention</h2>
+            <p class="cf-section-desc">Of the members who joined each week, how many had not left 7 and 30 days after joining. A week shows a share once all its members are that old.</p>
+        </div></header>
+        <div class="cf-rows"><div id="ins-ret"><%- include('../kit/_state', { kind: 'loading', title: 'Loading', text: null }) %></div></div>
+    </section>
+
+    <p class="ins-note" id="ins-foot">Counts are rebuilt every night and topped up every hour. Message counts per hour come from the message log, which leaves out bots, webhooks and members who turned message logging off with /privacy; channel counts include every member. Weeks start on Monday (UTC).</p>
+</div>
+
+<script>
+(function () {
+    'use strict';
+    const root = document.getElementById('ins-root');
+    if (!root) return;
+    const GID = root.dataset.guild;
+    const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+    const fmt = (v) => (Number(v) || 0).toLocaleString();
+    const pct = (v) => (v == null ? '-' : `${Math.round(v * 100)}%`);
+    function el(tag, cls, content, attrs) {
+        const n = document.createElement(tag);
+        if (cls) n.className = cls;
+        if (Array.isArray(content)) content.filter((c) => c != null && c !== false).forEach((c) => n.append(c));
+        else if (content != null) n.textContent = String(content);
+        if (attrs) Object.keys(attrs).forEach((k) => n.setAttribute(k, attrs[k]));
+        return n;
+    }
+    function state(kind, title, text) {
+        const box = el('div', `cf-state cf-state--${kind}`, [
+            kind === 'loading' ? el('span', 'cf-spinner', null, { 'aria-hidden': 'true' }) : null,
+            el('p', 'cf-state-title', title), text ? el('p', 'cf-state-text', text) : null]);
+        if (kind === 'error') box.setAttribute('role', 'alert');
+        return box;
+    }
+    const show = (id, node) => document.getElementById(id).replaceChildren(node);
+
+    // One tooltip for the page: any element with data-tip shows it on hover or focus.
+    const tip = el('div', 'ins-tip', null, { role: 'tooltip', hidden: '' });
+    document.body.appendChild(tip);
+    function place(e) {
+        const x = Math.min(window.innerWidth - tip.offsetWidth - 8, (e.clientX || 0) + 12);
+        const y = Math.max(8, (e.clientY || 0) - tip.offsetHeight - 10);
+        tip.style.left = `${Math.max(8, x)}px`; tip.style.top = `${y}px`;
+    }
+    root.addEventListener('mouseover', (e) => { const t = e.target.closest('[data-tip]'); if (!t) return; tip.textContent = t.dataset.tip; tip.hidden = false; place(e); });
+    root.addEventListener('mousemove', (e) => { if (!tip.hidden) place(e); });
+    root.addEventListener('mouseout', (e) => { if (e.target.closest('[data-tip]')) tip.hidden = true; });
+    root.addEventListener('focusin', (e) => {
+        const t = e.target.closest('[data-tip]'); if (!t) return;
+        const r = t.getBoundingClientRect(); tip.textContent = t.dataset.tip; tip.hidden = false; place({ clientX: r.left, clientY: r.top });
+    });
+    root.addEventListener('focusout', () => { tip.hidden = true; });
+
+    const typeIcon = (t) => (t === 5 ? 'fa-bullhorn' : t === 15 ? 'fa-comments' : t === 16 ? 'fa-images' : 'fa-hashtag');
+
+    function renderHeat(h) {
+        const zone = h.zone === 'UTC' ? 'UTC' : h.zone;
+        document.getElementById('ins-heat-desc').textContent = `Messages by weekday and hour over the last 4 weeks, in ${zone}${h.configured ? ' (the server’s timezone)' : ' (no server timezone is set; set one under General settings)'}.${h.halfHour ? ' This zone is on the half hour, so each hour starts 30 minutes past.' : ''}`;
+        if (!h.total) return show('ins-heat', state('empty', 'No messages logged in the last 4 weeks'));
+        const grid = el('div', 'ins-heat', null, { role: 'img', 'aria-label': `Messages by weekday and hour in ${zone}; the table below has the numbers` });
+        grid.append(el('div'));
+        for (let hr = 0; hr < 24; hr++) grid.append(el('div', 'hd', hr % 3 === 0 ? String(hr).padStart(2, '0') : ''));
+        h.grid.forEach((row, d) => {
+            grid.append(el('div', 'dl', DAYS[d]));
+            row.forEach((n, hr) => {
+                const lvl = n ? Math.min(5, Math.ceil((n / h.max) * 5)) : 0;
+                grid.append(el('div', `c ins-lv${lvl ? ` l${lvl}` : ''}`, null, { 'data-tip': `${DAYS[d]} ${String(hr).padStart(2, '0')}:00–${String(hr).padStart(2, '0')}:59: ${fmt(n)} message${n === 1 ? '' : 's'} (about ${fmt(Math.round(n / 4))} a week)` }));
+            });
+        });
+        const ramp = el('span', 'ramp', [0, 1, 2, 3, 4, 5].map((l) => el('span', `ins-lv${l ? ` l${l}` : ''}`)));
+        const legend = el('div', 'ins-legend', [el('span', null, 'Fewer'), ramp, el('span', null, `More (busiest hour: ${fmt(h.max)})`)]);
+        const wrap = el('div', 'ins-heat-wrap', [grid, legend]);
+        // Same numbers as a table, for screen readers and copying.
+        const t = el('table', 'ins-table');
+        t.append(el('thead', null, [el('tr', null, [el('th', null, 'Hour'), ...DAYS.map((d) => el('th', null, d))])]));
+        const tb = el('tbody');
+        for (let hr = 0; hr < 24; hr++) tb.append(el('tr', null, [el('td', null, `${String(hr).padStart(2, '0')}:00`), ...h.grid.map((row) => el('td', null, fmt(row[hr])))]));
+        t.append(tb);
+        const raw = el('details', 'ins-raw', [el('summary', null, 'Show as a table'), el('div', 'ins-scroll', [t])]);
+        show('ins-heat', el('div', null, [wrap, raw]));
+    }
+
+    function channelList(id, rows, max, emptyTitle) {
+        if (!rows.length) return show(id, state('empty', emptyTitle));
+        const ul = el('ul', 'ins-list');
+        rows.forEach((r) => {
+            const bar = el('div', 'ins-track', [el('span', null, null, { style: `width:${Math.max(2, Math.round((r.messages / max) * 100))}%` })], { 'data-tip': `${r.messages.toLocaleString()} messages, ${Math.round(r.share * 1000) / 10}% of the server` });
+            ul.append(el('li', null, [el('span', 'nm', [el('i', `fas ${typeIcon(r.type)}`, null, { 'aria-hidden': 'true' }), r.name]), bar, el('span', 'val', fmt(r.messages))]));
+        });
+        show(id, ul);
+    }
+
+    function renderChannels(c, botSeesServer) {
+        document.getElementById('ins-k-active').textContent = c.postableChannels ? `${fmt(c.activeChannels)} of ${fmt(c.postableChannels)}` : '-';
+        if (!botSeesServer) {
+            const msg = state('empty', 'The bot is not connected to this server right now', 'Channel names come from Discord; try again in a minute.');
+            ['ins-busy', 'ins-quiet', 'ins-dead'].forEach((id) => show(id, msg.cloneNode(true)));
+            return;
+        }
+        const max = c.busiest.length ? c.busiest[0].messages : 1;
+        channelList('ins-busy', c.busiest, max, 'No messages in the last 30 days');
+        channelList('ins-quiet', c.quietest, max, 'No messages in the last 30 days');
+        const desc = document.getElementById('ins-dead-desc');
+        if (c.partial) desc.textContent += ' Counting began less than 30 days ago, so this covers only the days since.';
+        if (!c.dead.length) show('ins-dead', state('empty', 'Every channel had a message in the last 30 days'));
+        else show('ins-dead', el('div', 'ins-dead', c.dead.map((d) => el('span', 'ins-chip', [el('i', `fas ${typeIcon(d.type)}`, null, { 'aria-hidden': 'true', style: 'margin-right:5px' }), d.name]))));
+        const extra = [];
+        if (c.hidden) extra.push(`${fmt(c.hidden)} channel${c.hidden === 1 ? '' : 's'} the bot cannot read`);
+        if (c.newSilent) extra.push(`${fmt(c.newSilent)} new silent channel${c.newSilent === 1 ? '' : 's'}`);
+        if (c.other) extra.push(`${fmt(c.other)} messages in deleted channels or archived threads`);
+        if (extra.length) document.getElementById('ins-dead').append(el('p', 'ins-note ins-pad', `Not listed: ${extra.join('; ')}.`));
+    }
+
+    function renderFlow(weeks) {
+        const any = weeks.some((w) => w.joins || w.leaves);
+        if (!any) return show('ins-flow', state('empty', 'No joins or leaves recorded in 26 weeks'));
+        const max = Math.max(1, ...weeks.map((w) => Math.max(w.joins, w.leaves)));
+        const chart = el('div', 'ins-flow', null, { role: 'img', 'aria-label': 'Joins and leaves per week; the table below has the numbers' });
+        weeks.forEach((w) => {
+            chart.append(el('div', 'col', [
+                el('div', 'up', [el('span', null, null, { style: `height:${(w.joins / max) * 100}%` })]),
+                el('div', 'base'),
+                el('div', 'dn', [el('span', null, null, { style: `height:${(w.leaves / max) * 100}%` })]),
+            ], { 'data-tip': `Week of ${w.week}: ${fmt(w.joins)} joined, ${fmt(w.leaves)} left` }));
+        });
+        const legend = el('div', 'ins-legend', [
+            el('span', null, [el('span', 'sw', null, { style: 'background:var(--ins-s1)' }), 'Joined']),
+            el('span', null, [el('span', 'sw', null, { style: 'background:var(--ins-s2)' }), 'Left']),
+            el('span', null, `Scale: ${fmt(max)} at the top and bottom`),
+        ]);
+        const axis = el('div', 'ins-axis', [el('span', null, weeks[0].week), el('span', null, `week of ${weeks[weeks.length - 1].week}`)]);
+        const t = el('table', 'ins-table');
+        t.append(el('thead', null, [el('tr', null, [el('th', null, 'Week of'), el('th', null, 'Joined'), el('th', null, 'Left'), el('th', null, 'Net')])]));
+        const tb = el('tbody');
+        [...weeks].reverse().forEach((w) => tb.append(el('tr', null, [el('td', null, w.week), el('td', null, fmt(w.joins)), el('td', null, fmt(w.leaves)), el('td', null, `${w.joins - w.leaves > 0 ? '+' : ''}${fmt(w.joins - w.leaves)}`)])));
+        t.append(tb);
+        show('ins-flow', el('div', null, [el('div', 'ins-pad', [chart, axis, legend]), el('details', 'ins-raw', [el('summary', null, 'Show as a table'), el('div', 'ins-scroll', [t])])]));
+    }
+
+    function pctCell(stayed, known, joined) {
+        if (!known) return el('td', 'muted', 'not yet', { 'data-tip': 'Not every member of this week is old enough yet' });
+        const v = stayed / known;
+        const partial = known < joined ? ` (${fmt(known)} of ${fmt(joined)} old enough)` : '';
+        return el('td', null, [el('span', 'pct', [el('span', null, pct(v)), el('span', 'ins-track', [el('span', null, null, { style: `width:${Math.round(v * 100)}%` })])])],
+            { 'data-tip': `${fmt(stayed)} of ${fmt(known)} still here${partial}`, tabindex: '0' });
+    }
+    function renderRetention(rows, totals) {
+        document.getElementById('ins-k-joined').textContent = fmt(totals.joined);
+        document.getElementById('ins-k-r7').textContent = pct(totals.rate7);
+        document.getElementById('ins-k-r30').textContent = pct(totals.rate30);
+        if (!rows.length) return show('ins-ret', state('empty', 'No joins recorded in 26 weeks'));
+        const t = el('table', 'ins-table');
+        t.append(el('thead', null, [el('tr', null, [el('th', null, 'Joined in the week of'), el('th', null, 'Joined'), el('th', null, 'After 7 days'), el('th', null, 'After 30 days')])]));
+        const tb = el('tbody');
+        [...rows].reverse().forEach((r) => tb.append(el('tr', null, [el('td', null, r.week), el('td', null, fmt(r.joined)), pctCell(r.stayed_7d, r.known_7d, r.joined), pctCell(r.stayed_30d, r.known_30d, r.joined)])));
+        t.append(tb);
+        show('ins-ret', el('div', 'ins-scroll', [t]));
+    }
+
+    async function load() {
+        try {
+            const r = await fetch(`/manage/${GID}/insights/data`, { credentials: 'same-origin' });
+            if (!r.ok) throw new Error(`HTTP ${r.status}`);
+            const d = await r.json();
+            document.getElementById('ins-k-msgs').textContent = fmt(d.heatmap.total);
+            renderHeat(d.heatmap);
+            renderChannels(d.channels, d.botSeesServer);
+            renderFlow(d.flow);
+            renderRetention(d.retention, d.retentionTotals);
+            if (d.updatedAt) document.getElementById('ins-foot').append(` Last rebuilt ${new Date(d.updatedAt).toLocaleString()}.`);
+        } catch (e) {
+            ['ins-heat', 'ins-busy', 'ins-quiet', 'ins-dead', 'ins-flow', 'ins-ret'].forEach((id) => show(id, state('error', 'Could not load the insights', 'Reload the page to try again.')));
+        }
+    }
+    load();
+})();
+</script>

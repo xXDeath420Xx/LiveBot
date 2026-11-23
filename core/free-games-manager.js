@@ -772,7 +772,7 @@ export default class FreeGamesManager {
       if (global.botManager) {
         const botId = global.botManager.guildBotMapping.get(subscription.guild_id);
         if (botId) {
-          const customClient = global.botManager.clients.get(botId);
+          const customClient = global.botManager.getClient(botId);
           if (customClient) {
             botClient = customClient;
             usingCustomBot = true;

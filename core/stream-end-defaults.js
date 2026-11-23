@@ -16,6 +16,7 @@
  * `/systems stream-ended set`, auto-track configs, `/alerts shoutout`) must NOT use this
  * — a stored decision always beats the guild default.
  */
+import { registerInvalidator, publishInvalidate } from './cache-bus.js';
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
 
@@ -110,9 +111,13 @@ export async function applyStreamEndDefaultsToExisting(guildId) {
 }
 
 /** Drop the cached copy for a guild (used after an out-of-band write). */
-export function invalidateStreamEndDefaults(guildId) {
+function invalidateStreamEndDefaultsInProcess(guildId) {
     if (guildId) cache.delete(guildId);
     else cache.clear();
 }
 
 export { FALLBACK as STREAM_END_FALLBACK };
+
+// Every process drops its copy when any process invalidates (cache bus (reliability phase 2), core/cache-bus.js).
+export function invalidateStreamEndDefaults(...args) { const r = invalidateStreamEndDefaultsInProcess(...args); publishInvalidate('core/stream-end-defaults.js#invalidateStreamEndDefaults', args); return r; }
+registerInvalidator('core/stream-end-defaults.js#invalidateStreamEndDefaults', invalidateStreamEndDefaultsInProcess);

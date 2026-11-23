@@ -43,3 +43,8 @@ paths = [
   '''(^|/)tests/env-file\.test\.js$''',
   '''(^|/)tests/service-keys-route\.test\.js$''',
 ]
+
+[[allowlists]]
+description = "RFC 8291 section 5 published Web Push example keys (the test checks our encryption against the RFC's vector)"
+targetRules = ["generic-api-key"]
+paths = ['''(^|/)tests/web-push\.test\.js$''']

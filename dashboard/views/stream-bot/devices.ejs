@@ -6,14 +6,14 @@
 <%- include('_head', { pageTitle: 'Devices', active: 'devices' }) %>
 <%
   const _when = (iso) => iso ? new Date(iso).toISOString().slice(0, 16).replace('T', ' ') + ' UTC' : '';
-  const _kind = { studio: 'CertiFried Studio', overlay: 'Overlay', dock: 'OBS docks' };
+  const _kind = { studio: 'CertiFried Studio', overlay: 'Overlay', dock: 'OBS docks', deck: 'Phone deck' };
 %>
 <div class="cf-page-head">
     <div>
         <h1 class="cf-page-title">Devices</h1>
         <p class="cf-page-sub">CertiFried Studio on your PC and OBS overlays connect here to carry out actions such as switching scenes, playing sounds, changing lights and showing alerts. Until a device is connected, those actions wait for one (2 minutes unless you change it on the action) and then expire.</p>
     </div>
-    <div class="cf-page-actions"><a class="btn btn-secondary btn-sm" href="/downloads/studio">Download CertiFried Studio</a></div>
+    <div class="cf-page-actions"><a class="btn btn-secondary btn-sm" href="/stream/bot/decks">Phone decks</a> <a class="btn btn-secondary btn-sm" href="/studio/web">Studio Web</a> <a class="btn btn-secondary btn-sm" href="/downloads/studio">Download CertiFried Studio</a></div>
 </div>
 <%- include('_tabs', { active: 'devices' }) %>
 
@@ -30,16 +30,17 @@
             <div class="cf-list-item cf-list-item--multi">
                 <div class="cf-list-main">
                     <p class="cf-list-title"><%= d.name %>
-                        <% if (d.revoked) { %><span class="cf-pill is-bad">Revoked</span><% } else if (d.kind === 'dock') { %><span class="cf-pill">Key active</span><% } else if (d.online) { %><span class="cf-pill is-ok">Online</span><% } else { %><span class="cf-pill">Offline</span><% } %></p>
+                        <% if (d.revoked) { %><span class="cf-pill is-bad">Revoked</span><% } else if (d.kind === 'dock' || d.kind === 'deck') { %><span class="cf-pill">Key active</span><% } else if (d.online) { %><span class="cf-pill is-ok">Online</span><% } else { %><span class="cf-pill">Offline</span><% } %></p>
                     <p class="cf-list-meta">
                         <span><%= _kind[d.kind] || d.kind %></span>
                         <span>Token ending <code><%= d.tokenHint %></code></span>
-                        <span><% if (d.lastSeenAt) { %><%= d.kind === 'dock' ? 'Last used' : 'Last seen' %> <time datetime="<%= d.lastSeenAt %>"><%= _when(d.lastSeenAt) %></time><% } else { %><%= d.kind === 'dock' ? 'Not used yet' : 'Never connected' %><% } %></span>
+                        <span><% if (d.lastSeenAt) { %><%= d.kind === 'dock' || d.kind === 'deck' ? 'Last used' : 'Last seen' %> <time datetime="<%= d.lastSeenAt %>"><%= _when(d.lastSeenAt) %></time><% } else { %><%= d.kind === 'dock' || d.kind === 'deck' ? 'Not used yet' : 'Never connected' %><% } %></span>
                         <% if (d.clientInfo) { %><span><%= d.clientInfo %></span><% } %>
                     </p>
                     <% if (d.studio) { %>
                     <p class="cf-list-meta">
                         <% if (d.studio.appVersion) { %><span>Studio <%= d.studio.appVersion %></span><% } %>
+                        <% if (d.studio.web) { %><span>Studio Web (browser)<%= d.studio.standby ? ': standing by, the desktop app is connected' : '' %></span><% } %>
                         <% if (!d.studio.reported) { %><span>OBS: not reported yet</span>
                         <% } else if (d.studio.obs && d.studio.obs.connected) { %><span>OBS connected<%= d.studio.obs.version ? ' (' + d.studio.obs.version + ')' : '' %></span><% if (d.studio.obs.currentScene) { %><span>On air: <%= d.studio.obs.currentScene %></span><% } %><span><%= d.studio.obs.scenes %> scene<%= d.studio.obs.scenes === 1 ? '' : 's' %></span>
                         <% } else { %><span>OBS not connected</span><% } %>
@@ -53,7 +54,8 @@
                         <label class="cf-list-meta"><input type="checkbox" class="cf-switch" role="switch" data-access="channel"<% if (d.capabilities.includes('channel')) { %> checked<% } %>> <span>Allow changing the title and category from the controls dock</span></label>
                     </div>
                     <% } %><% } %>
-                    <% if (d.capabilities.length && d.kind !== 'dock') { %><ul class="cf-chips" aria-label="Can do"><% d.capabilities.forEach((c) => { %><li class="cf-chip"><span><%= c %></span></li><% }) %></ul><% } %>
+                    <% if (d.kind === 'deck') { %><p class="cf-list-meta"><span>Opens one phone deck and presses only its buttons. Change its buttons on the <a href="/stream/bot/decks">Phone decks</a> page, or revoke it here.</span></p><% } %>
+                    <% if (d.capabilities.length && d.kind !== 'dock' && d.kind !== 'deck') { %><ul class="cf-chips" aria-label="Can do"><% d.capabilities.forEach((c) => { %><li class="cf-chip"><span><%= c %></span></li><% }) %></ul><% } %>
                 </div>
                 <div class="cf-list-actions">
                     <% if (!d.revoked) { %><button type="button" class="btn btn-secondary btn-sm" data-revoke-device="<%= d.id %>" data-name="<%= d.name %>">Revoke</button><% } %>

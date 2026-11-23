@@ -1,0 +1,36 @@
+/*
+ * Studio Web wave A pages (views/studio-web-{commands,channel,timers}.ejs) and the public channel page
+ * (views/stream-bot-public-page.ejs). Theme tokens only (Dark, Light and Sand come from cf-settings.css).
+ */
+.swb-links { margin: 0 0 var(--cf-4); font-size: var(--cf-text-sm); color: var(--cf-text-2); }
+.swb-note { margin: var(--cf-2) var(--cf-4) var(--cf-3); font-size: var(--cf-text-sm); color: var(--cf-text-3); }
+.swb-muted { color: var(--cf-text-3); font-size: var(--cf-text-xs); }
+.swb-warn { margin: 0 var(--cf-4) var(--cf-3); }
+.swb-warn p { margin: 0 0 4px; }
+
+.swb-cmd { flex-wrap: wrap; }
+.swb-cmd-more { flex: 1 1 100%; display: grid; gap: var(--cf-2); padding-top: var(--cf-2); }
+.swb-cmd-fields textarea { width: 100%; min-height: 3.2rem; }
+.swb-cmd-foot { display: flex; justify-content: flex-end; align-items: center; gap: var(--cf-3); }
+
+.swb-stack { flex-direction: column; align-items: stretch; }
+.swb-checks { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 16rem), 1fr)); gap: 6px var(--cf-4); }
+.swb-check { display: flex; gap: 8px; align-items: flex-start; font-size: var(--cf-text-sm); color: var(--cf-text); overflow-wrap: anywhere; }
+.swb-check input { margin-top: 3px; flex: none; }
+
+.swb-public .cf-page-title { overflow-wrap: anywhere; }
+.swb-chan-links { margin: var(--cf-2) 0 0; font-size: var(--cf-text-sm); color: var(--cf-text-2); }
+.swb-sched { padding: 0 var(--cf-4); }
+.swb-cmds code { font-size: var(--cf-text-sm); }
+
+/* Rows that are one wide column (forms with several fields), and a command row whose fields sit under its switch. */
+.cf-rows .swb-stack { grid-template-columns: minmax(0, 1fr); align-items: stretch; }
+.cf-rows .swb-cmd { grid-template-columns: minmax(0, 1fr) auto; }
+.cf-rows .swb-cmd .swb-cmd-more { grid-column: 1 / -1; }
+.cf-rows .swb-cmd .cf-row-control { align-items: flex-end; }
+/* A section footer placed straight in the section (after a form's rows) looks like the one inside .cf-rows. */
+.sw-page .cf-section > .cf-section-foot, .sw-page .cf-section > form > .cf-section-foot {
+    display: flex; justify-content: flex-end; align-items: center; flex-wrap: wrap; gap: var(--cf-2) var(--cf-3);
+    padding: var(--cf-3) var(--cf-5); border-top: 1px solid var(--cf-border);
+    background: color-mix(in srgb, var(--cf-surface-2) 45%, var(--cf-surface));
+}

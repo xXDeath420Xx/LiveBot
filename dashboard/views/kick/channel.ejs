@@ -14,7 +14,7 @@
 %>
 
   <input id="chan" type="hidden" data-channel="<%= cid %>">
-  <script type="application/json" id="feats-json"><%- JSON.stringify(feats).replace(/</g, '\\u003c') %></script>
+  <script type="application/json" id="feats-json"><%- (JSON.stringify(feats) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %></script>
 
   <div class="pagehead">
     <div>
@@ -77,7 +77,7 @@
     <header class="cf-section-head">
       <div>
         <h2 class="cf-section-title">Giveaway</h2>
-        <p class="cf-section-desc">Viewers enter by typing the keyword in chat; you draw the winner here.</p>
+        <p class="cf-section-desc">Viewers enter by typing the keyword in chat; you draw the winner here. Followers-only giveaways are Twitch only: Kick's public API has no way to check whether someone follows you.</p>
       </div>
     </header>
     <div class="cf-rows">
@@ -234,6 +234,21 @@
         <div class="cf-row-text"><label class="cf-row-label" for="am-words">Banned words and phrases</label><p class="cf-row-desc">Comma-separated. <code>*</code> is a wildcard, so <code>scam*</code> also matches "scammer".</p></div>
         <div class="cf-row-control"><textarea id="am-words" rows="3" maxlength="4000"></textarea></div>
       </div>
+      <div class="cf-row cf-row--stack">
+        <div class="cf-row-text"><p class="cf-row-label">What happens to the viewer</p><p class="cf-row-desc">The message is always removed. A rule can also time the viewer out, every time or only when they break a rule again soon after. Kick times out in whole minutes. You and your moderators are never timed out.</p>
+          <% if (!(locals.kickTimeouts && kickTimeouts.ok)) { %><p class="kick-status is-warn" id="am-to-note"><%= (locals.kickTimeouts && kickTimeouts.message) || 'CertiFried cannot time viewers out on this channel yet.' %> <a href="<%= (locals.kickTimeouts && kickTimeouts.href) || '/stream/bot/connections' %>">Sign in to Kick again</a></p><% } %></div>
+      </div>
+<% var _pun = (am.punish && typeof am.punish === 'object') ? am.punish : {}; var _toOk = !!(locals.kickTimeouts && kickTimeouts.ok);
+   [['words', 'Banned words'], ['links', 'Links'], ['caps', 'Excessive caps'], ['symbols', 'Symbol spam'], ['max_len', 'Longest message']].forEach(function (r) { var _p = _pun[r[0]] || {}; var _a = _p.action || 'delete'; %>
+      <div class="cf-row cf-row--sub am-pun" data-p="<%= r[0] %>">
+        <div class="cf-row-text"><label class="cf-row-label" for="am-p-<%= r[0] %>"><%= r[1] %></label></div>
+        <div class="cf-row-control kick-pun-tools">
+          <select id="am-p-<%= r[0] %>" data-pf="action" class="form-select"><option value="delete"<%= _a === 'delete' ? ' selected' : '' %>>Delete the message</option><option value="timeout"<%= _a === 'timeout' ? ' selected' : '' %><%= !_toOk && _a !== 'timeout' ? ' disabled' : '' %>>Delete and time out</option><option value="escalate"<%= _a === 'escalate' ? ' selected' : '' %><%= !_toOk && _a !== 'escalate' ? ' disabled' : '' %>>Delete; time out a repeat</option></select>
+          <span class="cf-input-unit" data-show="timeout escalate"><input type="number" min="1" max="10080" value="<%= Math.max(1, Math.round((_p.seconds || 600) / 60)) %>" data-pf="minutes" aria-label="<%= r[1] %>: timeout length in minutes"><span class="cf-unit">min</span></span>
+          <span class="cf-input-unit" data-show="escalate"><span class="cf-unit">within</span><input type="number" min="1" max="1440" value="<%= _p.windowMin || 10 %>" data-pf="windowMin" aria-label="<%= r[1] %>: a repeat counts within this many minutes"><span class="cf-unit">min</span></span>
+        </div>
+      </div>
+<% }); %>
       <div class="cf-section-foot">
         <span id="am-msg" class="kick-status cf-foot-note" role="status" aria-live="polite"></span>
         <button type="button" id="am-save" class="btn btn-primary btn-sm">Save automod</button>
@@ -307,6 +322,22 @@
     $('thank-follow').value = saved.thank_follow || '';
     $('thank-sub').value = saved.thank_sub || '';
 
+    // Punishments (services/certifried-bot/filter-punish.js): rows with data-p="<rule>"; the server checks them again.
+    function collectPunish() {
+      var out = {};
+      document.querySelectorAll('.am-pun').forEach(function (row) {
+        var act = row.querySelector('[data-pf="action"]').value;
+        if (act === 'delete') return;
+        out[row.dataset.p] = { action: act, seconds: Math.max(1, Number(row.querySelector('[data-pf="minutes"]').value) || 10) * 60, windowMin: Number(row.querySelector('[data-pf="windowMin"]').value) || 10 };
+      });
+      return out;
+    }
+    function showPunish(row) {
+      var act = row.querySelector('[data-pf="action"]').value;
+      row.querySelectorAll('[data-show]').forEach(function (n) { n.hidden = n.dataset.show.split(' ').indexOf(act) < 0; });
+    }
+    document.querySelectorAll('.am-pun').forEach(function (row) { showPunish(row); row.querySelector('[data-pf="action"]').addEventListener('change', function () { showPunish(row); }); });
+
     // One builder for every save, so no save clobbers another section's values.
     // Starts from the saved object so keys this page doesn't show survive.
     function buildFeatures() {
@@ -319,7 +350,8 @@
         symbols: $('am-symbols').checked,
         max_len: Math.min(500, Math.max(0, Number($('am-maxlen').value) || 0)),
         words: $('am-words').value,
-        ai_mode: $('am-ai').value
+        ai_mode: $('am-ai').value,
+        punish: collectPunish()
       });
       f.welcome_message = $('welcome-msg').value;
       f.thank_follow = $('thank-follow').value;

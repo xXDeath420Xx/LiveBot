@@ -234,15 +234,15 @@ const modRoleColor = (r) => (r && r.hexColor && r.hexColor !== '#000000') ? r.he
     </section>
     <script>
     (function () {
-        const guildId = <%- JSON.stringify(String(guild.id)).replace(/</g, '\\u003c') %>;
-        const serverName = <%- JSON.stringify(String(guild.name || 'this server')).replace(/</g, '\\u003c') %>;
-        const myName = <%- JSON.stringify(String((locals.user && (locals.user.global_name || locals.user.username)) || 'YourName')).replace(/</g, '\\u003c') %>;
+        const guildId = <%- (JSON.stringify(String(guild.id)) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %>;
+        const serverName = <%- (JSON.stringify(String(guild.name || 'this server')) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %>;
+        const myName = <%- (JSON.stringify(String((locals.user && (locals.user.global_name || locals.user.username)) || 'YourName')) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %>;
         const url = '/api/guilds/' + guildId + '/moderation/messages';
         const $ = (id) => document.getElementById(id);
         const actions = ['warn', 'mute', 'unmute', 'kick', 'ban', 'unban'];
         const past = { warn: 'warned', mute: 'muted', unmute: 'unmuted', kick: 'kicked', ban: 'banned', unban: 'unbanned' };
         const sampleLength = { mute: '1 hour', ban: 'permanent' };
-        const botName = <%- JSON.stringify(String((guild && guild.client && guild.client.user && guild.client.user.username) || 'CertiFried')).replace(/</g, '\\u003c') %>;
+        const botName = <%- (JSON.stringify(String((guild && guild.client && guild.client.user && guild.client.user.username) || 'CertiFried')) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %>;
         const tone = { warn: 'is-warn', mute: 'is-warn', unmute: 'is-ok', kick: '', ban: '', unban: 'is-ok' };
         const preview = $('mod-dm-preview');
         const previewHead = $('mod-dm-preview-head');
@@ -421,7 +421,7 @@ const modRoleColor = (r) => (r && r.hexColor && r.hexColor !== '#000000') ? r.he
     </section>
     <script>
     (function () {
-        const guildId = <%- JSON.stringify(String(guild.id)).replace(/</g, '\\u003c') %>;
+        const guildId = <%- (JSON.stringify(String(guild.id)) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %>;
         const url = '/api/guilds/' + guildId + '/moderation/ban-requests';
         const $ = (id) => document.getElementById(id);
         const status = $('cfk-mod-banreq-status');
@@ -542,7 +542,7 @@ const modRoleColor = (r) => (r && r.hexColor && r.hexColor !== '#000000') ? r.he
     </section>
     <script>
     (function () {
-        const guildId = <%- JSON.stringify(String(guild.id)).replace(/</g, '\\u003c') %>;
+        const guildId = <%- (JSON.stringify(String(guild.id)) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %>;
         const base = '/api/guilds/' + guildId + '/insight';
         const el = (tag, props, ...kids) => {
             const node = document.createElement(tag);

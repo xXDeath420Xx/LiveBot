@@ -189,10 +189,10 @@ const kfUser = (locals.user && (locals.user.global_name || locals.user.username)
   const guildId = root.dataset.guildId;
   const api = (p) => `/api/guilds/${guildId}/kofi${p}`;
   const $ = (id) => document.getElementById(id);
-  const ROLES = <%- JSON.stringify(Object.fromEntries(kfRoles.map(r => [r.id, r.name]))).replace(/</g, '\\u003c') %>;
-  const CHANNELS = <%- JSON.stringify(kfText.map(c => ({ id: String(c.id), name: c.name }))).replace(/</g, '\\u003c') %>;
+  const ROLES = <%- (JSON.stringify(Object.fromEntries(kfRoles.map(r => [r.id, r.name]))) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %>;
+  const CHANNELS = <%- (JSON.stringify(kfText.map(c => ({ id: String(c.id), name: c.name }))) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %>;
   const roleName = (id) => ROLES[id] ? '@' + ROLES[id] : 'a deleted role';
-  const BOT = <%- JSON.stringify({ name: (guild.members && guild.members.me && guild.members.me.displayName) || 'CertiFried', avatar: (guild.members && guild.members.me && guild.members.me.displayAvatarURL ? guild.members.me.displayAvatarURL({ size: 64 }) : null) }).replace(/</g, '\\u003c') %>;
+  const BOT = <%- (JSON.stringify({ name: (guild.members && guild.members.me && guild.members.me.displayName) || 'CertiFried', avatar: (guild.members && guild.members.me && guild.members.me.displayAvatarURL ? guild.members.me.displayAvatarURL({ size: 64 }) : null) }) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %>;
 
   let syncing = false;
   function el(tag, cls, text) { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }

@@ -502,7 +502,7 @@ const stCanGive = Object.fromEntries(stRoles.map(r => [r.id, r.assignable]));
                             <p class="cf-row-desc" id="f-streaming-announcement_message-desc">Text above the live card, for streamers without a message of their own. Leave it empty to post the card on its own. Variables: {streamer}, {platform}, {game}, {title}, {url}, {everyone}.</p>
                         </div>
                         <div class="cf-row-control">
-                            <textarea id="f-streaming-announcement_message" class="form-control" name="announcement_message" rows="2" maxlength="2000" placeholder="{streamer} is live on {platform}: {title}" aria-describedby="f-streaming-announcement_message-desc"><%= defaultMessage %></textarea>
+                            <textarea id="f-streaming-announcement_message" data-announce-template class="form-control" name="announcement_message" rows="2" maxlength="2000" placeholder="{streamer} is live on {platform}: {title}" aria-describedby="f-streaming-announcement_message-desc"><%= defaultMessage %></textarea>
                         </div>
                     </div>
                     <div class="cf-row cf-row--stack">
@@ -2449,7 +2449,7 @@ function waitForBootstrap(callback, maxAttempts = 50) {
         .find(t => t && known.includes(t));
     switchStreamingTab(requested || known[0] || 'streamers');
     // The "When a stream ends" page shares the Streamers tab: bring its section into view.
-    if (<%- JSON.stringify(typeof page !== 'undefined' ? page : '').replace(/</g, '\\u003c') %> === 'stream-ended' && !params.get('tab')) {
+    if (<%- (JSON.stringify(typeof page !== 'undefined' ? page : '') ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %> === 'stream-ended' && !params.get('tab')) {
         document.querySelector('[data-st-end]')?.scrollIntoView({ block: 'start' });
     }
 
@@ -2936,7 +2936,7 @@ async function atDelete(autoId) {
   if (!guildId) return;
   const base = `/api/guilds/${guildId}/streaming`;
   const PLATFORM_LABEL = { twitch: 'Twitch', youtube: 'YouTube', kick: 'Kick', tiktok: 'TikTok', rumble: 'Rumble', trovo: 'Trovo' };
-  const CHANNEL_NAMES = <%- JSON.stringify(Object.fromEntries((channels || []).map(c => [c.id, c.name]))).replace(/</g, '\\u003c') %>;
+  const CHANNEL_NAMES = <%- (JSON.stringify(Object.fromEntries((channels || []).map(c => [c.id, c.name]))) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %>;
 
   function el(tag, props) {
     const node = document.createElement(tag);
@@ -3100,14 +3100,15 @@ async function atDelete(autoId) {
 </script>
 
 <script src="/js/cf-msgpreview.js"></script>
+<script type="module" src="/js/announce-template-check.js"></script>
 <script>
 /* Announcement defaults: live preview, test post; and the live role check. DOM is built with
    createElement/textContent throughout (role and member names are server data). */
 (function () {
     const GUILD = '<%= guild.id %>';
     const CTX = {
-        channels: <%- JSON.stringify((channels || []).map(c => ({ id: c.id, name: c.name }))).replace(/</g, '\\u003c') %>,
-        roles: <%- JSON.stringify(stRoles.map(r => ({ id: r.id, name: r.name, color: r.color }))).replace(/</g, '\\u003c') %>,
+        channels: <%- (JSON.stringify((channels || []).map(c => ({ id: c.id, name: c.name }))) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %>,
+        roles: <%- (JSON.stringify(stRoles.map(r => ({ id: r.id, name: r.name, color: r.color }))) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %>,
     };
     const $ = (id) => document.getElementById(id);
     const $st = (k) => document.querySelector(`[data-st="${k}"]`);
@@ -3125,7 +3126,7 @@ async function atDelete(autoId) {
         CFMsgPreview.render(frame, {
             username: asStreamer ? SAMPLE.streamer : frame.dataset.botName,
             avatarUrl: asStreamer ? '' : frame.dataset.botAvatar,
-            content: CFMsgPreview.fill(msg?.value || '', SAMPLE),
+            content: window.CFAnnounceTemplate ? CFAnnounceTemplate.render(msg?.value || '', SAMPLE) : CFMsgPreview.fill(msg?.value || '', SAMPLE),
             embeds: [{
                 color: '#9146FF',
                 author: { name: `${SAMPLE.streamer} is LIVE on Twitch!` },
@@ -3139,6 +3140,7 @@ async function atDelete(autoId) {
     }
     msg?.addEventListener('input', drawDefault);
     persona?.addEventListener('change', drawDefault);
+    document.addEventListener('cf-announce-template-ready', drawDefault);
     drawDefault();
 
     $st('def-test')?.addEventListener('click', async (e) => {

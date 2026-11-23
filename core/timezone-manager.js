@@ -7,6 +7,7 @@
 // Times are interpreted in the AUTHOR's zone (falling back to the guild's zone), which is
 // the only way "8pm" means anything. Detection is opt-in per guild: with no tz_guild_config
 // row the message hook is inert, so adding this never changes behavior in an existing guild.
+import { registerInvalidator, publishInvalidate } from './cache-bus.js';
 import * as chrono from 'chrono-node';
 import moment from 'moment-timezone';
 import pool from '../utils/db.js';
@@ -116,7 +117,7 @@ export async function getGuildConfig(guildId) {
   return cfg;
 }
 
-export function invalidateGuild(guildId) { guildCache.delete(guildId); }
+function invalidateGuildInProcess(guildId) { guildCache.delete(guildId); }
 
 export async function setGuildConfig(guildId, { enabled, timeZone, timeFormat, autoDetect }) {
   await pool.execute(
@@ -305,3 +306,7 @@ export async function handleTimeReaction(reaction, user) {
     return false;
   }
 }
+
+// Every process drops its copy when any process invalidates (cache bus (reliability phase 2), core/cache-bus.js).
+export function invalidateGuild(...args) { const r = invalidateGuildInProcess(...args); publishInvalidate('core/timezone-manager.js#invalidateGuild', args); return r; }
+registerInvalidator('core/timezone-manager.js#invalidateGuild', invalidateGuildInProcess);

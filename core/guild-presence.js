@@ -29,7 +29,7 @@ export { servedByAnotherClient, guildsToMarkLeft };
 export async function reconcileGuildPresence(botManager) {
     const readyBotIds = new Set();
     const presentGuildIds = new Set();
-    for (const [botId, client] of botManager.clients) {
+    for (const [botId, client] of (botManager.allClientEntries?.() || botManager.clients)) {
         if (!client.isReady()) continue;
         readyBotIds.add(botId);
         for (const id of client.guilds.cache.keys()) presentGuildIds.add(id);

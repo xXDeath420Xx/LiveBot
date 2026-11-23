@@ -24,11 +24,11 @@ import logger from './logger.js';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const UPLOAD_DIR = path.join(__dirname, '..', 'dashboard', 'public', 'uploads');
 
-/* Two Google keys live in the environment and they are not interchangeable:
-   each carries its own free-tier image quota, and one of them is routinely
-   spent. Trying both is the difference between "the feature is down" and "the
-   feature took the other key". */
-const GOOGLE_KEYS = () => [process.env.GOOGLE_API_KEY, process.env.GOOGLE_AI_KEY, process.env.GOOGLE_AI_KEY_2].filter(Boolean);
+/* The Google keys and their order (free key first, the paid key only after a
+   quota error, a monthly cap on the paid key) live in utils/gemini-client.js.
+   Image models have no free tier, so in practice images come from the paid key
+   while its monthly budget lasts, then from fal-ai. */
+import { geminiGenerate, geminiConfigured } from './gemini-client.js';
 const GOOGLE_MODELS = ['gemini-3.1-flash-image', 'gemini-2.5-flash-image'];
 const FAL_URL = 'https://router.huggingface.co/fal-ai/fal-ai/flux/schnell';
 
@@ -53,8 +53,7 @@ function noLettering(prompt) {
  * next key and then the next provider get their turn.
  */
 async function viaGoogle({ prompt, reference, aspect, timeout }) {
-    const keys = GOOGLE_KEYS();
-    if (!keys.length) return null;
+    if (!geminiConfigured()) return null;
 
     const parts = [];
     if (reference?.buffer) {
@@ -67,59 +66,35 @@ async function viaGoogle({ prompt, reference, aspect, timeout }) {
     }
     parts.push({ text: noLettering(prompt) });
 
-    const body = JSON.stringify({
+    const body = {
         contents: [{ parts }],
         generationConfig: {
             responseModalities: ['TEXT', 'IMAGE'],
             imageConfig: { aspectRatio: ASPECT[aspect] || ASPECT.landscape },
         },
-    });
+    };
+    const imageOf = (data) => data?.candidates?.[0]?.content?.parts
+        ?.find((p) => p.inlineData?.mimeType?.startsWith('image/'));
 
     let lastNote = '';
-    for (const key of keys) {
-        for (const model of GOOGLE_MODELS) {
-            let res;
-            try {
-                res = await fetch(
-                    `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${key}`,
-                    {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body,
-                        signal: AbortSignal.timeout(timeout),
-                    });
-            } catch (e) {
-                lastNote = `${model}: ${e.message}`;
-                continue;
-            }
-
-            if (res.status === 429 || res.status === 403) {
-                // Out of quota on this key — a different key may still have some.
-                lastNote = `${model}: HTTP ${res.status}`;
-                break;
-            }
-            if (!res.ok) {
-                lastNote = `${model}: HTTP ${res.status} ${(await res.text().catch(() => '')).slice(0, 120)}`;
-                continue;
-            }
-
-            const data = await res.json().catch(() => null);
-            const image = data?.candidates?.[0]?.content?.parts
-                ?.find((p) => p.inlineData?.mimeType?.startsWith('image/'));
-            if (!image) {
-                /* A refusal comes back as a 200 carrying only text. Say what it
-                   said, because "no image" on its own is undebuggable. */
-                const said = data?.candidates?.[0]?.content?.parts?.find((p) => p.text)?.text;
-                lastNote = `${model}: no image${said ? ` — ${said.slice(0, 120)}` : ''}`;
-                continue;
-            }
+    try {
+        // Both models on the free key, then (quota errors only) on the paid key.
+        const r = await geminiGenerate({ models: GOOGLE_MODELS, body, feature: 'image_generation', timeoutMs: timeout, accept: (d) => !!imageOf(d) });
+        const image = imageOf(r.json);
+        if (image) {
             return {
                 buffer: Buffer.from(image.inlineData.data, 'base64'),
                 contentType: image.inlineData.mimeType,
                 provider: 'google',
-                model,
+                model: r.model,
             };
         }
+        /* A refusal comes back as a 200 carrying only text. Say what it
+           said, because "no image" on its own is undebuggable. */
+        const said = r.json?.candidates?.[0]?.content?.parts?.find((p) => p.text)?.text;
+        lastNote = `${r.model}: no image${said ? ` — ${said.slice(0, 120)}` : ''}`;
+    } catch (e) {
+        lastNote = e.message.slice(0, 200);
     }
     if (lastNote) logger.info(`[ImageGen] Google unavailable (${lastNote})`, { category: 'ai' });
     return null;

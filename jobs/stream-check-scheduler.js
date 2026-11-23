@@ -74,7 +74,7 @@ export function startStreamCheckScheduler(client) {
             // several bots track. One after another this took a median 10 minutes (885 streamer checks).
             const bots = [['default', client]];
             if (global.botManager && global.botManager.clients) {
-                for (const [botId, botClient] of global.botManager.clients.entries()) {
+                for (const [botId, botClient] of global.botManager.allClientEntries()) {
                     if (botId !== 'default') bots.push([botId, botClient]);
                 }
             }

@@ -28,6 +28,9 @@ export class WatchError extends Error {
 const newId = () => crypto.randomBytes(18).toString('base64url'); // 24 characters, unguessable: also the media folder name
 
 export function createWatchSessions({ cfg, media, cache = null, store = null, logger = null, now = () => Date.now(), onAdvance = null }) {
+    // This process's run: `rev` counts a session's changes from 0 again after a restart (restore), so pages compare
+    // revs only within one boot (frontend/activities/src/sync.js isStale).
+    const boot = crypto.randomBytes(6).toString('base64url');
     const byInstance = new Map();
     const byId = new Map();
     const saveTimers = new Map();
@@ -55,6 +58,7 @@ export function createWatchSessions({ cfg, media, cache = null, store = null, lo
         return {
             id: s.id,
             rev: s.rev,
+            boot,
             serverNow: now(),
             ended: s.ended,
             host: { id: s.hostId, name: s.viewers.get(s.hostId)?.name || null },

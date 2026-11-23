@@ -151,17 +151,15 @@ export function initGrowReminderScheduler(client) {
     // Check immediately
     checkGrowReminders(client);
 
-    // Then on interval
-    setInterval(() => checkGrowReminders(client), intervalMs);
-
-    // Also start for custom bots
-    if (global.botManager?.clients) {
-        for (const [botId, botClient] of global.botManager.clients.entries()) {
-            if (botId === 'default') continue;
-            setInterval(() => checkGrowReminders(botClient), intervalMs);
-            logger.info(`[GrowReminder] Started scheduler for custom bot ${botId}`);
+    // Then every minute for the main bot and every custom bot, found each tick: bots that load later, and bots that
+    // run in a custom-bot worker (reliability phase 3; their REST clients here post the reminders), are included.
+    setInterval(() => {
+        checkGrowReminders(client);
+        for (const [botId, botClient] of global.botManager?.allClientEntries?.() || []) {
+            if (botId === 'default' || botClient === client || botClient.isDefaultBot) continue;
+            checkGrowReminders(botClient);
         }
-    }
+    }, intervalMs);
 
     logger.info('[GrowReminder] Grow reminder scheduler initialized');
 }

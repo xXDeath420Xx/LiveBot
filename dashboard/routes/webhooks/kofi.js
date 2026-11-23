@@ -21,6 +21,24 @@ import {
 
 const router = express.Router();
 
+/**
+ * Fail closed (audit 2026-11-22 M11): with no verification token configured, or one that no longer decrypts,
+ * nothing proves the payment came from Ko-fi, so nothing is granted (503); a wrong token is 401. The dashboard
+ * shows the token state and will not switch Ko-fi on without one. Returns null when the delivery may proceed.
+ */
+export function kofiVerificationStatus(config, payload, decrypt = decryptVerificationToken) {
+  const expected = decrypt(config);
+  if (!expected) {
+    logger.warn(`[Kofi Webhook] guild ${config?.guild_id} has no usable verification token; payment refused`);
+    return 503;
+  }
+  if (!tokensMatch(payload?.verificationToken, expected)) {
+    logger.warn(`[Kofi Webhook] bad verification token for guild ${config?.guild_id}`);
+    return 401;
+  }
+  return null;
+}
+
 router.post(
   '/:token',
   // Mounted before the global body parser, so parse our own body here.
@@ -45,15 +63,8 @@ router.post(
       return res.status(400).end();
     }
 
-    const expected = decryptVerificationToken(config);
-    if (expected && !tokensMatch(payload.verificationToken, expected)) {
-      logger.warn(`[Kofi Webhook] bad verification token for guild ${config.guild_id}`);
-      return res.status(401).end();
-    }
-    if (!expected) {
-      // The URL token alone got them here. Accept, but make the weaker posture visible.
-      logger.warn(`[Kofi Webhook] guild ${config.guild_id} has no verification token set`);
-    }
+    const refused = kofiVerificationStatus(config, payload);
+    if (refused) return res.status(refused).end();
 
     let result;
     try {

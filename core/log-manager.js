@@ -1,10 +1,17 @@
+import { registerInvalidator, publishInvalidate } from './cache-bus.js';
 import logger from '../utils/logger.js';
+import { openSecret } from '../utils/secret-field.js';
 import db from '../utils/db.js';
 import { EmbedBuilder, WebhookClient, MessageFlags } from 'discord.js';
 import { safeJsonArray } from '../utils/safeJson.js';
 import configCache from '../utils/configCache.js';
-import { getMessageById, markMessagesDeleted } from '../utils/message-cache.js';
+import { getMessageById, markMessagesDeleted, withheldAuthor, saveMessage, CAPTURE_ALL_SINCE } from '../utils/message-cache.js';
+import { attributeDeletion } from './delete-attribution-live.js';
+import { describeDeleter, whyNotStored, snowflakeTime, isSelfCleanup, SELF_CLEANUP_WINDOW_MS } from './delete-attribution.js';
+import { previousVersion } from './message-revisions.js';
+import { summarizeEmbeds, renderEmbedSummary } from '../utils/embed-summary.js';
 import { themeColor } from './guild-theme.js';
+import { redactSecrets } from './secret-scan-logic.js';
 import { recordBotMessage } from './bot-messages.js';
 import { optInAllowed } from './log-actions.js';
 import { isMessageLoggingOptedOut } from './privacy-settings.js';
@@ -34,7 +41,7 @@ async function usesModlogV2(guildId) {
     if (_modlogV2Cache.size > 2000) _modlogV2Cache.clear();  // crude bound
     return on;
 }
-export function _invalidateModlogV2Cache(guildId) { _modlogV2Cache.delete(guildId); }
+function _invalidateModlogV2CacheInProcess(guildId) { _modlogV2Cache.delete(guildId); }
 import {
     fetchJoinSource, bypassedApplication, requiresApplication, findApprovalForJoin, claimForPosting,
     decidedByText, answerFields,
@@ -58,7 +65,8 @@ async function getLogWebhookClient(client, channelId) {
 
         if (rows && rows.length > 0 && rows[0].webhook_url) {
             logger.info(`[Log Webhook] Using custom webhook for channel ${channelId}`);
-            return new WebhookClient({ url: rows[0].webhook_url });
+            // Sealed at rest (utils/secret-field.js, privacy 2026-11-22).
+            return new WebhookClient({ url: await openSecret(rows[0].webhook_url) });
         }
 
         // Fallback: return null to use regular channel.send()
@@ -187,7 +195,7 @@ async function isLogActionDisabled(guildId, action) {
     return (await actionSettings(guildId)).disabled.has(action);
 }
 
-function invalidateLogActionColors(guildId) {
+function invalidateLogActionColorsInProcess(guildId) {
     actionColorCache.delete(guildId);
 }
 
@@ -375,81 +383,201 @@ async function saveAuditLog(
 // EXISTING LOG FUNCTIONS
 // ===========================
 
+// ---------------------------------------------------------------- message deletes (2026-11-22)
+//
+// Every guild message is stored (utils/message-cache.js), so a delete log says what it said, when it was sent, when it
+// was deleted and WHO deleted it: one of our bots and the feature (core/rest-delete-hook.js), a moderator (audit log),
+// or the author (core/delete-attribution-live.js). Bot-authored messages are logged too (stale go-live removal), except
+// our own log posts in the delete-log channel and log posts recorded in bot_messages, so a cleanup of log posts never
+// becomes more log posts. A "not stored" line says why (core/delete-attribution.js#whyNotStored).
+
+// When every message started being stored: when migration 488 ran (it is applied just before the code that uses it
+// is promoted), else the constant in utils/message-cache.js.
+let _captureSince = { at: 0, value: CAPTURE_ALL_SINCE };
+async function captureAllSince() {
+    if (Date.now() - _captureSince.at < 3_600_000) return _captureSince.value;
+    _captureSince.at = Date.now();
+    try {
+        const [rows] = await db.execute("SELECT executed_at FROM migrations WHERE name = '488_message_logs_delete_attribution.js' LIMIT 1");
+        const t = rows?.[0]?.executed_at ? new Date(rows[0].executed_at).getTime() : NaN;
+        if (Number.isFinite(t)) _captureSince.value = t;
+    } catch { /* keep the constant */ }
+    return _captureSince.value;
+}
+const _retentionCache = new Map();   // guildId -> { days, exp }
+
+/** The window message copies are kept for in this guild: the bot-wide policy if enabled, else the server's own, else null. */
+async function messageRetentionDays(guildId) {
+    const hit = _retentionCache.get(guildId);
+    if (hit && hit.exp > Date.now()) return hit.days;
+    let days = null;
+    try {
+        const [g] = await db.execute(
+            "SELECT retain_days FROM data_retention_policy WHERE table_name = 'message_logs' AND enabled = 1 AND retain_days > 0");
+        if (g?.[0]?.retain_days) days = Number(g[0].retain_days);
+        const [s] = await db.execute(
+            "SELECT message_logs_days FROM log_retention_policy WHERE guild_id = ? AND event_type = 'guild' AND message_logs_days IS NOT NULL", [guildId]);
+        const own = Number(s?.[0]?.message_logs_days);
+        if (Number.isFinite(own) && own > 0 && (!days || own < days)) days = own;
+    } catch { /* tables missing: no limit known */ }
+    _retentionCache.set(guildId, { days, exp: Date.now() + 10 * 60_000 });
+    if (_retentionCache.size > 5000) _retentionCache.clear();
+    return days;
+}
+
+/** Why there is no stored copy of this message, in words (never "sent before bot restart"). */
+async function notStoredReason(guild, channel, messageId) {
+    const me = guild.members?.me;
+    let readable = true;
+    try { readable = channel?.permissionsFor?.(me)?.has?.(['ViewChannel', 'ReadMessageHistory']) ?? true; } catch { readable = true; }
+    const since = await captureAllSince();
+    return whyNotStored({
+        messageId,
+        botJoinedAt: me?.joinedTimestamp || null,
+        retentionDays: await messageRetentionDays(guild.id),
+        formerRetention: { days: 90, until: since },
+        captureAllSince: since,
+        processStartedAt: Date.now() - Math.round(process.uptime() * 1000),
+        channelReadable: readable,
+    }).text;
+}
+
+/**
+ * A deleted bot/webhook message that is one of our own log posts: in this guild's delete-log channel, or recorded
+ * in bot_messages as a log. Logging those would turn a cleanup of log posts into more log posts.
+ */
+async function isOwnLogPost(guild, channelId, messageId, { isBot, authorKnown }) {
+    if (authorKnown && !isBot) return false;
+    try {
+        const target = await resolveLogTarget(guild.id, 'messageDelete');
+        if (target?.channelId && target.channelId === channelId) return true;
+    } catch { /* no target: fall through */ }
+    if (!messageId) return false;
+    try {
+        const [rows] = await db.execute(
+            "SELECT 1 FROM bot_messages WHERE guild_id = ? AND message_id = ? AND feature = 'log' LIMIT 1", [guild.id, messageId]);
+        return rows.length > 0;
+    } catch { return false; }
+}
+
+function deletionForRow(a) {
+    if (!a) return null;
+    const reason = a.source === 'bot'
+        ? [a.label, a.file, a.reason].filter(Boolean).join(' | ')
+        : (a.reason || a.why || null);
+    return { byId: a.byId || null, byTag: a.byTag || null, source: a.source || 'unknown', reason };
+}
+
+const ts = (ms, style = 'f') => `<t:${Math.floor(ms / 1000)}:${style}>`;
+
 async function logMessageDelete(message) {
     if (!message.guild) return;
 
-    // Skip bot messages if we have author info
-    if (message.author && message.author.bot) return;
-
-    const guildId = message.guild.id;
-    const channelId = message.channel.id;
+    const guild = message.guild;
+    const guildId = guild.id;
+    const channelId = message.channel?.id ?? message.channelId;
     const messageId = message.id;
+    const live = message.author ? message : null;   // discord.js still held the message
 
-    let content;
-    let authorInfo;
-    let authorDisplay;
-    let authorId = message.author?.id ?? null;
-    let authorTag = message.author?.tag ?? null;
-    let cached = null;
+    const cached = live ? null : await getMessageById(messageId);
+    const authorId = live?.author?.id ?? cached?.author_id ?? withheldAuthor(messageId) ?? null;
+    const authorTag = live?.author?.tag ?? cached?.author_tag ?? null;
+    const isBot = !!(live ? (live.author.bot || live.webhookId) : (cached?.is_bot || cached?.webhook_id));
+    const webhookId = live?.webhookId ?? cached?.webhook_id ?? null;
 
-    if (message.author) {
-        // Discord.js in-memory cache hit — message was seen by this session
-        content = message.content ?? 'No text content';
-        authorInfo = `${message.author.tag} (${message.author.id})`;
-        authorDisplay = message.author;
-    } else {
-        // Partial message — Discord.js didn't have it cached (bot restarted since it was sent)
-        // Fall back to our DB message cache
-        cached = await getMessageById(messageId);
-        if (cached) {
-            // Skip bot messages from DB cache too
-            if (cached.author_id === message.client.user?.id) return;
-
-            content = cached.content ?? 'No text content';
-            authorInfo = `${cached.author_tag} (${cached.author_id})`;
-            authorDisplay = cached.author_tag;
-            authorId = cached.author_id;
-            authorTag = cached.author_tag;
-        } else {
-            content = 'Content unavailable (sent before bot restart)';
-            authorInfo = 'Unknown (sent before bot restart)';
-            authorDisplay = 'Unknown';
-        }
+    // Our own log posts are never logged as deleted (no feedback loop).
+    if (await isOwnLogPost(guild, channelId, messageId, { isBot, authorKnown: !!authorId })) {
+        logger.debug(`[logMessageDelete] Skipped our own log post ${messageId} in ${channelId}`);
+        await markMessagesDeleted([messageId], 'DELETE');
+        return;
     }
 
-    // /privacy opt-out message-logging: the bot keeps no copy of this member's messages (so the
-    // DB fallback above never has one) and writes no content to its own log files or evidence
-    // channel. The server's log embed still shows what discord.js held in memory.
+    // /privacy opt-out message-logging: the bot keeps no copy of this member's messages and writes no content to its
+    // own log files or evidence channel. The server's log embed still shows what discord.js held in memory.
     const optedOut = authorId ? await isMessageLoggingOptedOut(authorId) : false;
+
+    let content;
+    let embedText = null;
+    // A bot token, webhook URL or API key never goes into a log post or the bot's log lines (core/secret-scanner.js
+    // deletes such messages; the stored copy was redacted when it was saved).
+    if (live) {
+        content = redactSecrets(live.content) || null;
+        embedText = redactSecrets(renderEmbedSummary(summarizeEmbeds(live), 1024));
+    } else if (cached) {
+        content = cached.content || null;
+        embedText = renderEmbedSummary(cached.embeds_json, 1024);
+    } else if (optedOut || withheldAuthor(messageId)) {
+        content = '[withheld: author opted out of message logging]';
+    } else {
+        content = await notStoredReason(guild, message.channel, messageId);
+    }
+    const stored = !!(live || cached);
+    if (stored && !content && !embedText) content = '(no text content)';
+
+    const authorInfo = authorId
+        ? `${authorTag || 'Unknown'} (${authorId})${webhookId ? ' · webhook' : isBot ? ' · bot' : ''}`
+        : 'Unknown (not stored)';
+
+    // Who deleted it.
+    let attribution = null;
+    try {
+        attribution = await attributeDeletion(guild, {
+            messageIds: [messageId], channelId, authorId, kind: 'single',
+            interactionId: live?.interactionMetadata?.id ?? null,
+        });
+    } catch (error) {
+        attribution = { source: 'unknown', why: `attribution failed: ${error.message}` };
+    }
+    const deletedBy = describeDeleter(attribution);
+    const deletedAt = Date.now();
+    const sentAt = snowflakeTime(messageId);
+
+    // A bot's own short-lived reply that the same bot removed within SELF_CLEANUP_WINDOW_MS (cooldown notices,
+    // "needs a subcommand" hints, ephemeral-style cleanups): stored with who deleted it, but no log post. Go-live and
+    // announcement posts, and anything a person deleted, are always logged (core/delete-attribution.js#isSelfCleanup).
+    if (isSelfCleanup({ isBot, authorId, webhookId, attribution, sentAt, deletedAt, content: live ? live.content : cached?.content, embedText })) {
+        logger.info(`[logMessageDelete] Not posted (self-cleanup within ${SELF_CLEANUP_WINDOW_MS / 1000}s): ${authorTag || authorId} removed its own message ${messageId} in #${message.channel?.name || channelId} after ${Math.round((deletedAt - sentAt) / 1000)}s (${attribution?.label || attribution?.source || 'unknown'})`, {
+            guildId, channelId, messageId, deleteSource: attribution?.source || 'unknown', deleteFeature: attribution?.label || null,
+            botId: message.client.botId || 'default', category: 'messageDelete', suppressed: 'self_cleanup',
+        });
+        if (live) await saveMessage(live);
+        await markMessagesDeleted([messageId], 'DELETE', deletionForRow(attribution));
+        return;
+    }
 
     const botIdentifier = message.client.isDefaultBot
         ? 'Default Bot'
         : `Custom Bot ${message.client.botId}`;
 
-    const loggedContent = optedOut ? '[withheld: author opted out of message logging]' : content;
-    logger.info(`[${botIdentifier}] Message deleted in #${message.channel?.name || channelId}${message.author ? ` by ${message.author.tag}` : ''}: ${loggedContent}`, {
+    // Metadata only: the text and the author's name never go into the bot's own log files (winston, pm2, Loki),
+    // which /privacy delete and a server's retention cannot reach. The copy lives in message_logs. (privacy 2026-11-22)
+    const contentLength = optedOut ? null : String(content || embedText || '').length;
+    logger.info(`[${botIdentifier}] Message deleted in ${channelId} (author ${authorId}, ${contentLength === null ? 'withheld: author opted out' : `${contentLength} chars`}) — deleted by ${attribution?.byId || attribution?.source || 'unknown'}`, {
         guildId,
         channelId,
         userId: authorId,
         messageId,
-        content: loggedContent,
+        contentLength,
+        deletedBy: attribution?.byId || null,
+        deleteSource: attribution?.source || 'unknown',
+        deleteFeature: attribution?.label || null,
         botId: message.client.botId || 'default',
         category: 'messageDelete'
     });
 
     // Attachments: what discord.js held, else the URLs we cached. With deleted-image evidence on,
     // images are re-hosted so the links below keep working after Discord removes the originals.
-    const liveAttachments = message.attachments?.size ? message.attachments : null;
-    const logSubject = { channel: message.channel, member: message.member, userId: authorId };
-    const ignored = await isLogSubjectIgnored(message.guild, 'messageDelete', logSubject);
+    const liveAttachments = live?.attachments?.size ? live.attachments : null;
+    const logSubject = { channel: message.channel, member: message.member, userId: authorId, bot: isBot };
+    const ignored = await isLogSubjectIgnored(guild, 'messageDelete', logSubject);
     let evidence = null;
-    if (!optedOut && !ignored && (await getEvidenceConfig(guildId)).enabled) {
+    if (!optedOut && !ignored && !isBot && (await getEvidenceConfig(guildId)).enabled) {
         const target = await resolveLogTarget(guildId, 'messageDelete').catch((error) => {
             logger.error('[logMessageDelete] Could not resolve the delete-log channel', { guildId, error: error.message });
             return null;
         });
         evidence = await preserveDeletedAttachments({
-            guild: message.guild,
+            guild,
             sourceChannelId: channelId,
             messageId,
             authorId,
@@ -466,17 +594,26 @@ async function logMessageDelete(message) {
         ? [...liveAttachments.values()].map(a => ({ name: a.name, url: a.url }))
         : (optedOut ? [] : cachedAttachmentList(cached));
 
+    const channelLabel = message.channel?.name ? `${message.channel}` : `<#${channelId}>`;
     const embed = new EmbedBuilder()
         .setColor(themeColor(guildId, 'danger'))
-        .setTitle('💬 Message Deleted')
-        .setDescription(`Message${message.author ? ` by ${authorDisplay}` : ''} was deleted in ${message.channel}`)
+        .setTitle(isBot ? '💬 Bot Message Deleted' : '💬 Message Deleted')
+        .setDescription(`Message${authorTag ? ` by ${authorTag}` : ''} was deleted in ${channelLabel}`)
         .addFields(
-            { name: 'Author', value: authorInfo, inline: true },
-            { name: 'Channel', value: `${message.channel.name}`, inline: true },
+            { name: 'Author', value: authorInfo.slice(0, 1024), inline: true },
+            { name: 'Channel', value: `${message.channel?.name || channelId}`, inline: true },
             { name: 'Message ID', value: messageId, inline: true },
-            { name: 'Content', value: (content || 'No text content').substring(0, 1024), inline: false }
+            { name: 'Sent', value: sentAt ? `${ts(sentAt)} (${ts(sentAt, 'R')})` : 'Unknown', inline: true },
+            { name: 'Deleted', value: `${ts(deletedAt)} (${ts(deletedAt, 'R')})`, inline: true },
+            { name: 'Deleted by', value: deletedBy.slice(0, 1024), inline: false },
         )
-        .setTimestamp();
+        .setTimestamp(deletedAt);
+    if (content) embed.addFields({ name: 'Content', value: content.substring(0, 1024), inline: false });
+    if (embedText && !optedOut) embed.addFields({ name: 'Embed', value: embedText, inline: false });
+    if (stored && !optedOut) {
+        const { versions } = await previousVersion(messageId, Number.MAX_SAFE_INTEGER);
+        if (versions > 1) embed.addFields({ name: 'Edit history', value: `Edited ${versions - 1} time${versions === 2 ? '' : 's'}; every version is stored. Paste the message ID into Message lookup on the dashboard (Logging) to see them.`, inline: false });
+    }
 
     const attachmentText = describeAttachments(evidence, fallbackAttachments);
     if (attachmentText) {
@@ -486,10 +623,12 @@ async function logMessageDelete(message) {
     if (firstImage) embed.setImage(firstImage.storedUrl);
     if (optedOut) embed.setFooter({ text: 'Author has opted out of message logging — nothing from this message was stored by the bot.' });
 
-    if (!ignored) await sendLogEmbed(message.guild, 'messageDelete', embed, 'messageDelete', logSubject);
+    if (!ignored) await sendLogEmbed(guild, 'messageDelete', embed, 'messageDelete', logSubject);
 
-    // The cached copy (if any) is now evidence of a deleted message rather than plain cache.
-    await markMessagesDeleted([messageId], 'DELETE');
+    // The cached copy is now evidence of a deleted message rather than plain cache, with who deleted it. A message
+    // only discord.js held (sent before full capture, or not saved) is stored first, so the record exists.
+    if (live) await saveMessage(live);
+    await markMessagesDeleted([messageId], 'DELETE', deletionForRow(attribution));
 }
 
 /** Attachment names/URLs from a message_logs row (JSON array of URLs). */
@@ -564,7 +703,7 @@ async function logAutomodAction(guild, user, action, reason, details = {}) {
 // older than this is Discord replaying a long-settled state, not a live edit.
 const EDIT_FRESHNESS_MS = 5 * 60 * 1000;
 
-async function logMessageUpdate(oldMessage, newMessage) {
+async function logMessageUpdate(oldMessage, newMessage, { prior = undefined } = {}) {
     if (!newMessage.guild) return;
 
     if (newMessage.author && newMessage.author.bot) return;
@@ -587,7 +726,7 @@ async function logMessageUpdate(oldMessage, newMessage) {
     const channelId = newMessage.channel.id;
     const userId = newMessage.author.id;
     const messageId = newMessage.id;
-    const newContent = newMessage.content;
+    const newContent = redactSecrets(newMessage.content);
 
     // oldMessage is a clone of whatever discord.js had cached. For a message posted
     // before this process started there is no cached copy, so its content is null —
@@ -595,10 +734,19 @@ async function logMessageUpdate(oldMessage, newMessage) {
     // message_logs copy (messageUpdate.js only overwrites it after we run).
     const optedOut = await isMessageLoggingOptedOut(userId);
 
-    let oldContent = oldMessage && !oldMessage.partial ? oldMessage.content : null;
+    // The version this edit replaced: discord.js's copy, else the newest stored version older than this edit
+    // (message_revisions; right even when another of our bots already stored the new text), else our stored copy
+    // (read by events/messageUpdate.js before it is overwritten).
+    let oldContent = oldMessage && !oldMessage.partial ? redactSecrets(oldMessage.content) : null;
+    let history = { previous: null, versions: 0 };
+    if (!optedOut) history = await previousVersion(messageId, newMessage.editedTimestamp);
     if ((oldContent === null || oldContent === undefined) && !optedOut) {
-        const cached = await getMessageById(messageId);
-        oldContent = cached ? cached.content : null;
+        if (history.previous) {
+            oldContent = history.previous.content ?? null;
+        } else {
+            const cached = prior !== undefined ? prior : await getMessageById(messageId);
+            oldContent = cached ? cached.content : null;
+        }
     }
 
     // Content genuinely unchanged — an attachment or embed changed, not the text.
@@ -608,17 +756,16 @@ async function logMessageUpdate(oldMessage, newMessage) {
         ? 'Default Bot'
         : `Custom Bot ${newMessage.client.botId}`;
 
-    // Opted-out authors' text stays out of the bot's own log files.
-    const withheld = '[withheld: author opted out of message logging]';
-    const loggedOld = optedOut ? withheld : oldContent;
-    const loggedNew = optedOut ? withheld : newContent;
-    logger.info(`[${botIdentifier}] Message edited in #${newMessage.channel.toString()} by ${newMessage.author.tag}. Old: "${loggedOld}" New: "${loggedNew}"`, {
+    // Metadata only: no message text and no author name in the bot's own log files (see logMessageDelete).
+    const oldLength = oldContent === null ? null : String(oldContent).length;
+    const newLength = newContent == null ? 0 : String(newContent).length;
+    logger.info(`[${botIdentifier}] Message edited in ${channelId} by ${userId} (${optedOut ? 'author opted out' : `${oldLength === null ? 'not cached' : `${oldLength} chars`} -> ${newLength} chars`})`, {
         guildId,
         channelId,
         userId,
         messageId,
-        oldContent: loggedOld,
-        newContent: loggedNew,
+        oldLength: optedOut ? null : oldLength,
+        newLength: optedOut ? null : newLength,
         botId: newMessage.client.botId || 'default',
         category: 'messageUpdate'
     });
@@ -634,6 +781,10 @@ async function logMessageUpdate(oldMessage, newMessage) {
             { name: 'After', value: newContent ? newContent.substring(0, 1024) : 'No content', inline: false }
         )
         .setTimestamp();
+    // Every earlier version is kept (message_revisions); this edit adds one more.
+    if (!optedOut && history.versions > 0) {
+        embed.addFields({ name: 'Edit history', value: `${history.versions} earlier version${history.versions === 1 ? '' : 's'} stored. Paste the message ID (${messageId}) into Message lookup on the dashboard (Logging) to see every version.`, inline: false });
+    }
 
     await sendLogEmbed(newMessage.guild, 'messageUpdate', embed, 'messageUpdate',
         { channel: newMessage.channel, member: newMessage.member, user: newMessage.author });
@@ -2301,6 +2452,10 @@ export {
     // Message events
     logMessageDelete,
     logMessageUpdate,
+    // shared with events/messageDeleteBulk.js
+    notStoredReason,
+    isOwnLogPost,
+    deletionForRow,
 
     // Member events (existing)
     logMemberUpdate,
@@ -2358,3 +2513,9 @@ export {
     logWebhookUpdate,
     logIntegrationUpdate
 };
+
+// Every process drops its copy when any process invalidates (cache bus (reliability phase 2), core/cache-bus.js).
+function invalidateLogActionColors(...args) { const r = invalidateLogActionColorsInProcess(...args); publishInvalidate('core/log-manager.js#invalidateLogActionColors', args); return r; }
+registerInvalidator('core/log-manager.js#invalidateLogActionColors', invalidateLogActionColorsInProcess);
+export function _invalidateModlogV2Cache(...args) { const r = _invalidateModlogV2CacheInProcess(...args); publishInvalidate('core/log-manager.js#_invalidateModlogV2Cache', args); return r; }
+registerInvalidator('core/log-manager.js#_invalidateModlogV2Cache', _invalidateModlogV2CacheInProcess);

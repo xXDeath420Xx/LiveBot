@@ -13,6 +13,7 @@ import logger from '../../../utils/logger.js';
 import { resolveStreamerIdentity } from '../../../utils/platforms/resolve-identity.js';
 import { parseOptions } from '../../../core/form-questions.js';
 import { logFeatureEvent, userLabel } from '../../../core/feature-log.js';
+import { requireTurnstile } from '../../../utils/turnstile.js';
 
 /**
  * PUBLIC Stream Team Signup API.
@@ -119,8 +120,8 @@ router.get('/panel', async (req, res) => {
     }
 });
 
-// POST /apply (PUBLIC, rate-limited) → create the ticket (linked or anonymous).
-router.post('/apply', applyLimiter, async (req, res) => {
+// POST /apply (PUBLIC, rate-limited, Turnstile when TURNSTILE_SECRET_KEY is set) → create the ticket (linked or anonymous).
+router.post('/apply', applyLimiter, requireTurnstile, async (req, res) => {
     try {
         const body = (req.body && typeof req.body === 'object') ? req.body : {};
 

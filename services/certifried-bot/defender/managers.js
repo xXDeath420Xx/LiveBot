@@ -2,6 +2,7 @@
  * Network-Manager roster for the Kick Defender (dedicated, independent of
  * tokes_users.role). Cached: isManager runs on each manager-gated command.
  */
+import { registerInvalidator, publishInvalidate } from '../../../core/cache-bus.js';
 import pool from '../../../utils/db.js';
 
 const CACHE_TTL_MS = 30_000;
@@ -15,7 +16,7 @@ async function getSet() {
     return set;
 }
 
-export function invalidate() { cache = null; }
+function invalidateInProcess() { cache = null; }
 
 export async function isManager(tokesUserId) {
     if (tokesUserId == null) return false;
@@ -58,3 +59,7 @@ export async function listManagers() {
         addedAt: r.created_at
     }));
 }
+
+// Every process drops its copy when any process invalidates (cache bus (reliability phase 2), core/cache-bus.js).
+export function invalidate(...args) { const r = invalidateInProcess(...args); publishInvalidate('services/certifried-bot/defender/managers.js#invalidate', args); return r; }
+registerInvalidator('services/certifried-bot/defender/managers.js#invalidate', invalidateInProcess);

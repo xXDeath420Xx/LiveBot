@@ -25,6 +25,19 @@ export function dayString(day) {
 }
 
 const paramCache = new Map();
+// The daily noise is a pure function of (variety, day) and demandPct is the simulator hot path (the economy
+// sims call it per plot per decision), so remember it. Bounded like paramCache; the value never changes.
+const noiseCache = new Map();
+
+function noise(varietyId, day) {
+    const key = varietyId * 1_000_003 + day;
+    let n = noiseCache.get(key);
+    if (n === undefined) {
+        n = createRng(hashSeed('market-noise', varietyId, day)).int(-3, 3);
+        if (noiseCache.size < 100_000) noiseCache.set(key, n);
+    }
+    return n;
+}
 
 function params(varietyId) {
     let p = paramCache.get(varietyId);
@@ -43,8 +56,7 @@ export function demandPct(varietyId, day) {
     const { amp, period, phaseDeg } = params(varietyId);
     const angle = (2 * Math.PI * (day % period)) / period + (phaseDeg * Math.PI) / 180;
     const wave = Math.round(100 + amp * Math.sin(angle));
-    const noise = createRng(hashSeed('market-noise', varietyId, day)).int(-3, 3);
-    return Math.min(DEMAND_MAX_PCT, Math.max(DEMAND_MIN_PCT, wave + noise));
+    return Math.min(DEMAND_MAX_PCT, Math.max(DEMAND_MIN_PCT, wave + noise(varietyId, day)));
 }
 
 /** Change from the previous day in whole percent of the previous price, e.g. +7 or -12. */

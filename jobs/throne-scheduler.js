@@ -211,7 +211,7 @@ async function postMonthlySpotlights() {
 
 function findChannel(guildId, channelId) {
     if (global.botManager?.clients) {
-        for (const [, botClient] of global.botManager.clients) {
+        for (const [, botClient] of global.botManager.allClientEntries()) {
             const guild = botClient.guilds.cache.get(guildId);
             if (guild) { const ch = guild.channels.cache.get(channelId); if (ch) return ch; }
         }

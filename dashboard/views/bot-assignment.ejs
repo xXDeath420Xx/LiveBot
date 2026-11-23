@@ -112,7 +112,7 @@ const _bot = locals.bot || { id: botId, name: 'Custom bot', avatar: null, online
 <script>
 (function () {
     'use strict';
-    var BOT = <%- JSON.stringify(_bot.id).replace(/</g, '\\u003c') %>;
+    var BOT = <%- (JSON.stringify(_bot.id) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %>;
     var form = document.getElementById('ba-form');
     var boxes = function () { return Array.prototype.slice.call(document.querySelectorAll('#ba-list input[name="guild"]:not(:disabled)')); };
     var all = document.getElementById('ba-all'), none = document.getElementById('ba-none'), search = document.getElementById('ba-search');

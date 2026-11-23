@@ -231,7 +231,7 @@ test('router: sound.play resolves and plays, sound.stop, studio.hotkey, errors a
     const taps = [];
     const keys = createKeySender({ load: () => ({ UiohookKey: { Ctrl: 29, F2: 60 }, uIOhook: { keyTap: (k, m) => taps.push([k, m]) } }) });
     const router = createRouter({ obs: { connected: false }, sound, library, keys, screenshotDir: localDir });
-    assert.deepEqual(router.capabilities(), ['obs', 'sound', 'hotkey']);
+    assert.deepEqual(router.capabilities(), ['obs', 'sound', 'hotkey', 'obsextra', 'obsread']);
     const r = await router.run('sound.play', { sound: 'ding', volume: 120, mode: 'queue' });
     assert.deepEqual(r, { ok: true, result: { sound: 'Ding.wav', started: true, mode: 'queue' } });
     assert.equal(backend.played[0].volume, 1, 'volume capped at 100');

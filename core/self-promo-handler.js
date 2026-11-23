@@ -11,6 +11,7 @@
  *   - Non-link messages → delete (if delete_invalid)
  */
 
+import { registerInvalidator, publishInvalidate } from './cache-bus.js';
 import pool from '../utils/db.js';
 import { isSnowflake } from './streamer-departure.js';
 import logger from '../utils/logger.js';
@@ -56,7 +57,7 @@ export async function getSelfPromoConfig(guildId) {
 /**
  * Invalidate config cache for a guild (called from dashboard/commands on save).
  */
-export function invalidateSelfPromoConfig(guildId) {
+function invalidateSelfPromoConfigInProcess(guildId) {
     selfPromoConfigCache.delete(guildId);
 }
 
@@ -418,7 +419,7 @@ export async function handleSelfPromoMessage(message) {
 
     // From here on, every exit logs — the handler is now committed to this message.
     logger.info('[SelfPromo] entered handler for configured channel', {
-        guildId, channelId: message.channel.id, userId: message.author?.id, contentPreview: message.content.slice(0, 120)
+        guildId, channelId: message.channel.id, userId: message.author?.id, contentLength: message.content.length
     });
 
     const member = message.member;
@@ -474,7 +475,7 @@ export async function handleSelfPromoMessage(message) {
     if (!parsed) {
         logger.info('[SelfPromo] skipped: no streamer URL parsed', {
             guildId, userId: member.id, deleteInvalid: !!config.delete_invalid,
-            contentPreview: message.content.slice(0, 120)
+            contentLength: message.content.length
         });
         // No streaming URL found — delete if configured
         if (config.delete_invalid) {
@@ -664,3 +665,7 @@ export async function handleSelfPromoMessage(message) {
 
     return true;
 }
+
+// Every process drops its copy when any process invalidates (cache bus (reliability phase 2), core/cache-bus.js).
+export function invalidateSelfPromoConfig(...args) { const r = invalidateSelfPromoConfigInProcess(...args); publishInvalidate('core/self-promo-handler.js#invalidateSelfPromoConfig', args); return r; }
+registerInvalidator('core/self-promo-handler.js#invalidateSelfPromoConfig', invalidateSelfPromoConfigInProcess);

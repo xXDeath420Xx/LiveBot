@@ -29,7 +29,7 @@ export async function leaveGuildOnAllBots(guildId, reason) {
     let attempted = 0;
     let left = 0;
 
-    for (const [botId, client] of botManager.clients.entries()) {
+    for (const [botId, client] of (botManager.allClientEntries?.() || botManager.clients.entries())) {
         if (!client?.isReady?.()) continue;
         const guild = client.guilds.cache.get(guildId);
         if (!guild) continue;

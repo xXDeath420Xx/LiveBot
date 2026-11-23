@@ -17,6 +17,7 @@ async function getPool() {
             user: process.env.DB_USER,
             password: process.env.DB_PASSWORD,
             database: process.env.DB_NAME,
+            jsonStrings: true,   // JSON columns as strings (mysql2 >= 3.23 parses them otherwise)
             waitForConnections: true,
             connectionLimit: 3,
             queueLimit: 0,

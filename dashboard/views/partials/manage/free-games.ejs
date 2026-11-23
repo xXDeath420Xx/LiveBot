@@ -221,7 +221,7 @@ const fgGroups = [
     if (!root) return;
     var fgGuildId = root.getAttribute('data-guild-id');
     var fgApi = '/api/guilds/' + fgGuildId + '/free-games';
-    var fgSubsData = <%- JSON.stringify(fgSubs).replace(/</g, '\\u003c') %>;
+    var fgSubsData = <%- (JSON.stringify(fgSubs) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %>;
     var $ = function (id) { return document.getElementById(id); };
 
     function h(tag, props) {

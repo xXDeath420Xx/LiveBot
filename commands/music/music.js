@@ -12,6 +12,11 @@ import * as lastfmHandlers from '../../handlers/music/lastfm.js';
 import * as panelHandlers from '../../handlers/music/panel.js';
 import * as djLibraryHandlers from '../../handlers/music/dj-library.js';
 import * as recordingHandlers from '../../handlers/music/recording.js';
+import { pinnedRefusal } from '../../core/voice-pin.js';
+
+// Subcommands that bring the bot into the caller's voice channel. While the bot is pinned to another channel
+// (/voice join, core/voice-pin.js) they are turned down with where it is pinned and how to unpin it.
+const JOINS_VOICE = new Set(['play', 'dj', 'record', 'playlist play']);
 
 export default {
     data: new SlashCommandBuilder()
@@ -284,6 +289,12 @@ export default {
     async execute(interaction) {
         const subcommandGroup = interaction.options.getSubcommandGroup();
         const subcommand = interaction.options.getSubcommand();
+
+        const memberVc = interaction.member?.voice?.channelId;
+        if (memberVc && JOINS_VOICE.has(subcommandGroup ? `${subcommandGroup} ${subcommand}` : subcommand)) {
+            const refusal = pinnedRefusal(interaction.guildId, memberVc, 'music');
+            if (refusal) return interaction.reply({ content: refusal, ephemeral: true, allowedMentions: { parse: [] } });
+        }
 
         try {
             if (subcommandGroup === 'playlist') {

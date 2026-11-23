@@ -185,6 +185,29 @@ test('studio jobs: run once with a capable, new enough Studio while not live; sk
     assert.equal(hub.sent.length, 3);
 });
 
+test('studio jobs: retryWhenLive waits out Studio\'s "OBS is streaming or recording" refusal without using a try', async () => {
+    let t = 1_000_000;
+    const store = fakeStore();
+    let hub = jobHub({ answer: { status: 'failed', result: null, error: 'obs_live: OBS is recording; nothing was changed' } });
+    const jobs = createStudioJobs({ store, hub: { connected: (...a) => hub.connected(...a), dispatch: (d) => hub.dispatch(d), onAck: (i, f) => hub.onAck(i, f) }, isLive: async () => false, now: () => t, minGapMs: 1000, ackWaitMs: 500 });
+    await jobs.add(2, { id: 'widgets-scene-22', actionType: 'obs.add_browser_source', capability: 'obs', params: { name: 'CertiFried – Heart rate', overlayId: 22 }, minVersion: '0.2.10', retryWhenLive: true });
+    await jobs.add(2, { id: 'plain', actionType: 'obs.add_browser_source', capability: 'obs', params: {}, minVersion: '0.2.10' });
+    for (let i = 0; i < 5; i++) { t += 1000; await jobs.check(2); }
+    const [waiting, plain] = await jobs.list(2);
+    assert.deepEqual([waiting.status, waiting.tries, waiting.skipped, waiting.retryWhenLive], ['pending', 0, 'obs_live', true], 'still waiting, no try used');
+    assert.deepEqual([plain.status, plain.tries], ['failed', 3], 'without the flag a refusal still counts');
+    hub = jobHub();
+    t += 1000;
+    await jobs.check(2);
+    assert.equal((await jobs.list(2))[0].status, 'done', 'runs once OBS is idle');
+    // any other failure still counts as a try
+    hub = jobHub({ answer: { status: 'failed', result: null, error: 'scene_not_found: no such scene' } });
+    await jobs.add(2, { id: 'widgets-scene-23', actionType: 'obs.add_browser_source', capability: 'obs', params: {}, minVersion: '0.2.10', retryWhenLive: true });
+    t += 1000;
+    await jobs.check(2);
+    assert.equal((await jobs.list(2)).find((j) => j.id === 'widgets-scene-23').tries, 1);
+});
+
 test('studio jobs: the live check is the owner\'s open live_announcements row, and unsure means live', async () => {
     const store = fakeStore();
     const q = [];

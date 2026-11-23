@@ -2,6 +2,7 @@ import { query as queryDefault } from '../../../utils/db.js';
 import { accountStore as defaultStore } from './accounts.js';
 import { getAdapter as defaultGetAdapter } from './registry.js';
 import loggerDefault from '../../../utils/logger.js';
+import { openSecret, lookupHash } from '../../../utils/secret-field.js';
 
 // ctx allows dependency injection for tests; defaults wire the real services.
 export async function resolveDestinations(ctx, streamKey) {
@@ -10,7 +11,8 @@ export async function resolveDestinations(ctx, streamKey) {
   const getAdapter = ctx.getAdapter || defaultGetAdapter;
   const logger = ctx.logger || loggerDefault;
 
-  const keyRows = await db.query('SELECT id FROM stream_keys WHERE stream_key = ? AND enabled = 1 LIMIT 1', [streamKey]);
+  // Keys are sealed at rest; stream_key_hash finds them (the plain match covers rows not migrated yet).
+  const keyRows = await db.query('SELECT id FROM stream_keys WHERE (stream_key_hash = ? OR stream_key = ?) AND enabled = 1 LIMIT 1', [lookupHash(streamKey), streamKey]);
   if (!keyRows[0]) return [];
   const destinations = await db.query(
     'SELECT * FROM stream_destinations WHERE stream_key_id = ? AND enabled = 1 ORDER BY priority ASC',
@@ -23,7 +25,7 @@ export async function resolveDestinations(ctx, streamKey) {
   const out = [];
   for (const d of destinations) {
     if (d.resolution !== 'dynamic') {
-      out.push({ id: d.id, name: d.name, platform: d.platform, rtmp_url: d.rtmp_url, dest_stream_key: d.dest_stream_key || '' });
+      out.push({ id: d.id, name: d.name, platform: d.platform, rtmp_url: d.rtmp_url, dest_stream_key: (await openSecret(d.dest_stream_key)) || '' });
       continue;
     }
     try {

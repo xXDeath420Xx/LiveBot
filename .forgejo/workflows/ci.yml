@@ -2,6 +2,8 @@
 # Runner: box-docker (rootless docker, node:22-bookworm, 4 CPUs, 6 GB). Jobs clone from Forgejo at $CF_FORGEJO
 # (host loopback via slirp4netns); a per-uid nft guard blocks every other local service.
 # The public GitHub repo keeps its own .github/workflows/ci.yml; Forgejo reads only this directory.
+# scripts/deploy.sh ship waits until EVERY job here is green before it deploys to staging (where it then runs
+# the Playwright smoke, tests/e2e-staging/). Forgejo branch protection on main requires "CI / *" + staging/smoke.
 name: CI
 
 on:
@@ -44,12 +46,84 @@ jobs:
           git log --oneline -1
       - name: Tools the tests shell out to (zip)
         run: apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq zip >/dev/null
-      - name: Install (npm ci)
+      - name: Install (npm ci, every package production loads modules from)
         working-directory: src
-        run: npm ci --no-audit --no-fund
+        run: |
+          set -euo pipefail
+          for d in . dashboard stream-relay cf-jellyfin; do (cd "$d" && npm ci --no-audit --no-fund --loglevel=error); done
+      - name: Dependencies declared and installed (scripts/ci/check-deps.mjs)
+        working-directory: src
+        run: node scripts/ci/check-deps.mjs
       - name: Syntax check
         working-directory: src
         run: node --experimental-vm-modules --no-warnings scripts/publish/syntax-check.mjs .
       - name: Tests (tests/ci-list.txt)
         working-directory: src
         run: node --test --test-force-exit --test-timeout=60000 $(grep -v '^#' tests/ci-list.txt)
+
+  db:
+    name: Database (MariaDB 11.8 from scratch, DB tests, boot test)
+    # (not a service container: the rootless runner cannot resolve service names, EAI_AGAIN)
+    runs-on: docker
+    timeout-minutes: 40
+    env:
+      # a throwaway MariaDB 11.8 inside this job's container (scripts/ci/ci-mariadb.sh); nothing here is a secret
+      DB_HOST: 127.0.0.1
+      DB_PORT: "3306"
+      DB_NAME: cf_ci
+      DB_USER: cf_ci
+      DB_PASSWORD: cf_ci_throwaway
+      CF_CI_SCRATCH_DB: "1"
+      CF_OFFLINE_MODE: "1"
+      GREENHOUSE_LIVE: "1"
+      # dependency cache (scripts/ci/ci-cache.mjs, the runner's own cache server): apt packages + lists, the MariaDB
+      # repository key, puppeteer's Chrome and the npm download cache. Saves the apt/Chrome/npm downloads of every run.
+      # Needs the cache server reachable from jobs: migration/root-pending/ci-cache-reach-2026-11-22.sh (until then the
+      # steps print "ci-cache: ... skipped" and the job downloads everything as before).
+      CI_CACHE_PATHS: /var/cache/apt/archives /var/lib/apt/lists /etc/apt/keyrings/mariadb.pgp /root/.cache/puppeteer /root/.npm
+      CI_CACHE_STATE_FILE: /tmp/ci-cache-db.state
+    steps:
+      - name: Checkout
+        run: |
+          set -euo pipefail
+          git clone -q --no-tags --depth 1 --branch "${GITHUB_REF_NAME}" "http://cf-ci:${{ github.token }}@${CF_FORGEJO#http://}/${GITHUB_REPOSITORY}.git" src
+          cd src && git fetch -q --depth 1 origin "${GITHUB_SHA}" && git checkout -q "${GITHUB_SHA}"
+          git log --oneline -1
+      - name: Restore the dependency cache
+        working-directory: src
+        run: |
+          rm -f /etc/apt/apt.conf.d/docker-clean   # keep downloaded .debs in /var/cache/apt/archives for the cache
+          node scripts/ci/ci-cache.mjs restore db-deps "$(node scripts/ci/ci-cache.mjs key .forgejo/workflows/ci.yml scripts/ci/ci-mariadb.sh package-lock.json dashboard/package-lock.json stream-relay/package-lock.json cf-jellyfin/package-lock.json frontend/activities/package-lock.json)" $CI_CACHE_PATHS
+      - name: Tools (zip) and npm ci
+        working-directory: src
+        run: |
+          set -euo pipefail
+          apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq zip >/dev/null
+          for d in . dashboard stream-relay cf-jellyfin frontend/activities; do (cd "$d" && npm ci --no-audit --no-fund --loglevel=error); done
+      - name: Chrome for the browser tests (puppeteer's pinned build + its system libraries)
+        working-directory: src
+        run: npx --no-install puppeteer browsers install chrome --install-deps 2>&1 | tail -n 2
+      - name: MariaDB 11.8 in the job container (MariaDB's Debian repository, data in /tmp)
+        working-directory: src
+        run: bash scripts/ci/ci-mariadb.sh
+      - name: Save the dependency cache (skipped when it was restored exactly)
+        working-directory: src
+        run: node scripts/ci/ci-cache.mjs save db-deps "$(node scripts/ci/ci-cache.mjs key .forgejo/workflows/ci.yml scripts/ci/ci-mariadb.sh package-lock.json dashboard/package-lock.json stream-relay/package-lock.json cf-jellyfin/package-lock.json frontend/activities/package-lock.json)" $CI_CACHE_PATHS
+      - name: Every migration, in order, on the empty database
+        working-directory: src
+        run: node scripts/ci/migrate-from-scratch.mjs
+      - name: DB-backed tests (tests/ci-db-list.txt, each file on its own)
+        working-directory: src
+        run: |
+          export BOT_ENCRYPTION_KEY="$(node -p "require('crypto').randomBytes(32).toString('hex')")"   # fresh per run
+          bash scripts/ci/run-test-files.sh tests/ci-db-list.txt 240
+      - name: Quarantined DB tests (tests/ci-db-quarantine.txt; reported, never blocking)
+        if: always()
+        working-directory: src
+        run: |
+          export BOT_ENCRYPTION_KEY="$(node -p "require('crypto').randomBytes(32).toString('hex')")"
+          bash scripts/ci/run-test-files.sh tests/ci-db-quarantine.txt 240 || echo "quarantined tests still fail (expected; see tests/ci-db-quarantine.txt)"
+      - name: Boot test (import dashboard/server.js, start index.js offline, health + pages)
+        if: always()   # report it even when a DB test failed
+        working-directory: src
+        run: node scripts/ci/boot-test.mjs

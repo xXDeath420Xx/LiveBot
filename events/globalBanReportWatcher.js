@@ -10,6 +10,7 @@
  * If missing, the watcher is silently disabled.
  */
 
+import { registerInvalidator, publishInvalidate } from '../core/cache-bus.js';
 import { Client, GatewayIntentBits, Partials, Events } from 'discord.js';
 import logger from '../utils/logger.js';
 import pool from '../utils/db.js';
@@ -68,7 +69,7 @@ export async function loadWatcherConfig({ force = false } = {}) {
     return liveConfig;
 }
 
-export function invalidateWatcherConfig() { liveConfig = null; }
+function invalidateWatcherConfigInProcess() { liveConfig = null; }
 
 // ID extraction: bare IDs and mention formats (<@ID> and <@!ID>)
 const ID_REGEX = /\b\d{17,19}\b/g;
@@ -538,3 +539,7 @@ export { processReportMessage, catchUpMessages, CHANNELS };
 // Not a standard event handler — started via startAuditWatcher() from index.js.
 // loadEvents() skips modules marked notAnEvent instead of warning once per bot on every boot.
 export default { notAnEvent: true };
+
+// Every process drops its copy when any process invalidates (cache bus (reliability phase 2), core/cache-bus.js).
+export function invalidateWatcherConfig(...args) { const r = invalidateWatcherConfigInProcess(...args); publishInvalidate('events/globalBanReportWatcher.js#invalidateWatcherConfig', args); return r; }
+registerInvalidator('events/globalBanReportWatcher.js#invalidateWatcherConfig', invalidateWatcherConfigInProcess);

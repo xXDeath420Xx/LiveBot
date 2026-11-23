@@ -1,4 +1,4 @@
-<%# AI moderation (core/ai-moderation.js): settings, per-category actions, privacy and models, catches with the AI's reason
+<%# AI moderation (core/ai-moderation.js): settings, per-category actions, "Act on its own" (core/auto-escalation.js), privacy and models, catches with the AI's reason
     and Confirm / This was fine, the weekly precision / recall report, signal weights and a "try a message" box. API-driven
     (dashboard/routes/api/features/ai-moderation.js); needs `guild` in locals. Built on the settings-row kit
     (dashboard/public/css/cf-settings.css). %>
@@ -75,11 +75,132 @@
             <div>
                 <h2 class="cf-section-title" id="am-actions-title">What happens for each category</h2>
                 <p class="cf-section-desc">Log + mod card leaves the message up and posts it with Ban and Dismiss. A ban also needs very high confidence and strong independent evidence;
-                    otherwise it becomes a timeout or a delete. Self-harm is only ever a card, so someone can reach out.</p>
+                    otherwise it becomes a timeout or a delete. <strong>Ban when certain, otherwise alert</strong> bans only when that bar is met, and otherwise posts the card and leaves the
+                    message up, with no timeout or delete. Self-harm is only ever a card, so someone can reach out.</p>
             </div>
         </header>
         <div class="cf-rows" id="amActionRows"></div>
         <div class="cf-section-foot"><button type="button" class="btn btn-primary" data-save="actions">Save</button></div>
+    </section>
+
+    <section class="cf-section" aria-labelledby="am-auto-title" id="amAutoSection">
+        <header class="cf-section-head">
+            <div>
+                <h2 class="cf-section-title" id="am-auto-title">Act on its own</h2>
+                <p class="cf-section-desc">Normally a catch is a card for your moderators. With these on, the bot deals with clear cases by itself: it deletes the message and the member's
+                    matching messages in every channel, then applies the action below. It covers catches from every filter (AI moderation, phishing links, scam images, scam text in images,
+                    commission ads). Staff, allowlisted members and bots are never touched. Each card says what was done and why, with an Undo button.</p>
+            </div>
+            <div class="cf-section-actions"><span id="amAutoBadge" class="cf-pill"></span></div>
+        </header>
+        <div id="amAutoMigrate" class="cf-notice is-warn" hidden>The database update for these settings has not been applied yet; they cannot be saved.</div>
+        <div id="amAutoBreaker" class="cf-notice is-warn" hidden>Automatic bans are paused by the circuit breaker. Reset it on <a href="/manage/<%= guild.id %>?page=message-threats">Message threats</a>; until then nothing here acts.</div>
+        <div class="cf-rows">
+            <div class="cf-row cf-row--switch">
+                <div class="cf-row-text">
+                    <label class="cf-row-label" for="amAutoMulti">When caught content is posted in several channels</label>
+                    <p class="cf-row-desc" id="amAutoMulti-desc">A filter caught a message, and the same member posted the same or almost the same thing (or another caught message) in other channels within the time window below.
+                        Repeated messages that no filter caught are left to spam protection.</p>
+                </div>
+                <div class="cf-row-control"><input type="checkbox" class="cf-switch" role="switch" id="amAutoMulti" aria-describedby="amAutoMulti-desc"></div>
+            </div>
+            <div class="cf-row cf-row--switch">
+                <div class="cf-row-text">
+                    <label class="cf-row-label" for="amAutoSig">When a message matches a known scam</label>
+                    <p class="cf-row-desc" id="amAutoSig-desc">Acts on the first post: a scam your moderators confirmed before (or a close copy of one), a known phishing link, a blocked scam image,
+                        or text the AI already judged a scam with high confidence.</p>
+                </div>
+                <div class="cf-row-control"><input type="checkbox" class="cf-switch" role="switch" id="amAutoSig" aria-describedby="amAutoSig-desc"></div>
+            </div>
+            <div class="cf-row">
+                <div class="cf-row-text">
+                    <label class="cf-row-label" for="amAutoAction">Action</label>
+                    <p class="cf-row-desc">A ban also deletes their last hour of messages. If the bot lacks the permission it times them out instead, or only deletes, and says so on the card.</p>
+                </div>
+                <div class="cf-row-control"><select id="amAutoAction" class="form-select am-action-select"></select></div>
+            </div>
+            <div class="cf-row">
+                <div class="cf-row-text">
+                    <label class="cf-row-label" for="amAutoWindow">Time window</label>
+                    <p class="cf-row-desc">How far back posts in other channels count.</p>
+                </div>
+                <div class="cf-row-control"><div class="cf-input-unit"><input id="amAutoWindow" type="number" min="30" max="900" class="form-control"><span class="cf-unit">seconds</span></div></div>
+            </div>
+            <div class="cf-row">
+                <div class="cf-row-text">
+                    <label class="cf-row-label" for="amAutoChannels">Channels needed</label>
+                    <p class="cf-row-desc">Different channels the content has to appear in.</p>
+                </div>
+                <div class="cf-row-control"><div class="cf-input-unit"><input id="amAutoChannels" type="number" min="2" max="10" class="form-control"><span class="cf-unit">channels</span></div></div>
+            </div>
+            <div class="cf-row">
+                <div class="cf-row-text">
+                    <label class="cf-row-label" for="amAutoTimeout">Timeout length</label>
+                    <p class="cf-row-desc">Used when the action is Timeout, and when a ban or kick falls back to a timeout.</p>
+                </div>
+                <div class="cf-row-control"><div class="cf-input-unit"><input id="amAutoTimeout" type="number" min="1" max="40320" class="form-control"><span class="cf-unit">minutes</span></div></div>
+            </div>
+            <div class="cf-row">
+                <div class="cf-row-text">
+                    <label class="cf-row-label" for="amAutoCap">Daily limit</label>
+                    <p class="cf-row-desc" id="amAutoCap-desc">Most automatic actions per day. After that, catches go back to being cards.</p>
+                </div>
+                <div class="cf-row-control"><div class="cf-input-unit"><input id="amAutoCap" type="number" min="1" max="500" class="form-control"><span class="cf-unit">actions</span></div></div>
+            </div>
+            <div class="cf-rows-head" id="amWaveHead">Raid waves</div>
+            <div id="amWaveMigrate" class="cf-notice is-warn" hidden>The database update for raid waves has not been applied yet; these settings cannot be saved.</div>
+            <div class="cf-row cf-row--switch" data-wave>
+                <div class="cf-row-text">
+                    <label class="cf-row-label" for="amWaveOn">When several new members post the same thing at once</label>
+                    <p class="cf-row-desc" id="amWaveOn-desc">New members (who joined recently) post the same or almost the same message, link or picture within a few minutes, and a filter caught it or it carries a link.
+                        They are all dealt with at once with the action above, and one card lists them with a single Undo. New members just saying hello never count: nothing was caught and there is no link.</p>
+                </div>
+                <div class="cf-row-control"><input type="checkbox" class="cf-switch" role="switch" id="amWaveOn" aria-describedby="amWaveOn-desc"></div>
+            </div>
+            <div class="cf-row" data-wave>
+                <div class="cf-row-text">
+                    <label class="cf-row-label" for="amWaveCount">New members needed</label>
+                    <p class="cf-row-desc">How many different new members have to post it.</p>
+                </div>
+                <div class="cf-row-control"><div class="cf-input-unit"><input id="amWaveCount" type="number" min="2" max="20" class="form-control"><span class="cf-unit">members</span></div></div>
+            </div>
+            <div class="cf-row" data-wave>
+                <div class="cf-row-text">
+                    <label class="cf-row-label" for="amWaveWindow">Within</label>
+                    <p class="cf-row-desc">How close together their posts have to be.</p>
+                </div>
+                <div class="cf-row-control"><div class="cf-input-unit"><input id="amWaveWindow" type="number" min="1" max="30" class="form-control"><span class="cf-unit">minutes</span></div></div>
+            </div>
+            <div class="cf-row" data-wave>
+                <div class="cf-row-text">
+                    <label class="cf-row-label" for="amWaveJoin">Counts as new for</label>
+                    <p class="cf-row-desc">A member who joined less than this long ago.</p>
+                </div>
+                <div class="cf-row-control"><div class="cf-input-unit"><input id="amWaveJoin" type="number" min="1" max="168" class="form-control"><span class="cf-unit">hours</span></div></div>
+            </div>
+            <div class="cf-row" data-wave>
+                <div class="cf-row-text">
+                    <label class="cf-row-label" for="amWaveGuard">Also calm the channels</label>
+                    <p class="cf-row-desc">Slow mode or a lock on the channels the wave hit, for the time below, then put back exactly as they were. Undo puts them back at once.</p>
+                </div>
+                <div class="cf-row-control"><select id="amWaveGuard" class="form-select am-action-select"></select></div>
+            </div>
+            <div class="cf-row" data-wave>
+                <div class="cf-row-text">
+                    <label class="cf-row-label" for="amWaveGuardMin">For</label>
+                    <p class="cf-row-desc">How long the slow mode or lock lasts.</p>
+                </div>
+                <div class="cf-row-control"><div class="cf-input-unit"><input id="amWaveGuardMin" type="number" min="1" max="60" class="form-control"><span class="cf-unit">minutes</span></div></div>
+            </div>
+            <div class="cf-row" data-wave>
+                <div class="cf-row-text">
+                    <label class="cf-row-label" for="amWaveSlow">Slow mode</label>
+                    <p class="cf-row-desc">Each member can post once every this many seconds while it lasts.</p>
+                </div>
+                <div class="cf-row-control"><div class="cf-input-unit"><input id="amWaveSlow" type="number" min="5" max="21600" class="form-control"><span class="cf-unit">seconds</span></div></div>
+            </div>
+            <div class="cf-section-foot"><button type="button" class="btn btn-primary" data-save="auto">Save</button></div>
+        </div>
     </section>
 
     <section class="cf-section" aria-labelledby="am-privacy-title">
@@ -113,9 +234,11 @@
             </div>
             <div class="cf-row cf-row--switch">
                 <div class="cf-row-text">
-                    <label class="cf-row-label" for="amShare">Share confirmed scams with the network</label>
-                    <p class="cf-row-desc">When you confirm a scam, a fingerprint of the text (not the text), its links and the invite's server go on the shared list.
-                        Scam domains also reach the Twitch and Kick defenders.</p>
+                    <label class="cf-row-label" for="amShare">Share confirmed scams with our other servers</label>
+                    <p class="cf-row-desc" id="amShare-desc">On unless you turn it off. When a scam is confirmed here, its fingerprints go on the shared list so our other servers recognise it at once:
+                        a fingerprint of the text (not the text), a numeric summary of its wording, its scam links, and a fingerprint of its pictures (not the pictures).
+                        Our servers also compare other servers' messages with it to catch close copies; they never see the text. Never usernames, member IDs or whole messages.
+                        Scam links also reach the Twitch and Kick defenders. <a href="/privacy#scam-sharing">Privacy policy</a></p>
                 </div>
                 <div class="cf-row-control"><input type="checkbox" class="cf-switch" role="switch" id="amShare"></div>
             </div>
@@ -171,6 +294,8 @@
 
 <style>
   #aiModPage .cf-pill:empty, #aiModPage .cf-list:empty, #aiModPage .am-try:empty { display: none; }
+  #aiModPage .cf-section[hidden] { display: none; }
+  #aiModPage [data-wave][hidden], #aiModPage .cf-rows-head[hidden] { display: none; }
   #aiModPage .cf-rows-head:has(+ .cf-list:empty) { display: none; }
   #aiModPage .am-catches > * + * { border-top: 1px solid var(--cf-border); }
   #aiModPage .am-catch { display: grid; gap: var(--cf-2); padding: var(--cf-4) var(--cf-5); min-width: 0; }
@@ -193,7 +318,7 @@
   const guildId = root.dataset.guildId;
   const api = (p) => `/api/guilds/${guildId}/ai-moderation${p}`;
   const $ = (id) => document.getElementById(id);
-  const OUTCOME = { banned: 'Banned', timeout: 'Timed out', deleted: 'Deleted', flagged: 'Flagged', review: 'Card posted', logged: 'Logged', held: 'Held (exempt / paused)', staff: 'Logged (staff)', failed: 'Could not act', skipped: 'Skipped' };
+  const OUTCOME = { banned: 'Banned', kicked: 'Kicked', timeout: 'Timed out', deleted: 'Deleted', flagged: 'Flagged', review: 'Card posted', logged: 'Logged', held: 'Held (exempt / paused)', staff: 'Logged (staff)', failed: 'Could not act', skipped: 'Skipped' };
   let state = null;
   let tab = 'all';
 
@@ -254,6 +379,7 @@
     $('amCloud-desc').textContent = `Used only when both of our own GPUs are unavailable. Right now: ${c.cloudAllowed ? 'allowed' : 'never used'} for this server.`;
     $('amUseNetwork').checked = c.useNetwork;
     $('amShare').checked = c.shareNetwork;
+    $('amShare').setAttribute('aria-describedby', 'amShare-desc');
   }
 
   function renderActions() {
@@ -269,6 +395,38 @@
         el('div', { class: 'cf-row-control' }, sel));
     });
     $('amActionRows').replaceChildren(...rows);
+  }
+
+  function renderAuto() {
+    const a = state.autoEnforce;
+    $('amAutoSection').hidden = !a;
+    if (!a) return;
+    $('amAutoMigrate').hidden = a.migrated;
+    $('amAutoBreaker').hidden = !a.breakerTripped;
+    $('amAutoMulti').checked = a.multichannel;
+    $('amAutoSig').checked = a.signature;
+    $('amAutoAction').replaceChildren(...a.actions.map(x => el('option', { value: x.id, text: x.label })));
+    $('amAutoAction').value = a.action;
+    $('amAutoWindow').value = a.windowSeconds;
+    $('amAutoChannels').value = a.minChannels;
+    $('amAutoTimeout').value = a.timeoutMinutes;
+    $('amAutoCap').value = a.dailyCap;
+    $('amAutoCap-desc').textContent = `Most automatic actions per day. After that, catches go back to being cards. Used today: ${a.usedToday} of ${a.dailyCap}.`;
+    const w = a.wave;
+    root.querySelectorAll('[data-wave], #amWaveHead').forEach(n => { n.hidden = !w; });
+    if (w) {
+      $('amWaveMigrate').hidden = w.migrated;
+      $('amWaveOn').checked = w.enabled;
+      $('amWaveCount').value = w.minAccounts;
+      $('amWaveWindow').value = Math.round(w.windowSeconds / 60);
+      $('amWaveJoin').value = w.joinHours;
+      $('amWaveGuard').replaceChildren(...w.guards.map(x => el('option', { value: x.id, text: x.label })));
+      $('amWaveGuard').value = w.guard;
+      $('amWaveGuardMin').value = w.guardMinutes;
+      $('amWaveSlow').value = w.slowmodeSeconds;
+    } else $('amWaveMigrate').hidden = true;
+    const on = a.multichannel || a.signature || !!w?.enabled;
+    const b = $('amAutoBadge'); b.className = 'cf-pill' + (on ? ' is-ok' : ''); b.textContent = on ? 'On' : 'Off';
   }
 
   function renderProviders() {
@@ -326,9 +484,9 @@
 
   function render() {
     $('amMigrate').hidden = state.migrated;
-    renderStats(); renderGeneral(); renderActions(); renderProviders(); renderCatches(); renderReport();
+    renderStats(); renderGeneral(); renderActions(); renderAuto(); renderProviders(); renderCatches(); renderReport();
     const can = state.actor.canConfigure;
-    root.querySelectorAll('[data-save], #amTryBtn').forEach(b => { b.disabled = !can || !state.migrated; });
+    root.querySelectorAll('[data-save], #amTryBtn').forEach(b => { b.disabled = !can || !state.migrated || (b.dataset.save === 'auto' && !state.autoEnforce?.migrated); });
   }
 
   async function load() {
@@ -343,6 +501,13 @@
     if (kind === 'general') body = { enabled: $('amEnabled').checked, minConfidence: Number($('amConfidence').value) / 100, timeoutMinutes: Number($('amTimeout').value), scanImages: $('amImages').checked, dailyCap: Number($('amCap').value) };
     if (kind === 'actions') body = { actions: Object.fromEntries([...root.querySelectorAll('[data-cat]')].map(s => [s.dataset.cat, s.value])) };
     if (kind === 'privacy') body = { cloud: $('amCloud').value, useNetwork: $('amUseNetwork').checked, shareNetwork: $('amShare').checked };
+    if (kind === 'auto') {
+      body = { autoEnforce: { multichannel: $('amAutoMulti').checked, signature: $('amAutoSig').checked, action: $('amAutoAction').value,
+        windowSeconds: Number($('amAutoWindow').value), minChannels: Number($('amAutoChannels').value), timeoutMinutes: Number($('amAutoTimeout').value), dailyCap: Number($('amAutoCap').value) } };
+      if (state.autoEnforce?.wave?.migrated) body.autoEnforce.wave = { enabled: $('amWaveOn').checked, minAccounts: Number($('amWaveCount').value),
+        windowSeconds: Number($('amWaveWindow').value) * 60, joinHours: Number($('amWaveJoin').value), guard: $('amWaveGuard').value,
+        guardMinutes: Number($('amWaveGuardMin').value), slowmodeSeconds: Number($('amWaveSlow').value) };
+    }
     act(() => post('/settings', body), 'Saved.');
   });
 
@@ -355,6 +520,7 @@
       const c = r.ai?.classification;
       out.replaceChildren(
         el('div', {}, el('strong', { text: r.decision?.catch ? `Would catch: ${state.categories.find(x => x.id === r.decision.category)?.label} (${pct(r.decision.confidence)}), action ${state.actions.find(a => a.id === r.decision.action)?.label}` : 'Would not catch' })),
+        r.decision?.belowBanGate ? el('div', { class: 'am-reason', text: `Set to ban when certain: ${r.decision.why}.` }) : null,
         el('div', { class: 'am-muted', text: `Warning-sign score ${r.score} (${r.band}). ${c ? `AI: ${c.labels.length ? c.labels.map(l => `${l.category} ${pct(l.confidence)}`).join(', ') : 'nothing found'}${r.ai.model ? ` · ${r.ai.model}` : ''}` : `AI: no answer (${r.ai?.status})`}` }),
         c?.reason ? el('div', { class: 'am-reason', text: c.reason }) : null,
         r.signals?.length ? el('div', { class: 'cf-chips' }, r.signals.map(s => el('span', { class: 'cf-chip', text: s.id.replace(/_/g, ' ') }))) : null,

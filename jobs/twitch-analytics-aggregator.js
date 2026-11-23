@@ -644,6 +644,7 @@ async function postPendingAlerts() {
                 `UPDATE twitch_anomaly_alerts SET posted_to_discord = 1, posted_at = NOW() WHERE id = ?`,
                 [row.id]);
             seen.add(row.id);
+            if (row.alert_type === 'harassment') import('../core/web-push/index.js').then((m) => m.pushModAlert(row.alert_discord_guild_id)).catch(() => {});   // no content
         } catch (err) {
             logger.warn(`${LOG} alert post failed`, { id: row.id, err: err.message });
         }

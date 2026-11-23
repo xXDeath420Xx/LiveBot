@@ -9,7 +9,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { iniGet, iniSet, locateDockConfig, readDocks, planDocks, addDocks, isObsRunning, findProfileIni, backupProfileIni } = require('../src/main/obs-docks');
-const { THEME_FILES, validateTheme, installTheme, themeInstalled, planStarterScenes, createStarterScenes } = require('../src/main/obs-setup');
+const { THEME_FILES, validateTheme, installTheme, themeInstalled, planStarterScenes, createStarterScenes, matchStarterScenes, sceneKey, STARTER_CREATE } = require('../src/main/obs-setup');
 const { startMockObs } = require('./mock-obs');
 const { createObs } = require('../src/main/obs');
 
@@ -141,5 +141,73 @@ test('starter scenes: only the ticked, missing ones; existing scenes and inputs 
         assert.equal(mock.state.scenes['Stream Ending'], undefined);
         const off = createObs({});
         await assert.rejects(createStarterScenes(off, ['Starting Soon']), { code: 'obs_not_connected' });
+    } finally { obs.stop(); await mock.close(); }
+});
+
+// Starter-scene matching (owner report 2026-11-22: START and BRB showed as "to create").
+const matched = (scenes, picks) => Object.fromEntries(matchStarterScenes(scenes, picks).map((m) => [m.name, m.match]));
+
+test('starter scenes: names and common aliases are found without case or punctuation', () => {
+    assert.deepEqual(matched(['START', 'IN-GAME', 'BRB', 'CHATTING', 'Stream Ending', 'Full Cam']),
+        { 'Starting Soon': 'START', 'Be Right Back': 'BRB', 'Stream Ending': 'Stream Ending' }, "the owner's scenes");
+    const cases = {
+        'Starting Soon': ['start', 'Starting', 'starting soon', 'STREAM STARTING', 'Pre-Stream', 'pre stream', 'Intro', 'countdown', 'Starting-Soon!', 'Starting Soon Scene', 'Stárting Soon'],
+        'Be Right Back': ['brb', 'B.R.B', 'Be-Right-Back', 'BE RIGHT BACK', 'Break', 'intermission', 'AWAY', 'Pause', 'BRB scene'],
+        'Stream Ending': ['End', 'ending', 'STREAM-ENDING', 'Outro', 'offline', 'Goodbye', 'Thanks for watching!', 'thanks, for watching', 'The End'],
+    };
+    for (const [slot, names] of Object.entries(cases)) {
+        for (const n of names) assert.equal(matched([n])[slot], n, `${n} -> ${slot}`);
+    }
+    assert.equal(sceneKey('B.R.B.'), 'brb');
+    assert.equal(sceneKey('Be Right-Back'), sceneKey('berightback'));
+});
+
+test('starter scenes: names that only contain an alias match after whole names; unrelated names do not', () => {
+    assert.deepEqual(matched(['Stream Starting Soon 2', 'Starting Soon']), { 'Starting Soon': 'Starting Soon', 'Be Right Back': null, 'Stream Ending': null }, 'whole name first');
+    assert.equal(matched(['Starting Soon 2'])['Starting Soon'], 'Starting Soon 2');
+    assert.equal(matched(['BRB - Gaming'])['Be Right Back'], 'BRB - Gaming');
+    for (const n of ['Weekend Chat', 'Restart', 'Startup', 'Breakfast', 'Gameplay', 'Backend', 'Pausing', 'Endless Runner', 'Introduction', 'Chatting', 'IN-GAME']) {
+        assert.deepEqual(matched([n]), { 'Starting Soon': null, 'Be Right Back': null, 'Stream Ending': null }, `${n} matches nothing`);
+    }
+});
+
+test('starter scenes: one OBS scene fills one part, and the plan creates only what has no match', () => {
+    assert.deepEqual(matched(['Start']), { 'Starting Soon': 'Start', 'Be Right Back': null, 'Stream Ending': null });
+    assert.deepEqual(planStarterScenes(['START', 'BRB', 'Stream Ending']).map((s) => s.name), [], 'nothing to create for the owner');
+    assert.deepEqual(planStarterScenes(['START', 'Gaming']).map((s) => s.name), ['Be Right Back', 'Stream Ending']);
+    assert.deepEqual(planStarterScenes([]).map((s) => s.name), ['Starting Soon', 'Be Right Back', 'Stream Ending']);
+});
+
+test('starter scenes: a pick by hand wins, a stale pick is ignored, and "make a new one" never duplicates the name', () => {
+    const scenes = ['Lobby', 'Coffee', 'BRB', 'Starting Soon'];
+    assert.deepEqual(matched(scenes, { 'Be Right Back': 'Coffee' }), { 'Starting Soon': 'Starting Soon', 'Be Right Back': 'Coffee', 'Stream Ending': null });
+    assert.equal(matched(scenes, { 'Stream Ending': 'Lobby' })['Stream Ending'], 'Lobby');
+    assert.equal(matched(scenes, { 'Be Right Back': 'Gone' })['Be Right Back'], 'BRB', 'a pick of a scene no longer in OBS counts as automatic');
+    // "Make a new one": BRB is not used for the part, so Be Right Back is created...
+    const m = matchStarterScenes(scenes, { 'Be Right Back': STARTER_CREATE }).find((x) => x.name === 'Be Right Back');
+    assert.deepEqual([m.match, m.how], [null, 'create']);
+    assert.deepEqual(planStarterScenes(scenes, { 'Be Right Back': STARTER_CREATE }).map((s) => s.name), ['Be Right Back', 'Stream Ending']);
+    // ...but never when a scene with that very name is there already.
+    assert.equal(matched(scenes, { 'Starting Soon': STARTER_CREATE })['Starting Soon'], 'Starting Soon');
+    assert.equal(matched(['be right back'], { 'Be Right Back': STARTER_CREATE })['Be Right Back'], 'be right back');
+});
+
+test('starter scenes: createStarterScenes skips parts an alias or a pick already plays', async () => {
+    const mock = await startMockObs();
+    delete mock.state.scenes['Starting Soon'];
+    mock.state.scenes.START = [];
+    mock.state.scenes.BRB = [];
+    mock.state.scenes.Wrap = [];
+    const obs = createObs({});
+    obs.configure({ enabled: true, host: '127.0.0.1', port: mock.port });
+    for (let i = 0; i < 100 && !obs.connected; i++) await new Promise((r) => setTimeout(r, 30));
+    try {
+        const all = ['Starting Soon', 'Be Right Back', 'Stream Ending'];
+        const before = Object.keys(mock.state.scenes).sort();
+        assert.deepEqual((await createStarterScenes(obs, all, { 'Stream Ending': 'Wrap' })).created, [], 'START, BRB and the picked Wrap');
+        assert.deepEqual(Object.keys(mock.state.scenes).sort(), before, 'no scene made');
+        assert.deepEqual((await createStarterScenes(obs, all)).created, ['Stream Ending'], 'without the pick, only Stream Ending');
+        assert.equal(mock.state.scenes['Starting Soon'], undefined, 'no duplicate of START');
+        assert.equal(mock.state.scenes['Be Right Back'], undefined, 'no duplicate of BRB');
     } finally { obs.stop(); await mock.close(); }
 });

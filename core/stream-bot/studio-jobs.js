@@ -4,8 +4,10 @@
  * Blerp audio" (obs.alert_audio) and the voice confidence correction (voice.set with onlyIfUnset).
  *
  * Jobs live in the profile's settings JSON under `studioJobs` (at most 20):
- *   { id, actionType, capability, params, minVersion, notLive, status: 'pending'|'done'|'failed', tries, createdAt,
- *     lastTryAt, doneAt, result, error, skipped }
+ *   { id, actionType, capability, params, minVersion, notLive, retryWhenLive, status: 'pending'|'done'|'failed', tries,
+ *     createdAt, lastTryAt, doneAt, result, error, skipped }
+ *   retryWhenLive (2026-11-21): Studio's own "OBS is streaming or recording" refusal (obs_live) is not counted as a try; the
+ *   job waits (skipped 'obs_live') and runs at a later check. Used for the hidden "CertiFried widgets" scene.
  *
  *   createStudioJobs({ store, hub, isLive, logger?, now?, ackWaitMs?, minGapMs? })
  *     .add(profileId, job)       queue one (same id twice: the second is ignored) → the stored job
@@ -16,8 +18,12 @@
  *
  * The caller (studio.js onState) runs check() whenever a Studio reports its state, so a queued job runs soon after Studio
  * connects or updates. isLive(profileId) must answer true when unsure: a job never runs while the streamer might be live.
- * Tested in tests/stream-bot-studio-jobs.test.js.
+ * Studio Web (2026-11-21): a browser page connected as a Studio (realtime.js isWebClient) runs the jobs in WEB_JOB_ACTIONS
+ * without a desktop version check (canRun). The desktop app is always tried first; a Studio Web on standby is not listed.
+ * Tested in tests/stream-bot-studio-0210.test.js and tests/studio-web-hub.test.js.
  */
+import { isWebClient } from './realtime.js';
+
 const MAX_JOBS = 20;
 const MAX_TRIES = 3;
 
@@ -38,6 +44,19 @@ export function studioVersion(conn) {
     const c = conn?.client;
     if (c && typeof c === 'object') return String(c.version || '') || null;
     return String(c || '').match(/^certifried-studio\s+(\S+)/)?.[1] || null;
+}
+
+/**
+ * Studio Web (/studio/web): the jobs it runs in the browser over obs-websocket. It has no desktop version, so a job's
+ * minVersion (a desktop Studio release) does not apply to it; the job's action type must be one of these instead.
+ */
+export const WEB_JOB_ACTIONS = Object.freeze(new Set(['obs.add_browser_source', 'obs.set_scene_items', 'obs.scene_items', 'obs.output_status', 'obs.transform',
+    'obs.screenshot', 'obs.mute']));
+
+/** Whether this connection can run the job: the desktop app by version, Studio Web by action type. */
+export function canRun(conn, job) {
+    if (isWebClient(conn)) return WEB_JOB_ACTIONS.has(String(job?.actionType));
+    return versionAtLeast(studioVersion(conn), job?.minVersion);
 }
 
 /** isLive for the stream bot: the profile owner's live_announcements row still open (as the server's cf_quiet check). */
@@ -76,8 +95,10 @@ export function createStudioJobs({ store, hub, isLive, logger = null, now = () =
     }
 
     async function runOne(profileId, job) {
-        const conns = (hub.connected(profileId) || []).filter((c) => c.kind === 'studio').sort((a, b) => new Date(b.connectedAt) - new Date(a.connectedAt));
-        const conn = conns.find((c) => (!job.capability || (c.capabilities || []).includes(job.capability)) && versionAtLeast(studioVersion(c), job.minVersion));
+        // The desktop app first (hub.connected already leaves out a Studio Web on standby), newest connection first.
+        const conns = (hub.connected(profileId) || []).filter((c) => c.kind === 'studio')
+            .sort((a, b) => (isWebClient(a) - isWebClient(b)) || (new Date(b.connectedAt) - new Date(a.connectedAt)));
+        const conn = conns.find((c) => (!job.capability || (c.capabilities || []).includes(job.capability)) && canRun(c, job));
         if (!conn) return { ran: false, skipped: conns.length ? 'studio_too_old' : 'studio_offline' };
         if (job.notLive && await isLive(profileId)) return { ran: false, skipped: 'live' };
         const d = await hub.dispatch({ profileId, runId: null, target: 'studio', capability: job.capability || null, actionType: job.actionType, params: job.params || {}, queueSeconds: 0 });
@@ -94,7 +115,7 @@ export function createStudioJobs({ store, hub, isLive, logger = null, now = () =
             const have = list.find((j) => j.id === id);
             if (have) return have;
             const rec = { id, actionType: String(job.actionType), capability: job.capability || null, params: job.params || {}, minVersion: job.minVersion || null,
-                notLive: job.notLive !== false, status: 'pending', tries: 0, createdAt: new Date(now()).toISOString(), lastTryAt: null, doneAt: null, result: null, error: null, skipped: null };
+                notLive: job.notLive !== false, retryWhenLive: job.retryWhenLive === true, status: 'pending', tries: 0, createdAt: new Date(now()).toISOString(), lastTryAt: null, doneAt: null, result: null, error: null, skipped: null };
             list.push(rec);
             await save(profileId, list);
             return rec;
@@ -114,6 +135,8 @@ export function createStudioJobs({ store, hub, isLive, logger = null, now = () =
                 for (const job of pending) {
                     const r = await runOne(profileId, job);
                     if (!r.ran) { job.skipped = r.skipped; continue; }
+                    // Studio refused because OBS is streaming or recording: nothing changed, so wait instead of using a try
+                    if (!r.ok && job.retryWhenLive && /\bobs_live\b|OBS is (streaming|recording)/.test(String(r.error || ''))) { job.skipped = 'obs_live'; continue; }
                     ran += 1;
                     job.tries += 1;
                     job.lastTryAt = new Date(now()).toISOString();
@@ -132,4 +155,4 @@ export function createStudioJobs({ store, hub, isLive, logger = null, now = () =
     };
 }
 
-export default { createStudioJobs, ownerLiveCheck, versionAtLeast, studioVersion };
+export default { createStudioJobs, ownerLiveCheck, versionAtLeast, studioVersion, canRun, WEB_JOB_ACTIONS };

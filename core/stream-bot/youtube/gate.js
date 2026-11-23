@@ -15,7 +15,7 @@
  *     setOpen(open, by) / addReviewer(id, note, by) / removeReviewer(id, by)
  *   IN_REVIEW_TEXT, GATE_TABLE, OWNER_DISCORD_ID, gateDdl(table)
  *
- * Storage: one row in stream_bot_youtube_gate (migration 480). Tested in tests/youtube-no-rewards.test.js.
+ * Storage: one row in stream_bot_youtube_gate (migration 481). Tested in tests/youtube-no-rewards.test.js.
  */
 
 export const OWNER_DISCORD_ID = '365905620060340224';

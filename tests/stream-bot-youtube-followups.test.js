@@ -185,7 +185,7 @@ test('timer job: a YouTube timer posts as the channel through io.sendChat; not l
     const row = { id: 41, channel_id: null, profile_id: 7, name: 'Socials', message: 'Follow {channel.name}', extra_messages: null, rotation: 'rotate', next_index: 0,
         interval_min: 15, is_enabled: 1, only_live: 0, min_chat_lines: 0, automation_id: null, platforms: 'everywhere', last_sent_at: null, send_count: 0 };
     const updates = [];
-    const pool = { async query(sql, params) { if (/^\s*SELECT/i.test(sql)) return [[{ ...row }]]; updates.push(params); return [{ affectedRows: 1 }]; } };
+    const pool = { async query(sql, params) { if (/timer_groups/.test(sql)) return [[]]; if (/^\s*SELECT/i.test(sql)) return [[{ ...row }]]; updates.push(params); return [{ affectedRows: 1 }]; } };   // no timer groups (wave A)
     const sent = [];
     const warns = [];
     let level = 'normal';

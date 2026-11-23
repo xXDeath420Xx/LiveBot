@@ -14,6 +14,12 @@ async function getAccessToken() {
     return tokenRequest;
 }
 
+/** Drop the cached app token so the next call fetches a new one (feed self-heal, core/feeds/self-heal.js). */
+function forgetAppToken() {
+    accessToken = null;
+    tokenExpiresAt = 0;
+}
+
 async function fetchAppToken() {
 
     try {
@@ -349,5 +355,6 @@ export {
     getChannelVIPs,
     getChannelModerators,
     removeChannelVIP,
-    refreshBroadcasterToken
+    refreshBroadcasterToken,
+    forgetAppToken
 };

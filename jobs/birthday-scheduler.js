@@ -110,7 +110,7 @@ export function startBirthdayScheduler(birthdayManager) {
 
     // Check for all custom bots
     if (global.botManager?.clients) {
-      for (const [botId, botClient] of global.botManager.clients.entries()) {
+      for (const [botId, botClient] of global.botManager.allClientEntries()) {
         if (botId === 'default') continue;
 
         try {
@@ -152,7 +152,7 @@ export function startBirthdayScheduler(birthdayManager) {
     }
 
     if (global.botManager?.clients) {
-      for (const [botId, botClient] of global.botManager.clients.entries()) {
+      for (const [botId, botClient] of global.botManager.allClientEntries()) {
         if (botId === 'default') continue;
         try {
           await birthdayManager.checkBirthdays(botClient);

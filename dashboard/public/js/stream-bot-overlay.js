@@ -2,7 +2,8 @@
  * A CertiFried overlay inside OBS (views/stream-bot/overlay.ejs). It shows only what the server sends over
  * <base>/events (SSE) and acknowledges overlay actions to <base>/report. Types: alerts, chat, events, goal, counter,
  * nowplaying, canvas, scene, and the widgets train, tipjar, credits, emotewall, poll, labels, viewers and heartrate (WIDGETS below);
- * every type also shows the "Show text" and "Show an image or video" actions. A scene screen
+ * every type also shows the "Show text" and "Show an image or video" actions. Wave 4b types (leaderboard, widget) are drawn
+ * by /js/stream-bot-overlay-ext.js through window.__sboExt[type].build(state, api) and .frame(d, api) ('ext' frames). A scene screen
  * draws the streamer's artwork (cover fit) with its title, scrolling line, countdown, glows and weather effects; it stops
  * its animation loops before it is drawn again (a settings save).
  *
@@ -11,6 +12,15 @@
  * state in every hello, and chat lines are de-duplicated by id.
  * Alerts wait in a queue and never overlap. Sounds, videos and read-aloud messages play inside this page, so OBS's own
  * audio settings for the source decide where they go. Every element is built with createElement and textContent.
+ *
+ * Studio Web hub (2026-11-22):
+ *   layout       draws the server's list of boxes (pageData.children: same-origin overlay pages with ?fit=1&pos=) as frames
+ *                at their place on the 1920×1080 canvas; a settings save reloads the page so the boxes come back from the server.
+ *   ?fit=1       a page inside a layout box: no edge margin, and pageData.pos places the widget inside the box.
+ *   alert code   an alert box with its own code (pageData.frame): each alert goes as plain data to the sandboxed frame
+ *                (stream-bot-overlay-ext.js alertcode) instead of being drawn here; sounds and read-aloud still play here.
+ *   preview      a dashboard preview (?preview=1) also takes { sboPreview: 1, alert, general } from its parent window on the same
+ *                origin: the alert editor's Preview of unsaved settings. Nothing else is accepted from a message.
  */
 (function () {
     'use strict';
@@ -86,9 +96,14 @@
         }
         return n;
     }
-    function leave(node, after) {
+    // exit: how it leaves (Studio Web 2026-11-22: fadeup, the old leave, fade, sink, shrink, slide, none)
+    var EXITS = { fade: 1, sink: 1, shrink: 1, slide: 1 };
+    function leave(node, after, exit) {
+        var gone = function () { if (node.parentNode) node.parentNode.removeChild(node); if (after) after(); };
+        if (exit === 'none') { gone(); return; }
         node.classList.add('sbo-out');
-        setTimeout(function () { if (node.parentNode) node.parentNode.removeChild(node); if (after) after(); }, 380);
+        if (EXITS[exit]) node.classList.add('sbo-out--' + exit);
+        setTimeout(gone, 380);
     }
 
     // ── Show text / Show an image or video (every overlay) ──
@@ -109,6 +124,8 @@
             enqueue({ id: frame.id, layout: 'text', animation: 'rise', title: p.title || '', detail: p.message || '', message: '', durationMs: p.durationMs || 6000 });
             report(frame.id, true);
             return;
+        } else if (window.__sboFx && window.__sboFx.show(frame, { el: el, placed: placed, report: report, url: url, leave: leave, layer: layer, page: page, cfg: cfg, type: type })) {
+            return;   // wave 4: highlight, confetti, shoutout card, countdown, wheel (stream-bot-overlay-fx.js)
         } else {
             report(frame.id, false, 'not supported here');
             return;
@@ -149,12 +166,18 @@
         return t;
     }
     function showAlert(a, done) {
+        var host = codeHost();
+        if (host) { showCoded(host, a, done); return; }
         if (!slot) {
             slot = el('div', 'sbo-alert-slot');
             widget.appendChild(slot);
         }
         slot.className = 'sbo-alert-slot sbo-alert-slot--' + (cfg.position || 'center');
         var box = el('div', 'sbo-alert sbo-alert--' + (a.layout || 'stacked') + ' sbo-in--' + (a.animation || 'rise'));
+        // this alert's own font and colours (the alert editor), over the alert box's
+        if (a.fontCss) box.style.fontFamily = a.fontCss;
+        if (a.textColor) box.style.color = a.textColor;
+        if (a.accentColor) box.style.setProperty('--sbo-accent', a.accentColor);
         var m = a.layout === 'text' ? null : mediaNode(a.media, a.sound ? 0 : 80, '');
         if (m) {
             var mw = el('div', 'sbo-alert-media'); mw.appendChild(m); box.appendChild(mw);
@@ -189,7 +212,7 @@
             if (finished) return;
             if (speaking || Date.now() - started < minMs) return;
             finished = true;
-            leave(box, done);
+            leave(box, done, a.exit);
         }
         function speak() {
             if (!a.tts || !a.tts.src || !soundOn) return;
@@ -380,11 +403,14 @@
 
     // ── build the widget for the type ──
     function build(state) {
+        if (type === 'layout') { buildLayout(); return; }
         clear(widget);
         stopWidgetTimers();
         W = {};
         slot = null; chatBox = null; eventsBox = null; goalNodes = null; counterValue = null; np = null;
-        if (type === 'chat') {
+        if (type === 'alerts') {
+            if (codeOn() && window.__sboExt && window.__sboExt.alertcode) window.__sboExt.alertcode.build(state || {}, extApi());
+        } else if (type === 'chat') {
             chatBox = el('div', 'sbo-chat');
             widget.appendChild(placed(cfg.position, chatBox, cfg.width));
             seen = {};
@@ -437,8 +463,71 @@
             buildScene(state || {});
         } else if (WIDGETS[type]) {
             WIDGETS[type].build(state || {});
+        } else if (window.__sboExt && window.__sboExt[type]) {
+            window.__sboExt[type].build(state || {}, extApi());
         }
     }
+    // ── layout: the boxes, each a same-origin overlay page at its place ──
+    var layoutDrawn = false;
+    var CHILD_SRC = /^\/stream\/bot\/overlay\/[a-z]{2,16}\/sbo_[A-Za-z0-9_-]{32}\?[A-Za-z0-9=&_-]{0,120}$/;
+    function buildLayout() {
+        if (layoutDrawn) return;   // a reconnect sends hello again; the boxes keep running
+        layoutDrawn = true;
+        clear(widget);
+        (Array.isArray(data.children) ? data.children : []).forEach(function (k) {
+            if (!k || !CHILD_SRC.test(String(k.src || ''))) return;
+            var f = document.createElement('iframe');
+            f.className = 'sbo-layout-box';
+            f.style.left = (Number(k.x) || 0) + 'px';
+            f.style.top = (Number(k.y) || 0) + 'px';
+            f.style.width = Math.max(40, Number(k.w) || 40) + 'px';
+            f.style.height = Math.max(40, Number(k.h) || 40) + 'px';
+            f.setAttribute('title', String(k.name || 'Overlay').slice(0, 80));
+            f.setAttribute('tabindex', '-1');
+            f.setAttribute('scrolling', 'no');
+            f.setAttribute('allow', 'autoplay');
+            f.setAttribute('referrerpolicy', 'no-referrer');
+            f.src = k.src;
+            widget.appendChild(f);
+        });
+    }
+
+    // ── an alert box with its own code ──
+    function codeOn() { return type === 'alerts' && !!data.frame && !!(cfg.code && cfg.code.enabled); }
+    function codeHost() { return codeOn() && window.__sboExt && window.__sboExt.alertcode && window.__sboExt.alertcode.active() ? window.__sboExt.alertcode : null; }
+    /** What the streamer's code gets: the alert as plain data (the frame's bootstrap makes media/<id> a full address). */
+    function codedAlert(a) {
+        return {
+            id: String(a.id || ''), key: String(a.key || ''), label: String(a.label || ''), title: String(a.title || ''), name: a.name ? String(a.name) : null,
+            detail: String(a.detail || ''), message: String(a.message || ''), layout: String(a.layout || ''), animation: String(a.animation || ''), exit: String(a.exit || ''),
+            durationMs: Number(a.durationMs) || 6000, amount: a.amount == null ? null : Number(a.amount), variation: a.variation == null ? null : Number(a.variation),
+            test: !!a.test, replay: !!a.replay, media: a.media && a.media.src ? { kind: a.media.kind === 'video' ? 'video' : 'image', src: String(a.media.src) } : null,
+        };
+    }
+    function showCoded(host, a, done) {
+        host.alert(codedAlert(a));
+        var minMs = Math.max(2000, Math.min(30000, Number(a.durationMs) || 6000));
+        var started = Date.now();
+        var speaking = false;
+        var finished = false;
+        function end() {
+            if (finished || speaking || Date.now() - started < minMs) return;
+            finished = true;
+            host.end(String(a.id || ''));
+            setTimeout(done, 400);
+        }
+        function speak() {
+            if (!a.tts || !a.tts.src || !soundOn) return;
+            speaking = true;
+            playAudio(a.tts.src, a.tts.volume, function () { speaking = false; setTimeout(end, 400); });
+            setTimeout(function () { speaking = false; end(); }, 30000);
+        }
+        if (a.sound && a.sound.src && soundOn) playAudio(a.sound.src, a.sound.volume, function () { setTimeout(speak, 250); });
+        else setTimeout(speak, 600);
+        setTimeout(end, minMs);
+    }
+
+    function extApi() { return { el: el, clear: clear, placed: placed, url: url, widget: widget, layer: layer, cfg: cfg, page: page, base: base, preview: !!data.preview, frame: data.frame || null, every: every, later: later }; }
 
     // ── widgets: hype and sub train, tip jar, credits, emote wall, polls, labels, viewer count ──
     var wTimers = [];
@@ -589,6 +678,11 @@
                 reading.appendChild(numNode);
                 if (cfg.label) reading.appendChild(el('span', 'sbo-heart-unit', cfg.label));
                 row.appendChild(reading);
+                // Studio 0.2.19: shown while the watch link is being restored; the last number stays meanwhile.
+                // Studio 0.2.20: also after pauseToleranceSec (45 s by default) without a reading; a shorter pause shows nothing
+                var linkNode = el('span', 'sbo-heart-status', 'reconnecting');
+                linkNode.hidden = true;
+                row.appendChild(linkNode);
                 box.appendChild(row);
                 var line = null;
                 if (cfg.showGraph) {
@@ -604,24 +698,124 @@
                 var stats = cfg.showStats ? el('div', 'sbo-heart-stats') : null;
                 if (stats) box.appendChild(stats);
                 widget.appendChild(placed(cfg.position, box));
-                W = { box: box, num: numNode, icon: icon, line: line, stats: stats, lastAt: null };
+                W = { box: box, num: numNode, icon: icon, line: line, stats: stats, link: linkNode, lastAt: null, reconnecting: false };
                 drawHeart(state.heart, true);
                 every(heartHide, 1000);
             },
             frame: function (d) { drawHeart(d.heart, false); },
         },
+        // Wave 3: Stream Boss (name, health bar, the last hit), Sponsors (one at a time) and Clock.
+        boss: {
+            build: function (state) {
+                var box = el('div', 'sbo-boss sbo-panel');
+                if (cfg.title) box.appendChild(el('p', 'sbo-boss-title', cfg.title));
+                var name = el('p', 'sbo-boss-name');
+                var track = el('div', 'sbo-boss-track');
+                var bar = el('div', 'sbo-boss-bar');
+                track.appendChild(bar);
+                var hp = el('p', 'sbo-boss-hp');
+                var hit = el('p', 'sbo-boss-hit');
+                box.appendChild(name); box.appendChild(track); box.appendChild(hp); box.appendChild(hit);
+                widget.appendChild(placed(cfg.position, box, cfg.width));
+                W = { box: box, name: name, bar: bar, hp: hp, hit: hit, hitTimer: null };
+                drawBoss(state.boss, null);
+            },
+            frame: function (d) { drawBoss(d.boss, d.hit, d.test); },
+        },
+        sponsors: {
+            build: function (state) {
+                var box = el('div', 'sbo-sponsor sbo-panel');
+                widget.appendChild(placed(cfg.position, box));
+                W = { box: box, items: (state.items || []).filter(function (i) { return i.text || i.media; }), at: -1 };
+                nextSponsor();
+                if (W.items.length > 1) every(nextSponsor, Math.max(3, Number(cfg.intervalSec) || 12) * 1000);
+            },
+            frame: function () {},
+        },
+        clock: {
+            build: function () {
+                var box = el('div', 'sbo-clock sbo-panel');
+                if (cfg.label) box.appendChild(el('span', 'sbo-clock-label', cfg.label));
+                var time = el('span', 'sbo-clock-time');
+                var date = cfg.showDate ? el('span', 'sbo-clock-date') : null;
+                box.appendChild(time);
+                if (date) box.appendChild(date);
+                widget.appendChild(placed(cfg.position, box));
+                var opts = { hour: '2-digit', minute: '2-digit', hour12: !!cfg.hour12 };
+                if (cfg.showSeconds) opts.second = '2-digit';
+                if (cfg.timeZone) opts.timeZone = cfg.timeZone;
+                var dOpts = { weekday: 'long', day: 'numeric', month: 'long' };
+                if (cfg.timeZone) dOpts.timeZone = cfg.timeZone;
+                var tf, df;
+                try { tf = new Intl.DateTimeFormat(undefined, opts); df = new Intl.DateTimeFormat(undefined, dOpts); } catch (e) { delete opts.timeZone; delete dOpts.timeZone; tf = new Intl.DateTimeFormat(undefined, opts); df = new Intl.DateTimeFormat(undefined, dOpts); }
+                function tick() { var now = new Date(); time.textContent = tf.format(now); if (date) date.textContent = df.format(now); }
+                tick();
+                every(tick, cfg.showSeconds ? 1000 : 5000);
+            },
+            frame: function () {},
+        },
     };
+    function drawBoss(b, hit, test) {
+        if (!W.box || !b) return;
+        W.name.textContent = b.name || '';
+        var pct = b.maxHp ? Math.max(0, Math.min(100, (Number(b.hp) / Number(b.maxHp)) * 100)) : 0;
+        W.bar.style.width = pct.toFixed(1) + '%';
+        W.hp.textContent = num(b.hp) + ' / ' + num(b.maxHp);
+        if (hit) {
+            var who = hit.by || 'Someone';
+            W.hit.textContent = hit.defeated ? who + ' defeated ' + (hit.previous || 'the boss') + '!' : hit.heal ? who + ' healed ' + num(hit.change) : who + ' hit for ' + num(-hit.change);
+            if (test) W.hit.textContent += ' (test)';
+            W.box.classList.remove('is-hit'); void W.box.offsetWidth; W.box.classList.add('is-hit');
+            if (W.hitTimer) clearTimeout(W.hitTimer);
+            W.hitTimer = later(function () { W.hit.textContent = ''; W.box.classList.remove('is-hit'); }, 5000);
+        }
+    }
+    function nextSponsor() {
+        if (!W.box) return;
+        if (!W.items.length) { W.box.hidden = true; return; }
+        W.at = (W.at + 1) % W.items.length;
+        var it = W.items[W.at];
+        clear(W.box);
+        W.box.hidden = false;
+        if (it.media) {
+            var m = it.kind === 'video' ? el('video', 'sbo-sponsor-logo') : el('img', 'sbo-sponsor-logo');
+            if (it.kind === 'video') { m.muted = true; m.loop = true; m.autoplay = true; m.playsInline = true; } else m.alt = '';
+            m.style.height = (Number(cfg.logoHeight) || 120) + 'px';
+            m.src = url('media/' + it.media);
+            W.box.appendChild(m);
+        }
+        if (it.text) W.box.appendChild(el('p', 'sbo-sponsor-text', it.text));
+        W.box.classList.remove('is-in'); void W.box.offsetWidth; W.box.classList.add('is-in');
+    }
+    // Studio 0.2.20: the last reading is held for HEART_HOLD (60 s, as in Studio and the server), then it is stale.
+    // 2026-11-22: a watch on Always On Display (Galaxy Watch8, 1-minute screen timeout) pauses for 20 to 43 s about once
+    // a minute while the link stays up. So when the link is up, the number is kept and the heart keeps beating, unmarked,
+    // for the widget's pauseToleranceSec (default 45, 10 to 55) without a reading, and marked "reconnecting" after that.
+    // When the server or Studio says the link is being restored (reconnecting), it is marked at once.
+    var HEART_HOLD = 60000;
+    function heartMarks(age, reconnecting, toleranceSec) {
+        var n = Number(toleranceSec);
+        var tol = (isFinite(n) && n > 0 ? Math.max(10, Math.min(55, Math.round(n))) : 45) * 1000;
+        var held = age != null && age < HEART_HOLD;
+        return { beating: held && age < tol && !reconnecting, marked: held && (!!reconnecting || age >= tol), stale: age != null && age >= HEART_HOLD };
+    }
     function heartHide() {
         if (!W.box) return;
         var hide = Number(cfg.hideAfterSec) || 0;
         W.box.hidden = hide > 0 && (!W.lastAt || Date.now() - W.lastAt > hide * 1000);
-        if (W.icon) W.icon.classList.toggle('is-beating', !!W.lastAt && Date.now() - W.lastAt < 15000);
+        var m = heartMarks(W.lastAt ? Date.now() - W.lastAt : null, W.reconnecting, cfg.pauseToleranceSec);
+        if (W.icon) W.icon.classList.toggle('is-beating', m.beating);
+        if (W.link) W.link.hidden = !m.marked;
+        W.box.classList.toggle('is-reconnecting', m.marked);
+        W.box.classList.toggle('is-stale', m.stale);
     }
     function drawHeart(h, first) {
         if (!W.box) return;
         if (h && h.bpm != null) {
-            if (h.live) W.lastAt = first && h.at ? Math.max(Date.parse(h.at) || 0, Date.now() - 1000) : Date.now();
-            else if (first && h.at) W.lastAt = Date.parse(h.at) || null;
+            W.reconnecting = !!h.reconnecting;
+            // a frame that only says "reconnecting" keeps the time of the last reading
+            if (h.live && !h.reconnecting) W.lastAt = first && h.at ? Math.max(Date.parse(h.at) || 0, Date.now() - 1000) : Date.now();
+            else if (h.at && (first || !W.lastAt)) W.lastAt = Date.parse(h.at) || null;
             var bpm = Math.round(Number(h.bpm));
             W.num.textContent = String(bpm);
             var c = '';
@@ -806,7 +1000,7 @@
         if (!W.box) return;
         clear(W.box);
         var keys = data.only ? [data.only] : (cfg.items || []);
-        var titles = { latest_follower: 'Latest follower', latest_sub: 'Latest sub', latest_tip: 'Latest tip', top_cheer: 'Top cheer' };
+        var titles = page.labelTitles || { latest_follower: 'Latest follower', latest_sub: 'Latest sub', latest_tip: 'Latest tip', top_cheer: 'Top cheer' };
         keys.forEach(function (k) {
             var v = values[k];
             var item = el('div', 'sbo-label sbo-panel');
@@ -1102,6 +1296,11 @@
     function apply(d) {
         page = d || {};
         cfg = (type === 'alerts' ? (page.config && page.config.general) : page.config) || {};
+        if (data.fit) {
+            // Inside a layout box: the box is the canvas, so no edge margin, and the layout says where the widget sits in it.
+            cfg.margin = 0;
+            if (data.pos) cfg.position = type === 'alerts' ? (/^top/.test(data.pos) ? 'top' : /^bottom/.test(data.pos) ? 'bottom' : 'center') : data.pos;
+        }
         setVars(type === 'nowplaying' ? { margin: cfg.margin } : cfg);
         if (type === 'canvas') setVars({ fontCss: page.canvasFont, textColor: cfg.textColor, plate: cfg.plate, fontSize: cfg.fontSize });
         build(page.state || {});
@@ -1113,7 +1312,7 @@
     var stopped = false;
     var handlers = {
         hello: apply,
-        config: apply,
+        config: function (d) { if (type === 'layout' && layoutDrawn) { window.location.reload(); return; } apply(d); },
         gone: function () { stopped = true; if (es) es.close(); clear(widget); clear(layer); },
         action: showAction,
         alert: function (a) { if (type === 'alerts') enqueue(a); },
@@ -1131,6 +1330,8 @@
         labels: function (d) { if (type === 'labels') WIDGETS.labels.frame(d); },
         viewers: function (d) { if (type === 'viewers') WIDGETS.viewers.frame(d); },
         heart: function (d) { if (type === 'heartrate') WIDGETS.heartrate.frame(d); },
+        boss: function (d) { if (type === 'boss') WIDGETS.boss.frame(d); },
+        ext: function (d) { if (window.__sboExt && window.__sboExt[type]) window.__sboExt[type].frame(d, extApi()); },
     };
     function run(name, d) { try { handlers[name](d || {}); } catch (err) { /* one bad frame never stops the page */ } }
     function connect() {
@@ -1142,6 +1343,22 @@
         });
         Object.keys(handlers).forEach(function (name) {
             es.addEventListener(name, function (e) { var d = {}; try { d = JSON.parse(e.data); } catch (x) { /* ignore */ } run(name, d); });
+        });
+    }
+    // The alert editor's Preview of unsaved settings (dashboard preview only, same origin, its parent window only).
+    if (data.preview) {
+        window.addEventListener('message', function (e) {
+            if (e.source !== window.parent || e.origin !== window.location.origin) return;
+            var m = e.data;
+            if (!m || m.sboPreview !== 1 || type !== 'alerts') return;
+            if (m.general && typeof m.general === 'object') {
+                var keep = cfg;
+                cfg = {};
+                Object.keys(keep).forEach(function (k) { cfg[k] = keep[k]; });
+                ['fontCss', 'textColor', 'accentColor', 'fontSize', 'plate', 'position', 'gapMs'].forEach(function (k) { if (m.general[k] != null) cfg[k] = m.general[k]; });
+                setVars(cfg);
+            }
+            if (m.alert && typeof m.alert === 'object') enqueue(m.alert);
         });
     }
     // The guide screenshots draw invented frames without a server (scripts/site-shots); the dashboard never sets demo.

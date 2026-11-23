@@ -3,7 +3,8 @@
  *
  * Two layers decide how long a server's logs live:
  *
- *   data_retention_policy  bot-wide, per table (message_logs 90d, audit_logs 365d …) — the CAP.
+ *   data_retention_policy  bot-wide, per table (audit_logs 365d …) — the CAP. message_logs has no enabled row
+ *                          since migration 488 (no bot-wide limit), so a server's window applies uncapped.
  *                          Enforced nightly by jobs/retention-sweeper.js for every row.
  *   log_retention_policy   per guild, optional, SHORTER only. A server sets it on the dashboard
  *                          ("Log retention" card). One row per guild with event_type = 'guild'

@@ -208,6 +208,10 @@ export const buttonHandlers = {
   // Message threats: Ban / Dismiss on flagged-message cards (interactions/buttons/message_threats.js).
   'mthreat_ban:': handleMessageThreatButton,
   'mthreat_ok:': handleMessageThreatButton,
+  // Automatic escalation: Undo (unban / lift timeout) on an automatic-action card (core/auto-escalation.js).
+  'mthreat_undo:': handleMessageThreatButton,
+  // Raid wave (core/auto-escalation.js): Undo for every member of the wave, and the channels put back.
+  'mthreat_wundo:': handleMessageThreatButton,
   // Filtered words: Warn / Mute / Kick / Ban / Dismiss on the moderators' card.
   'wfilter:': handleWordFilterButton,
 

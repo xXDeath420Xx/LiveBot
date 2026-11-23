@@ -16,6 +16,7 @@
  * Staff are exempt on the same permissions the commission filter uses, so the two agree on who
  * counts as a moderator.
  */
+import { registerInvalidator, publishInvalidate } from './cache-bus.js';
 import { EmbedBuilder, PermissionFlagsBits, ActionRowBuilder, ButtonBuilder, ButtonStyle } from 'discord.js';
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
@@ -29,7 +30,7 @@ const TTL = 60_000;
 // Handled by the dedicated invite filter — see the header.
 const INVITE_HOSTS = new Set(['discord.gg', 'discord.com', 'discordapp.com', 'discord.me', 'invite.gg']);
 
-export function invalidate(guildId) { cache.delete(guildId); }
+function invalidateInProcess(guildId) { cache.delete(guildId); }
 
 async function getConfig(guildId) {
   const hit = cache.get(guildId);
@@ -217,3 +218,7 @@ export async function checkMessage(message) {
 }
 
 export default { checkMessage, invalidate, getStats };
+
+// Every process drops its copy when any process invalidates (cache bus (reliability phase 2), core/cache-bus.js).
+export function invalidate(...args) { const r = invalidateInProcess(...args); publishInvalidate('core/link-filter.js#invalidate', args); return r; }
+registerInvalidator('core/link-filter.js#invalidate', invalidateInProcess);

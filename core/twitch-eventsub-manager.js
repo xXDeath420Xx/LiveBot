@@ -28,6 +28,7 @@ import { getCachedConduitId, ensureConduit as ensureConduitImpl } from './twitch
 import logger from '../utils/logger.js';
 import { getAccessToken } from '../utils/platforms/twitch-api.js';
 import { checkStreamerNow } from './stream-manager.js';
+import { noteLiveDetected } from './feeds/latency-ledger.js';
 import {
     // v1 (anti-abuse)
     ingestChatMessage,
@@ -53,6 +54,7 @@ import {
     ingestRoleChange,
 } from './twitch-analytics-ingest.js';
 import * as extra from './twitch-extra-capture.js';
+import { pruneStaleLedger, syncKeptLedger } from './eventsub-ledger-prune.js';
 
 const HELIX_EVENTSUB = 'https://api.twitch.tv/helix/eventsub/subscriptions';
 const LOG = '[TwitchEventSub]';
@@ -392,6 +394,13 @@ const SUB_TYPES = [
       condition: (b) => ({ broadcaster_user_id: String(b.id) }),
       scope: 'channel:read:redemptions',
       handler: extra.handleAutomaticRedemption },
+
+    // Stream bot wave 3 (core/stream-bot/extras): whispers to the broadcaster, only for the "Whisper received" trigger
+    // (the stream bot never stores them). Needs user:read:whispers, which only the Stream bot grant asks for.
+    { name: 'user.whisper.message', version: '1', bidField: 'user_id',
+      condition: (b) => ({ user_id: String(b.id) }),
+      scope: 'user:read:whispers',
+      handler: async () => 'ok' },
 ];
 
 for (const t of SUB_TYPES) {
@@ -462,7 +471,7 @@ async function getBroadcasterUserAuth(broadcasterId) {
 async function getServerGrantAuth(broadcasterId) {
     // Prefer the broadcaster-scope table: twitch_role_sync_config holds the real scope set
     // (chat, follow, raid, subscribe, cheer, ban, moderate, …) that EventSub subscriptions
-    // need. twitch_oauth_accounts is identity-only (user:read:email) and can't authorize any
+    // need. twitch_oauth_accounts is identity-only (no scopes) and can't authorize any
     // of the scoped sub types. See memory certifried-twitch-oauth-tables.
     // If a broadcaster is bound to multiple guilds (rare), pick the most-recently-synced
     // enabled row — that's the one whose token is freshest.
@@ -610,6 +619,8 @@ export async function reconcile() {
         return { skipped: true };
     }
 
+    // Ledger rows touched after this (a subscribe while reconcile runs) are never pruned below.
+    const startedAt = new Date(Date.now() - 5 * 60 * 1000);
     const [tracked, remote] = await Promise.all([trackedBroadcasters(), listRemoteSubscriptions().catch(err => {
         logger.error(`${LOG} Could not list remote subscriptions: ${err.response?.status || err.message}`);
         return null;
@@ -635,6 +646,7 @@ export async function reconcile() {
     }
 
     let created = 0, deleted = 0, kept = 0, skippedScope = 0, missing = 0;
+    const keptByKey = new Map();   // the wanted subscriptions already at Twitch, synced into the ledger below
 
     for (const [id, login] of trackedById) {
         if (missingUntil.get(id) > Date.now()) { missing++; continue; }
@@ -652,7 +664,7 @@ export async function reconcile() {
                 skippedScope++;
                 continue;
             }
-            if (remoteByKey.has(key)) { kept++; continue; }
+            if (remoteByKey.has(key)) { kept++; keptByKey.set(key, { ...remoteByKey.get(key), login }); continue; }
             try {
                 const sub = await createRemoteSubscription({ id, login }, t, t.scope ? auth : null);
                 if (sub) {
@@ -682,8 +694,26 @@ export async function reconcile() {
         }
     }
 
-    logger.info(`${LOG} reconcile: ${trackedById.size} broadcasters · created ${created} · kept ${kept} · deleted ${deleted} · skipped-scope ${skippedScope} · missing-id ${missing}`);
-    return { tracked: trackedById.size, created, deleted, kept, skippedScope, missing };
+    // Kept subscriptions: the ledger row gets Twitch's live id and status (added when missing). Guarded and capped
+    // in core/eventsub-ledger-prune.js; a large backlog catches up over a few runs.
+    let synced = 0;
+    try {
+        ({ written: synced } = await syncKeptLedger(pool, { kept: keptByKey, before: startedAt, logger }));
+    } catch (err) {
+        logger.warn(`${LOG} ledger sync failed: ${err.message}`);
+    }
+
+    // Rows for untracked broadcasters whose subscription is already gone at Twitch (the loop above only reaches
+    // subscriptions that still exist there). Guarded and capped in core/eventsub-ledger-prune.js.
+    let pruned = 0;
+    try {
+        ({ deleted: pruned } = await pruneStaleLedger(pool, { remote, trackedById, before: startedAt, logger }));
+    } catch (err) {
+        logger.warn(`${LOG} stale ledger prune failed: ${err.message}`);
+    }
+
+    logger.info(`${LOG} reconcile: ${trackedById.size} broadcasters · created ${created} · kept ${kept} · deleted ${deleted} · skipped-scope ${skippedScope} · missing-id ${missing} · synced ${synced} · pruned ${pruned}`);
+    return { tracked: trackedById.size, created, deleted, kept, skippedScope, missing, synced, pruned };
 }
 
 export const ensureConduit = ensureConduitImpl;
@@ -757,6 +787,8 @@ async function handleStreamOnline(event) {
     const streamer = await lookupStreamer(broadcasterId);
     if (!streamer) { logger.info(`${LOG} stream.online for untracked ${login || broadcasterId}`); return 'untracked'; }
     logger.info(`${LOG} ${login} went LIVE — announcing (streamer_id ${streamer.streamer_id})`);
+    // Feed latency ledger: this receipt is the detection time of the broadcast (core/feeds/latency-ledger.js).
+    noteLiveDetected('twitch', streamer.username, 'push', Date.now(), { override: true });
     checkStreamerNow(streamer.streamer_id, { forceLive: true }).catch(err =>
         logger.error(`${LOG} immediate announce failed for ${login}: ${err.message}`));
     return 'announced';

@@ -50,9 +50,13 @@ const settlesWithin = (p, ms) => Promise.race([
 test('H-314 as it was: a promise pool whose .pool is itself never settles a parameterised query', async () => {
     const { pool } = makePool({ guarded: false });
     pool.pool = pool; // what `module.exports = pool; module.exports.pool = pool;` did in utils/db.cjs
-    const p = pool.execute('SELECT ?', [1]);
-    p.catch(() => {});
-    assert.equal(await settlesWithin(p, 300), false);
+    // mysql2 <= 3.22 never settled; 3.24 throws at once (TypeError on the missing connection config). Never a result.
+    let outcome;
+    try {
+        const p = pool.execute('SELECT ?', [1]);
+        outcome = await Promise.race([p.then(() => 'resolved', () => 'rejected'), new Promise((r) => setTimeout(() => r('pending'), 300))]);
+    } catch { outcome = 'threw'; }
+    assert.notEqual(outcome, 'resolved');
 });
 
 test('the guard refuses a pool whose .pool is not the core pool', () => {

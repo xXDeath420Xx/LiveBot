@@ -160,6 +160,6 @@
 </section>
 <% } %>
 <% } %>
-<script type="application/json" id="vc-data"><%- JSON.stringify({ status: st, consentVersion: consent.version, limits }).replace(/</g, '\\u003c') %></script>
+<script type="application/json" id="vc-data"><%- (JSON.stringify({ status: st, consentVersion: consent.version, limits }) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %></script>
 <script src="/js/voice-clone.js" defer></script>
 <%- include('_foot') %>

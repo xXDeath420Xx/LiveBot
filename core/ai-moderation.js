@@ -53,13 +53,17 @@ import L, {
     shouldEscalate, decideAction, contentKey, cosine, hintedCategory, weeklyReport, fenceSafe, signalWeight,
 } from './ai-moderation-logic.js';
 import { linkSignalsBest, domainAgeSignal, extractInviteCodes, inviteSignals } from './link-intel-logic.js';
+import autoLogic from './auto-escalation-logic.js';
+import { fromImageKey, sameImage, IMAGE_KEY_RE } from './image-fingerprint.js';
 import { domainAgeDays, resolveInvite } from './link-intel.js';
+import { screenQueue, classifyQueue, HeavySkip } from './heavy-queue.js';
 
 const LOG = '[AIMod]';
 const mt = () => import('./message-threats.js');
 const pdm = () => import('./phishing-detection-manager.js');
 const ocr = () => import('./scam-image-ocr.js');
 const images = () => import('./message-images.js');
+const autoEsc = () => import('./auto-escalation.js');
 
 // ── providers ────────────────────────────────────────────────────────────────
 
@@ -69,7 +73,8 @@ const TRIAGE = parseOllamaEndpoints(process.env.AI_MOD_TRIAGE || 'http://127.0.0
 const ESCALATE = parseOllamaEndpoints(process.env.AI_MOD_ESCALATE || 'http://127.0.0.1:11434#qwen3.6:35b-a3b', 'qwen3.6:35b-a3b');
 const EMBED = parseOllamaEndpoints(process.env.AI_MOD_EMBED || 'http://127.0.0.1:11435#nomic-embed-text,http://127.0.0.1:11434#nomic-embed-text', 'nomic-embed-text');
 const GEMINI_MODEL = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
-const geminiKey = () => process.env.GOOGLE_API_KEY || process.env.GOOGLE_AI_KEY;
+// Free key first, paid key only on quota errors, monthly cap on the paid key (utils/gemini-client.js).
+const geminiClient = () => import('../utils/gemini-client.js');
 const TIMEOUTS = { triage: 6000, escalate: 15000, cloud: 10000, embed: 3000 };
 const PER_MINUTE = { local: Math.max(1, Number(process.env.AI_MOD_PER_MINUTE) || 90), cloud: Math.max(1, Number(process.env.AI_MOD_CLOUD_PER_MINUTE) || 20) };
 const DOWN_MS = 60_000;
@@ -110,12 +115,14 @@ async function geminiCall({ system, user }) {
         },
     };
     if (transport) return transport({ kind: 'gemini', endpoint: { url: 'gemini', model: GEMINI_MODEL }, body });
-    if (!geminiKey()) throw new Error('no Gemini key');
-    const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': geminiKey() }, body: JSON.stringify(body), signal: AbortSignal.timeout(TIMEOUTS.cloud),
-    });
-    const json = await res.json().catch(() => null);
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const g = await geminiClient();
+    if (!g.geminiConfigured()) throw new Error('no Gemini key');
+    let json;
+    try {
+        ({ json } = await g.geminiGenerate({ model: GEMINI_MODEL, body, feature: 'ai_moderation', timeoutMs: TIMEOUTS.cloud }));
+    } catch (err) {
+        throw err?.status ? new Error(`HTTP ${err.status}`) : err;
+    }
     if (json?.promptFeedback?.blockReason) throw new Error(`blocked: ${json.promptFeedback.blockReason}`);
     const cand = json?.candidates?.[0];
     if (!cand || ['SAFETY', 'PROHIBITED_CONTENT', 'BLOCKLIST', 'SPII'].includes(cand.finishReason)) throw new Error(`blocked: ${cand?.finishReason || 'empty'}`);
@@ -207,7 +214,9 @@ export async function classify(scopeId, { text, ocrText = '', context = [], sign
     if (inflight.has(key)) return inflight.get(key);
     if (m.local + m.cloud >= dailyCap) return none('capped');
 
-    const run = (async () => {
+    // The model calls go through the bounded per-process queue (core/heavy-queue.js): at most classifyQueue's
+    // concurrency at once; when it is full the answer is 'overloaded' (no verdict), as when the models are down.
+    const run = classifyQueue.run(async () => {
         const started = Date.now();
         const prompt = buildPrompt({ text, ocrText, context, signals, platform });
         let out = null;
@@ -258,7 +267,11 @@ export async function classify(scopeId, { text, ocrText = '', context = [], sign
         if (!out.classification.weak) cache.set(key, { at: Date.now(), result });
         if (cache.size > CACHE_MAX) cache.delete(cache.keys().next().value);
         return result;
-    })().finally(() => inflight.delete(key));
+    }).catch((err) => {
+        if (!(err instanceof HeavySkip)) throw err;
+        noteShed(err, scopeId);
+        return none('overloaded');
+    }).finally(() => inflight.delete(key));
     inflight.set(key, run);
     return run;
 }
@@ -343,7 +356,7 @@ export async function addSemantic(n, key, signals, score) {
 // ── signatures + signal weights (cached, reloaded every 10 minutes) ─────────
 
 const SIG_TTL_MS = 10 * 60_000;
-let sigs = { at: 0, text: new Map(), domain: new Map(), invite: new Map(), vectors: [] };
+let sigs = { at: 0, text: new Map(), domain: new Map(), invite: new Map(), vectors: [], images: [] };
 let sigLoading = null;
 let stats = { at: 0, byGuild: new Map() };
 
@@ -355,7 +368,7 @@ async function loadSignatures(force = false) {
             const [rows] = await pool.query(
                 `SELECT id, scope_guild_id, kind, value_hash, value, embedding, category FROM ai_mod_signatures
                   WHERE confirmations > false_positives ORDER BY last_hit_at DESC LIMIT 20000`);
-            const next = { at: Date.now(), text: new Map(), domain: new Map(), invite: new Map(), vectors: [] };
+            const next = { at: Date.now(), text: new Map(), domain: new Map(), invite: new Map(), vectors: [], images: [] };
             for (const r of rows) {
                 const entry = { id: r.id, scope: r.scope_guild_id, category: r.category };
                 const put = (map, k) => { const l = map.get(k) || []; l.push(entry); map.set(k, l); };
@@ -364,6 +377,10 @@ async function loadSignatures(force = false) {
                 else if (r.kind === 'invite_guild') put(next.invite, String(r.value || ''));
                 else if (r.kind === 'embedding' && r.embedding && next.vectors.length < 4000) {
                     try { next.vectors.push({ ...entry, vec: JSON.parse(r.embedding) }); } catch { /* bad row */ }
+                } else if (r.kind === 'image' && next.images.length < 4000) {
+                    // A scam picture staff confirmed (migration 492): its fingerprint key only, never the picture.
+                    const fp = fromImageKey(r.value);
+                    if (fp?.usable) next.images.push({ ...entry, fp });
                 }
             }
             sigs = next;
@@ -392,6 +409,40 @@ async function loadStats() {
 }
 
 const visible = (list, scopeId, useNetwork) => (list || []).filter(e => e.scope === scopeId || (useNetwork && e.scope === '0'));
+
+/**
+ * An exact confirmed text signature for this message text (the same key messageSignals uses without image text), or
+ * null. core/auto-escalation.js asks at first sight, before the other filters.
+ */
+export async function knownTextSignature(guildId, text, useNetwork = true) {
+    if (!String(text || '').trim()) return null;
+    const sg = await loadSignatures();
+    const hit = visible(sg.text.get(contentKey(`${text}\n`)), guildId, useNetwork);
+    return hit.length ? { id: hit[0].id, category: hit[0].category, scope: hit[0].scope } : null;
+}
+
+/** Are there confirmed scam pictures this server can compare with (its own, or the network list)? */
+export async function hasImageSignatures(guildId, useNetwork = true) {
+    const sg = await loadSignatures();
+    return sg.images.some(e => e.scope === guildId || (useNetwork && e.scope === '0'));
+}
+
+/**
+ * The same picture as a scam staff confirmed (ai_mod_signatures kind 'image'), under any name or size, or null.
+ * @param {Array} fps   fingerprints (core/image-fingerprint.js messageImageFingerprints)
+ */
+export async function knownImageSignature(guildId, fps, useNetwork = true) {
+    if (!fps?.length) return null;
+    const sg = await loadSignatures();
+    for (const e of sg.images) {
+        if (!(e.scope === guildId || (useNetwork && e.scope === '0'))) continue;
+        for (const fp of fps) {
+            const m = sameImage(fp, e.fp);
+            if (m) return { id: e.id, category: e.category, scope: e.scope, distance: m.distance };
+        }
+    }
+    return null;
+}
 
 async function weightsFor(scopeId) {
     const s = await loadStats();
@@ -446,6 +497,17 @@ export async function getConfig(guildId) {
     } catch { return { ...configFrom(null), timeoutMinutes: 60, hasRow: false, migrated: false }; }
 }
 
+let shareChosenCol = null;
+async function hasShareChosenColumn() {
+    if (shareChosenCol !== null) return shareChosenCol;
+    try {
+        const [rows] = await pool.query(
+            "SELECT 1 FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = 'phishing_config' AND column_name = 'ai_mod_share_chosen'");
+        shareChosenCol = rows.length > 0;
+    } catch { return false; }
+    return shareChosenCol;
+}
+
 /** Save from the dashboard. patch keys: enabled, actions{}, cloud, shareNetwork, useNetwork, scanImages, dailyCap, minConfidence, timeoutMinutes */
 export async function saveConfig(guild, patch = {}, by = null) {
     const values = {};
@@ -461,6 +523,10 @@ export async function saveConfig(guild, patch = {}, by = null) {
     }
     for (const [k, col] of [['shareNetwork', 'ai_mod_share_network'], ['useNetwork', 'ai_mod_use_network'], ['scanImages', 'ai_mod_images']]) {
         if (k in patch) values[col] = patch[k] ? 1 : 0;
+    }
+    // Saving the sharing switch is a choice (on or off) that the on-by-default rollout never overrides (migration 492).
+    if ('shareNetwork' in patch) {
+        if (await hasShareChosenColumn()) values.ai_mod_share_chosen = 1;
     }
     if ('dailyCap' in patch) {
         const n = Math.round(Number(patch.dailyCap));
@@ -594,6 +660,31 @@ const signalText = (s) => `${s.id.replace(/_/g, ' ')}${s.detail ? ` (${String(s.
  * @returns {Promise<{ screened:boolean, band?:string, score?:number, decision?:object, outcome?:string }>}
  */
 export async function screenMessage(message, { edited = false } = {}) {
+    // Cheap exits before queueing (the same as the first checks of screenMessageNow).
+    if (!message?.guild || !message.author || message.author.bot || message.webhookId || message.system) return { screened: false };
+    if (!message.content && !((message.attachments?.size || 0) > 0)) return { screened: false };
+    // One channel's messages are screened one at a time, in the order they arrived (verdicts in order per channel);
+    // channels run side by side up to screenQueue's concurrency. Edits are low priority: shed first under load.
+    try {
+        return await screenQueue.run(() => screenMessageNow(message, { edited }), { key: message.channel?.id ?? message.guild.id, low: edited });
+    } catch (err) {
+        if (err instanceof HeavySkip) { noteShed(err, message.guild.id); return { screened: false, skipped: err.reason }; }
+        logger.warn(`${LOG} screen failed: ${err.message}`);
+        return { screened: false };
+    }
+}
+
+// Shed work is logged at most once a minute per queue and reason (the counts are on the perf line, heavyq_*).
+const shedLogged = new Map();
+function noteShed(err, scope) {
+    const k = `${err.queue}:${err.reason}`;
+    const last = shedLogged.get(k) || 0;
+    if (Date.now() - last < 60_000) return;
+    shedLogged.set(k, Date.now());
+    logger.warn(`[HeavyQueue] ${err.queue} shed work (${err.reason}); first in this minute: scope ${scope}`);
+}
+
+async function screenMessageNow(message, { edited = false } = {}) {
     try {
         if (!message?.guild || !message.author || message.author.bot || message.webhookId || message.system) return { screened: false };
         const hasImages = (message.attachments?.size || 0) > 0;
@@ -615,7 +706,7 @@ export async function screenMessage(message, { edited = false } = {}) {
             if (newish || score >= 1) {
                 try {
                     const imgs = (await images()).imageAttachments(message);
-                    if (imgs.length) ocrText = (await (await ocr()).scanImages(imgs, { ocr: true })).text || '';
+                    if (imgs.length) ocrText = (await (await ocr()).scanImages(imgs, { ocr: true, low: true })).text || '';
                 } catch { ocrText = ''; }
                 if (ocrText) {
                     sig = await messageSignals(message, cfg, { ocrText });
@@ -667,8 +758,10 @@ export async function screenMessage(message, { edited = false } = {}) {
             `${label}, ${pct}%${ai?.classification?.reason ? `: ${ai.classification.reason}` : b === 'known' ? ': matches a confirmed scam' : ''}`,
             ai?.model ? `Decided by ${ai.model}${ai.tier === 'escalate' ? ' (escalated)' : ''}${ai.cached ? ', cached' : ''}` : 'Decided by a confirmed signature (no AI call)',
             ...(edited ? ['The message was edited into this'] : []),
+            // "Ban when certain, otherwise alert": say why this one is a card and not a ban.
+            ...(decision.belowBanGate ? [`Set to ban when certain: ${decision.why}.`] : []),
         ];
-        const res = await threats.enforce({
+        const enforceArgs = {
             guild: message.guild, member: message.member, user: message.author, message, channel: message.channel,
             source: 'ai_moderation', action: { log: 'review', delete: 'delete', timeout: 'timeout', ban: 'ban' }[decision.action] || 'review',
             timeoutMinutes: cfg.timeoutMinutes, reasonKind: 'ai_moderation', reasonExtra: `AI moderation: ${label}`,
@@ -680,7 +773,18 @@ export async function screenMessage(message, { edited = false } = {}) {
                 reason: ai?.classification?.reason ?? null, provider: ai?.provider ?? 'signature', model: ai?.model ?? null, tier: ai?.tier ?? null,
                 score, band: b, signals: sig.signals.map(s => s.id), key: sig.key, platform: 'discord', edited, sample: entry.sample,
             } },
-        });
+        };
+        // Automatic escalation (core/auto-escalation.js): a card-level verdict that is part of a multi-channel wave, or
+        // matches something already known to be bad, is acted on instead of only carded (when the server has it on).
+        const flag = autoLogic.aiFlagFrom({ decision, classification: ai?.classification ?? null, cached: !!ai?.cached, score, signals: sig.signals, known: b === 'known', text: message.content || '' });
+        if (flag) {
+            const esc = await (await autoEsc()).onFlag(message, flag, { base: enforceArgs }).catch(() => null);
+            if (esc?.acted) return { screened: true, band: b, score, decision, outcome: esc.outcome, escalated: esc.trigger };
+            if (esc?.capped) enforceArgs.reasons.push('Not acted on automatically: the daily limit of automatic actions is used up.');
+            if (esc?.breaker) enforceArgs.reasons.push('Not acted on automatically: automatic bans are paused by the circuit breaker.');
+        }
+        const res = await threats.enforce(enforceArgs);
+        if (flag && res?.detectionId) (await autoEsc()).noteDetection(message, 'ai_moderation', res.detectionId);
         return { screened: true, band: b, score, decision, outcome: res?.outcome };
     } catch (err) {
         logger.warn(`${LOG} screen failed: ${err.message}`);
@@ -769,6 +873,8 @@ async function learnConfirmed(guildId, ev, cfg) {
     for (const scope of scopes) {
         if (ev.key) await upsertSignature(scope, 'text', ev.key, { category, sourceGuildId: guildId });
         for (const h of (ev.hosts || []).slice(0, 5)) await upsertSignature(scope, 'domain', h, { category: 'malicious_link', sourceGuildId: guildId });
+        // The pictures of the confirmed message, as fingerprint keys taken when it was flagged (evidence.image_hashes).
+        for (const k of (ev.images || []).slice(0, 4)) await upsertSignature(scope, 'image', k, { category, sourceGuildId: guildId });
     }
     if (ev.sample && ev.key) {
         const vec = await embed(normalise(ev.sample).folded.slice(0, 1000));
@@ -782,6 +888,13 @@ async function learnConfirmed(guildId, ev, cfg) {
 }
 
 async function learnFine(guildId, ev) {
+    const imgs = (ev.images || []).slice(0, 4).map(k => crypto.createHash('sha256').update(String(k).toLowerCase()).digest('hex'));
+    if (imgs.length) {
+        await pool.execute(
+            `UPDATE ai_mod_signatures SET false_positives = false_positives + 1 WHERE kind = 'image' AND value_hash IN (${imgs.map(() => '?').join(',')}) AND scope_guild_id IN (?, '0')`,
+            [...imgs, guildId]).catch(() => {});
+        if (!ev.key) await loadSignatures(true);
+    }
     if (ev.key) {
         await pool.execute(
             "UPDATE ai_mod_signatures SET false_positives = false_positives + 1 WHERE kind IN ('text','embedding') AND value_hash IN (?, ?) AND scope_guild_id IN (?, '0')",
@@ -801,7 +914,12 @@ export async function labelDetection(guild, detectionId, label, { by = null, sou
     const [[d]] = await pool.execute('SELECT id, user_id, message_id, source, content, evidence, matched_url FROM phishing_detections WHERE id = ? AND guild_id = ?', [detectionId, guild.id]);
     if (!d) return { ok: false, error: 'No such detection in this server.' };
     let ev = {};
-    try { ev = JSON.parse(d.evidence || '{}')?.ai_mod || {}; } catch { ev = {}; }
+    let images = [];
+    try {
+        const full = JSON.parse(d.evidence || '{}') || {};
+        ev = full.ai_mod || {};
+        images = (Array.isArray(full.image_hashes) ? full.image_hashes : []).map(String).filter(k => IMAGE_KEY_RE.test(k)).slice(0, 4);
+    } catch { ev = {}; }
     const category = ev.category || SOURCE_CATEGORY[d.source] || null;
     const signals = ev.signals?.length ? ev.signals : [`detector:${d.source}`];
     const [[prev]] = await pool.execute('SELECT label FROM ai_mod_labels WHERE guild_id = ? AND detection_id = ?', [guild.id, d.id]);
@@ -817,9 +935,9 @@ export async function labelDetection(guild, detectionId, label, { by = null, sou
     await bumpStats(guild.id, signals, label === 'confirmed' ? 'tp' : 'fp', 1);
     const cfg = await getConfig(guild.id);
     const hosts = String(d.matched_url || '').split(/\s+/).filter(h => /^[a-z0-9.-]+\.[a-z0-9-]{2,}$/i.test(h));
-    if (d.source === 'ai_moderation' || ev.key) {
-        if (label === 'confirmed') await learnConfirmed(guild.id, { ...ev, category, hosts, sample }, cfg);
-        else await learnFine(guild.id, ev);
+    if (d.source === 'ai_moderation' || ev.key || images.length) {
+        if (label === 'confirmed') await learnConfirmed(guild.id, { ...ev, category, hosts, sample, images }, cfg);
+        else await learnFine(guild.id, { ...ev, images });
     }
     void logFeatureEvent(() => (guild), 'automod.aiVerdict', () => ({
         title: label === 'confirmed' ? '✅ AI Moderation: Catch Confirmed' : '↩️ AI Moderation: Marked As Fine',
@@ -938,7 +1056,7 @@ export function providerStatus() {
     const row = (ep, role) => ({ role, url: ep.url.replace(/^https?:\/\//, ''), model: ep.model, ...(health.get(ep.url) || {}), down: isDown(ep.url) });
     return {
         triage: TRIAGE.map(e => row(e, 'triage')), escalate: ESCALATE.map(e => row(e, 'escalate')), embed: EMBED.map(e => ({ ...row(e, 'embed'), ...(health.get(`${e.url}#embed`) || {}), down: isDown(`${e.url}#embed`) })),
-        cloud: { configured: !!geminiKey(), model: GEMINI_MODEL, ...(health.get('gemini') || {}), down: isDown('gemini') },
+        cloud: { configured: !!(process.env.GOOGLE_AI_KEY || process.env.GOOGLE_AI_KEY_2 || process.env.GOOGLE_API_KEY), model: GEMINI_MODEL, ...(health.get('gemini') || {}), down: isDown('gemini') },
     };
 }
 
@@ -969,7 +1087,8 @@ export function weightsDescription() {
 export { CATEGORIES, CATEGORY_LABEL, ACTIONS, ACTION_LABEL, MAX_ACTION };
 
 export default {
-    classify, classifyScam, screenMessage, screenChat, getConfig, saveConfig, labelDetection, onReviewDecision, onMemberBanned, onMessageDeleted,
+    classify, classifyScam, screenMessage, screenChat, getConfig, saveConfig, labelDetection, onReviewDecision, onMemberBanned, onMessageDeleted, knownTextSignature,
+    knownImageSignature, hasImageSignatures,
     listCatches, report, signalTable, providerStatus, usage, dryRun, messageSignals, semanticFor, addSemantic, _setTransport,
     CATEGORIES, CATEGORY_LABEL, ACTIONS, ACTION_LABEL, MAX_ACTION,
 };

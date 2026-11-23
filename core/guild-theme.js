@@ -1,3 +1,4 @@
+import { registerInvalidator, publishInvalidate } from './cache-bus.js';
 import { EmbedBuilder } from 'discord.js';
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
@@ -260,7 +261,7 @@ export async function resetTheme(guildId) {
  * dashboard and the slash command both write, and a stale cache would make a
  * saved theme look like it silently failed.
  */
-export async function invalidate(guildId) {
+async function invalidateInProcess(guildId) {
     try {
         const [rows] = await pool.execute('SELECT * FROM guild_theme WHERE guild_id = ? AND enabled = 1', [guildId]);
         if (rows[0]) cache.set(guildId, rowToTheme(rows[0]));
@@ -284,3 +285,7 @@ export default {
     DEFAULT_THEME,
     THEME_SLOTS,
 };
+
+// Every process drops its copy when any process invalidates (cache bus (reliability phase 2), core/cache-bus.js).
+export function invalidate(...args) { const r = invalidateInProcess(...args); publishInvalidate('core/guild-theme.js#invalidate', args); return r; }
+registerInvalidator('core/guild-theme.js#invalidate', invalidateInProcess);

@@ -142,9 +142,9 @@ try { tcBotName = guild.members.me.displayName || tcBotName; tcBotAvatar = guild
 <script>
 (function() {
     var tcApi = '/api/guilds/<%= guild.id %>/twitch-clips';
-    var tcChannels = <%- JSON.stringify(tcChannels).replace(/</g, '\\u003c') %>;
-    var tcBot = <%- JSON.stringify({ name: tcBotName, avatar: tcBotAvatar }).replace(/</g, '\\u003c') %>;
-    var tcRoles = <%- JSON.stringify(tcRoles).replace(/</g, '\\u003c') %>;
+    var tcChannels = <%- (JSON.stringify(tcChannels) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %>;
+    var tcBot = <%- (JSON.stringify({ name: tcBotName, avatar: tcBotAvatar }) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %>;
+    var tcRoles = <%- (JSON.stringify(tcRoles) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %>;
     var feedsCache = [];
 
     function el(tag, cls, text) {

@@ -12,6 +12,7 @@
 //   GET    /stream/api/connections              -> list current user's connections
 //   DELETE /stream/api/connections/:platform    -> disconnect
 import express from 'express';
+import { sealSecret } from '../../utils/secret-field.js';
 import crypto from 'crypto';
 import { query } from '../../utils/db.js';
 import logger from '../../utils/logger.js';
@@ -119,7 +120,7 @@ router.get('/stream/connect/:platform/callback', ensureDiscordAuthed, async (req
       `INSERT INTO stream_destinations (stream_key_id, account_id, platform, resolution, name, rtmp_url, dest_stream_key, config_json, enabled, priority)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, 50)`,
       [streamKeyId, account.id, platform, meta.mode, dest.name || meta.label,
-       dest.rtmp_url || '', dest.dest_stream_key || '', dest.config ? JSON.stringify(dest.config) : null]
+       dest.rtmp_url || '', (await sealSecret(dest.dest_stream_key || '')) || '', dest.config ? JSON.stringify(dest.config) : null]
     );
     const flag = meta.mode === 'dynamic' ? 'connected_dynamic' : (dest.dest_stream_key ? 'connected' : 'connected_need_key');
     res.redirect('/stream?ok=' + flag + '&platform=' + platform);

@@ -1,17 +1,22 @@
 import { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle } from 'discord.js';
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
-import { getUserTweets, getUserProfile } from '../utils/platforms/twitter-api.js';
+import { getUserTweets, getUserTweetsDetailed, getUserProfile } from '../utils/platforms/twitter-api.js';
+import { claimPost, markSent, releaseClaim, knownIds, contentHash, twitterIdToMs } from './feeds/latency-ledger.js';
+import { reportOk, reportFail } from './feeds/feed-health.js';
 import { buildFeedContent } from './feed-message.js';
 import { resolveFeedTarget, pingProblem } from './feed-target.js';
 import { pollsGuild } from './guild-presence-logic.js';
+import { announceSocialPost } from './stream-bot/channel-basics/social-chat.js';   // wave A: new posts in stream chat
 
 // Cache for profile avatars
 const avatarCache = new Map();
 const AVATAR_CACHE_DURATION = 30 * 60 * 1000; // 30 minutes
 
 /**
- * Check all Twitter feeds and post new content
+ * Check all Twitter feeds and post new content (one bot client's servers). Kept for callers that still
+ * run per client; the scheduler now uses pollTwitterAccount() through the adaptive X poller
+ * (core/feeds/x-poller.js), which fetches each account once for every server that follows it.
  */
 async function checkTwitterFeeds(client) {
     try {
@@ -33,78 +38,150 @@ async function checkTwitterFeeds(client) {
     }
 }
 
+/** The bot client that serves a server's feeds (core/guild-presence-logic.js pollsGuild), or null. */
+export function feedClientFor(guildId, botManager = global.botManager) {
+    if (!botManager?.clients) return null;
+    for (const c of (botManager.allClientValues?.() || botManager.clients.values())) if (pollsGuild(c, guildId, botManager)) return c;
+    return null;
+}
+
 /**
- * Process a single Twitter feed
+ * Fetch one X account once and run every feed that follows it (any server, each through the bot that
+ * serves it). Reports the account's health; throws when the fetch failed (the poller backs off).
+ * Returns { posted, newestAt } for the adaptive poller.
+ * @param {string} username
+ * @param {object[]} feeds      twitter_feeds rows for this account
+ * @param {{path?: string, maxAgeMs?: number}} [opts]
  */
-async function processTwitterFeed(feed, client) {
+async function pollTwitterAccount(username, feeds, { path = 'poll', maxAgeMs } = {}) {
+    const user = String(username).replace(/^@/, '').toLowerCase();
+    // Servers no bot of ours is in are not fetched for (H-315), same as the per-client check.
+    const served = feeds.map(f => [f, feedClientFor(f.guild_id)]).filter(([, c]) => c);
+    if (!served.length) return { posted: 0, newestAt: null };
+    const detectedAt = Date.now();
+    // 20 posts, not 10: FxTwitter answers 404 in runs, and an account that posts a lot could roll more than 10 new
+    // posts past last_tweet_id during one run (selectNewTweets would then fall back to the snowflake comparison).
+    const r = await getUserTweetsDetailed(user, 20, { maxAgeMs });
+    if (r.ok) reportOk(`twitter:${user}`, { platform: 'twitter', label: `X @${user}` });
+    else reportFail(`twitter:${user}`, r.error || 'fetch failed', { platform: 'twitter', label: `X @${user}` });
+    if (!r.ok) {
+        const err = new Error(r.error || 'fetch failed');
+        if (r.soft) err.soft = true;    // FxTwitter's 404 runs: the poller backs off without an error log
+        throw err;
+    }
+    let posted = 0;
+    for (const [feed, client] of served) {
+        posted += await processTwitterFeed(feed, client, { tweets: r.tweets, detectedAt, path });
+    }
+    const newest = r.tweets.map(t => (t.is_retweet ? null : twitterIdToMs(t.id))).filter(Boolean);
+    return { posted, newestAt: newest.length ? Math.max(...newest) : null };
+}
+
+/**
+ * Which of the fetched tweets (newest first) are new for this feed, oldest first.
+ * Pure. `known` holds ids the ledger already has for this channel.
+ *  - Normally: everything above last_tweet_id in timeline order.
+ *  - last_tweet_id not in the list (deleted tweet, or more than a page arrived): originals newer than it
+ *    by snowflake time; reposts are skipped then, because a repost keeps the ORIGINAL (older) id.
+ *  - No last_tweet_id yet (a new feed): only the newest one, so adding a feed does not post a page of history.
+ */
+export function selectNewTweets(tweets, lastTweetId, known = new Set()) {
+    const list = tweets.filter(t => t?.id);
+    const big = (v) => { try { return BigInt(String(v)); } catch { return null; } };
+    let fresh;
+    if (!lastTweetId) {
+        fresh = list.slice(0, 1);
+    } else {
+        const idx = list.findIndex(t => String(t.id) === String(lastTweetId));
+        if (idx >= 0) fresh = list.slice(0, idx);
+        else {
+            const last = big(lastTweetId);
+            fresh = last == null ? [] : list.filter(t => !t.is_retweet && big(t.id) != null && big(t.id) > last);
+        }
+    }
+    return fresh.filter(t => !known.has(String(t.id))).reverse();
+}
+
+/**
+ * Process a single Twitter feed. With `opts.tweets` it uses tweets already fetched (pollTwitterAccount);
+ * without, it fetches them itself. Returns how many tweets it posted.
+ */
+async function processTwitterFeed(feed, client, opts = {}) {
     try {
         const username = feed.twitter_username.replace(/^@/, '');
+        const detectedAt = opts.detectedAt || Date.now();
+        const path = opts.path || 'poll';
 
         // Fetch recent tweets using the new API wrapper
-        const tweets = await getUserTweets(username, 10);
+        const tweets = opts.tweets || await getUserTweets(username, 10);
 
         if (!tweets || tweets.length === 0) {
             logger.debug(`[TwitterFeed] No tweets found for @${username}`);
-            return;
+            return 0;
         }
-
-        // Get profile avatar (cached)
-        const avatar = await getCachedAvatar(username);
 
         // Filter tweets based on feed settings
         const filteredTweets = filterTweets(tweets, feed);
 
-        // Find new tweets (after last_tweet_id)
-        const newTweets = [];
-        for (const tweet of filteredTweets) {
-            // If we've seen this tweet before, stop
-            if (tweet.id === feed.last_tweet_id) {
-                break;
-            }
-            newTweets.unshift(tweet); // Add oldest first
-        }
+        // New tweets after last_tweet_id, oldest first, minus any the ledger says this channel already has
+        // (a restart, or two checks racing). See selectNewTweets.
+        const known = await knownIds('twitter', feed.channel_id, filteredTweets.map(t => t.id));
+        const newTweets = selectNewTweets(filteredTweets, feed.last_tweet_id, known);
 
-        if (newTweets.length === 0) {
-            return;
-        }
+        if (newTweets.length === 0) return 0;
+
+        // Get profile avatar (cached)
+        const avatar = await getCachedAvatar(username);
 
         // Get Discord channel
         const guild = client.guilds.cache.get(feed.guild_id);
         if (!guild) {
             logger.warn(`[TwitterFeed] Guild ${feed.guild_id} not found`);
-            return;
+            return 0;
         }
 
         // Threads too (an archived one is reopened first): see core/feed-target.js.
         const { channel, problem } = await resolveFeedTarget(client, feed.channel_id, { guildId: feed.guild_id });
         if (!channel) {
             logger.warn(`[TwitterFeed] Feed ${feed.id} in ${guild.name}: ${problem}`);
-            return;
+            return 0;
         }
         const pingIssue = pingProblem(guild, channel, feed.ping_role_id);
         if (pingIssue) logger.warn(`[TwitterFeed] Feed ${feed.id}: ${pingIssue}`);
 
-        // Post new tweets — track last SUCCESSFUL post so we don't skip tweets
-        // if posting fails (missing emoji access, rate limits, perm issues, etc.)
+        // Post new tweets oldest first. The cursor only moves past tweets that went out (or were already in
+        // the channel): a failed send stops here, so that tweet and the ones after it are retried next check.
         let lastSuccessId = null;
         let successCount = 0;
         let failCount = 0;
         for (const tweet of newTweets) {
+            const claim = await claimPost({
+                platform: 'twitter', sourceId: tweet.id, channelId: feed.channel_id, guildId: feed.guild_id, feedId: feed.id,
+                contentHash: tweet.is_retweet ? null : contentHash(tweet.text),
+                publishedAt: tweet.is_retweet ? null : (twitterIdToMs(tweet.id) || tweet.created_at), detectedAt, path,
+            });
+            if (!claim.ok) {
+                logger.info(`[TwitterFeed] Not posting ${tweet.id} for @${username} in #${channel.name}: ${claim.reason}`);
+                lastSuccessId = tweet.id;
+                continue;
+            }
             try {
-                await postTweetEmbed(channel, tweet, feed, avatar);
+                const sent = await postTweetEmbed(channel, tweet, feed, avatar);
+                await markSent(claim.ref, { messageId: sent?.id });
                 lastSuccessId = tweet.id;
                 successCount++;
-                // Small delay between posts
-                await new Promise(resolve => setTimeout(resolve, 500));
+                // Small gap between posts so a burst reads in order
+                if (newTweets.length > 1) await new Promise(resolve => setTimeout(resolve, 250));
             } catch (postError) {
                 failCount++;
+                await releaseClaim(claim.ref);
                 logger.error(`[TwitterFeed] Error posting tweet ${tweet.id} for @${username} in #${channel.name}:`, postError);
+                break;
             }
         }
 
-        // Only advance the high-water mark if at least one post succeeded.
-        // If all posts failed (e.g. invalid emoji, channel perms), leave
-        // last_tweet_id alone so the next cycle retries.
+        // Only advance the high-water mark past what went out. If the first post failed (e.g. invalid emoji,
+        // channel perms), leave last_tweet_id alone so the next cycle retries.
         if (lastSuccessId) {
             await pool.execute(
                 'UPDATE twitter_feeds SET last_tweet_id = ? WHERE id = ?',
@@ -114,12 +191,14 @@ async function processTwitterFeed(feed, client) {
 
         if (failCount > 0) {
             logger.warn(`[TwitterFeed] @${username} → #${channel.name}: ${successCount} posted, ${failCount} failed (last_tweet_id ${lastSuccessId ? 'advanced to ' + lastSuccessId : 'left unchanged for retry'})`);
-        } else {
+        } else if (successCount) {
             logger.info(`[TwitterFeed] Posted ${successCount} new tweet(s) from @${username} to #${channel.name}`);
         }
+        return successCount;
 
     } catch (error) {
         logger.warn(`[TwitterFeed] Failed to process feed for @${feed.twitter_username}:`, error.message);
+        return 0;
     }
 }
 
@@ -211,12 +290,13 @@ async function postTweetEmbed(channel, tweet, feed, avatar) {
     });
 
     // Send the message
-    await channel.send({
+    const sent = await channel.send({
         content: content ?? null,
         allowedMentions,
         embeds: [embed],
         components: [row]
     });
+    announceSocialPost({ kind: 'x', handle: feed.twitter_username, name: tweet.author?.name || feed.twitter_username, url: tweetUrl });
 
     // If there are additional images (2-4), send them in a follow-up
     if (feed.include_images !== 0 && tweet.media && tweet.media.length > 1) {
@@ -231,10 +311,13 @@ async function postTweetEmbed(channel, tweet, feed, avatar) {
                     .setImage(img.url)
             );
 
-            // Link embeds share the same URL to group them
-            await channel.send({ embeds: additionalEmbeds });
+            // Link embeds share the same URL to group them. The main post is already out, so a failure
+            // here must not make the caller retry (and double) it.
+            await channel.send({ embeds: additionalEmbeds }).catch(err =>
+                logger.warn(`[TwitterFeed] Extra images for ${tweet.id} not sent: ${err.message}`));
         }
     }
+    return sent;
 }
 
 /**
@@ -387,6 +470,8 @@ async function updateTwitterFeed(guildId, username, options) {
 
 export {
     checkTwitterFeeds,
+    pollTwitterAccount,
+    processTwitterFeed,
     addTwitterFeed,
     removeTwitterFeed,
     getTwitterFeeds,

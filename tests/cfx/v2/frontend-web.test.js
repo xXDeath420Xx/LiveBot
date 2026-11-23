@@ -150,7 +150,7 @@ describe('website: the core loop by clicking (desktop)', () => {
         await shot(page, 'web-desktop-grow-start');
 
         for (const [slot, name] of [[1, 'Sunmoss'], [2, 'Velvet Fern']]) {
-            await page.click(`[data-key="plot-${slot}"]`);
+            await page.locator(`[data-key="plot-${slot}"]`).click();
             await page.waitForSelector('dialog[open] .pick');
             await clickText(page, 'dialog[open] .pick', name);
             await toastSeen(page, `Planted ${name}`);
@@ -158,7 +158,7 @@ describe('website: the core loop by clicking (desktop)', () => {
         }
         await shot(page, 'web-desktop-grow-growing');
 
-        await page.click('[data-key="plot-2"]');
+        await page.locator('[data-key="plot-2"]').click();
         await page.waitForSelector('dialog[open] [data-key="water"]');
         await shot(page, 'web-desktop-plot-dialog');
         await page.keyboard.press('Escape');
@@ -171,59 +171,59 @@ describe('website: the core loop by clicking (desktop)', () => {
         await clickText(page, 'button', 'Harvest all');
         await toastSeen(page, 'Harvested');
 
-        await page.click('[data-key="tab-market"]');
+        await page.locator('[data-key="tab-market"]').click();
         await clickText(page, '.seg', 'Sell');
         await page.waitForSelector('[data-key="sell-all"]');
         await shot(page, 'web-desktop-market-sell');
-        await page.click('[data-key="sell-all"]');
+        await page.locator('[data-key="sell-all"]').click();
         await page.waitForSelector('dialog[open] .btn-primary');
-        await page.click('dialog[open] .btn-primary');
+        await page.locator('dialog[open] .btn-primary').click();
         await toastSeen(page, 'Sold');
 
         await h.boost(s.accountId, { cash: 250_000, level: 6 });
         await page.reload({ waitUntil: 'domcontentloaded' });
         await page.waitForSelector('[data-key="tab-upgrades"]');
 
-        await page.click('[data-key="tab-upgrades"]');
+        await page.locator('[data-key="tab-upgrades"]').click();
         await page.waitForSelector('[data-key="up-grow_lights"]');
-        await page.click('[data-key="up-grow_lights"]');
+        await page.locator('[data-key="up-grow_lights"]').click();
         await toastSeen(page, 'is now level 1');
         await shot(page, 'web-desktop-upgrades');
 
         await clickText(page, '.seg', 'Staff');
         await page.waitForSelector('[data-key="hire-gardener"]');
-        await page.click('[data-key="hire-gardener"]');
+        await page.locator('[data-key="hire-gardener"]').click();
         await toastSeen(page, 'Hired a Gardener');
         await shot(page, 'web-desktop-staff');
 
-        await page.click('[data-key="tab-breed"]');
+        await page.locator('[data-key="tab-breed"]').click();
         await page.waitForSelector('#parent-a');
         await page.select('#parent-a', '1');
         await page.select('#parent-b', '2');
         await page.waitForSelector('[data-key="start-cross"]:not([disabled])');
         await shot(page, 'web-desktop-breed-preview');
-        await page.click('[data-key="start-cross"]');
+        await page.locator('[data-key="start-cross"]').click();
         await toastSeen(page, 'Cross started');
         h.clock.offset += 3 * 3_600_000;
         await page.reload({ waitUntil: 'domcontentloaded' });
         await page.waitForSelector('[data-key="tab-breed"]');
-        await page.click('[data-key="tab-breed"]');
+        await page.locator('[data-key="tab-breed"]').click();
         await page.waitForSelector('[data-key="claim-cross"]:not([disabled])');
-        await page.click('[data-key="claim-cross"]');
+        await page.locator('[data-key="claim-cross"]').click();
         await toastSeen(page, 'New hybrid');
         await waitText(page, '.gallery-name', 'Sunmoss × Velvet Fern');
         await shot(page, 'web-desktop-breed');
 
-        await page.click('[data-key="tab-grow"]');
+        await page.locator('[data-key="tab-grow"]').click();
         await page.waitForSelector('[data-key="daily"]');
-        await page.click('[data-key="daily"]');
+        await page.locator('[data-key="daily"]').click();
         await toastSeen(page, 'Daily reward');
 
-        await page.click('[data-key="tab-profile"]');
+        await page.locator('[data-key="tab-profile"]').click();
         await page.waitForSelector('#gh-name');
-        await page.click('#gh-name', { clickCount: 3 });
+        await page.locator('#gh-name').click({ count: 3 });
         await page.type('#gh-name', 'Fern Fan');
-        await page.click('[data-key="name-save"]');
+        await page.locator('[data-key="name-save"]').click();
         await toastSeen(page, 'Name saved');
         await waitText(page, '.who-name', 'Fern Fan');
         await waitText(page, '#gh-name-help', 'You can change your name again in');
@@ -231,15 +231,15 @@ describe('website: the core loop by clicking (desktop)', () => {
         await waitText(page, '.stat dd');
         await shot(page, 'web-desktop-profile');
 
-        await page.click('[data-key="tab-market"]');
+        await page.locator('[data-key="tab-market"]').click();
         await clickText(page, '.seg', 'Orders');
         await shot(page, 'web-desktop-market-orders');
         await clickText(page, '.seg', 'Shop');
         await page.waitForSelector('[data-key="buy-seed-1-go"]');
-        await page.click('[data-key="buy-seed-1-go"]');
+        await page.locator('[data-key="buy-seed-1-go"]').click();
         await toastSeen(page, 'Bought 1 Sunmoss seeds');
         await shot(page, 'web-desktop-market-shop');
-        await page.click('[data-key="tab-grow"]');
+        await page.locator('[data-key="tab-grow"]').click();
         await sleep(200);
         await shot(page, 'web-desktop-grow');
         await noSideways(page, 'desktop grow');
@@ -263,11 +263,11 @@ describe('website: the core loop by clicking (desktop)', () => {
         const s = await h.devSignIn('web-player-2', 'Second');
         const p = await open('/greenhouse', { width: 318, height: 496, refreshToken: s.refreshToken });
         await p.page.waitForSelector('[data-key="tab-profile"]');
-        await p.page.click('[data-key="tab-profile"]');
+        await p.page.locator('[data-key="tab-profile"]').click();
         await p.page.waitForSelector('#gh-name');
-        await p.page.click('#gh-name', { clickCount: 3 });
+        await p.page.locator('#gh-name').click({ count: 3 });
         await p.page.type('#gh-name', 'Admin');
-        await p.page.click('[data-key="name-save"]');
+        await p.page.locator('[data-key="name-save"]').click();
         await waitText(p.page, '.toast-text', 'not allowed');
         await shot(p.page, 'web-318-rename-refused');
         await waitText(p.page, '.who-name', 'Second');
@@ -285,7 +285,7 @@ describe('website at 318 x 496', () => {
             ['breed', null], ['upgrades', 'Upgrades'], ['upgrades', 'Staff'], ['profile', null]
         ];
         for (const [tab, seg] of visits) {
-            await page.click(`[data-key="tab-${tab}"]`);
+            await page.locator(`[data-key="tab-${tab}"]`).click();
             if (seg) await clickText(page, '.seg', seg);
             await sleep(200);
             const name = `web-318-${tab}${seg ? `-${seg.toLowerCase()}` : ''}`;
@@ -293,9 +293,9 @@ describe('website at 318 x 496', () => {
             await shot(page, name);
             await axe(p, name);
         }
-        await page.click('[data-key="tab-grow"]');
+        await page.locator('[data-key="tab-grow"]').click();
         await page.waitForSelector('[data-key="plot-1"]');
-        await page.click('[data-key="plot-1"]');
+        await page.locator('[data-key="plot-1"]').click();
         await page.waitForSelector('dialog[open]');
         await noSideways(page, 'plant dialog');
         await shot(page, 'web-318-plant-dialog');
@@ -364,7 +364,7 @@ describe('website: state screens', () => {
             respond: { '/gh-api/api/v2/daily': { method: 'POST', status: 429, headers: { 'Retry-After': '30' }, body: { error: { code: 'RATE_LIMITED', message: 'Slow down a little and try again.' } } } }
         });
         await rl.page.waitForSelector('[data-key="daily"]');
-        await rl.page.click('[data-key="daily"]');
+        await rl.page.locator('[data-key="daily"]').click();
         await waitText(rl.page, '.toast-text', 'Slow down');
         await shot(rl.page, 'web-318-rate-limited');
         const toasts = await rl.page.$$eval('.toast-text', els => els.map(e => e.textContent));

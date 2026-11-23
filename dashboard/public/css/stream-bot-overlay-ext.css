@@ -1,0 +1,22 @@
+/*
+ * Wave 4b overlay types (public/js/stream-bot-overlay-ext.js): the Leaderboard and the Custom widget frame. Same fixed,
+ * stream-facing look as stream-bot-overlay.css: colours, font and size come from the overlay's settings (--sbo-*).
+ */
+.sbx-lb { box-sizing: border-box; padding: 16px 20px 14px; font-size: var(--sbo-size); line-height: 1.25; min-width: 260px; }
+.sbo-plate--none .sbx-lb { padding: 0; }
+.sbx-lb.is-in { animation: sbx-lb-in 420ms ease-out both; }
+@keyframes sbx-lb-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+.sbx-lb-title { margin: 0 0 2px; font-size: 1.05em; font-weight: 700; letter-spacing: 0.01em; }
+.sbx-lb-head { display: flex; justify-content: space-between; gap: 12px; margin: 0 0 10px; font-size: 0.68em; text-transform: uppercase; letter-spacing: 0.06em; opacity: 0.85; }
+.sbx-lb-board { color: var(--sbo-accent); font-weight: 700; }
+.sbx-lb-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.sbx-lb-row { display: grid; grid-template-columns: 1.6em minmax(0, 1fr) auto; align-items: baseline; gap: 10px; font-variant-numeric: tabular-nums; }
+.sbx-lb-row.is-empty { display: block; opacity: 0.7; font-size: 0.85em; }
+.sbx-lb-place { font-weight: 700; opacity: 0.75; text-align: right; }
+.sbx-lb-row.is-top1 .sbx-lb-place { color: var(--sbo-accent); opacity: 1; }
+.sbx-lb-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.sbx-lb-value { font-size: 0.82em; opacity: 0.9; white-space: nowrap; }
+.sbx-lb-note, .sbx-lb-empty { margin: 10px 0 0; font-size: 0.6em; opacity: 0.75; }
+@media (prefers-reduced-motion: reduce) { .sbx-lb.is-in { animation: none; } }
+
+.sbx-widget-frame { position: absolute; inset: 0; width: 1920px; height: 1080px; border: 0; background: transparent; color-scheme: normal; }

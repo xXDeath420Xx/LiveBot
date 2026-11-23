@@ -32,6 +32,13 @@
     <meta name="csrf-token" content="<%= typeof csrfToken !== 'undefined' ? csrfToken : '' %>">
     <title>Manage <%= guild.name %> - CertiFried MultiTool</title>
     <link rel="icon" type="image/png" href="/images/CertiFried.png">
+    <link rel="manifest" href="/manifest.webmanifest">
+    <link rel="apple-touch-icon" href="/icons/apple-touch-icon-180.png">
+    <meta name="mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-title" content="CertiFried">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <script src="/js/pwa.js" defer></script>
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
     <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
     <style>
@@ -785,8 +792,11 @@
         'stat-roles': 'Stat Roles',
         'logging': 'Logging',
         'action-log': 'Action Log',
+        'message-lookup': 'Message Lookup',
         'analytics': 'Analytics',
         'serverstats': 'Server Stats',
+        'insights': 'Server Insights',
+        'mod-accuracy': 'Moderation Accuracy',
         'emojistats': 'Emoji Stats',
         'emoji-manager': 'Emoji Manager',
         'feeds': 'Social Feeds',
@@ -922,7 +932,7 @@
     })();
     const stateLabel = { on: 'On', off: 'Off' };
     %>
-    <script type="application/json" id="cfNavData"><%- JSON.stringify({ guildId: String(guild.id), guildName: String(guild.name || ''), guildIcon: guild.icon || null, page: page || 'overview', sections: navIndex, indexVersion: locals.settingsIndexVersion || 0 }).replace(/</g, '\\u003c') %></script>
+    <script type="application/json" id="cfNavData"><%- (JSON.stringify({ guildId: String(guild.id), guildName: String(guild.name || ''), guildIcon: guild.icon || null, page: page || 'overview', sections: navIndex, indexVersion: locals.settingsIndexVersion || 0 }) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %></script>
 
     <!-- Navbar -->
     <nav class="navbar">
@@ -1186,6 +1196,8 @@
                     'stat-roles': { partial: 'stat-roles', data: { guild, statroles: statroleConfigs, statroleConfigs, statroleGrantCounts: locals.statroleGrantCounts || {}, roles } },
                     'logging': { partial: 'logging', data: { guild, settings: logConfig, auditLogs: typeof auditLogs !== 'undefined' ? auditLogs : [], channels, channelSettingsMap: typeof channelSettingsMap !== 'undefined' ? channelSettingsMap : new Map() } },
                     'action-log': { partial: 'action-log', data: { guild, actionLogs: typeof actionLogs !== 'undefined' ? actionLogs : [] } },
+                    // Fully API-driven (/api/guilds/:id/message-lookup): needs nothing but the guild.
+                    'message-lookup': { partial: 'message-lookup', data: { guild } },
                     'analytics': { partial: 'analytics', data: { guild, serverStats: typeof serverStats !== 'undefined' ? serverStats : [] } },
                     'feeds': { partial: 'feeds', data: { guild, guildId: guild.id, redditFeeds, youtubeFeeds, twitterFeeds, blueskyFeeds: (locals.blueskyFeeds || []), rssFeeds: (locals.rssFeeds || []), channels } },
                     'twitch-schedules': { partial: 'streaming', tab: 'schedules', data: streamingData },
@@ -1221,6 +1233,8 @@
                     'achievements': { partial: 'achievements', data: { guild } },
                     'serverstats': { partial: 'serverstats', data: { guild, statDisplayChannels: typeof statDisplayChannels !== 'undefined' ? statDisplayChannels : [], voiceChannels: typeof voiceChannels !== 'undefined' ? voiceChannels : [] } },
                     'emojistats': { partial: 'emojistats', data: { guild } },
+                    'insights': { partial: 'insights', data: { guild } },
+                    'mod-accuracy': { partial: 'mod-accuracy', data: { guild } },
                     'emoji-manager': { partial: 'emoji-manager', data: { guild } },
                     'confessions': { partial: 'confessions', data: { guild, channels } },
                     'timecapsules': { partial: 'timecapsules', data: { guild } },
@@ -1292,14 +1306,14 @@
                     -->
                     <script>
                         // Which tab this page opens on, for partials that serve more than one page.
-                        window.MANAGE_PAGE = <%- JSON.stringify(page) %>;
-                        window.MANAGE_PAGE_TAB = <%- JSON.stringify(activePage.tab || null) %>;
+                        window.MANAGE_PAGE = <%- (JSON.stringify(page) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %>;
+                        window.MANAGE_PAGE_TAB = <%- (JSON.stringify(activePage.tab || null) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %>;
                         Discord.init({
                             guildId: '<%= guild.id %>',
-                            channels: <%- JSON.stringify((channels || []).map(c => ({ id: c.id, name: c.name }))) %>,
-                            voiceChannels: <%- JSON.stringify((voiceChannels || []).map(c => ({ id: c.id, name: c.name }))) %>,
-                            categories: <%- JSON.stringify((categories || []).map(c => ({ id: c.id, name: c.name }))) %>,
-                            roles: <%- JSON.stringify((roles || []).map(r => ({ id: r.id, name: r.name, color: r.color }))) %>
+                            channels: <%- (JSON.stringify((channels || []).map(c => ({ id: c.id, name: c.name }))) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %>,
+                            voiceChannels: <%- (JSON.stringify((voiceChannels || []).map(c => ({ id: c.id, name: c.name }))) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %>,
+                            categories: <%- (JSON.stringify((categories || []).map(c => ({ id: c.id, name: c.name }))) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %>,
+                            roles: <%- (JSON.stringify((roles || []).map(r => ({ id: r.id, name: r.name, color: r.color }))) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %>
                         });
                     </script>
                     <%# "What this does" + Recommended settings (core/page-help.js); cf-settings.js moves it under the page title. %>
@@ -1327,6 +1341,9 @@
                 <div class="cf-stat" data-sec="protection"><dt><span class="cf-stat-icon" aria-hidden="true"><i class="fas fa-circle-play"></i></span>Live now</dt><dd class="cf-num"><% if (liveCount > 0) { %><span class="cf-live-dot" aria-hidden="true"></span><% } %><%= liveCount %></dd></div>
                 <div class="cf-stat" data-sec="media"><dt><span class="cf-stat-icon" aria-hidden="true"><i class="fas fa-people-group"></i></span>Stream teams</dt><dd class="cf-num"><%= teamSubscriptions.length %></dd></div>
             </dl>
+
+            <%# Bot permissions the enabled features need but lost (core/perm-drift.js, daily). %>
+            <%- include('partials/manage/_perm-drift-banner', { guild, permDrift: locals.permDrift || null }) %>
 
             <%# Last 7 days: messages, joins and leaves (services/manage-sections.js LOADERS.overview). %>
             <%- include('partials/manage/_overview-activity', { guild, activity: locals.overviewActivity || null }) %>
@@ -1603,7 +1620,7 @@
                 <div class="cf-empty-text">Refresh the page. If this keeps happening, the dashboard log has the error.</div>
             </div>
             <% } %>
-            <script type="application/json" id="cfFeatureStatus"><%- JSON.stringify(Object.assign({}, featureStatus, { __live: liveCount })) %></script>
+            <script type="application/json" id="cfFeatureStatus"><%- (JSON.stringify(Object.assign({}, featureStatus, { __live: liveCount })) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %></script>
             <% } %>
             </div>
         </div>
@@ -2076,8 +2093,8 @@
     if (!main || !container) return;
 
     const CSRF = '<%= typeof csrfToken !== "undefined" ? csrfToken : "" %>';
-    const serverOrder = <%- JSON.stringify(locals.uiSectionOrder || []) %>;
-    const hidden = new Set(<%- JSON.stringify((locals.userPrefs && userPrefs.hiddenSections) || []) %>);
+    const serverOrder = <%- (JSON.stringify(locals.uiSectionOrder || []) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %>;
+    const hidden = new Set(<%- (JSON.stringify((locals.userPrefs && userPrefs.hiddenSections) || []) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %>);
 
     const sections = () => [...container.querySelectorAll('.modules-section')];
     const keyOf = (el) => el.dataset.category;

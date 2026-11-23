@@ -129,19 +129,145 @@ router.get('/downloads/studio/:file', (req, res) => {
     const dir = downloadsDir();
     const file = path.join(dir, name);
     if (path.dirname(file) !== dir) return res.status(404).type('text/plain').send('Not found');
+    // No session for a file: express-session skips its Set-Cookie when req.session is gone, and Cloudflare
+    // will not cache a response that sets a cookie (every update was a cache BYPASS before 2026-11-21).
+    req.session = null;
     fs.stat(file, (err, st) => {
         if (err || !st.isFile()) { res.status(404).type('text/plain').send('Not found'); return; }
-        res.status(200).set({
-            'Content-Type': entry.type, 'Content-Length': String(st.size), 'X-Content-Type-Options': 'nosniff',
-            'Cache-Control': entry.noCache ? 'no-cache' : 'public, max-age=3600',
-            ...(entry.download ? { 'Content-Disposition': `attachment; filename="${name}"` } : {}),
-        });
-        if (req.method === 'HEAD') { res.end(); return; }
-        const stream = fs.createReadStream(file);
-        stream.on('error', () => { try { res.destroy(); } catch { /* gone */ } });
-        stream.pipe(res);
+        sendFile(req, res, file, st, entry, name);
     });
     return undefined;
 });
+
+/*
+ * Byte ranges, ETag and Last-Modified (2026-11-21). electron-updater's differential update reads the old and new
+ * .blockmap and then asks only for the changed blocks of the new installer: one request with many ranges
+ * (multipart/byteranges, Studio up to 0.2.16) or one single-range request per changed run (useMultipleRangeRequest
+ * false in the build config from 0.2.17). Without 206 it downloaded the whole ~135 MB installer on every update.
+ */
+export const MAX_RANGES = 1000;   // electron-updater sends at most 1000 ranges per request
+
+/**
+ * The ranges asked for in a Range header, for a file of `size` bytes. RFC 9110 §14:
+ *   null  no Range header, or one we ignore (not bytes=, malformed, more than MAX_RANGES, or overlapping ranges that
+ *         add up to more than the file): send the whole file with 200
+ *   -1    no range overlaps the file: 416
+ *   [{ start, end }]  end inclusive, in the order asked (multipart parts must follow the request order)
+ */
+export function parseRanges(header, size) {
+    if (typeof header !== 'string' || !header) return null;
+    const m = header.match(/^\s*bytes\s*=\s*(.+)$/i);
+    if (!m) return null;
+    const parts = m[1].split(',');
+    if (parts.length > MAX_RANGES) return null;
+    const out = [];
+    let total = 0;
+    for (const raw of parts) {
+        const r = raw.match(/^\s*(\d{0,16})\s*-\s*(\d{0,16})\s*$/);
+        if (!r || (r[1] === '' && r[2] === '')) return null;
+        let start;
+        let end;
+        if (r[1] === '') {                         // suffix: the last N bytes
+            const n = Number(r[2]);
+            if (n === 0 || size === 0) continue;
+            start = Math.max(0, size - n);
+            end = size - 1;
+        } else {
+            start = Number(r[1]);
+            if (r[2] !== '' && Number(r[2]) < start) return null;
+            if (start >= size) continue;           // this part is unsatisfiable; others may not be
+            end = r[2] === '' ? size - 1 : Math.min(Number(r[2]), size - 1);
+        }
+        total += end - start + 1;
+        out.push({ start, end });
+    }
+    if (!out.length) return -1;
+    if (total > size) return null;                 // overlapping ranges would multiply the bytes sent
+    return out;
+}
+
+/** A strong validator from size and modification time (a republished file gets a new one). */
+export function etagFor(st) {
+    return `"${st.size.toString(16)}-${Math.floor(st.mtimeMs).toString(16)}"`;
+}
+
+function etagMatches(header, etag) {
+    if (typeof header !== 'string') return false;
+    if (header.trim() === '*') return true;
+    return header.split(',').some((t) => t.trim().replace(/^W\//, '') === etag);
+}
+
+/** Cache-Control per file: the feed is never stored anywhere; versioned builds are cached for a day (edge and browser). */
+export function cacheControlFor(entry) {
+    return entry.noCache ? 'no-store, max-age=0' : 'public, max-age=86400';
+}
+
+function sendFile(req, res, file, st, entry, name) {
+    const etag = etagFor(st);
+    const lastModified = new Date(Math.floor(st.mtimeMs / 1000) * 1000);
+    res.set({
+        'Content-Type': entry.type, 'X-Content-Type-Options': 'nosniff', 'Accept-Ranges': 'bytes',
+        'Cache-Control': cacheControlFor(entry), ETag: etag, 'Last-Modified': lastModified.toUTCString(),
+        ...(entry.download ? { 'Content-Disposition': `attachment; filename="${name}"` } : {}),
+    });
+
+    // Conditional GET: If-None-Match wins over If-Modified-Since.
+    const inm = req.headers['if-none-match'];
+    const ims = Date.parse(req.headers['if-modified-since'] || '');
+    if ((inm && etagMatches(inm, etag)) || (!inm && Number.isFinite(ims) && lastModified.getTime() <= ims)) {
+        res.removeHeader('Content-Type');
+        res.status(304).end();
+        return;
+    }
+
+    let ranges = parseRanges(req.headers.range, st.size);
+    // If-Range: only answer the range when the client's copy is still this file.
+    const ifRange = req.headers['if-range'];
+    if (ranges && ifRange) {
+        const asDate = Date.parse(ifRange);
+        const same = ifRange.trim().startsWith('"') ? ifRange.trim() === etag : (Number.isFinite(asDate) && asDate === lastModified.getTime());
+        if (!same) ranges = null;
+    }
+
+    if (ranges === -1) {
+        res.status(416).set({ 'Content-Range': `bytes */${st.size}`, 'Content-Type': 'text/plain' }).end();
+        return;
+    }
+    const pipeRange = (start, end, onEnd) => {
+        const stream = fs.createReadStream(file, { start, end });
+        stream.on('error', () => { try { res.destroy(); } catch { /* gone */ } });
+        if (onEnd) { stream.on('end', onEnd); stream.pipe(res, { end: false }); } else stream.pipe(res);
+    };
+
+    if (!ranges) {
+        res.status(200).set('Content-Length', String(st.size));
+        if (req.method === 'HEAD' || st.size === 0) { res.end(); return; }
+        pipeRange(0, st.size - 1);
+        return;
+    }
+    if (ranges.length === 1) {
+        const { start, end } = ranges[0];
+        res.status(206).set({ 'Content-Range': `bytes ${start}-${end}/${st.size}`, 'Content-Length': String(end - start + 1) });
+        if (req.method === 'HEAD') { res.end(); return; }
+        pipeRange(start, end);
+        return;
+    }
+
+    // multipart/byteranges (RFC 9110 §14.6): --B CRLF headers CRLF CRLF data, CRLF before every later boundary.
+    const boundary = crypto.randomBytes(16).toString('hex');
+    const heads = ranges.map((r, i) => Buffer.from(`${i ? '\r\n' : ''}--${boundary}\r\nContent-Type: ${entry.type}\r\nContent-Range: bytes ${r.start}-${r.end}/${st.size}\r\n\r\n`));
+    const tail = Buffer.from(`\r\n--${boundary}--\r\n`);
+    const length = heads.reduce((n, h, i) => n + h.length + (ranges[i].end - ranges[i].start + 1), tail.length);
+    res.status(206).set({ 'Content-Type': `multipart/byteranges; boundary=${boundary}`, 'Content-Length': String(length) });
+    if (req.method === 'HEAD') { res.end(); return; }
+    let i = 0;
+    const next = () => {
+        if (i >= ranges.length) { res.end(tail); return; }
+        const r = ranges[i];
+        res.write(heads[i++]);
+        pipeRange(r.start, r.end, next);
+    };
+    next();
+}
 
 export default router;

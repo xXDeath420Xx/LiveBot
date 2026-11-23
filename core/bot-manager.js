@@ -11,6 +11,9 @@ import { withEntryPoint } from '../utils/entry-point-command.js';
 import { jellyfinGuildCommandData } from '../cf-jellyfin/cf-jellyfin-commands.js';
 import { logFeatureEvent } from './feature-log.js';
 import { parseUnexpected429 } from '../utils/announcement-edit-governor.js';
+// One gateway session per bot (Redis lease) and per-bot restarts with backoff (2026-11-21, reliability item 2).
+import { botLeases } from './bot-session-lease.js';
+import { createSupervisor } from './bot-supervisor.js';
 
 /**
  * Turn an opaque discord.js login failure into something an operator can act on.
@@ -70,6 +73,12 @@ const STARTUP_MAX_MS = 5 * 60_000;
 class BotManager {
     constructor() {
         this.clients = new Map(); // Map<botId, ClientInstance>
+        // Bots whose gateway session lives in ANOTHER process (a custom-bot worker, reliability phase 2): REST-only
+        // clients kept fresh by that process's bot bridge (core/bot-bridge/consumer.js, mode 'remote'). Kept out of
+        // `clients` on purpose, like auxClients: loops over `clients` (event loaders, per-bot schedulers, command
+        // deploys, the supervisor) must never act for a bot another process runs. The lookups below do see them, so
+        // the feeds and the in-process dashboard reach those bots over REST.
+        this.remoteClients = new Map();
         this.guildBotMapping = new Map(); // Map<guildId, botId>
         this.defaultBotId = 'default';
         this.commandLoader = null;
@@ -91,6 +100,11 @@ class BotManager {
         // a bot that failed to log in is not in `clients`, so without this the page could only
         // say "offline" with no reason. { message, kind: 'start'|'error'|'disconnect'|'invalidated', at }
         this.botErrors = new Map();
+        // Never two logins for one bot: ids with a login running, and the config each custom bot was last started
+        // with (what the supervisor logs in again with).
+        this.loginsInFlight = new Set();
+        this.lastConfigs = new Map();
+        this.supervisor = createSupervisor({ relogin: (id) => this.reloginCustomBot(id), clients: () => this.clients, defaultBotId: this.defaultBotId, log: logger });
     }
 
     /** Register a feature-owned bot for dashboard management only (see auxClients above). */
@@ -142,6 +156,7 @@ class BotManager {
     /** index.js calls this once every custom bot has had its login attempt. */
     markStartupComplete() {
         if (!this.startupCompleteAt) this.startupCompleteAt = Date.now();
+        this.supervisor.start();   // no-op unless CF_BOT_SUPERVISOR=1
     }
 
     /**
@@ -238,6 +253,11 @@ class BotManager {
         if (process.env.CF_OFFLINE_MODE === '1') {
             this.clients.set(this.defaultBotId, client);
             logger.warn('[BotManager] CF_OFFLINE_MODE=1: default bot NOT logged in (staging)');
+            // the synthetic dashboard comparison's guilds (core/offline-fixture.js; only when the file exists)
+            try {
+                const { loadOfflineFixture } = await import('./offline-fixture.js');
+                loadOfflineFixture(client, { log: logger });
+            } catch (err) { logger.warn(`[BotManager] offline fixture not loaded: ${err.message}`); }
             return client;
         }
 
@@ -289,6 +309,50 @@ class BotManager {
      * @param {string[]} botConfig.guild_ids - Array of guild IDs this bot serves
      */
     async addCustomBot(botConfig) {
+        const id = botConfig?.bot_id;
+        // One gateway session per bot. A second add while one is logging in is refused; an add for a bot that is
+        // already running replaces that session (destroy first) instead of opening a second one next to it; and
+        // the Redis lease stops another process from logging the same bot in.
+        if (this.loginsInFlight.has(id)) throw new Error(`Bot ${id} is already logging in`);
+        this.loginsInFlight.add(id);
+        try {
+            const existing = this.clients.get(id);
+            if (existing && !existing.isDefaultBot) {
+                logger.warn(`[BotManager] ${botConfig.bot_name || id} is already running; closing that session before logging in again`);
+                await this.removeCustomBot(id).catch((err) => logger.warn(`[BotManager] closing the old session failed: ${err.message}`));
+            }
+            const lease = await botLeases(logger).acquire(id);
+            if (!lease.ok) {
+                const err = new Error(`Gateway session held by ${lease.holder}; not logging in a second copy`);
+                this.recordBotError(id, err.message, 'start');
+                throw err;
+            }
+            this.lastConfigs.set(id, botConfig);
+            try {
+                const client = await this.startCustomBot(botConfig);
+                this.supervisor.watch(client);
+                return client;
+            } catch (err) {
+                await botLeases(logger).release(id);
+                this.supervisor.onStartFailure(id, err);
+                throw err;
+            }
+        } finally {
+            this.loginsInFlight.delete(id);
+        }
+    }
+
+    /** Destroy a custom bot's session and log it in again with the config it last started with (the supervisor). */
+    async reloginCustomBot(botId) {
+        if (!this.clients.has(botId) && this.remoteClients.has(botId) && this.remoteRpc) return this.remoteRpc('bots.relogin', [botId], botId);
+        const cfg = this.lastConfigs.get(botId);
+        if (!cfg) throw new Error(`Bot ${botId}: no assigned guilds known; not retrying`);
+        if (this.clients.has(botId)) await this.removeCustomBot(botId).catch(() => {});
+        return this.addCustomBot(cfg);
+    }
+
+    /** The login itself (was addCustomBot before 2026-11-21; call addCustomBot, which guards it). */
+    async startCustomBot(botConfig) {
         const { bot_id, bot_name, bot_token, guild_ids } = botConfig;
 
         try {
@@ -517,7 +581,7 @@ class BotManager {
                         // Shortcuts only take slots the real commands leave free; they never push one out.
                         const free = MAX_SLASH_COMMANDS - base.filter(c => (c.type ?? 1) === 1).length - extras.length;
                         const names = shortcutNames.get(String(guildId)) || [];
-                        const shortcuts = buildShortcutJson(localized, names).slice(0, Math.max(0, free));
+                        const shortcuts = buildShortcutJson(localized, names, { modules: client.commands }).slice(0, Math.max(0, free));
                         this.shortcutSigs.set(`${botId}:${guildId}`, names.join(','));
                         const guildData = [...base, ...extras, ...shortcuts];
                         const guildHash = (extras.length || shortcuts.length) ? hashOf(guildData) : hash;
@@ -635,7 +699,8 @@ class BotManager {
      * its global commands in those specific guilds.
      */
     async hideDefaultBotCommandsInGuilds(guildIds) {
-        const defaultClient = this.clients.get(this.defaultBotId);
+        // in a custom-bot worker the main bot is a REST client from the bot bridge (remoteClients); REST is all this needs
+        const defaultClient = this.getDefaultClient();
         if (!defaultClient || !defaultClient.token) {
             logger.warn('[BotManager] Cannot hide default bot commands - default bot not available');
             return;
@@ -720,6 +785,7 @@ class BotManager {
      * Remove a custom bot
      */
     async removeCustomBot(botId) {
+        if (!this.clients.has(botId) && this.remoteClients.has(botId) && this.remoteRpc) return this.remoteRpc('bots.remove', [botId], botId);
         const client = this.clients.get(botId);
         if (!client) {
             throw new Error(`Bot ${botId} not found`);
@@ -738,6 +804,7 @@ class BotManager {
         // Destroy client
         client.destroy();
         this.clients.delete(botId);
+        await botLeases(logger).release(botId);
 
         logger.info(`[BotManager] Custom bot ${botId} removed`);
     }
@@ -760,6 +827,11 @@ class BotManager {
                 return client;
             }
         }
+        // The mapped bot runs in a worker process: its REST-only client here (before any other bot in the guild).
+        if (botId && this.remoteClients.has(botId)) {
+            const remote = this.remoteClients.get(botId);
+            if (remote.isReady() && remote.guilds.cache.has(guildId)) return remote;
+        }
 
         // Fall through: find any ready client that actually has this guild cached
         for (const [id, client] of this.clients) {
@@ -767,9 +839,32 @@ class BotManager {
                 return client;
             }
         }
+        for (const client of this.remoteClients.values()) {
+            if (client.isReady() && client.guilds.cache.has(guildId)) return client;
+        }
 
         // Last resort fallback to default bot
-        return this.clients.get(this.defaultBotId);
+        return this.getDefaultClient();
+    }
+
+    /** [key, client] for this process's clients, then the remote ones (another process runs their session). */
+    allClientEntries() {
+        if (!this.remoteClients.size) return [...this.clients.entries()];
+        return [...this.clients.entries(), ...[...this.remoteClients.entries()].filter(([k]) => !this.clients.has(k))];
+    }
+
+    /** Every client, this process's first, then the remote ones (REST-only; their session is in another process). */
+    allClientValues() {
+        return this.allClientEntries().map(([, c]) => c);
+    }
+
+    /**
+     * The client for a guild only when THIS process holds its gateway session (voice, music, collectors), else null.
+     * getClientForGuild() may answer with a REST-only remote client, which cannot join voice.
+     */
+    getLocalClientForGuild(guildId) {
+        const c = this.getClientForGuild(guildId);
+        return c && !c.isRemote && c.guilds?.cache?.has?.(guildId) ? c : null;
     }
 
     /**
@@ -783,14 +878,14 @@ class BotManager {
      * Get client by bot ID
      */
     getClient(botId) {
-        return this.clients.get(botId);
+        return (this.clients.get(botId) || this.remoteClients.get(botId));
     }
 
     /**
      * Get default bot client
      */
     getDefaultClient() {
-        return this.clients.get(this.defaultBotId);
+        return this.clients.get(this.defaultBotId) || this.remoteClients.get(this.defaultBotId);
     }
 
     /**
@@ -876,8 +971,10 @@ class BotManager {
      * Get bot status information
      */
     getBotStatus(botId) {
-        const client = this.clients.get(botId);
+        const client = this.clients.get(botId) || this.remoteClients.get(botId);
         if (!client) return null;
+        // a bot another process runs: that process counted its members (bridge state)
+        if (client.isRemote && client.remoteStatus) return { ...client.remoteStatus, isReady: client.isReady() };
 
         // Calculate actual HUMAN member count from guilds (exclude bots)
         let totalMembers = 0;
@@ -922,7 +1019,7 @@ class BotManager {
      */
     getAllBotStatuses() {
         const statuses = [];
-        for (const [botId, client] of this.clients.entries()) {
+        for (const [botId, client] of this.allClientEntries()) {
             statuses.push(this.getBotStatus(botId));
         }
         return statuses;
@@ -935,7 +1032,7 @@ class BotManager {
      * @returns {Guild|null} The guild object or null if not found
      */
     getGuildFromAnyClient(guildId) {
-        for (const [botId, client] of this.clients.entries()) {
+        for (const [botId, client] of this.allClientEntries()) {
             if (client.isReady() && client.guilds.cache.has(guildId)) {
                 return client.guilds.cache.get(guildId);
             }
@@ -950,7 +1047,7 @@ class BotManager {
      */
     getAllGuildsUnified() {
         const allGuilds = new Map();
-        for (const [botId, client] of this.clients.entries()) {
+        for (const [botId, client] of this.allClientEntries()) {
             if (client.isReady()) {
                 client.guilds.cache.forEach(guild => {
                     if (!allGuilds.has(guild.id)) {
@@ -969,7 +1066,7 @@ class BotManager {
     getTotalMemberCount() {
         let total = 0;
         const seenGuilds = new Set();
-        for (const [botId, client] of this.clients.entries()) {
+        for (const [botId, client] of this.allClientEntries()) {
             if (client.isReady()) {
                 client.guilds.cache.forEach(guild => {
                     if (!seenGuilds.has(guild.id)) {
@@ -996,7 +1093,7 @@ class BotManager {
      * @returns {User|null} The user object or null
      */
     getUserFromAnyClient(userId) {
-        for (const [botId, client] of this.clients.entries()) {
+        for (const [botId, client] of this.allClientEntries()) {
             if (client.isReady() && client.users.cache.has(userId)) {
                 return client.users.cache.get(userId);
             }
@@ -1015,7 +1112,7 @@ class BotManager {
         if (cachedUser) return cachedUser;
 
         // Try fetching from each client
-        for (const [botId, client] of this.clients.entries()) {
+        for (const [botId, client] of this.allClientEntries()) {
             if (client.isReady()) {
                 try {
                     const user = await client.users.fetch(userId);
@@ -1075,7 +1172,7 @@ class BotManager {
         const seenGuilds = new Set();
         const lowerQuery = query.toLowerCase();
 
-        for (const [botId, client] of this.clients.entries()) {
+        for (const [botId, client] of this.allClientEntries()) {
             if (client.isReady()) {
                 client.guilds.cache.forEach(guild => {
                     if (!seenGuilds.has(guild.id) && guild.name.toLowerCase().includes(lowerQuery)) {

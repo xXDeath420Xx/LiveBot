@@ -41,27 +41,29 @@ function windowStart(config) {
 
 /** Build the digest payload for a guild. Returns an EmbedBuilder or null if there's nothing
  *  worth posting (zero activity + zero moderation). */
-/** Ask Gemini for a 1–2 sentence human summary of the week's numbers.
+/** A 1–2 sentence human summary of the week's numbers from the LOCAL models (the owner's PC, then server2).
  *  Returns null on any failure — the recap just doesn't include the AI field.
- *  Rate: one call per guild per week, no cost concern. */
+ *  It used to ask Google Gemini on a schedule, for every server with the recap on, without anyone agreeing to send
+ *  server data to Google (audit 2026-11-22): local only now, nothing billed, nothing leaves the owner's machines. */
+const RECAP_OLLAMA = process.env.WEEKLY_RECAP_OLLAMA || 'http://127.0.0.1:11434#qwen3.6:35b-a3b,http://127.0.0.1:11435#qwen2.5:7b';
 async function aiRecapSummary(statSnapshot) {
-    try {
-        const key = process.env.GOOGLE_API_KEY || process.env.GOOGLE_AI_KEY;
-        if (!key) return null;
-        const model = process.env.GEMINI_MODEL || 'gemini-1.5-flash-latest';
-        const prompt = `Write ONE sentence (max 40 words) summarising this Discord server's week in plain English. Be concrete, upbeat, and NEVER make up numbers — only use what's in the data.\n\nDATA (JSON): ${JSON.stringify(statSnapshot).slice(0, 2000)}\n\nSENTENCE:`;
-        const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${key}`;
-        const res = await fetch(url, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }], generationConfig: { temperature: 0.4, maxOutputTokens: 80 } }),
-            signal: AbortSignal.timeout(8000),
-        });
-        if (!res.ok) return null;
-        const body = await res.json();
-        const text = body?.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
-        return text ? text.slice(0, 300) : null;
-    } catch { return null; }
+    const prompt = `Write ONE sentence (max 40 words) summarising this Discord server's week in plain English. Be concrete, upbeat, and NEVER make up numbers — only use what's in the data.\n\nDATA (JSON): ${JSON.stringify(statSnapshot).slice(0, 2000)}\n\nSENTENCE:`;
+    for (const entry of RECAP_OLLAMA.split(',').map(s => s.trim()).filter(Boolean)) {
+        const [url, model = 'qwen2.5:7b'] = entry.split('#');
+        try {
+            const res = await fetch(`${url.replace(/\/+$/, '')}/api/generate`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ model, prompt, stream: false, think: false, options: { temperature: 0.4, num_predict: 120 } }),
+                signal: AbortSignal.timeout(45_000),
+            });
+            if (!res.ok) continue;
+            const body = await res.json();
+            const text = String(body?.response || '').trim();
+            if (text) return text.slice(0, 300);
+        } catch { /* next endpoint */ }
+    }
+    return null;
 }
 
 /**

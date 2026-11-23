@@ -1,3 +1,6 @@
 # Extra allowlist for the INTERNAL secret gate (scan-check.sh), appended to scripts/publish/secret-scan-allowlist.txt.
 # The public publish pipeline does not read this file.
 env-public REDIS_USERNAME        # Redis ACL user name (added 2026-11-21), a common word; the password stays secret
+env-public CF_EDGE_DASH_ROUTES     # cf-edge route prefixes served by cf-dashboard (reliability phase 3), URL paths, not a secret
+env-public CF_BOT_WORKER_BOTS      # custom-bot worker rollout step (rollout:N), not a secret
+env-public CF_BOT_WORKERS          # number of custom-bot worker processes

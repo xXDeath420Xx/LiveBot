@@ -299,7 +299,7 @@ async function handleDailyJoint(interaction, guildId, userId) {
             `SELECT id, strain_name, description FROM strains ORDER BY RAND() LIMIT 1`
         );
         const strainResult = strainRows[0];
-        const strainId = strainResult?.id;
+        const strainId = strainResult?.id ?? null;   // no strains loaded: NULL, not undefined (mysql2 refuses undefined)
         const strainName = strainResult?.strain_name || 'Mystery Strain';
         const strainDescription = strainResult?.description || 'A unique experience awaits.';
 

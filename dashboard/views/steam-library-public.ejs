@@ -56,7 +56,7 @@
 </div>
 <script>
 (function () {
-    var games = <%- JSON.stringify(games).replace(/</g, '\\u003c') %>;
+    var games = <%- (JSON.stringify(games) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %>;
     var showNames = <%- showNames ? 'true' : 'false' %>;
     var max = games.length ? games[0].owners : 1;
     var list = document.getElementById('list'), q = document.getElementById('q'), min = document.getElementById('min');

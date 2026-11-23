@@ -45,7 +45,7 @@ export default {
         },
     ],
     notes: [
-        'Copies of messages kept for delete and edit logs are removed after 90 days at most. Moderation records are deleted after two years (warnings after one), and closed tickets and modmail conversations a year after they closed.',
+        'Copies of messages kept for delete and edit logs (with every earlier version of an edited message) stay while the message exists in Discord and CertiFried is in the server, and a deleted message keeps its copy as the record of the deletion, unless the server sets a shorter period. All copies from a server are removed 7 days after CertiFried leaves it. Moderation records are deleted after two years (warnings after one), and closed tickets and modmail conversations a year after they closed.',
         'Voice transcription and the chat reader have their own switch: type `/voice privacy opt-out` as a message.',
         'The [Privacy Policy](/privacy) lists what is kept and for how long.',
     ],

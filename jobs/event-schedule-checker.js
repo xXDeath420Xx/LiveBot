@@ -14,6 +14,11 @@ export function startEventScheduleChecker(client) {
   logger.info('[EventSchedule] Checker started (every 5 min)');
 }
 
-export function getEventScheduleManager() { return manager; }
+// A process where the checker never started (a custom-bot worker, reliability phase 3): a manager for commands only
+// (it resolves each guild's bot itself); the 5-minute pass runs once, in the bot process.
+export function getEventScheduleManager() {
+    if (!manager && global.botManager?.getDefaultClient?.()) manager = new EventScheduleManager(global.botManager.getDefaultClient());
+    return manager;
+}
 export function stopEventScheduleChecker() { if (task) { task.stop(); task = null; } }
 export default { startEventScheduleChecker, stopEventScheduleChecker, getEventScheduleManager };

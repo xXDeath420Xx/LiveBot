@@ -59,8 +59,8 @@ export function dealMoney(p) {
     try { return new Intl.NumberFormat('en', { style: 'currency', currency }).format(amount); } catch { return `${amount.toFixed(2)} ${currency}`; }
 }
 
-// Either key works for text; they carry separate quotas, so take whichever has one.
-const GEMINI_KEY = process.env.GOOGLE_AI_KEY || process.env.GOOGLE_API_KEY;
+// Free key first, paid key only on quota errors, monthly cap on the paid key (utils/gemini-client.js).
+import { geminiGenerate } from '../../utils/gemini-client.js';
 
 const data = new SlashCommandBuilder()
     .setName('deals')
@@ -244,7 +244,7 @@ async function handleCodes(interaction) {
     const game = interaction.options.getString('game');
 
     try {
-        if (!GEMINI_KEY) {
+        if (!(process.env.GOOGLE_AI_KEY || process.env.GOOGLE_AI_KEY_2 || process.env.GOOGLE_API_KEY)) {
             return interaction.editReply({ content: 'Code search requires AI configuration. Please contact an admin.' });
         }
 
@@ -287,17 +287,15 @@ Respond in this exact format for Discord (use markdown):
 
 If there are many codes (10+), organize them into logical categories with headers.`;
 
-        const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${GEMINI_KEY}`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
+        const { json: data } = await geminiGenerate({
+            model: 'gemini-2.5-flash',
+            feature: 'deals_codes',
+            body: {
                 contents: [{ parts: [{ text: prompt }] }],
                 tools: [{ googleSearch: {} }],
                 generationConfig: { temperature: 0.2, maxOutputTokens: 4000 },
-            }),
+            },
         });
-
-        const data = await response.json();
         let text = '';
 
         if (data.candidates?.[0]?.content?.parts) {

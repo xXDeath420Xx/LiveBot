@@ -1,0 +1,12 @@
+# Quarantined DB tests: CI runs them after tests/ci-db-list.txt and reports the result, but a failure here never
+# fails CI. Each line says why it cannot pass in CI today. When the reason is gone, move the file to
+# tests/ci-db-list.txt. Checked 2026-11-21: each failed the same way in every run (2 or 3 runs each), so none is flaky.
+# 2026-11-21 later: stream-bot-gaps, stream-bot-heart and stream-bot-realtime were fixed (a real dispatch-ordering bug plus two stale tests) and moved to tests/ci-db-list.txt.
+#
+# Fixtures that are not in git (they are real scam images / production archives, kept out on purpose):
+tests/avatar-protection.test.js          # needs the ticket-scam avatar pictures (not in git); 11 of 14 pass
+tests/image-fingerprint.test.js          # needs docs/scam.jpg (docs images are excluded from git); 3 of 8 pass
+tests/cfx/v2/drop-migration.test.js      # "the real archive" subtest reads backups/cfx-v1-archive/*.sql.gz (production data); 6 of 7 pass
+# Build output that is not in git:
+tests/theme-render.test.js               # the Greenhouse page needs frontend/greenhouse/dist (built, not committed): "greenhouse: not rendered"; 8 of 9 pass
+tests/cfx/v2/frontend-privacy.test.js    # compares a fresh panel build with frontend/greenhouse/dist/greenhouse-panel.zip (not committed); 3 of 4 pass

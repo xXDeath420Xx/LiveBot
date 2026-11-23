@@ -16,6 +16,7 @@
  * and cached for a minute; every write clears the cache. A read failure (table missing, DB down)
  * blocks nothing and is logged once: announcing as before is the safe side of an outage here.
  */
+import { registerInvalidator, publishInvalidate } from './cache-bus.js';
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
 import { findBlock, findBlockByDiscordId, splitBlockedSubscriptions, normLogin, BLOCK_PLATFORMS } from './streamer-blocklist-logic.js';
@@ -26,7 +27,7 @@ let cache = null;          // { at, byGuild: Map<guildId, entry[]> }
 let loading = null;
 let warned = false;
 
-export function invalidateStreamerBlocklist() { cache = null; }
+function invalidateStreamerBlocklistInProcess() { cache = null; }
 
 async function load() {
     if (cache && Date.now() - cache.at < TTL_MS) return cache.byGuild;
@@ -175,3 +176,7 @@ export default {
     listBlockedStreamers, addBlockedStreamer, removeBlockedStreamer, updateBlockedStreamerReason,
     invalidateStreamerBlocklist,
 };
+
+// Every process drops its copy when any process invalidates (cache bus (reliability phase 2), core/cache-bus.js).
+export function invalidateStreamerBlocklist(...args) { const r = invalidateStreamerBlocklistInProcess(...args); publishInvalidate('core/streamer-blocklist.js#invalidateStreamerBlocklist', args); return r; }
+registerInvalidator('core/streamer-blocklist.js#invalidateStreamerBlocklist', invalidateStreamerBlocklistInProcess);

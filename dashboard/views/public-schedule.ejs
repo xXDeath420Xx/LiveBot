@@ -201,8 +201,8 @@
 <% if (_found) { %>
 <script>
 (function () {
-    var eventSlug = <%- JSON.stringify(String(_event.slug)).replace(/</g, '\\u003c') %>;
-    var scheduleSlug = <%- JSON.stringify(_current && _current.slug ? String(_current.slug) : '').replace(/</g, '\\u003c') %>;
+    var eventSlug = <%- (JSON.stringify(String(_event.slug)) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %>;
+    var scheduleSlug = <%- (JSON.stringify(_current && _current.slug ? String(_current.slug) : '') ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %>;
     var LABEL = { pending: 'Pending', running: 'Running', completed: 'Done', skipped: 'Skipped' };
     var BADGE = { running: 'cfs-badge--ok', completed: 'cfs-badge--off', skipped: 'cfs-badge--warn' };
     var $ = function (id) { return document.getElementById(id); };

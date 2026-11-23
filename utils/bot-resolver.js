@@ -48,6 +48,7 @@ async function withDb(db, fn) {
         password: process.env.DB_PASSWORD,
         database: process.env.DB_NAME,
         port: process.env.DB_PORT || 3306,
+        jsonStrings: true,   // bot tokens are a JSON column the code parses itself (mysql2 >= 3.23)
     });
     try {
         return await fn(conn);

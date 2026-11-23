@@ -1,0 +1,263 @@
+# Loki ruler alerts (tenant "fake" = auth disabled). Routed by the logging Alertmanager to #server-alerts
+# through the "CertiFried Logs" webhook. Thresholds are deliberately loose: Prometheus already covers
+# pm2 restarts, mail queue size and health; these watch what only the logs show.
+groups:
+  - name: logs
+    interval: 1m
+    rules:
+      - alert: LogErrorRateSpike
+        # at least 30 error lines in 10 minutes AND 3x the app's average 10-minute rate over the previous 6 hours
+        expr: |
+          sum by (app) (count_over_time({level="error", job=~"pm2|laravel|windrose"}[10m])) > 30
+          and
+          sum by (app) (count_over_time({level="error", job=~"pm2|laravel|windrose"}[10m]))
+            > 3 * (sum by (app) (count_over_time({level="error", job=~"pm2|laravel|windrose"}[6h] offset 10m)) / 36)
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Error spike in {{ $labels.app }}"
+          description: "{{ $value }} error lines in 10 min (more than 3x its 6 h average). Grafana: Logs / {{ $labels.app }}."
+
+      - alert: LogErrorFlood
+        # new app with no history, or a steady flood: 300 error lines in 10 minutes
+        expr: sum by (app) (count_over_time({level="error", job=~"pm2|laravel|windrose"}[10m])) > 300
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Error flood in {{ $labels.app }}"
+          description: "{{ $value }} error lines in 10 min."
+
+      - alert: Pm2CrashLoop
+        # pm2 daemon log: the same app exited with a non-zero code 3+ times in 15 minutes.
+        # Clean exits (code 0: pm2 restart/reload/stop, deploys, other agents' test apps) are not crashes.
+        expr: |
+          sum by (owner, app) (count_over_time({job="pm2-daemon"} |= "exited with code" != "exited with code [0]" | regexp `App \[(?P<app>[^:\]]+)` [15m])) >= 3
+        for: 0m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Crash loop: {{ $labels.app }} ({{ $labels.owner }})"
+          description: "pm2 restarted it {{ $value }} times in 15 min."
+
+      - alert: Pm2GaveUp
+        expr: |
+          sum by (owner, script) (count_over_time({job="pm2-daemon"} |= "too many unstable restarts" | regexp `Script (?P<script>\S+) had` [10m])) > 0
+        for: 0m
+        labels:
+          severity: critical
+        annotations:
+          summary: "pm2 stopped restarting {{ $labels.script }} ({{ $labels.owner }})"
+          description: "pm2 logged too many unstable restarts; the app stays down until someone acts."
+
+      - alert: Nginx5xxBurst
+        expr: sum by (vhost) (count_over_time({job="nginx", kind="access", status_class="5xx"}[5m])) > 25
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "5xx burst on {{ $labels.vhost }}"
+          description: "{{ $value }} 5xx responses in 5 min."
+
+      - alert: Nginx5xxRatioHigh
+        expr: |
+          (sum by (vhost) (count_over_time({job="nginx", kind="access", status_class="5xx"}[10m]))
+            / sum by (vhost) (count_over_time({job="nginx", kind="access"}[10m]))) > 0.2
+          and sum by (vhost) (count_over_time({job="nginx", kind="access"}[10m])) > 50
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "More than 20% 5xx on {{ $labels.vhost }}"
+          description: "5xx share {{ $value | humanizePercentage }} over 10 min."
+
+      - alert: MailQueueGrowing
+        # bin/mailq-sample.sh writes the Postfix queue total every minute
+        expr: |
+          max(max_over_time({job="mailq"} | logfmt | unwrap total [5m])) > 20
+          and
+          (max(max_over_time({job="mailq"} | logfmt | unwrap total [5m])) - max(min_over_time({job="mailq"} | logfmt | unwrap total [1h]))) > 15
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Mail queue growing"
+          description: "Queue is {{ $value }} above its 1 h minimum and over 20 messages."
+
+      - alert: MailDeferredBurst
+        expr: sum(count_over_time({job="mail"} |= "status=deferred" [15m])) > 40
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Many deferred mails"
+          description: "{{ $value }} deliveries deferred in 15 min."
+
+      - alert: BotLogsSilent
+        # the main bot logs every minute; silence means it is hung or logging broke
+        expr: absent_over_time({job="pm2", app="CertiFriedUtility", stream="out"}[15m])
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "No CertiFried bot log lines for 15 min"
+          description: "Either the bot is stuck or log shipping stopped (check the alloy container)."
+
+      - alert: FeedSourceDown
+        # core/feeds/feed-health.js logs "[FeedHealth] Source down: <label>" once per outage of a feed source
+        # (an X account, Bluesky Jetstream, YouTube WebSub, the Kick webhook / fast lane, a TikTok profile).
+        expr: |
+          sum by (source) (count_over_time({job="pm2", app="CertiFriedUtility"} |= "[FeedHealth] Source down" | regexp `"source":"(?P<source>[^"]+)"` [10m])) > 0
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Feed source down: {{ $labels.source }}"
+          description: "New posts from it are not being detected. Grafana: Logs: feed latency and Discord response; table feed_source_health."
+
+      - alert: MessageStoreLarge
+        # jobs/storage-watch.js logs "[StorageWatch] Message store over limit" once a day while the message tables
+        # (message_logs + revisions + attachments, data + index) are at or over 20 GB. They have no time limit since
+        # migration 488, so this is the safety net against a flood filling the disk.
+        expr: |
+          sum(count_over_time({job="pm2", app="CertiFriedUtility"} |= "[StorageWatch] Message store over limit" [1d])) > 0
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Message store is over 20 GB"
+          description: "Saved message copies have no time limit. Check growth in Grafana (search [StorageWatch]) and which servers write most to message_logs."
+
+      - alert: RestoreDrillFailed
+        # jobs/restore-drill.js (monthly, bot process) and scripts/backup/restore-drill.mjs (by hand, pushed to Loki as
+        # job="restore-drill") log "[RestoreDrill] FAILED: <reason>" when the newest backup could not be restored into
+        # cert_restore_drill and checked against production (missing grant, disk, broken dump, row counts off).
+        expr: |
+          sum(count_over_time({job=~"pm2|restore-drill"} |= "[RestoreDrill] FAILED" [1h])) > 0
+        for: 0m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Backup restore drill failed"
+          description: "The newest database backup could not be restored and verified. Grafana: search [RestoreDrill] for the reason; re-run: node scripts/backup/restore-drill.mjs"
+
+      - alert: ProbeDown
+        # ops/logging/bin/probe.sh (death's cron, every 2 min) checks the dependencies nothing else watches: PC and
+        # server2 Ollama, the PC voice worker, the server2 music tunnel, CI on main, failed systemd units, Prometheus
+        # and the host Alertmanager. "[Probe] down: <name>" in at least 8 of the last 10 runs (~20 min) fires, so a
+        # reconnecting tunnel or a waking PC does not. One alert per probe name.
+        expr: |
+          sum by (probe) (count_over_time({job="probe"} |= "[Probe] down:" | regexp `\[Probe\] down: (?P<probe>[^"]+)"` [20m])) >= 8
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.probe }} is down"
+          description: "probe.sh found {{ $labels.probe }} down in {{ $value }} of the last ~10 runs. Grafana: search [Probe] down: {{ $labels.probe }} for the detail. pc-*: the PC is off/asleep or its tunnel task stopped; server2-*/music-tunnel: server2's ssh tunnel; ci-main: CI is red on main (deploy.sh train will not promote); systemd:*: systemctl status <unit>."
+
+      - alert: ProbeSilent
+        # probe.sh itself stopped (cron, disk) or Alloy stopped shipping its file
+        expr: absent_over_time({job="probe"}[15m])
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Dependency probe has not run for 15 min"
+          description: "No [Probe] lines from /home/death/logging/state/probe.log. Check death's crontab (ops/logging/install.sh) and the alloy container."
+
+      - alert: R2UsageHigh
+        # scripts/backup/r2-usage.sh (daily 11:30 UTC) measures the R2 bucket. Owner rule: stay inside the 10 GB free
+        # tier and keep no server1 archives there. It logs "[R2Usage] over ..." past 9 GB or when archives/ reappears.
+        expr: |
+          sum(count_over_time({job="r2-usage"} |= "[R2Usage] over" [1d])) > 0
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Cloudflare R2 bucket over 9 GB (free tier is 10 GB)"
+          description: "R2 storage beyond 10 GB costs money. Grafana: search [R2Usage] for the per-prefix sizes. restic/ grows if its excludes were bypassed: /usr/local/sbin/restic-backup excludes, then restic forget/prune."
+
+      - alert: R2UsageCheckFailed
+        expr: |
+          sum(count_over_time({job="r2-usage"} |= "[R2Usage] check failed" [1d])) > 0
+          or
+          absent_over_time({job="r2-usage"}[26h])
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: "R2 usage check failed or did not run"
+          description: "scripts/backup/r2-usage.sh could not measure the bucket (or has not run for 26 h). Grafana: search [R2Usage]."
+
+      - alert: NewErrorType
+        # jobs/new-error-alert.js logs "[NewError] <signature> <message>" once per signature that is brand new at error
+        # level, or new at all within 2 h of a deploy (newest prod-* tag). At most 3 lines per 10 min plus one
+        # "suppressed" line, and no per-signature grouping here, so a flood is one alert.
+        expr: |
+          sum(count_over_time({job="pm2", owner="certifried"} |= "[NewError]" [10m])) > 0
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: "New kind of error in CertiFried"
+          description: "{{ $value }} [NewError] line(s) in 10 min: errors never seen before, or new right after a deploy. Grafana: search [NewError]."
+
+      - alert: GoLiveSlow
+        # jobs/go-live-speed-watch.js logs "[GoLiveSpeed] p95 over threshold: <platform> ..." every 5 minutes while a
+        # platform's p95 (stream start -> our Discord post) over the last 30 minutes is over its limit, with >= 3 posts.
+        # Limits (core/insights/insights-logic.js GO_LIVE_P95_THRESHOLD_MS): Twitch 2 min, Kick 3 min, Rumble 10 min,
+        # YouTube 15 min, TikTok 15 min, any other platform 10 min.
+        expr: |
+          sum by (platform) (count_over_time({job="pm2", app="CertiFriedUtility"} |= "[GoLiveSpeed] p95 over threshold" | regexp `"platform":"(?P<platform>[^"]+)"` [10m])) > 0
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Go-live posts are slow on {{ $labels.platform }}"
+          description: "p95 from stream start to our post over the last 30 min is over the limit. Grafana: Logs: feed latency and Discord response (Go-live rows); owner console: Platform metrics."
+
+      - alert: DependencyAuditHigh
+        # jobs/dependency-audit.js runs `npm audit --omit=dev` in . dashboard stream-relay cf-jellyfin and
+        # scripts/ci/check-deps.mjs every Monday 05:40 UTC, and logs one error line per package with high or critical
+        # advisories ("[DepAudit] High or critical vulnerabilities in ...") or when the dependency check fails.
+        expr: |
+          sum(count_over_time({job="pm2", app="CertiFriedUtility"} |~ `\[DepAudit\] (High or critical vulnerabilities|Dependency check failed)` [2h])) > 0
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Dependency audit found high or critical issues"
+          description: "Weekly npm audit (production dependencies) or the dependency check failed. Grafana: search [DepAudit] for the packages; take fixes through Renovate PRs (AGENTS.md)."
+
+      - alert: InteractionsSlow
+        # core/perf/perf-metrics.js: interactions answered after 2.5 s (Discord drops answers after 3 s)
+        expr: |
+          sum(sum_over_time({job="pm2", app="CertiFriedUtility"} |= "[PerfMetrics] minute" | regexp `"slow_acks":(?P<slow>[0-9]+)` | unwrap slow | __error__="" [15m])) > 20
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Discord interactions are slow to answer"
+          description: "{{ $value }} interactions took over 2.5 s to their first answer in 15 min. Grafana: Logs: feed latency and Discord response."
+
+      - alert: GeminiPaidCapReached
+        # utils/gemini-client.js logs "[GeminiBudget] cap reached" once a month (UTC) when the paid Google AI key's
+        # estimated spend reaches GEMINI_PAID_MONTHLY_CAP_USD (default $20). Paid keys stay off until the month ends.
+        expr: |
+          sum(count_over_time({job="pm2", owner="certifried"} |= "[GeminiBudget] cap reached" [1h])) > 0
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Gemini paid key reached its monthly budget"
+          description: "Gemini now runs on the free key only until the month ends (UTC); requests fail when it is out of quota. Grafana: Logs: Gemini keys and paid budget; table gemini_paid_spend."
+
+      - alert: LokiSizeGuard
+        expr: sum(count_over_time({job="logging-guard"} |= "over cap" [70m])) > 0
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Loki data over its size cap"
+          description: "size-guard.sh asked Loki to drop the oldest logs; check what is logging so much."

@@ -89,7 +89,8 @@ class CleanupScheduler {
       // Not cleaned here, on purpose:
       //   voice_activity - /activity audits read up to 365 days back and voice stats have an
       //     all-time view; a 90-day purge would make active members look inactive.
-      //   message_logs   - owned by jobs/retention-sweeper.js (data_retention_policy, 90 days).
+      //   message_logs   - owned by jobs/retention-sweeper.js (no bot-wide limit since migration 488;
+      //     a server's own shorter window still applies there).
       //   message_activity - this table does not exist.
       //   command_usage - did not exist then; since migration 433 it does, and it is owned by
       //     data_retention_policy (400 days, jobs/retention-sweeper.js). Do not add a rule here.

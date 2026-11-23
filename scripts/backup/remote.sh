@@ -3,9 +3,14 @@
 # Backup-CertiFried.ps1 sends this file over ssh on every run (bash -c "<script>" cfbackup MODE ...),
 # so nothing is installed on the server and nothing large is written to the server's disk.
 #
-# SERVER COPY: scripts/backup/remote.sh in the repo is run on the server by scripts/backup/r2-offsite.sh (nightly R2 copy).
-# The workstation backup tool keeps its own copy next to Backup-CertiFried.ps1 and sends that one over ssh.
-# Keep the two in sync: apart from these four lines the files are byte-identical.
+# scripts/backup/remote.sh in the repo is the master copy. The workstation tool keeps a BYTE-IDENTICAL copy next to
+# Backup-CertiFried.ps1 (D:\CertiFried-Backups\_tool\remote.sh) and sends that one over ssh: after editing this file,
+# copy it there too (the workstation tool logs a warning when its copy differs from the server's).
+#
+# Encryption (2026-11-22): every archive that leaves the server goes through `age MODE`, which encrypts the stream
+# to the owner's age public key (AGE_RECIPIENT below) before it leaves this process. The private key exists only on
+# the owner's workstation (Documents\CertiFried\keys\certifried-backup.agekey) and in the owner's password manager;
+# it is never on the server, so nothing on the server can read an archive once it has left.
 #
 # Modes (all output goes to stdout, diagnostics to stderr):
 #   meta              JSON: table count, engines, largest tables with exact row counts, git HEAD, Studio version
@@ -15,7 +20,13 @@
 #   extras            gzip stream of a tar of the root-staged sets in /var/backups/offsite-stage (YourMafia DBs,
 #                     /var/vmail, newest mongodump; refreshed daily 09:20 UTC by offsite-stage.timer, refused if
 #                     older than 30 h) plus the Windrose saves (/srv/windrose/server-files/R5/Saved without logs)
-#                     and the Windrose compose files
+#                     and the Windrose compose files (its .env is in `secrets`)
+#   secrets           gzip stream of a tar of the secret files that `files` and `extras` leave out (.secrets/, every
+#                     .env / .env.* except examples, data/showcase/*/enc.key, the music-resolver secrets, cookies.txt,
+#                     the Windrose .env). Refuses to run unless it is wrapped by `age` (never leaves unencrypted).
+#   age MODE          MODE (db | files | extras | secrets) encrypted with age to AGE_RECIPIENT. stderr gets
+#                     "CFBK_AGE mode=.. inner=<rc> age=<rc> hash=<rc>" and "CFBK_SHA256 <bytes> <sha256 of the ciphertext>",
+#                     so the receiver can check that what it stored is exactly what left the server.
 #   notify <b64msg>   Discord DM to the owner through scripts/publish/notify-owner.mjs
 #   restoretest <table> <b64 of nothing>   load SQL from stdin into _restore_test_<table>, compare, drop
 #
@@ -26,13 +37,25 @@ set -euo pipefail
 umask 077
 
 MODE="${1:-}"
+# The owner's age public key (a recipient is public; the matching identity is offline, see the header).
+AGE_RECIPIENT=age1tga5zpa6ygak7ett5cddfgree4ln2feg5z2qjjqrm3usp87wncaqxxclrt
 HOME_DIR=/home/death
+# tests only (tests/backup-remote-sh.test.js): a fake home tree and a throwaway recipient
+WINDROSE_DIR=/srv/windrose
+if [ -n "${CFBK_TEST_HOME:-}" ]; then HOME_DIR=$CFBK_TEST_HOME; WINDROSE_DIR=$CFBK_TEST_HOME/srv/windrose; AGE_RECIPIENT=${CFBK_TEST_AGE_RECIPIENT:-$AGE_RECIPIENT}; fi
 REPO="$HOME_DIR/CertiFriedUtility"
 DB_EXPECTED=cert_CertiFriedUtility
 CNF=""
 TMPD=""
 cleanup() { [ -n "$CNF" ] && rm -f "$CNF"; [ -n "$TMPD" ] && rm -rf "$TMPD"; return 0; }
 trap cleanup EXIT
+
+# Secret files, relative to $HOME_DIR. `files` prunes them, `secrets` (age-wrapped only) archives exactly these.
+SECRET_FIND=( -path CertiFriedUtility/.secrets
+  -o \( -name .env -o \( -name '.env.*' ! -name '*.example' ! -name '*.sample' \) \)
+  -o -path 'CertiFriedUtility/data/showcase/*/enc.key'
+  -o -path CertiFriedUtility/.music-resolver-secret -o -path CertiFriedUtility/.music-resolver-secret.workstation
+  -o -path CertiFriedUtility/cookies.txt )
 
 make_cnf() {
   CNF=$(mktemp /dev/shm/cfbk.XXXXXX)
@@ -61,6 +84,8 @@ with open(cnf, 'w') as f:
 PY
 }
 
+run_mode() {
+local MODE="${1:-}"
 case "$MODE" in
   meta)
     make_cnf
@@ -89,6 +114,10 @@ counts = {k: int(q(sql)[0][0]) for k, sql in {
     'triggers': "SELECT COUNT(*) FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA=DATABASE()",
     'events': "SELECT COUNT(*) FROM information_schema.EVENTS WHERE EVENT_SCHEMA=DATABASE()"}.items()}
 studio = ''
+def sha256_of(path):
+    import hashlib
+    try: return hashlib.sha256(open(path, 'rb').read()).hexdigest()
+    except Exception: return ''
 try:
     studio = json.load(open(os.path.join(repo, 'desktop/studio/package.json'))).get('version', '')
 except Exception: pass
@@ -107,6 +136,8 @@ print(json.dumps({
     'git_head_date': sh(['git', 'log', '-1', '--format=%cI']),
     'git_uncommitted_paths': len([l for l in dirty.splitlines() if l.strip()]),
     'studio_version': studio,
+    # the workstation tool compares this with its own copy of remote.sh (they must be byte-identical)
+    'remote_sh_sha256': sha256_of(os.path.join(repo, 'scripts/backup/remote.sh')),
     'server_time_utc': subprocess.run(['date', '-u', '+%Y-%m-%dT%H:%M:%SZ'], capture_output=True, text=True).stdout.strip(),
 }))
 PY
@@ -143,9 +174,18 @@ PY
     #   piper_models except the custom en_GB/bear voice and previews (stock voices re-download from piper-voices),
     #   own-voice recordings (certifried-data/voice/<voice>/samples: biometric, kept 30 days at most, never backed up)
     #   and the sidecar socket. Own-voice models ARE backed up, encrypted with a per-voice key that a delete destroys.
+    #   data/evidence-cache (private copies of images from flagged messages, 72 h at most by the privacy policy).
+    #   Secret files (SECRET_FIND) are left out of this archive and go into `secrets`, which only ever leaves the
+    #   server age-encrypted.
+    #   A file or directory this account cannot read is skipped and named on stderr ("unreadable, skipped: <path>") instead
+    #   of failing the whole archive: certifried-data/voice is 0700 certifried (voice-sidecar) since 2026-11-21, and
+    #   every off-site run failed on it until root grants read access (migration/root-pending/backup-voice-acl.sh).
     set +e
     find CertiFriedUtility certifried-data .pm2/dump.pm2 \
-      \( \( -type d -name node_modules \) \
+      \( \( ! -readable -fprintf /dev/stderr 'unreadable, skipped: %p\n' \) \
+         -o \( "${SECRET_FIND[@]}" \) \
+         -o -path CertiFriedUtility/data/evidence-cache \
+         -o \( -type d -name node_modules \) \
          -o -path CertiFriedUtility/.git \
          -o -path CertiFriedUtility/logs \
          -o -path CertiFriedUtility/backups \
@@ -183,7 +223,7 @@ PY
         -C "$TMPD" _backup_meta \
         -C /var/backups offsite-stage \
         -C /srv --exclude=windrose/server-files/R5/Saved/Logs --exclude=windrose/server-files/R5/Saved/Crashes \
-          windrose/server-files/R5/Saved windrose/docker-compose.yml windrose/docker-compose.override.yml windrose/.env \
+          windrose/server-files/R5/Saved windrose/docker-compose.yml windrose/docker-compose.override.yml \
     | pigz -p 4 -6
     st=("${PIPESTATUS[@]}")
     set -e
@@ -219,6 +259,52 @@ PY
     echo "{\"table\":\"$T\",\"restored_as\":\"$TT\",\"restored_rows\":$restored,\"live_rows_now\":$live,\"restored_checksum\":\"$cs_r\",\"live_checksum_now\":\"$cs_l\",\"dropped\":$([ "$gone" = 0 ] && echo true || echo false)}"
     ;;
 
+  secrets)
+    [ "${CFBK_AGE_WRAPPED:-}" = 1 ] || { echo "cfbackup: secrets only runs wrapped by age (remote.sh age secrets)" >&2; exit 2; }
+    cd "$HOME_DIR"
+    set +e
+    { find CertiFriedUtility \( -type d -name node_modules -prune \) -o \( -path CertiFriedUtility/.git -prune \) \
+           -o \( \( "${SECRET_FIND[@]}" \) -print0 -prune \)
+      [ -r "$WINDROSE_DIR/.env" ] && printf '%s\0' "$WINDROSE_DIR/.env"; } \
+    | tar --create --file=- --format=gnu --null --files-from=- --absolute-names --transform="s,^$WINDROSE_DIR/,srv/windrose/," \
+    | pigz -p 2 -6
+    st=("${PIPESTATUS[@]}")
+    set -e
+    echo "CFBK_STATUS find=${st[0]} tar=${st[1]} pigz=${st[2]}" >&2
+    if [ "${st[1]}" -ge 2 ] || [ "${st[2]}" -ne 0 ]; then exit 1; fi
+    ;;
+
   *)
     echo "cfbackup: unknown mode" >&2; exit 2 ;;
 esac
+}
+
+# Pass-through hasher for `age MODE`: stdin -> stdout unchanged; at EOF "CFBK_SHA256 <bytes> <sha256>" on stderr.
+read -r -d '' PY_HASH <<'PY' || true
+import hashlib, sys
+h, n = hashlib.sha256(), 0
+i, o = sys.stdin.buffer, sys.stdout.buffer
+while True:
+    b = i.read(1 << 20)
+    if not b:
+        break
+    h.update(b); n += len(b); o.write(b)
+o.flush()
+sys.stderr.write('CFBK_SHA256 %d %s\n' % (n, h.hexdigest()))
+PY
+
+if [ "$MODE" = age ]; then
+  INNER="${2:-}"
+  case "$INNER" in db|files|extras|secrets) ;; *) echo "cfbackup: age needs db, files, extras or secrets" >&2; exit 2 ;; esac
+  AGE_BIN=$(command -v age 2>/dev/null || true)
+  [ -n "$AGE_BIN" ] || AGE_BIN=$HOME_DIR/.local/bin/age
+  [ -x "$AGE_BIN" ] || { echo "cfbackup: age is not installed (apt install age, or ~/.local/bin/age)" >&2; exit 1; }
+  set +e
+  ( trap cleanup EXIT; CFBK_AGE_WRAPPED=1 run_mode "$INNER" ) | "$AGE_BIN" -r "$AGE_RECIPIENT" | python3 -I -c "$PY_HASH"
+  st=("${PIPESTATUS[@]}")
+  set -e
+  echo "CFBK_AGE mode=$INNER inner=${st[0]} age=${st[1]} hash=${st[2]}" >&2
+  [ "${st[0]}" = 0 ] && [ "${st[1]}" = 0 ] && [ "${st[2]}" = 0 ] || exit 1
+  exit 0
+fi
+run_mode "$@"

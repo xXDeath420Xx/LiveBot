@@ -88,6 +88,16 @@ test.before(async () => {
                 res.writeHead(200, { 'content-type': 'text/html' });
                 return res.end(render(e.template, e.locals));
             }
+            // Studio Web part 2: the editor reads "Open in OBS now" from the bot process's overlay list
+            if (url.pathname === '/stream/bot/api/overlays' && req.method === 'GET') {
+                res.writeHead(200, { 'content-type': 'application/json' });
+                return res.end(JSON.stringify({ ok: true, overlays: [{ id: 11, type: 'alerts', name: 'Alerts', online: 1 }] }));
+            }
+            // The "CertiFried needs updated permissions" banner (/js/scope-banner.js, 2026-11-23): nothing to show here.
+            if (url.pathname === '/stream/bot/api/permissions' && req.method === 'GET') {
+                res.writeHead(200, { 'content-type': 'application/json' });
+                return res.end(JSON.stringify({ ok: true, banner: { show: false, title: '', text: '', items: [] } }));
+            }
             if (url.pathname === '/stream/bot/api/overlays/11' && req.method === 'PUT') {
                 let body = '';
                 req.on('data', (c) => { body += c; });
@@ -369,6 +379,7 @@ test('the settings page in Chrome: the preview frame scales the real overlay, a 
         await page.waitForSelector('#sbo-frame');
         await page.waitForFunction(() => /scale\(0\.\d+\)/.test(document.getElementById('sbo-frame').style.transform), { timeout: 5000 });
         await page.waitForFunction(() => document.getElementById('sbo-frame').contentDocument?.querySelector('.sbo-alert-title'), { timeout: 8000 });
+        await page.waitForFunction(() => document.getElementById('sbo-online').textContent === 'Open in OBS now', { timeout: 5000 });   // read live, not the rendered guess
         await page.evaluate(() => { document.querySelector('[data-variations="cheer"]').closest('details').open = true; });
         await page.click('[data-add-variation="cheer"]');
         await page.type('[data-variations="cheer"] .sbo-var:last-child input[data-var="min"]', '25000');

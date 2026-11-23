@@ -758,7 +758,7 @@
   const channelList = () => state.textChannels.map(c => ({ id: c.id, label: `#${c.name}`, kind: 'text' }));
 
   // Panel preview: the embed and button core/verification.js buildPanel() posts.
-  const VF_SERVER = <%- JSON.stringify(String((guild && guild.name) || 'your server')).replace(/</g, '\\u003c') %>;
+  const VF_SERVER = <%- (JSON.stringify(String((guild && guild.name) || 'your server')) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %>;
   function renderPanelPreview() {
     const box = document.querySelector('[data-vf-preview]');
     if (!box || !window.CFPreview) return;

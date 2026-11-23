@@ -9,6 +9,13 @@
  *   require_in_voice  only read people who are actually in the target voice channel, so someone
  *                     outside can't talk into a room they aren't in.
  *
+ * Pinned (/voice join, core/voice-pin.js): the reader speaks only in the pinned channel. A message that would
+ * be read into another voice channel is skipped when its author sits in another voice channel (or it was posted
+ * in another voice channel's chat), because the people in the pinned room would hear someone who isn't there.
+ * A message whose author is in no voice channel and would have gone to the server's reader channel
+ * (voice_channel_id, require_in_voice off) is read into the pinned channel instead. The idle and alone leave
+ * timers are off while pinned; the pin has its own (everyone gone for 30 s).
+ *
  * The reader never talks over music. It borrows the guild's shared voice connection
  * (core/voice-connection-share.js) only while nothing else is playing, then hands it straight
  * back to whatever audio player had it — discord-player subscribes its player once and never
@@ -19,6 +26,7 @@
  * after its first sentence rather than after all of it.
  */
 
+import { registerInvalidator, publishInvalidate } from './cache-bus.js';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import { createAudioPlayer, createAudioResource } from 'discord-player';
@@ -35,6 +43,7 @@ import { displayNameFor } from '../utils/display-name.js';
 import { acquireVoice, getGuildConnection, isConnectionBusy } from './voice-connection-share.js';
 import { getSession as getTranscriptionSession, isOptedOut } from './voice-transcription-manager.js';
 import { readerVoiceAllowed } from './voice-clone/policy.js';
+import { getPin, isPinned } from './voice-pin.js';
 
 /**
  * Own-voice rules for a voice trained from a real person (its .onnx.json "certifried".ownerId; core/voice-clone/legacy.js):
@@ -48,6 +57,10 @@ let ownVoiceRules = async (voice) => {
     } catch { return null; }
 };
 export function setOwnVoiceRulesForTests(fn) { ownVoiceRules = fn; }
+// A typed command is never read aloud (core/prefix-command-manager.js#isCommandMessage). Loaded on first use:
+// that module pulls in the whole command layer. Tests swap it.
+let commandCheck = async (message) => (await import('./prefix-command-manager.js')).isCommandMessage(message);
+export function setCommandCheckForTests(fn) { commandCheck = fn; }
 
 const CONFIG_TTL_MS = 60_000;
 const MAX_QUEUE = 8;
@@ -102,7 +115,7 @@ export async function getReaderConfig(guildId) {
     return value;
 }
 
-export function invalidateReaderConfig(guildId) {
+function invalidateReaderConfigInProcess(guildId) {
     configCache.delete(guildId);
 }
 
@@ -220,7 +233,17 @@ function resolveTarget(message, config) {
 
     if (!target?.isVoiceBased?.()) return null;
     if (truthy(config.require_in_voice) && authorVoice?.id !== target.id) return null;
-    return target;
+    return pinnedTarget(guild, target, authorVoice, message.channel);
+}
+
+/** While pinned, where the message goes instead (see the header): the pinned channel, or nowhere. */
+export function pinnedTarget(guild, target, authorVoice, sourceChannel = null) {
+    const pin = getPin(guild?.id);
+    if (!pin || target.id === pin.channelId) return target;
+    if (authorVoice && authorVoice.id !== pin.channelId) return null;            // they sit in another room
+    if (sourceChannel?.isVoiceBased?.() && sourceChannel.id !== pin.channelId) return null;  // another room's chat
+    const pinned = guild.channels?.cache?.get(pin.channelId);
+    return pinned?.isVoiceBased?.() ? pinned : null;
 }
 
 /** messageCreate entry point. Never throws; never blocks the rest of message handling. */
@@ -229,6 +252,8 @@ export async function handleReaderMessage(message) {
         if (!message.guild || message.author.bot || message.system || !message.content) return;
         // /voice privacy opt-out keeps a member out of every voice tool: never transcribed, never read aloud.
         if (isOptedOut(message.author.id)) return;
+        // "/voice disconnect" typed in the voice chat used to be read out, which pulled the bot straight back in.
+        if (await commandCheck(message)) return;
         const config = await getReaderConfig(message.guild.id);
         if (!truthy(config.enabled)) return;
 
@@ -397,7 +422,7 @@ async function speakItem(state, { message, target, config, chunks }) {
  */
 function scheduleIdleLeave(client, guildId, state) {
     clearTimeout(state.idleTimer);
-    if (!state.ownsConnection) return;
+    if (!state.ownsConnection || isPinned(guildId)) return;   // a pinned bot stays (core/voice-pin.js)
     state.idleTimer = setTimeout(() => {
         if (state.busy || state.queue.length || getTranscriptionSession(guildId)) return;
         const queue = (client.player || global.player)?.nodes?.get(guildId);
@@ -410,6 +435,9 @@ function scheduleIdleLeave(client, guildId, state) {
     }, IDLE_LEAVE_MS);
     state.idleTimer.unref?.();
 }
+
+/** Tests: run the reader's idle-leave timer for a guild with a given state ({ ownsConnection, ... }). */
+export function _scheduleIdleLeaveForTests(client, guildId, state) { scheduleIdleLeave(client, guildId, state); return state; }
 
 function playOnce(state, connection, wavPath) {
     if (!state.player) {
@@ -459,6 +487,14 @@ export function readerHoldsVoice(guildId) {
     return !!(state && (state.ownsConnection || state.busy || state.queue.length));
 }
 
+/** The pin took over the connection: the reader's own idle/alone leave no longer applies to it. */
+export function disownReaderConnection(guildId) {
+    const state = guildState.get(guildId);
+    if (!state) return;
+    clearTimeout(state.idleTimer);
+    state.ownsConnection = false;
+}
+
 /** Stop anything being read in this guild and clear its queue. */
 export function skipReader(guildId) {
     const state = guildState.get(guildId);
@@ -479,6 +515,7 @@ export function handleReaderVoiceState(oldState, newState) {
     const guildId = newState.guild?.id;
     const state = guildId && guildState.get(guildId);
     if (!state?.ownsConnection) return;
+    if (isPinned(guildId)) return;                            // the pin decides when to leave
     const me = newState.guild.members.me;
     const channel = me?.voice?.channel;
     if (!channel) { state.ownsConnection = false; return; }
@@ -503,3 +540,7 @@ export default {
     handleReaderMessage, getReaderConfig, saveReaderConfig, invalidateReaderConfig, speakableText, skipReader,
     getUserVoice, setUserVoice, getUserSpokenName, setUserSpokenName, handleReaderVoiceState,
 };
+
+// Every process drops its copy when any process invalidates (cache bus (reliability phase 2), core/cache-bus.js).
+export function invalidateReaderConfig(...args) { const r = invalidateReaderConfigInProcess(...args); publishInvalidate('core/voice-reader-manager.js#invalidateReaderConfig', args); return r; }
+registerInvalidator('core/voice-reader-manager.js#invalidateReaderConfig', invalidateReaderConfigInProcess);

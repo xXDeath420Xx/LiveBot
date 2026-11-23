@@ -21,7 +21,7 @@
     "express-session": "^1.18.1",
     "helmet": "^8.1.0",
     "multer": "^2.0.2",
-    "mysql2": "^3.11.5",
+    "mysql2": "3.24.6",
     "passport": "^0.7.0",
     "passport-discord": "^0.1.4",
     "socket.io": "^4.8.1"

@@ -1,0 +1,101 @@
+<%#
+  GET /stream/bot/highlights (dashboard/routes/stream-bot-highlights.js). Locals: ready (migration 485 ran), running (the
+  service loaded), settings { enabled, default, audio }, streams [stream rows], current (the chosen stream or null),
+  moments [{ id, rank, at, offsetS, clock, score, reasons[{ kind, label }], watchUrl, vodOffset, canClip, clipUrl, clipEditUrl }],
+  hasTwitch, hasKick, hasGrant, clipScope (the grant has channel:manage:clips), clipScopeName.
+%>
+<%- include('_head', { pageTitle: 'Highlights', active: 'highlights', sbPage: 'highlights' }) %>
+<%
+  const _when = (d) => d ? new Date(d).toISOString().slice(0, 16).replace('T', ' ') + ' UTC' : '';
+  const _dur = (a, b) => { if (!a || !b) return ''; const m = Math.round((new Date(b) - new Date(a)) / 60000); return m >= 60 ? `${Math.floor(m / 60)} h ${m % 60} min` : `${m} min`; };
+  const _plat = { twitch: 'Twitch', kick: 'Kick' };
+  const _state = { live: ['is-info', 'Live now'], ended: ['', 'Ranking soon'], ranked: ['is-ok', 'Ranked'], skipped: ['', 'Skipped'] };
+  const _audio = { queued: 'Audio check waiting for your PC', leased: 'Your PC is checking the audio', done: 'Audio checked on your PC', no_recording: 'No local recording found', failed: 'Audio check failed' };
+%>
+<div class="cf-page-head">
+    <div>
+        <h1 class="cf-page-title">Highlights</h1>
+        <p class="cf-page-sub">After a Twitch or Kick stream ends, CertiFried ranks its busiest moments from chat activity, raids, subs and tips. Chat is only counted per minute; no messages are kept.</p>
+    </div>
+</div>
+<%- include('_tabs', { active: 'highlights' }) %>
+
+<section class="cf-section" aria-labelledby="hl-settings-title">
+    <header class="cf-section-head"><div><h2 class="cf-section-title" id="hl-settings-title">Settings</h2></div></header>
+    <div class="cf-rows">
+        <div class="cf-row cf-row--switch">
+            <div class="cf-row-text"><label class="cf-row-label" for="hl-enabled">Find highlights after each stream</label>
+                <p class="cf-row-desc" id="hl-enabled-desc">Off by default<% if (settings.default) { %> (on by default for the CertiFried owner)<% } %>. Counts per minute only: lines, laughing, hype, emotes and clip requests. Kept 30 days; ranked moments 180 days.<% if (settings.audio) { %> Your PC also checks your own local recording for laughter, shouting and loud moments; the audio never leaves your PC.<% } %></p></div>
+            <div class="cf-row-control"><input type="checkbox" class="cf-switch" role="switch" id="hl-enabled" aria-describedby="hl-enabled-desc"<% if (settings.enabled) { %> checked<% } %><% if (!ready || !running) { %> disabled<% } %>></div>
+        </div>
+        <div class="cf-section-foot"><span class="cf-status-line" id="hl-status" role="status" aria-live="polite"></span></div>
+    </div>
+</section>
+
+<% if (!ready || !running) { %>
+<div class="cf-state"><p class="cf-state-title">Highlights start after the next CertiFried update.</p></div>
+<% } else if (!hasTwitch && !hasKick) { %>
+<div class="cf-state"><p class="cf-state-title">No Twitch or Kick channel linked.</p><p class="cf-state-text">Link one on <a href="/stream/bot/connections">Connections</a>.</p></div>
+<% } else if (!streams.length) { %>
+<div class="cf-state"><p class="cf-state-title"><%= settings.enabled ? 'No streams yet.' : 'Highlights are off.' %></p>
+    <p class="cf-state-text"><%= settings.enabled ? 'Your next stream shows up here about ten minutes after it ends.' : 'Switch them on above; your next stream shows up here after it ends.' %></p></div>
+<% } else { %>
+<% if (hasTwitch && !clipScope) { %>
+<div class="cf-notice is-warn" role="note"><div class="cf-notice-body"><span class="cf-notice-title">Clips need one more Twitch permission.</span>
+    Creating a clip after the stream uses Twitch's "Create Clip From VOD", which needs <code><%= clipScopeName %></code>. <%= hasGrant ? 'Re-approve' : 'Connect' %> Twitch on <a href="/stream/bot/connections">Connections</a> to turn it on. The timestamp links work without it.</div></div>
+<% } %>
+
+<section class="cf-section" aria-labelledby="hl-streams-title">
+    <header class="cf-section-head"><div><h2 class="cf-section-title" id="hl-streams-title">Streams</h2></div></header>
+    <form class="sb-filters" method="get" action="/stream/bot/highlights" aria-label="Choose a stream">
+        <div class="sb-filter">
+            <label for="hl-stream">Stream</label>
+            <select id="hl-stream" name="stream">
+                <% streams.forEach((s) => { %><option value="<%= s.id %>"<% if (current && s.id === current.id) { %> selected<% } %>><%= _when(s.startedAt) %> · <%= _plat[s.platform] || s.platform %><%= s.endedAt ? ' · ' + _dur(s.startedAt, s.endedAt) : ' · live' %><%= s.momentCount ? ` · ${s.momentCount} moments` : '' %></option><% }) %>
+            </select>
+        </div>
+        <div class="sb-filter sb-filter-end"><button type="submit" class="btn btn-secondary btn-sm">Show</button></div>
+    </form>
+</section>
+
+<% if (current) { const st = _state[current.state] || ['', current.state]; %>
+<section class="cf-section" aria-labelledby="hl-moments-title">
+    <header class="cf-section-head">
+        <div>
+            <h2 class="cf-section-title" id="hl-moments-title">Moments</h2>
+            <p class="cf-section-sub"><%= _plat[current.platform] %><%= current.channelLogin ? ' · ' + current.channelLogin : '' %> · started <%= _when(current.startedAt) %><%= current.endedAt ? ' · ' + _dur(current.startedAt, current.endedAt) : '' %>
+                · <span class="cf-pill <%= st[0] %>"><%= st[1] %></span><% if (_audio[current.audioState]) { %> · <%= _audio[current.audioState] %><% } %>
+                <% if (current.platform === 'twitch') { %> · <%= current.vodId ? 'VOD found' : 'No VOD (Twitch VODs may be off)' %><% } %></p>
+        </div>
+        <% if (current.endedAt) { %><button type="button" class="btn btn-secondary btn-sm" data-hl-rank="<%= current.id %>">Rank again</button><% } %>
+    </header>
+    <% if (!moments.length) { %>
+    <div class="cf-state"><p class="cf-state-title"><%= current.state === 'ranked' ? 'Nothing stood out in this stream.' : current.state === 'live' ? 'This stream is still live.' : 'Ranking about ten minutes after the stream ends.' %></p></div>
+    <% } else { %>
+    <% if (current.platform === 'kick') { %><p class="cf-section-sub">Kick has no clip or VOD API: open the stream's video on Kick and skip to the time shown.</p><% } %>
+    <div class="cf-table-wrap">
+        <table class="cf-table cf-table--stack">
+            <thead><tr><th scope="col">#</th><th scope="col">Time in stream</th><th scope="col">Why</th><th scope="col">Score</th><th scope="col"><span class="sr-only">Actions</span></th></tr></thead>
+            <tbody>
+                <% moments.forEach((m) => { %>
+                <tr>
+                    <td class="cf-cell-muted"><%= m.rank %></td>
+                    <td class="cf-nowrap"><strong><%= m.clock %></strong><br><span class="cf-cell-muted"><time datetime="<%= new Date(m.at).toISOString() %>"><%= _when(m.at) %></time></span></td>
+                    <td class="sb-wrap"><%= m.reasons.map((r) => r.label).join(' · ') %></td>
+                    <td class="cf-nowrap"><%= m.score %></td>
+                    <td class="cf-nowrap">
+                        <% if (m.watchUrl) { %><a class="btn btn-secondary btn-sm" href="<%= m.watchUrl %>" target="_blank" rel="noopener noreferrer"><%= current.platform === 'twitch' && m.vodOffset != null ? 'Watch at this moment' : 'Open videos' %></a><% } %>
+                        <% if (m.clipUrl) { %><a class="btn btn-secondary btn-sm" href="<%= m.clipUrl %>" target="_blank" rel="noopener noreferrer">Open clip</a><% if (m.clipEditUrl) { %> <a class="btn btn-secondary btn-sm" href="<%= m.clipEditUrl %>" target="_blank" rel="noopener noreferrer">Edit clip</a><% } %>
+                        <% } else if (current.platform === 'twitch') { %><button type="button" class="btn btn-primary btn-sm" data-hl-clip="<%= m.id %>"<% if (!m.canClip || !clipScope) { %> disabled title="<%= !current.vodId ? 'No VOD to clip from' : 'Re-approve Twitch on Connections first' %>"<% } %>>Create clip</button><% } %>
+                    </td>
+                </tr>
+                <% }) %>
+            </tbody>
+        </table>
+    </div>
+    <% } %>
+</section>
+<% } %>
+<% } %>
+<script src="/js/sb-highlights.js" defer></script>
+<%- include('_foot') %>

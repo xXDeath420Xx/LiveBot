@@ -13,6 +13,18 @@ import logger from '../utils/logger.js';
 const LOG = '[TwitchVision]';
 const GEMINI_MODEL = process.env.GEMINI_VISION_MODEL || 'gemini-2.5-flash';
 
+/** True only when the broadcaster turned on "Allow Google Gemini". No row, no column (before migration 500): false. */
+export async function cloudConsent(broadcasterId) {
+    try {
+        const [[row]] = await pool.execute(
+            `SELECT ai_enabled, ai_cloud_consent FROM twitch_analytics_alerts_config WHERE broadcaster_id = ? LIMIT 1`,
+            [String(broadcasterId)]);
+        return !!row && Number(row.ai_enabled) === 1 && Number(row.ai_cloud_consent) === 1;
+    } catch {
+        return false;
+    }
+}
+
 /**
  * Analyze a clip thumbnail with Gemini vision. Caches result in twitch_clip_vision_analyses.
  */
@@ -26,8 +38,14 @@ export async function analyzeClipThumbnail(clipId) {
     const [[cached]] = await pool.execute(`SELECT * FROM twitch_clip_vision_analyses WHERE clip_id = ?`, [clip.clip_id]);
     if (cached?.scene_description) return { ok: true, cached: true, ...cached };
 
-    const key = process.env.GOOGLE_API_KEY || process.env.GOOGLE_AI_KEY;
-    if (!key) return { ok: false, error: 'GOOGLE_API_KEY not configured' };
+    // Gemini only with the broadcaster's explicit consent (twitch_analytics_alerts_config.ai_cloud_consent, off by
+    // default): the same rule as core/twitch-ai.js. There is no local vision model, so without it nothing is analysed.
+    if (!(await cloudConsent(clip.broadcaster_id))) {
+        return { ok: false, error: 'Clip analysis uses Google Gemini. Turn on "Allow Google Gemini" in the AI settings first.' };
+    }
+
+    const { geminiModel, geminiConfigured } = await import('../utils/gemini-client.js');
+    if (!geminiConfigured()) return { ok: false, error: 'no Google AI key configured' };
 
     try {
         // Download the thumbnail as a base64 inline image (Gemini accepts either URL or inline data).
@@ -35,8 +53,6 @@ export async function analyzeClipThumbnail(clipId) {
         const imageBase64 = Buffer.from(imgRes.data).toString('base64');
         const mimeType = imgRes.headers['content-type'] || 'image/jpeg';
 
-        const { GoogleGenerativeAI } = await import('@google/generative-ai');
-        const genAI = new GoogleGenerativeAI(key);
         const schema = {
             type: 'object',
             properties: {
@@ -46,10 +62,10 @@ export async function analyzeClipThumbnail(clipId) {
             },
             required: ['scene_description'],
         };
-        const model = genAI.getGenerativeModel({
+        const model = geminiModel({
             model: GEMINI_MODEL,
             generationConfig: { responseMimeType: 'application/json', responseSchema: schema },
-        });
+        }, { feature: 'twitch_clip_vision' });
 
         const prompt = `Analyze this Twitch clip thumbnail. ` +
             `Clip title: "${clip.title || ''}". ` +

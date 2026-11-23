@@ -1,0 +1,128 @@
+<%#
+  GET /settings/notifications (dashboard/routes/push.js). Locals: ready (migration 485 ran), enabled (VAPID keys set), publicKey,
+  prefs { categories: { key: bool }, guilds: { id: { mod_alerts, go_live } } }, categories [{ key, label, help, perGuild }],
+  guilds [{ id, name }] (servers the person manages), devices [{ id, label, kind, createdAt, lastSuccessAt }].
+%>
+<!DOCTYPE html>
+<html data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>" lang="en">
+<head>
+<%- include('partials/site-head', { title: 'Notifications · CertiFried', description: 'Notifications on your phone or computer from the CertiFried dashboard.', noindex: true }) %>
+    <link rel="stylesheet" href="/css/cf-settings.css">
+    <link rel="stylesheet" href="/css/stream-bot.css">
+</head>
+<body class="cfs-body cf-site">
+<%- include('partials/site-header', { user: locals.user || null }) %>
+<main id="main-content" class="cf-main" tabindex="-1">
+<div class="cf-page">
+<%
+  const _when = (d) => d ? new Date(d).toISOString().slice(0, 16).replace('T', ' ') + ' UTC' : 'never';
+  const _kind = { android: 'Android', ios: 'iPhone or iPad', desktop: 'Computer' };
+  const _perGuild = (locals.categories || []).filter((c) => c.perGuild);
+%>
+<div class="cf-page-head">
+    <div>
+        <h1 class="cf-page-title">Notifications</h1>
+        <p class="cf-page-sub">Get alerts from CertiFried on your phone or computer. A notification only says what happened and where, such as "New mod alert in Maple Hollow"; never what anyone wrote. <a href="/settings">Back to settings</a></p>
+    </div>
+</div>
+
+<% if (!ready || !enabled) { %>
+<div class="cf-state"><p class="cf-state-title">Notifications start after the next CertiFried update.</p></div>
+<% } else { %>
+
+<section class="cf-section" aria-labelledby="pn-device-title">
+    <header class="cf-section-head"><div><h2 class="cf-section-title" id="pn-device-title">This device</h2></div></header>
+    <div class="cf-rows">
+        <div class="cf-row" id="pn-install-row" hidden>
+            <div class="cf-row-text"><span class="cf-row-label">Install the app</span>
+                <p class="cf-row-desc" id="pn-install-desc">Adds CertiFried to your home screen or app list, opening like an app.</p></div>
+            <div class="cf-row-control"><button type="button" class="btn btn-secondary btn-sm" id="pn-install">Install</button></div>
+        </div>
+        <div class="cf-notice" id="pn-ios-hint" role="note" hidden><div class="cf-notice-body"><span class="cf-notice-title">On iPhone and iPad, add CertiFried to your Home Screen first.</span>
+            In Safari tap Share, then Add to Home Screen. Open CertiFried from the Home Screen icon and come back to this page to turn notifications on (iOS 16.4 or later).</div></div>
+        <div class="cf-row cf-row--switch">
+            <div class="cf-row-text"><label class="cf-row-label" for="pn-this-device">Notifications on this device</label>
+                <p class="cf-row-desc" id="pn-this-device-desc">Your browser asks for permission the first time.</p></div>
+            <div class="cf-row-control"><input type="checkbox" class="cf-switch" role="switch" id="pn-this-device" aria-describedby="pn-this-device-desc" disabled></div>
+        </div>
+        <div class="cf-row" id="pn-label-row">
+            <div class="cf-row-text"><label class="cf-row-label" for="pn-label">Device name</label><p class="cf-row-desc">Optional, for the list below (for example "Phone").</p></div>
+            <div class="cf-row-control"><input type="text" id="pn-label" maxlength="60" placeholder="Phone"></div>
+        </div>
+        <div class="cf-section-foot">
+            <span class="cf-status-line" id="pn-status" role="status" aria-live="polite"></span>
+            <button type="button" class="btn btn-secondary btn-sm" id="pn-test">Send a test</button>
+        </div>
+    </div>
+</section>
+
+<section class="cf-section" aria-labelledby="pn-what-title">
+    <header class="cf-section-head"><div><h2 class="cf-section-title" id="pn-what-title">What to send</h2></div></header>
+    <form class="cf-rows" id="pn-prefs" novalidate>
+        <% categories.forEach((c) => { %>
+        <div class="cf-row cf-row--switch">
+            <div class="cf-row-text"><label class="cf-row-label" for="pn-cat-<%= c.key %>"><%= c.label %></label><p class="cf-row-desc" id="pn-cat-<%= c.key %>-desc"><%= c.help %></p></div>
+            <div class="cf-row-control"><input type="checkbox" class="cf-switch" role="switch" id="pn-cat-<%= c.key %>" data-cat="<%= c.key %>" aria-describedby="pn-cat-<%= c.key %>-desc"<% if (prefs.categories[c.key]) { %> checked<% } %>></div>
+        </div>
+        <% }) %>
+        <% if (_perGuild.length) { %>
+        <div class="cf-row cf-row--wide">
+            <div class="cf-row-text"><span class="cf-row-label">Servers</span>
+                <p class="cf-row-desc">Mod alerts and go-live posts come only from the servers ticked here. Only servers you manage are listed; if you stop managing one, its alerts stop.</p></div>
+        </div>
+        <% if (!guilds.length) { %>
+        <p class="cf-row-desc">You do not manage a server with CertiFried in it.</p>
+        <% } else { %>
+        <div class="cf-table-wrap">
+            <table class="cf-table">
+                <thead><tr><th scope="col">Server</th><% _perGuild.forEach((c) => { %><th scope="col"><%= c.label %></th><% }) %></tr></thead>
+                <tbody>
+                    <% guilds.forEach((g) => { %>
+                    <tr>
+                        <td><%= g.name %></td>
+                        <% _perGuild.forEach((c) => { %><td><input type="checkbox" data-guild="<%= g.id %>" data-guild-cat="<%= c.key %>" aria-label="<%= c.label %> from <%= g.name %>"<% if (prefs.guilds[g.id] && prefs.guilds[g.id][c.key]) { %> checked<% } %>></td><% }) %>
+                    </tr>
+                    <% }) %>
+                </tbody>
+            </table>
+        </div>
+        <% } %>
+        <% } %>
+        <div class="cf-section-foot">
+            <span class="cf-status-line" id="pn-prefs-status" role="status" aria-live="polite"></span>
+            <button type="submit" class="btn btn-primary btn-sm">Save</button>
+        </div>
+    </form>
+</section>
+
+<section class="cf-section" aria-labelledby="pn-devices-title">
+    <header class="cf-section-head"><div><h2 class="cf-section-title" id="pn-devices-title">Your devices</h2></div></header>
+    <% if (!devices.length) { %>
+    <div class="cf-state"><p class="cf-state-title">No devices yet.</p><p class="cf-state-text">Turn notifications on above on each phone or computer you want them on.</p></div>
+    <% } else { %>
+    <div class="cf-table-wrap">
+        <table class="cf-table cf-table--stack">
+            <thead><tr><th scope="col">Device</th><th scope="col">Added</th><th scope="col">Last delivered</th><th scope="col"><span class="sr-only">Remove</span></th></tr></thead>
+            <tbody>
+                <% devices.forEach((d) => { %>
+                <tr>
+                    <td><%= d.label || _kind[d.kind] || 'Device' %><% if (d.label) { %> <span class="cf-cell-muted">(<%= _kind[d.kind] || 'Device' %>)</span><% } %></td>
+                    <td class="cf-nowrap cf-cell-muted"><%= _when(d.createdAt) %></td>
+                    <td class="cf-nowrap cf-cell-muted"><%= _when(d.lastSuccessAt) %></td>
+                    <td><button type="button" class="btn btn-secondary btn-sm" data-pn-remove="<%= d.id %>">Remove</button></td>
+                </tr>
+                <% }) %>
+            </tbody>
+        </table>
+    </div>
+    <% } %>
+</section>
+<script type="application/json" id="pn-data"><%- (JSON.stringify({ publicKey }) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %></script>
+<% } %>
+</div>
+</main>
+<%- include('partials/site-footer') %>
+<script src="/js/csrf.js"></script>
+<script src="/js/push-settings.js" defer></script>
+</body>
+</html>

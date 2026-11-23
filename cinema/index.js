@@ -10,11 +10,17 @@ import { timingSafeEqual } from 'node:crypto';
 import { WebSocket } from 'ws';
 import { Client } from 'discord.js-selfbot-v13';
 import pool from '../utils/db.js';
+import { BaseMediaConnection } from '@dank074/discord-video-stream';
 import { CinemaStreamer } from './streamer.js';
+import { installDaveGuard } from './dave-guard.js';
 
 globalThis.WebSocket ??= WebSocket;
+// End-of-stream DAVE crash guard (cinema/dave-guard.js): in code, so an npm install no longer undoes it.
+if (!installDaveGuard(BaseMediaConnection)) console.warn('[cinema] DAVE guard NOT installed: handleBinaryMessages not found in this library version');
 
-const PORT = Number(process.env.CINEMA_PORT || 8099);
+// 8097 since 2026-11-22: on the new server 127.0.0.1:8099 is nginx stub_status. utils/cinema-client.js uses the same
+// default; CINEMA_SERVICE_PORT (set in the pm2 entry) wins over a CINEMA_PORT left in an old cinema/.env.
+const PORT = Number(process.env.CINEMA_SERVICE_PORT || process.env.CINEMA_PORT || 8097);
 const SECRET = process.env.CINEMA_API_SECRET || '';
 if (!SECRET) { console.error('[cinema] CINEMA_API_SECRET must be set — refusing to start'); process.exit(1); }
 const SECRET_BUF = Buffer.from(SECRET);

@@ -155,9 +155,9 @@ const _all = _scope === 'all';
 <script>
 (function () {
     'use strict';
-    var SCOPE = <%- JSON.stringify(_scope).replace(/</g, '\\u003c') %>;
-    var SUPER = <%- JSON.stringify(_sa) %>;
-    var ME = <%- JSON.stringify(String(user.id)).replace(/</g, '\\u003c') %>;
+    var SCOPE = <%- (JSON.stringify(_scope) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %>;
+    var SUPER = <%- (JSON.stringify(_sa) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %>;
+    var ME = <%- (JSON.stringify(String(user.id)) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %>;
     var bots = [];
     var filter = 'all';
 

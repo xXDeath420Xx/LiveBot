@@ -597,7 +597,8 @@ export async function shutdownRecordings(timeoutMs = 5000) {
 /** The bot that serves this guild, if it is online. */
 function clientForGuild(guildId, fallback) {
     const c = global.botManager?.getClientForGuild?.(guildId) || fallback;
-    return c?.isReady?.() && c.guilds?.cache?.has(guildId) ? c : null;
+    // a REST-only client (the bot runs in a custom-bot worker) cannot record; its worker recovers its recordings
+    return !c?.isRemote && c?.isReady?.() && c.guilds?.cache?.has(guildId) ? c : null;
 }
 
 /** Recordings a restart interrupted: put the nickname back and deliver what was captured. */
@@ -609,8 +610,13 @@ async function recoverInterrupted(fallbackClient) {
           WHERE (ended_at IS NULL OR nick_changed = 1 OR (delivered = 0 AND file_path IS NOT NULL))
             AND started_at > NOW() - INTERVAL ${UNDELIVERED_KEEP_DAYS} DAY`);
     let pending = 0;
+    // reliability phase 3: only recordings of guilds whose bot runs in THIS process; another process's live recording
+    // is not "interrupted"
+    const { ownedGuildPredicate } = await import('./bot-workers.js');
+    const owns = await ownedGuildPredicate({ db: pool });
     for (const row of rows) {
         if (ownRowIds.has(row.id)) continue;           // a live recording of this process
+        if (!owns(row.guild_id)) continue;             // its bot's session is in another process
         const client = clientForGuild(String(row.guild_id), fallbackClient);
         if (!client) { pending++; continue; }
         const guild = client.guilds.cache.get(String(row.guild_id));

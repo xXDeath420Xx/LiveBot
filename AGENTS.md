@@ -17,7 +17,7 @@ Never restart production apps by hand to "try" a change. Never kill processes by
 | --- | --- |
 | Production working copy | `/home/death/CertiFriedUtility` (branch `main`) |
 | Private git (internal history) | Forgejo `http://127.0.0.1:3300/certifried/CertiFriedUtility` (`https://git.certifriedmultitool.com` for the owner) |
-| CI | Forgejo Actions, `.forgejo/workflows/ci.yml` (secret gate, `npm ci`, syntax check, `tests/ci-list.txt`), rootless-docker runner, 4 CPUs max |
+| CI | Forgejo Actions, `.forgejo/workflows/ci.yml` (secret gate; DB-free tests + dependency check; MariaDB 11.8 from scratch + DB tests + boot test; see Tests), rootless-docker runner, 4 CPUs max |
 | Staging | `/srv/staging/certifried`, user `cfstaging`, units `cf-staging-{bot,greenhouse,relay}`, dashboard `127.0.0.1:13001`, `https://staging.certifriedmultitool.com` (basic auth) |
 | Deploy tool | `scripts/deploy.sh` |
 | Deploy log | `/home/death/cf-deploy/logs/deploy.log` |
@@ -51,6 +51,21 @@ scripts/deploy.sh status             # where production, HEAD, CI and staging ar
   `/api/health`: healthy, main bot + all custom bots connected (44 bots), DB ok.
 - `rollback` writes a forward commit on `main` that restores the previous tag's tree, restarts,
   tags it `prod-...-rollback` and waits for health. Fix forward afterwards with a normal `ship`.
+  Migrations are forward-only: a rollback across a migration rolls back the code only.
+- **Deploy train** (2026-11-22): `scripts/deploy.sh train` promotes Forgejo main's newest commit once its
+  CI is green and staging passed it (it stages it in the queue if needed). One train promotes every ship
+  since the last `prod-*` tag in a single restart, so you may simply `ship` and leave the promote to the
+  next train. Only one train runs at a time (a second one exits at once). Production still runs from this
+  shared tree, so a train can only promote HEAD; if HEAD's CI failed it promotes nothing.
+- **Locks**: `LOCK.prod-switch` is now created atomically (two promotes cannot both take it; a lock left
+  by a killed deploy.sh is cleared). Staging deploys queue on `/home/death/cf-deploy/staging.lock`
+  (`staging.owner` names the holder) instead of racing; a commit that already passed staging is not
+  staged again. The agents' ship lock `mkdir /home/death/cf-deploy/agent-ship.lock` is unchanged.
+- **Migrations guard**: `promote` refuses while production's `migrations` table lacks a migration file
+  above 477 of the commit (`.js` or `.sql`). Apply them with `scripts/deploy.sh prod-migrate`
+  (`--dry-run` lists them; it takes the prod lock and waits for the quiet window), a `.sql` one by hand
+  plus `node migrations/run.js NAME --record-only`; then promote. Owner override:
+  `CF_DEPLOY_ALLOW_PENDING_MIGRATIONS=1`.
 
 ## Hard rules
 
@@ -88,8 +103,54 @@ Staging: `sudo -n systemctl restart cf-staging.target` (allowed for death), logs
 
 ## Tests
 
-- CI runs the DB-free subset in `tests/ci-list.txt` under Node 22 on every push.
-- Full suite: `npm test` needs a database; run it on staging (as death, with staging's env)
-  in groups of files, not all at once. Tests that hang after passing usually hold a timer or a
-  pool open; see the notes in `utils/db.js` (`NODE_TEST_CONTEXT`) before "fixing" with timeouts.
-- Add a test to `tests/ci-list.txt` once it passes with no database reachable.
+- CI (`.forgejo/workflows/ci.yml`) runs on every push, and `deploy.sh ship` waits for every job:
+  - `scan`: the secret gate.
+  - `app`: `npm ci` in `. dashboard stream-relay cf-jellyfin`, `scripts/ci/check-deps.mjs` (every imported
+    package is declared and installed), the syntax check, and the DB-free tests in `tests/ci-list.txt`.
+  - `db`: a throwaway MariaDB 11.8 service. `scripts/ci/migrate-from-scratch.mjs` loads
+    `tests/db/baseline-schema.sql` (tables no migration creates), runs EVERY migration in order, then
+    `tests/db/ci-seed.sql`. A new migration that fails there fails CI; the old ones that cannot run from
+    scratch are listed with reasons in `scripts/ci/migrations-known-broken.txt`. Then the DB tests in
+    `tests/ci-db-list.txt` run one file at a time (Chrome and zip installed), `tests/ci-db-quarantine.txt`
+    runs without blocking, and `scripts/ci/boot-test.mjs` imports `dashboard/server.js` and starts
+    `index.js` offline (`CF_OFFLINE_MODE=1`) until `/api/health` and the main pages answer.
+- After CI, `ship` deploys to staging and runs the curl smoke plus the Playwright browser smoke
+  (`scripts/ci/staging-e2e.sh`, `tests/e2e-staging/`: public pages, signed-out dashboard redirects,
+  Dark/Light/Sand, no console errors, no 5xx), then posts the `staging/smoke` commit status.
+- New test: DB-free goes in `tests/ci-list.txt`; needs the database goes in `tests/ci-db-list.txt`.
+  Run a DB test locally against a throwaway database, never staging's or production's.
+- Tests that hang after passing usually hold a timer or a pool open; see the notes in `utils/db.js`
+  (`NODE_TEST_CONTEXT`) before "fixing" with timeouts.
+
+## Logs, alerts and the restore drill
+
+- Logs reach Loki from the pm2 log files (`{owner="certifried", job="pm2", app="..."}`). An alert to #server-alerts is a
+  distinctive log line plus a rule in `ops/logging/rules/fake/log-alerts.yaml`; validate with
+  `bash ops/logging/install.sh --check`, then `bash ops/logging/install.sh`.
+- Trace one request: every interaction, typed command and dashboard request has a correlation id (`core/correlation.js`).
+  Lines logged while handling it carry `"cid":"<id>"` in their Context JSON (dashboard responses send it as `X-CF-Cid`),
+  also across the bot bridge. Grafana: "Logs: trace by id", or ``{owner="certifried", job="pm2"} |= `"cid":"<id>"` ``.
+  Do not log inside `logger` listeners; never put the id in message text.
+- New kinds of errors: `jobs/new-error-alert.js` logs `[NewError] <signature> <message>` once per new signature
+  (brand-new errors, or anything new within 2 h of a `prod-*` tag); rule NewErrorType.
+- Feeds: a source that goes down first runs its own recovery (`core/feeds/self-heal.js`); `[FeedHealth] Self-heal
+  ok/failed`, and only a failed heal alerts (FeedSourceDown).
+- Backups (docs/backups.md): R2 holds ONLY root's restic repository (nightly, whole server, encrypted; R2 must stay
+  under the 10 GB free tier: `scripts/backup/r2-usage.sh` daily, rule R2UsageHigh). The workstation pulls
+  age-encrypted copies (`scripts/backup/remote.sh age MODE`; secrets only in the `secrets` archive; the age private key
+  never goes on a server). `scripts/backup/r2-offsite.sh` is retired. Weekly `scripts/db-backup.sh` is the local,
+  unencrypted dump the drill uses. Dependency probe: `ops/logging/bin/probe.sh` (rule ProbeDown). The monthly drill
+  `jobs/restore-drill.js` (by hand: `node scripts/backup/restore-drill.mjs`) restores the newest local dump into the scratch
+  database `cert_restore_drill` only, compares it with production and drops it; rule RestoreDrillFailed. It needs
+  ``GRANT ALL PRIVILEGES ON `cert_restore_drill`.* TO `cert_CertiFriedDB`@`127.0.0.1`;`` (root); without it the drill
+  reports exactly that and stops.
+
+## Dependency updates (Renovate)
+
+- `scripts/renovate/run.sh` (death's crontab, daily 04:10 UTC) runs self-hosted Renovate as the Forgejo user
+  `renovate-bot` on this repo (including `desktop/studio`) and `yourmafia-v3`. Policy in
+  `scripts/renovate/config.cjs`: exact pins, releases at least 14 days old, minor+patch grouped weekly
+  (Mondays), each major in its own PR, nothing auto-merges.
+- To take a Renovate PR: wait for green CI, run `scripts/deploy.sh staging <PR head sha>` (posts
+  `staging/smoke`), merge it in Forgejo (branch protection needs both). The next `ship` fast-forwards the
+  working copy; production changes only with `promote`, which runs `npm ci` when a lockfile changed.

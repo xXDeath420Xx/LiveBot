@@ -1,0 +1,37 @@
+/*
+ * Stream bot wave 4b dashboard pages: the phone deck editor (views/stream-bot/decks.ejs) and the Viewer groups page
+ * (views/stream-bot/groups.ejs). Colours from the cf-ui.css tokens, so Dark, Light and Sand all work. A button's own colour is
+ * a top stripe and a light tint only.
+ */
+.sbd-editor [hidden], .sbg-groups [hidden], .sbd-key-edit[hidden] { display: none !important; }
+.sbd-editor { display: grid; grid-template-columns: minmax(0, 1fr) minmax(260px, 340px); gap: 16px; align-items: start; padding: 4px 0; }
+@media (max-width: 860px) { .sbd-editor { grid-template-columns: minmax(0, 1fr); } }
+.sbd-grid { display: grid; grid-template-columns: repeat(var(--sbd-cols, 4), minmax(0, 1fr)); gap: 8px; }
+.sbd-cell {
+    --sbd-color: transparent;
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; min-height: 76px; padding: 8px 6px;
+    border-radius: var(--cf-radius-lg, 12px); border: 1px dashed var(--cf-border-strong); background: transparent; color: var(--cf-text-2);
+    font: inherit; font-size: var(--cf-text-sm); cursor: pointer; text-align: center;
+}
+.sbd-cell.has-button { border-style: solid; border-top: 4px solid var(--sbd-color); color: var(--cf-text); background: linear-gradient(180deg, color-mix(in srgb, var(--sbd-color) 18%, var(--cf-surface-2)), var(--cf-surface-2)); }
+.sbd-cell:hover { border-color: var(--cf-accent-line); }
+.sbd-cell.is-selected { outline: 2px solid var(--cf-accent-line); outline-offset: 2px; }
+.sbd-cell:focus-visible { outline: 2px solid var(--cf-accent-line); outline-offset: 2px; }
+.sbd-cell-label { font-weight: 600; overflow-wrap: anywhere; }
+.sbd-cell-kind { font-size: var(--cf-text-xs); color: var(--cf-text-3); }
+.sbd-cell-add { font-size: 20px; line-height: 1; color: var(--cf-text-3); }
+.sbd-panel { display: grid; gap: 10px; padding: 12px 14px; border: 1px solid var(--cf-border); border-radius: var(--cf-radius-lg, 12px); background: var(--cf-surface); }
+.sbd-panel-title { margin: 0; font-size: var(--cf-text-sm); font-weight: 600; }
+.sbd-panel .sb-field { display: grid; gap: 4px; }
+.sbd-panel .sb-field label, .sbd-panel legend { font-size: var(--cf-text-xs); color: var(--cf-text-2); }
+.sbd-panel fieldset { border: 0; margin: 0; padding: 0; }
+.sbd-panel-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.sbd-colors { display: flex; flex-wrap: wrap; gap: 6px; }
+.sbd-swatch { --sbd-color: #2b2f36; width: 28px; height: 28px; border-radius: 8px; border: 1px solid var(--cf-border-strong); background: var(--sbd-color); cursor: pointer; padding: 0; }
+.sbd-swatch.is-on { outline: 2px solid var(--cf-accent-line); outline-offset: 2px; }
+.sbd-allowed { border: 0; margin: 8px 0; padding: 0; }
+.sbd-key-edit { width: 100%; padding: 8px 0 4px; display: grid; gap: 8px; justify-items: start; }
+.sbg-groups { display: flex; flex-wrap: wrap; gap: 6px; padding: 4px 0 8px; }
+.sbg-groups .cf-chip { text-decoration: none; }
+.sbg-groups .cf-chip.is-active { border-color: var(--cf-accent-line); color: var(--cf-text); }
+.sbo-code { width: 100%; box-sizing: border-box; font-family: var(--cf-mono); font-size: var(--cf-text-xs); line-height: 1.5; tab-size: 4; white-space: pre; overflow: auto; resize: vertical; }

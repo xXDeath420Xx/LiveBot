@@ -39,6 +39,8 @@ export const LOG_ACTIONS = Object.freeze({
         { key: 'memberUpdate.nickname', label: 'Nickname', color: slot('primary') },
         { key: 'memberUpdate.avatar', label: 'Server avatar', color: hex('#5865F2') },
         { key: 'memberUpdate.profile', label: 'Profile (avatar, name, banner)', color: hex('#5865F2') },
+        // Priority alert (core/high-risk-alerts.js): a member got Administrator through a role.
+        { key: 'memberUpdate.adminGranted', label: 'Administrator granted', color: hex('#C0392B') },
     ],
     memberLeave: one('memberLeave', 'Left', hex('#FEE75C')),
     memberKick: one('memberKick', 'Kicked', slot('danger')),
@@ -100,6 +102,8 @@ export const LOG_ACTIONS = Object.freeze({
         { key: 'automod.threatRemoved', label: 'Message threat: removed / timed out', color: hex('#E67E22') },
         { key: 'automod.threatFlagged', label: 'Message threat: flagged for review', color: hex('#E8A33D') },
         { key: 'automod.threatLogged', label: 'Message threat: logged / dismissed', color: hex('#95A5A6') },
+        // jobs/stale-review-cards.js: the weekly summary of review cards / queue rows closed after 7 days without action.
+        { key: 'automod.reviewsClosed', label: 'Stale reviews closed (weekly summary)', color: hex('#95A5A6') },
         { key: 'automod.everyone', label: 'Webhook @everyone', color: hex('#E67E22') },
         { key: 'automod.manualAction', label: 'Manual action needed', color: slot('danger') },
         { key: 'automod.circuitBreaker', label: 'Circuit breaker tripped / reset', color: hex('#C0392B') },
@@ -108,6 +112,9 @@ export const LOG_ACTIONS = Object.freeze({
         { key: 'automod.aiVerdict', label: 'AI second opinion', color: hex('#8E44AD') },
         { key: 'automod.aiSettings', label: 'AI second opinion settings changed', color: hex('#3498DB') },
         { key: 'automod.domainReport', label: 'Domain report / dispute', color: hex('#16A085') },
+        // Security guards (2026-11-22): leaked secrets (core/secret-scanner.js) and anti-nuke (core/anti-nuke-manager.js).
+        { key: 'automod.secretRemoved', label: 'Leaked secret removed', color: hex('#C0392B') },
+        { key: 'automod.antiNuke', label: 'Anti-nuke triggered', color: hex('#C0392B') },
     ],
     automodAction: one('automodAction', 'Action taken', slot('danger')),
     automodRuleCreate: one('automodRuleCreate', 'Created', slot('success')),
@@ -267,6 +274,7 @@ export const LOG_ACTIONS = Object.freeze({
         { key: 'system.setupApplied', label: 'Setup applied', color: slot('primary') },
         { key: 'system.customApiFailed', label: 'Custom command API failed', color: slot('warning') },
         { key: 'system.insultFiltered', label: 'Insult filtered', color: slot('info') },
+        { key: 'system.aiBudgetReached', label: 'Paid AI budget reached', color: slot('warning') },
     ],
     'twitch-schedule': [
         { key: 'twitch-schedule.posted', label: 'Posted', color: slot('success') },

@@ -1,4 +1,4 @@
-// Watch Together's clock maths (pure; tests/activities/watch-sync.test.js). The server sends the playback clock as
+// Watch Together's clock maths and input rules (pure; tests/activities-watch-control.test.js). The server sends the playback clock as
 // { paused, position, at }: the position in seconds at server time `at` (ms). Viewers estimate the server's clock from
 // timed requests and steer their player towards the shared position.
 
@@ -20,7 +20,39 @@ export function clockOffset(samples) {
     return best.serverNow - best.at;
 }
 
-export const DRIFT = Object.freeze({ seekAbove: 2.0, nudgeAbove: 0.25, settleBelow: 0.1, nudge: 0.05, pausedSeekAbove: 0.4 });
+/**
+ * Is `next` an older copy of the session than the one the page shows? States reach the page by three roads (the event
+ * stream, the answer to a control, polled reads) and can arrive out of order; applying an older one would undo the
+ * host's pause or jump on that screen. `rev` counts every change of one session in one server process (`boot`): a
+ * restart starts again at 0 with a new boot, and a new session has a new id, so only the same id and boot compare.
+ */
+export function isStale(next, current) {
+    if (!next || !current) return false;
+    if (!next.boot || next.id !== current.id || next.boot !== current.boot) return false; // no boot: a server before this rule
+    return Number.isFinite(next.rev) && Number.isFinite(current.rev) && next.rev < current.rev;
+}
+
+/**
+ * Keys the whole page uses for the player (Space/K play-pause, arrows jump). Typing places keep their keys; the
+ * player's own sliders keep their arrows (volume, fine seeking) but not Space or K, which mean nothing to a slider:
+ * after someone touched the volume, Space still pauses the film.
+ */
+export function playerKey(key, target = {}) {
+    const tag = String(target.tagName || '').toUpperCase();
+    const type = String(target.type || '').toLowerCase();
+    const isPlayPause = key === ' ' || key === 'Spacebar' || key === 'k' || key === 'K';
+    const isJump = key === 'ArrowRight' || key === 'ArrowLeft';
+    if (!isPlayPause && !isJump) return null;
+    if (tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable) return null;
+    if (tag === 'INPUT') {
+        if (type !== 'range') return null;
+        return isPlayPause ? 'toggle' : null;
+    }
+    if (isPlayPause) return 'toggle';
+    return key === 'ArrowRight' ? 'forward' : 'back';
+}
+
+export const DRIFT =Object.freeze({ seekAbove: 2.0, nudgeAbove: 0.25, settleBelow: 0.1, nudge: 0.05, pausedSeekAbove: 0.4 });
 
 /**
  * What to do with the player: { seek: seconds | null, rate }. Small drift: play 5 % faster or slower until within

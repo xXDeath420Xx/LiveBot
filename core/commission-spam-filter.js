@@ -16,6 +16,7 @@
  * backfill script and the unit tests can share this module's exact decision rather than
  * reimplementing it and drifting.
  */
+import { registerInvalidator, publishInvalidate } from './cache-bus.js';
 import { EmbedBuilder, PermissionFlagsBits } from 'discord.js';
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
@@ -48,7 +49,7 @@ async function getConfig(guildId) {
   return cfg;
 }
 
-export function invalidate(guildId) { cache.delete(guildId); }
+function invalidateInProcess(guildId) { cache.delete(guildId); }
 
 /** This guild's row (enabled, removal count, custom phrases, etc.), or null. Uncached — for UI reads. */
 export async function getStats(guildId) {
@@ -310,6 +311,12 @@ export async function checkMessage(message) {
     logger.error(`[CommissionFilter] deletion NOT logged for ${message.id}: ${err.message}`, { category: 'automod' });
   }
 
+  // Automatic escalation (core/auto-escalation.js), when the server has it on: a removed commission ad is a flag, acted
+  // on when the same member posted it (or another flagged message) in several channels inside the window.
+  await import('./auto-escalation.js').then(m => m.onFlag(message, {
+    detector: 'commission', strength: 'flag', category: 'spam_bot', label: `commission filter${decisionId ? ` (removal #${decisionId})` : ''}`, removed: true,
+  })).catch(() => {});
+
   if (hit.via === 'soft-sell') {
     pool.execute('UPDATE commission_spam_config SET soft_sell_deleted_count = soft_sell_deleted_count + 1 WHERE guild_id = ?',
       [message.guild.id]).catch(() => {});
@@ -367,3 +374,7 @@ export default {
   checkMessage, invalidate, DEFAULT_PHRASES, PHRASE_GROUPS, PATTERN_RULES,
   getStats, getGlobalStats, groupsFor, matchCommissionAd, matchOptionsFor,
 };
+
+// Every process drops its copy when any process invalidates (cache bus (reliability phase 2), core/cache-bus.js).
+export function invalidate(...args) { const r = invalidateInProcess(...args); publishInvalidate('core/commission-spam-filter.js#invalidate', args); return r; }
+registerInvalidator('core/commission-spam-filter.js#invalidate', invalidateInProcess);

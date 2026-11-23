@@ -117,7 +117,7 @@
 
     // ---- Zones spanning (almost) every UTC offset. IANA names => Intl
     //      handles DST for us; we just read each zone's real clock per second.
-    var ZONES = <%- JSON.stringify(zones).replace(/</g, '\\u003c') %>;  // utils/fourtwenty.js — shared with the Discord panel
+    var ZONES = <%- (JSON.stringify(zones) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %>;  // utils/fourtwenty.js — shared with the Discord panel
 
     var AM = 4 * 3600 + 20 * 60;   // 04:20:00
     var PM = 16 * 3600 + 20 * 60;  // 16:20:00

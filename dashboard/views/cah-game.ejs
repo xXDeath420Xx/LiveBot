@@ -261,8 +261,8 @@
 
 <script src="/socket.io/socket.io.js"></script>
 <script>
-    const GAME_ID = <%- JSON.stringify(game.id) %>;
-    let ME = <%- JSON.stringify(user?.id || null) %>;
+    const GAME_ID = <%- (JSON.stringify(game.id) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %>;
+    let ME = <%- (JSON.stringify(user?.id || null) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %>;
     let IS_GUEST = ME === null;
 
     // Anonymous users can become guests on this page too — if they pick a name,
@@ -284,7 +284,7 @@
         // trying to hot-swap ME mid-connection.
         location.reload();
     }
-    const INITIAL = <%- JSON.stringify(game) %>;
+    const INITIAL = <%- (JSON.stringify(game) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %>;
 
     const socket = io({ withCredentials: true });
     let myHand = [];

@@ -1,0 +1,125 @@
+<%#
+  GET /stream/bot/groups (dashboard/routes/stream-bot-wave4b.js). Locals: ready (migration 484 has run), groups [{ name, count }],
+  current (the group shown, '' when there are none), q (member search), members [{ id, platform, login, name, addedAt, addedBy }],
+  limits { groups, members }, data (page JSON). Search is a plain GET form; add, remove, rename, empty and CSV import are run by
+  /js/stream-bot-groups.js (POST /stream/bot/api/groups/*, CSRF header from /js/csrf.js). Names are only ever text.
+%>
+<%- include('_head', { pageTitle: 'Viewer groups', active: 'viewers', sbPage: 'groups' }) %>
+<link rel="stylesheet" href="/css/stream-bot-wave4b.css">
+<%
+  const _when = (d) => d ? new Date(d).toISOString().slice(0, 10) : '';
+  const _platform = { twitch: 'Twitch', kick: 'Kick', youtube: 'YouTube' };
+  const _qs = (o) => new URLSearchParams(Object.entries(o).filter(([, v]) => v)).toString();
+  const _count = groups.find((g) => g.name === current)?.count || 0;
+%>
+<div class="cf-page-head">
+    <div>
+        <p class="sbo-back"><a href="/stream/bot/viewers">Viewers</a></p>
+        <h1 class="cf-page-title">Viewer groups</h1>
+        <p class="cf-page-sub">Your own lists of viewers, such as regulars or artists. Automations check them with the In a group condition and the Put a viewer in a group step, and show them with {user.groups}. Only viewers already seen in your chat can be added. At most <%= limits.groups %> groups of <%= limits.members.toLocaleString('en-US') %>.</p>
+    </div>
+    <div class="cf-page-actions">
+        <% if (ready && groups.length) { %><a class="btn btn-secondary btn-sm" href="/stream/bot/groups/export.csv" download>Export all as CSV</a><% } %>
+    </div>
+</div>
+<%- include('_tabs', { active: 'viewers' }) %>
+
+<div class="cf-notice" id="sbg-msg" role="status" aria-live="polite" hidden><div class="cf-notice-body" id="sbg-msg-text"></div></div>
+
+<% if (!ready) { %>
+<section class="cf-section"><div class="cf-rows"><div class="cf-state cf-state--compact"><p class="cf-state-title">Groups start after the next CertiFried update.</p></div></div></section>
+<% } else { %>
+<section class="cf-section" aria-labelledby="sbg-list-title">
+    <header class="cf-section-head"><div><h2 class="cf-section-title" id="sbg-list-title">Groups</h2>
+        <p class="cf-section-desc"><%= groups.length %> of <%= limits.groups %>. A group exists while it has at least one viewer in it.</p></div></header>
+    <div class="cf-rows">
+        <% if (!groups.length) { %>
+        <div class="cf-state cf-state--compact"><p class="cf-state-title">No groups yet.</p><p class="cf-state-desc">Start one below with its first viewer, or import a CSV file.</p></div>
+        <% } else { %>
+        <nav class="sbg-groups" aria-label="Groups">
+            <% groups.forEach((g) => { %><a class="cf-chip<%= g.name === current ? ' is-active' : '' %>" href="/stream/bot/groups?<%= _qs({ group: g.name }) %>"<% if (g.name === current) { %> aria-current="page"<% } %>><span><%= g.name %></span> <span class="cf-cell-muted"><%= g.count.toLocaleString('en-US') %></span></a><% }) %>
+        </nav>
+        <% } %>
+        <form class="cf-row" id="sbg-new" novalidate>
+            <div class="cf-row-text"><label class="cf-row-label" for="sbg-new-name">New group</label><p class="cf-row-desc">Its name, and the first viewer to put in it.</p></div>
+            <div class="cf-row-control cf-input-group">
+                <input type="text" id="sbg-new-name" maxlength="40" autocomplete="off" placeholder="Group name, such as regulars" required>
+                <label class="sr-only" for="sbg-new-viewer">First viewer</label>
+                <input type="text" id="sbg-new-viewer" maxlength="100" autocomplete="off" spellcheck="false" placeholder="Viewer name" required>
+                <button type="submit" class="btn btn-primary btn-sm">Add</button>
+            </div>
+        </form>
+    </div>
+</section>
+
+<% if (current) { %>
+<section class="cf-section" aria-labelledby="sbg-members-title">
+    <header class="cf-section-head"><div><h2 class="cf-section-title" id="sbg-members-title"><%= current %></h2>
+        <p class="cf-section-desc"><%= _count.toLocaleString('en-US') %> viewer<%= _count === 1 ? '' : 's' %>. Taking someone out does not touch their viewer record.</p></div>
+        <div class="cf-section-actions"><a class="btn btn-secondary btn-sm" href="/stream/bot/groups/export.csv?<%= _qs({ group: current }) %>" download>Export CSV</a></div></header>
+    <div class="cf-rows">
+        <form class="cf-row" id="sbg-add" novalidate>
+            <div class="cf-row-text"><label class="cf-row-label" for="sbg-add-name">Add a viewer</label><p class="cf-row-desc">Their Twitch, Kick or YouTube name as it shows in chat.</p></div>
+            <div class="cf-row-control cf-input-group">
+                <input type="text" id="sbg-add-name" maxlength="100" autocomplete="off" spellcheck="false" placeholder="Viewer name" required>
+                <label class="sr-only" for="sbg-add-platform">Platform</label>
+                <select id="sbg-add-platform"><option value="">Any platform</option><option value="twitch">Twitch</option><option value="kick">Kick</option><option value="youtube">YouTube</option></select>
+                <button type="submit" class="btn btn-primary btn-sm">Add</button>
+            </div>
+        </form>
+        <form class="sb-filters" method="get" action="/stream/bot/groups" role="search" aria-label="Search this group">
+            <input type="hidden" name="group" value="<%= current %>">
+            <div class="sb-filter"><label for="sbg-q">Name</label><input type="search" id="sbg-q" name="q" value="<%= q %>" maxlength="100" placeholder="Search this group"></div>
+            <div class="sb-filter sb-filter--actions"><button type="submit" class="btn btn-secondary btn-sm">Search</button><% if (q) { %> <a class="btn btn-secondary btn-sm" href="/stream/bot/groups?<%= _qs({ group: current }) %>">Clear</a><% } %></div>
+        </form>
+        <% if (!members.length) { %>
+        <div class="cf-state cf-state--compact"><p class="cf-state-title"><%= q ? 'Nobody in this group matches.' : 'Nobody in this group.' %></p></div>
+        <% } else { %>
+        <div class="cf-table-wrap">
+            <table class="cf-table cf-table--stack">
+                <caption class="sr-only">Viewers in <%= current %><%= members.length >= 500 ? ', the newest 500' : '' %></caption>
+                <thead><tr><th scope="col">Viewer</th><th scope="col">Added</th><th scope="col">By</th><th scope="col"><span class="sr-only">Take out</span></th></tr></thead>
+                <tbody>
+                <% members.forEach((m) => { %>
+                    <tr>
+                        <td><a href="/stream/bot/viewers/<%= m.id %>"><%= m.name %></a> <span class="cf-cell-muted"><%= _platform[m.platform] || m.platform %></span></td>
+                        <td class="cf-nowrap cf-cell-muted"><%= _when(m.addedAt) %></td>
+                        <td class="cf-cell-muted"><%= m.addedBy || '' %></td>
+                        <td><button type="button" class="btn btn-secondary btn-sm" data-remove="<%= m.id %>" data-name="<%= m.name %>">Take out</button></td>
+                    </tr>
+                <% }) %>
+                </tbody>
+            </table>
+        </div>
+        <% if (members.length >= 500) { %><p class="cf-muted">Showing the newest 500. Search to find someone else, or export the whole group.</p><% } %>
+        <% } %>
+        <form class="cf-row" id="sbg-rename" novalidate>
+            <div class="cf-row-text"><label class="cf-row-label" for="sbg-rename-to">Rename</label><p class="cf-row-desc">Automations that name the old group need the new name too.</p></div>
+            <div class="cf-row-control cf-input-group"><input type="text" id="sbg-rename-to" maxlength="40" autocomplete="off" value="<%= current %>" required><button type="submit" class="btn btn-secondary btn-sm">Rename</button></div>
+        </form>
+        <div class="cf-row">
+            <div class="cf-row-text"><span class="cf-row-label">Empty the group</span><p class="cf-row-desc">Takes everyone out, so the group goes.</p></div>
+            <div class="cf-row-control"><button type="button" class="btn btn-secondary btn-sm" id="sbg-clear">Empty <%= current %></button></div>
+        </div>
+    </div>
+</section>
+<% } %>
+
+<section class="cf-section" aria-labelledby="sbg-import-title">
+    <header class="cf-section-head"><div><h2 class="cf-section-title" id="sbg-import-title">Import a CSV file</h2>
+        <p class="cf-section-desc">Use the columns group, platform, login (the export's own columns), or one viewer name per line for the group named here. Viewers not seen in your chat yet are skipped and listed. At most 5,000 lines.</p></div>
+        <div class="cf-section-actions"><span class="cf-status-line" id="sbg-import-status" role="status" aria-live="polite"></span></div></header>
+    <form class="cf-rows" id="sbg-import" novalidate>
+        <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sbg-import-file">File</label></div>
+            <div class="cf-row-control"><input type="file" id="sbg-import-file" accept=".csv,text/csv,text/plain" required></div></div>
+        <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sbg-import-group">Group for a one-column file</label><p class="cf-row-desc">Ignored when the file has a group column.</p></div>
+            <div class="cf-row-control"><input type="text" id="sbg-import-group" maxlength="40" autocomplete="off" value="<%= current %>"></div></div>
+        <div class="cf-section-foot"><button type="submit" class="btn btn-primary btn-sm">Import</button></div>
+    </form>
+    <div class="cf-rows" id="sbg-import-result" hidden><p class="cf-row-desc" id="sbg-import-summary"></p><ul class="cf-chips" id="sbg-import-missing" aria-label="Not found"></ul></div>
+</section>
+<% } %>
+
+<script type="application/json" id="sbg-data"><%- data %></script>
+<script src="/js/stream-bot-groups.js" defer></script>
+<%- include('_foot') %>

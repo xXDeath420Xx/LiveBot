@@ -17,11 +17,19 @@
  * Tested in tests/stream-bot-kick-bot.test.js.
  */
 
-export const KICK_CHANNEL_BOT_SCOPES = Object.freeze([
+import { KICK_ADDED, kickAddedEnabled } from './scope-plan.js';
+
+export const KICK_BASE_SCOPES = Object.freeze([
     'user:read', 'chat:write', 'events:subscribe', 'channel:read', 'channel:write', 'moderation:ban', 'moderation:chat_message:manage',
     // Added 2026-11-20 (wave 2 group A): change channel rewards and accept or reject redemptions (docs.kick.com channel rewards).
     'channel:rewards:write',
 ]);
+/**
+ * 2026-11-23 scope plan: KICK_ADDED (kicks:read) joins the sign-in once the owner has enabled it on the Kick developer app and
+ * set KICK_SCOPES_2026_11=1 (Kick refuses a sign-in that asks for a scope the app has not enabled). Read at start-up.
+ */
+export const kickScopesFor = (env = process.env) => Object.freeze([...KICK_BASE_SCOPES, ...(kickAddedEnabled(env) ? KICK_ADDED : [])]);
+export const KICK_CHANNEL_BOT_SCOPES = kickScopesFor();
 
 /** What each permission lets the stream bot (and Kick Defender) do. */
 export const KICK_SCOPE_LABELS = Object.freeze({
@@ -33,6 +41,7 @@ export const KICK_SCOPE_LABELS = Object.freeze({
     'moderation:ban': 'Ban and time out viewers',
     'moderation:chat_message:manage': 'Delete chat messages',
     'channel:rewards:write': 'Change channel rewards and redemptions',
+    'kicks:read': 'KICKs gifts and leaderboards',
 });
 
 export const KICK_BOT_RETURN_PATH = '/stream/bot/connections';
@@ -113,6 +122,6 @@ export function kickBotProblem(channel, scope = null, { base } = {}) {
 export const kickBotRejectedMessage = (base) => `Kick channel bot: Kick no longer accepts the sign-in. Sign in to Kick again: ${kickBotSignInUrl(base)}`;
 
 export default {
-    KICK_CHANNEL_BOT_SCOPES, KICK_SCOPE_LABELS, KICK_BOT_RETURN_PATH, KICK_BOT_SIGNIN_PATH, kickBotSignInUrl, kickScopeLabel,
+    KICK_CHANNEL_BOT_SCOPES, KICK_BASE_SCOPES, kickScopesFor, KICK_SCOPE_LABELS, KICK_BOT_RETURN_PATH, KICK_BOT_SIGNIN_PATH, kickBotSignInUrl, kickScopeLabel,
     needsPermissionText, missingKickScopes, kickBotStatus, kickBotProblem, kickBotRejectedMessage,
 };

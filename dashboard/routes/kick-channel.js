@@ -13,7 +13,7 @@ import { invalidateChannelCache } from '../../services/certifried-bot/command-re
 import { clearAutoResponderCache } from '../../services/certifried-bot/auto-responder.js';
 import { clearKickAutomodCache } from '../../services/certifried-bot/kick-automod.js';
 import { dailyActivity } from '../../services/certifried-bot/defender/enforcement-log.js';
-import { clearGiveawayCache } from '../../services/certifried-bot/giveaway.js';
+import { clearGiveawayCache, giveaways } from '../../services/certifried-bot/giveaway.js';
 import { chatTrend } from '../../services/certifried-bot/chat-stats.js';
 import { sendChannelMessage } from '../../jobs/kick-timer-scheduler.js';
 import { resolveChannel } from '../../services/certifried-bot/defender/channel-tokens.js';
@@ -21,6 +21,20 @@ import { resolveKickUser } from '../../services/certifried-bot/defender/resolve-
 import { banUser, unbanUser } from '../../services/certifried-bot/defender/kick-moderation.js';
 import { log as logEnforcement } from '../../services/certifried-bot/defender/enforcement-log.js';
 import { ensureSubscribed } from '../../services/certifried-bot/kick-event-subscriptions.js';
+import { cleanPunish, usesTimeouts } from '../../services/certifried-bot/filter-punish.js';
+import { kickBotProblem, KICK_BOT_SIGNIN_PATH } from '../../core/stream-bot/kick-scopes.js';
+import { KICK_BAN_SCOPE } from '../../core/stream-bot/kick-api.js';
+
+/**
+ * Can the chat filters time viewers out on this Kick channel? The Kick channel bot sign-in (resolveChannel; Kick Defender on)
+ * must carry moderation:ban (Studio Web gaps part 3). { ok, message, href }.
+ */
+export async function kickTimeoutStatus(channelId, resolve = resolveChannel) {
+    let ch = null;
+    try { ch = await resolve(String(channelId)); } catch { ch = null; }
+    const problem = kickBotProblem(ch, KICK_BAN_SCOPE);
+    return problem ? { ok: false, message: problem.message.replace(/ Sign in to Kick: \S+$| Grant it on Kick: \S+$/, ''), href: problem.href } : { ok: true, message: null, href: KICK_BOT_SIGNIN_PATH };
+}
 import {
     validateCommandName, validateCommandResponse, validateCooldown,
     validateAliases, validateBoolean
@@ -52,6 +66,7 @@ router.get('/kick/channel/:channelId', requireKickAuth, async (req, res) => {
         res.render('kick/channel', {
             user: req.session.tokesUser,
             channel,
+            kickTimeouts: await kickTimeoutStatus(channel.channel_id),
             csrfToken: req.csrfToken ? req.csrfToken() : (res.locals.csrfToken || '')
         });
     } catch (error) {
@@ -72,6 +87,16 @@ router.patch('/kick/api/channel/:channelId', requireKickAuth, async (req, res) =
         const prefix = command_prefix != null ? String(command_prefix).slice(0, 5) : null;
         const cg = cooldown_global != null ? Math.max(0, Math.min(60, parseInt(cooldown_global, 10) || 0)) : null;
         const cu = cooldown_user != null ? Math.max(0, Math.min(300, parseInt(cooldown_user, 10) || 0)) : null;
+        // Chat filter punishments (filter-punish.js): checked here, and a timeout needs the channel bot's moderation:ban.
+        if (features_enabled && typeof features_enabled === 'object' && features_enabled.automod && typeof features_enabled.automod === 'object') {
+            const pun = cleanPunish(features_enabled.automod.punish, { platform: 'kick' });
+            if (pun.errors.length) return res.status(400).json({ error: pun.errors[0] });
+            if (usesTimeouts(pun.value)) {
+                const st = await kickTimeoutStatus(req.params.channelId);
+                if (!st.ok) return res.status(409).json({ error: `Not saved: ${st.message} Sign in to Kick again (Connections) or choose "Delete the message" for every rule.`, href: st.href });
+            }
+            features_enabled.automod.punish = pun.value;
+        }
         const feats = features_enabled != null ? JSON.stringify(features_enabled) : null;
         await pool.execute(
             `UPDATE tokes_channels SET
@@ -459,20 +484,12 @@ router.post('/kick/api/channel/:channelId/giveaway/:id/draw', requireKickAuth, a
         const userId = req.session.tokesUser.id;
         const owned = await resolveOwnedChannel(userId, req.params.channelId);
         if (!owned) return res.status(404).json({ error: 'Channel not found' });
-        const [[g]] = await pool.execute(
-            "SELECT id, title, status FROM tokes_giveaways WHERE id = ? AND channel_id = ?",
-            [req.params.id, owned.id]
-        );
+        // The shared draw (services/certifried-bot/giveaway.js): weighted by tickets, and a second draw picks someone new.
+        const g = await giveaways.get(owned.id, req.params.id);
         if (!g) return res.status(404).json({ error: 'Giveaway not found' });
-        const [[winner]] = await pool.execute(
-            'SELECT username FROM tokes_giveaway_entries WHERE giveaway_id = ? ORDER BY RAND() LIMIT 1', [g.id]
-        );
-        if (!winner) return res.status(409).json({ error: 'No entries yet — nobody to draw.' });
-        await pool.execute(
-            "UPDATE tokes_giveaways SET status = 'drawn', winner_username = ?, closed_at = NOW() WHERE id = ?",
-            [winner.username, g.id]
-        );
-        clearGiveawayCache(owned.id);
+        const r = await giveaways.draw(owned.id, g.id);
+        if (!r.ok) return res.status(409).json({ error: r.error === 'everyone_won' ? 'Everyone who entered has already won.' : 'No entries yet — nobody to draw.' });
+        const winner = { username: r.winner.name };
         sendChannelMessage(String(req.params.channelId), `🏆 GIVEAWAY WINNER: @${winner.username} — congrats! (${g.title})`).catch(() => {});
         res.json({ success: true, winner: winner.username });
     } catch (error) {

@@ -3,6 +3,7 @@
  * Dynamically loads commands from database and merges with channel-specific configs
  */
 
+import { registerInvalidator, publishInvalidate } from '../../core/cache-bus.js';
 import logger from '../../utils/logger.js';
 import pool from '../../utils/db.js';
 
@@ -19,6 +20,8 @@ import { embersCommand } from './commands/embers.js';
 import { cfxCommand, cfxDailyCommand, cfxMarketCommand, cfxLeaderboardCommand, cfxSellCommand } from './commands/cfx.js';
 import { shoutoutCommand } from './commands/shoutout.js';
 import { sourceCommand } from './commands/source.js';
+import { defaultHandlers } from './commands/defaults.js';
+import { DEFAULT_KEYS } from '../../core/stream-bot/channel-basics/defaults.js';
 
 // Map command keys to their handler functions
 const commandHandlers = {
@@ -43,8 +46,17 @@ const commandHandlers = {
     'cfxdaily': cfxDailyCommand,
     'cfxmarket': cfxMarketCommand,
     'cfxleaderboard': cfxLeaderboardCommand,
-    'cfxsell': cfxSellCommand
+    'cfxsell': cfxSellCommand,
+    // Wave A ready-made commands (core/stream-bot/channel-basics/defaults.js, rows from migration 503). Unlike the older built-ins
+    // they are OFF in a channel until its tokes_channel_commands row switches them on (DEFAULT_KEYS below).
+    ...defaultHandlers
 };
+
+/** A wave A ready-made command answers only where the channel switched it on (an explicit is_enabled = 1 row). */
+export function builtinOn(key, override) {
+    if (DEFAULT_KEYS.has(key)) return !!override && override.enabled === true;
+    return !(override && override.enabled === false);
+}
 
 // Cache for global command configs (TTL: 5 minutes)
 let globalCommandCache = null;
@@ -129,7 +141,9 @@ async function loadChannelCommands(channelId) {
                 aliases: row.custom_aliases ? JSON.parse(row.custom_aliases) : null,
                 response: row.custom_response,
                 cooldown: row.cooldown_override,
-                modOnly: row.mod_only === 1
+                modOnly: row.mod_only === 1,
+                // Wave A (migration 503): a renamed built-in answers to this name instead of its key.
+                name: row.custom_name ? String(row.custom_name).toLowerCase() : null
             });
         }
 
@@ -212,18 +226,32 @@ export async function getCommand(channelId, commandName) {
     let foundKey = null;
     let foundConfig = null;
 
+    // A renamed built-in (wave A custom_name) answers to its new name and the channel's aliases, no longer to its key.
     for (const [key, config] of globalCommands) {
-        if (key === cmdLower) {
+        const override = channelOverrides.get(key);
+        if (override?.name && override.name === cmdLower) {
             foundKey = key;
             foundConfig = config;
             break;
         }
-        // Check aliases
-        const aliases = config.aliases || [];
-        if (aliases.includes(cmdLower)) {
-            foundKey = key;
-            foundConfig = config;
-            break;
+    }
+
+    if (!foundKey) {
+        for (const [key, config] of globalCommands) {
+            if (channelOverrides.get(key)?.name) continue;   // renamed: the old name and default aliases are free
+            if (key === cmdLower) {
+                foundKey = key;
+                foundConfig = config;
+                break;
+            }
+            // Check aliases (a wave A ready-made command with its own alias list uses only that list)
+            const own = DEFAULT_KEYS.has(key) ? channelOverrides.get(key)?.aliases : null;
+            const aliases = own || config.aliases || [];
+            if (aliases.includes(cmdLower)) {
+                foundKey = key;
+                foundConfig = config;
+                break;
+            }
         }
     }
 
@@ -250,8 +278,8 @@ export async function getCommand(channelId, commandName) {
 
     // Check channel override
     const override = channelOverrides.get(foundKey);
-    if (override && override.enabled === false) {
-        return null; // Disabled for this channel
+    if (!builtinOn(foundKey, override)) {
+        return null; // Disabled for this channel (wave A ready-made commands: not switched on yet)
     }
 
     // Merge configs
@@ -280,13 +308,14 @@ export async function getAvailableCommands(channelId) {
     for (const [key, config] of globalCommands) {
         const override = channelOverrides.get(key);
 
-        // Skip if disabled for this channel
-        if (override && override.enabled === false) {
+        // Skip if disabled for this channel (and wave A ready-made commands not switched on)
+        if (!builtinOn(key, override)) {
             continue;
         }
 
         available.push({
-            key,
+            key: override?.name || key,
+            commandKey: key,
             aliases: override?.aliases || config.aliases,
             description: config.description,
             cooldown: override?.cooldown ?? config.cooldown,
@@ -329,7 +358,7 @@ export async function incrementCustomCommandUse(customId) {
 /**
  * Invalidate cache for a channel
  */
-export function invalidateChannelCache(channelId) {
+function invalidateChannelCacheInProcess(channelId) {
     channelCommandCache.delete(channelId);
     customCommandCache.delete(channelId);
     logger.debug('[CommandRegistry] Invalidated cache for channel', { channelId });
@@ -338,10 +367,16 @@ export function invalidateChannelCache(channelId) {
 /**
  * Invalidate global command cache
  */
-export function invalidateGlobalCache() {
+function invalidateGlobalCacheInProcess() {
     globalCommandCache = null;
     globalCacheTime = 0;
     logger.debug('[CommandRegistry] Invalidated global command cache');
 }
 
 export { commandHandlers };
+
+// Every process drops its copy when any process invalidates (cache bus (reliability phase 2), core/cache-bus.js).
+export function invalidateChannelCache(...args) { const r = invalidateChannelCacheInProcess(...args); publishInvalidate('services/certifried-bot/command-registry.js#invalidateChannelCache', args); return r; }
+registerInvalidator('services/certifried-bot/command-registry.js#invalidateChannelCache', invalidateChannelCacheInProcess);
+export function invalidateGlobalCache(...args) { const r = invalidateGlobalCacheInProcess(...args); publishInvalidate('services/certifried-bot/command-registry.js#invalidateGlobalCache', args); return r; }
+registerInvalidator('services/certifried-bot/command-registry.js#invalidateGlobalCache', invalidateGlobalCacheInProcess);

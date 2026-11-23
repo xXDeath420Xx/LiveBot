@@ -348,7 +348,7 @@
 
     <div id="toast-host"></div>
 
-    <script>window.__PLATFORMS__ = <%- JSON.stringify(platforms).replace(/</g, '\\u003c') %>;</script>
+    <script>window.__PLATFORMS__ = <%- (JSON.stringify(platforms) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %>;</script>
     <!-- csrf.js patches window.fetch to add X-CSRF-Token on POST/PATCH/DELETE; must load before stream.js -->
     <script src="/js/csrf.js"></script>
     <script src="/js/stream.js"></script>

@@ -2,8 +2,14 @@ import express from 'express';
 import pool from '../../../utils/db.js';
 import logger from '../../../utils/logger.js';
 import { userBits } from '../../../core/user-display.js';
+import insightsRouter from './insights.js';
+import platformMetricsRouter from '../platform-metrics.js';
 
 const router = express.Router();
+// Server insights + moderation accuracy (GET /manage/:guildId/insights/data, /mod-accuracy/data): mounted with this router.
+router.use(insightsRouter);
+// Owner console: /super-admin/platform-metrics (checkAuth + checkSuperAdmin inside), mounted here with the stats routes.
+router.use(platformMetricsRouter);
 
 // Get server statistics
 router.get('/manage/:guildId/serverstats', async (req, res) => {
@@ -66,11 +72,13 @@ router.get('/manage/:guildId/serverstats', async (req, res) => {
       [guildId]
     );
 
-    // Get top message senders
+    // Get top message senders. Members who opted out with /privacy (message logging or leaderboards) are not
+    // listed by name; their messages still count in the totals above.
     const [topMessagersRaw] = await pool.execute(
       `SELECT user_id, SUM(message_count) as total_messages
        FROM message_stats
        WHERE guild_id = ? AND ${statDateCondition}
+         AND user_id NOT IN (SELECT user_id FROM user_privacy_settings WHERE opt_out_message_logging = 1 OR opt_out_leaderboards = 1)
        GROUP BY user_id
        ORDER BY total_messages DESC
        LIMIT 10`,

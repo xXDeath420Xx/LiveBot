@@ -25,7 +25,7 @@ export function startFreeGamesScheduler(client) {
 
   // Initialize managers for all custom bots
   if (global.botManager?.clients) {
-    for (const [botId, botClient] of global.botManager.clients.entries()) {
+    for (const [botId, botClient] of (global.botManager.allClientEntries?.() || global.botManager.clients.entries())) {
       if (botId === 'default') continue;
       if (!managers.has(botId)) {
         managers.set(botId, new FreeGamesManager(botClient));

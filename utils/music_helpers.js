@@ -1,3 +1,4 @@
+import { registerInvalidator, publishInvalidate } from '../core/cache-bus.js';
 import pool from './db.js';
 import { PermissionsBitField } from 'discord.js';
 import logger from './logger.js';
@@ -6,7 +7,7 @@ import { EMPTY_IDLE_MS } from '../core/music-leave-policy.js';
 const configCache = new Map();
 setInterval(() => {
     configCache.clear();
-}, 5 * 60 * 1000);
+}, 5 * 60 * 1000).unref(); // a cache sweep never keeps the process (or a test) alive
 
 /**
  * Get full music config for a guild
@@ -190,7 +191,7 @@ function useMainPlayer(clientOrInteraction) {
  * Invalidate the cached music config for a guild.
  * Call this after directly writing to the music_config table outside of updateMusicConfig().
  */
-function invalidateMusicConfigCache(guildId) {
+function invalidateMusicConfigCacheInProcess(guildId) {
     configCache.delete(guildId);
 }
 
@@ -235,3 +236,7 @@ export {
     isVoteSkipEnabled,
     getVoteSkipPercentage
 };
+
+// Every process drops its copy when any process invalidates (cache bus (reliability phase 2), core/cache-bus.js).
+function invalidateMusicConfigCache(...args) { const r = invalidateMusicConfigCacheInProcess(...args); publishInvalidate('utils/music_helpers.js#invalidateMusicConfigCache', args); return r; }
+registerInvalidator('utils/music_helpers.js#invalidateMusicConfigCache', invalidateMusicConfigCacheInProcess);

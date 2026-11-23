@@ -1145,8 +1145,9 @@ router.post('/manage/:guildId/twitch-analytics/alerts', checkAuth, checkGuildAdm
         const streamerbotUrl = String(req.body.streamerbot_bridge_url || '').slice(0, 500) || null;
         const aiOllamaUrl = String(req.body.ai_ollama_url || '').slice(0, 500) || null;
         const aiOllamaModel = String(req.body.ai_ollama_model || '').slice(0, 100) || null;
+        // 'ollama' (local only) is the default; Gemini is used only with ai_cloud_consent (saved below).
         const aiProviderPref = ['gemini', 'ollama', 'fallback_chain'].includes(req.body.ai_provider_preference)
-            ? req.body.ai_provider_preference : 'fallback_chain';
+            ? req.body.ai_provider_preference : 'ollama';
         const aiDailyCap = Math.max(10, Math.min(10000, Number(req.body.ai_daily_call_cap) || 200));
         const flags = ['notify_hype_train','notify_record_peak','notify_anomaly_critical',
                        'notify_first_time_chatter','notify_goal_reached','notify_charity_milestone',
@@ -1180,6 +1181,12 @@ router.post('/manage/:guildId/twitch-analytics/alerts', checkAuth, checkGuildAdm
         const kbdMode = ['off', 'detect', 'enforce'].includes(req.body.kbd_mode) ? req.body.kbd_mode : 'off';
         await pool.execute('UPDATE twitch_analytics_alerts_config SET kbd_mode = ? WHERE guild_id = ?', [kbdMode, guildId]);
         await import('../../core/twitch-kbd-defender.js').then(m => m.invalidateKbdMode(bid)).catch(() => {});
+        // Consent to send chat text and stream data to Google Gemini (migration 500). Separate statement so a save
+        // before the migration still stores everything else; off unless the box is ticked.
+        await pool.execute('UPDATE twitch_analytics_alerts_config SET ai_cloud_consent = ? WHERE guild_id = ?',
+            [req.body.ai_cloud_consent ? 1 : 0, guildId]).catch((e) => {
+            if (e?.code !== 'ER_BAD_FIELD_ERROR') throw e;
+        });
         res.redirect(`/manage/${guildId}/twitch-analytics?range=${req.query.range || '7d'}#admin`);
     } catch (err) {
         logger.error(`[TwitchAnalyticsPage] alerts save failed: ${err.message}`, { guildId, err: err.message });

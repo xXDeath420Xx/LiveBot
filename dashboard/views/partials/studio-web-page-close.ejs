@@ -1,0 +1,10 @@
+<%# Closes studio-web-page-open.ejs. Locals: swScript (the page's own script under /js/studio-web/). %>
+<%- include('studio-web-shell-close') %>
+</div>
+</main>
+<%- include('site-footer') %>
+<script src="/js/csrf.js"></script>
+<script src="/js/studio-web/common.js" defer></script>
+<script src="/js/studio-web/<%= swScript %>" defer></script>
+</body>
+</html>

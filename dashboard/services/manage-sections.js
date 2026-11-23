@@ -175,8 +175,11 @@ const LOADERS = {
     },
 
     async security(guildId) {
+        // The leaked-secret scanner, high-risk alerts and drift-DM switches (core/security-guard-settings.js).
+        const { getGuardSettings } = await import('../../core/security-guard-settings.js');
         return {
             quarantineConfig: (await one('SELECT is_enabled, quarantine_role_id FROM quarantine_config WHERE guild_id = ?', [guildId])) || {},
+            securityGuard: await getGuardSettings(guildId),
         };
     },
 
@@ -477,7 +480,15 @@ LOADERS.overview = async function overview(guildId) {
             left: Number(r?.members_left) || 0,
         });
     }
+    // Permission drift (core/perm-drift.js, daily): the banner at the top of the overview.
+    let permDrift = null;
+    try {
+        const [[d]] = await pool.execute("SELECT config FROM guild_feature_config WHERE guild_id = ? AND feature_key = 'security_drift'", [guildId]);
+        const state = d?.config ? (typeof d.config === 'string' ? JSON.parse(d.config) : d.config) : null;
+        if (state && Array.isArray(state.problems)) permDrift = { checkedAt: state.checkedAt || null, problems: state.problems.slice(0, 20), total: state.problems.length };
+    } catch { permDrift = null; }
     return {
+        permDrift,
         overviewActivity: {
             days: series,
             activeMembers: Number(active?.n) || 0,

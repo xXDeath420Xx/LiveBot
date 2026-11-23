@@ -46,7 +46,7 @@ const gkChannels = {};
     }
 </style>
 <script>
-window.GK_DATA = { roles: <%- JSON.stringify(gkRoles).replace(/</g, '\\u003c') %>, channels: <%- JSON.stringify(gkChannels).replace(/</g, '\\u003c') %> };
+window.GK_DATA = { roles: <%- (JSON.stringify(gkRoles) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %>, channels: <%- (JSON.stringify(gkChannels) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %> };
 window.GK = window.GK || (function () {
     'use strict';
     var P = window.CFMsgPreview;

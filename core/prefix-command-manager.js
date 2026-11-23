@@ -1,3 +1,4 @@
+import { registerInvalidator, publishInvalidate } from './cache-bus.js';
 import { MessageContextAdapter } from './message-context-adapter.js';
 import { getCommand, getAllCommands, getCategories, getCommandsByCategory } from './prefix-command-registry.js';
 import { PermissionsBitField, EmbedBuilder } from 'discord.js';
@@ -8,6 +9,7 @@ import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
 import { dirname, join } from 'path';
 import { fileURLToPath } from 'url';
+import { runWithCorrelation } from './correlation.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -116,7 +118,7 @@ export async function getPrefix(guildId) {
 /**
  * Invalidate all caches for a guild (call after config/alias changes)
  */
-export function invalidateGuildCache(guildId) {
+function invalidateGuildCacheInProcess(guildId) {
     guildConfigCache.delete(guildId);
     guildAliasCache.delete(guildId);
 }
@@ -548,6 +550,12 @@ export function stripPrefix(message, config) {
  */
 export async function handlePrefixCommand(message) {
     if (!message.guild || message.author.bot) return false;
+    // A typed command is a request of its own: everything it logs (and every bot-bridge call it makes) carries one
+    // correlation id, the field cid (core/correlation.js). Ordinary chat leaves it at the prefix check.
+    return runWithCorrelation(null, () => handlePrefixCommandInner(message));
+}
+
+async function handlePrefixCommandInner(message) {
 
     const config = await getGuildConfig(message.guildId);
     // With prefix commands switched off, "/" still reaches the text commands (they have no slash
@@ -735,4 +743,36 @@ export function privateReplyDelayMs(config, category) {
     return Math.min(300, seconds) * 1000;
 }
 
-export default { handlePrefixCommand, getPrefix, invalidateGuildCache };
+/**
+ * Would this message be taken as a command? The chat reader asks, so a typed command
+ * ("/voice disconnect", "!play song") is never read aloud and cannot pull the bot back into voice.
+ * Same parsing as handlePrefixCommand: "/word" counts even when unknown (the bridge answers it with
+ * a hint) but a tone tag ("/s", "/j") does not; an @mention of this bot counts; any other prefix
+ * counts only for a real command, server alias or command path, so "!!!", "...", "?? what" and
+ * "!wow" stay ordinary chat. Never throws.
+ */
+export async function isCommandMessage(message) {
+    try {
+        if (!message?.guild || !message.content) return false;
+        const guildId = message.guildId ?? message.guild.id;
+        const config = await getGuildConfig(guildId);
+        const stripped = stripPrefix(message, config.enabled ? config : { ...config, allowMention: false, prefixes: [SLASH_TEXT_PREFIX] });
+        if (!stripped?.body) return false;
+        const tokens = stripped.body.split(/\s+/).filter(Boolean);
+        const first = tokens[0].toLowerCase();
+        if (stripped.prefix === SLASH_TEXT_PREFIX) return !TONE_TAGS.has(first);
+        if (stripped.prefix.startsWith('@')) return true;
+        if (getCommand(first)) return true;
+        if ((await getGuildAliases(guildId)).has(first)) return true;
+        ensureIndex(message.client);
+        return !!resolveUniversal(tokens);
+    } catch {
+        return false;
+    }
+}
+
+export default { handlePrefixCommand, getPrefix, invalidateGuildCache, isCommandMessage };
+
+// Every process drops its copy when any process invalidates (cache bus (reliability phase 2), core/cache-bus.js).
+export function invalidateGuildCache(...args) { const r = invalidateGuildCacheInProcess(...args); publishInvalidate('core/prefix-command-manager.js#invalidateGuildCache', args); return r; }
+registerInvalidator('core/prefix-command-manager.js#invalidateGuildCache', invalidateGuildCacheInProcess);

@@ -38,3 +38,16 @@ test('accepts key whose expiry is in the future', async () => {
     fakeDb([{ id: 2, enabled: 1, expires_at: future }]), 'k', Date.now());
   assert.strictEqual(r.ok, true);
 });
+
+test('looks keys up by their SHA-256 (sealed at rest) or by the plain value, and spots sealed destination keys', async () => {
+  const { keyHash, isSealedKey } = require('../src/keys');
+  let seen = null;
+  const db = { query: async (sql, params) => { seen = { sql, params }; return [{ id: 9, enabled: 1, expires_at: null }]; } };
+  const r = await validateStreamKey(db, 'live_abc');
+  assert.strictEqual(r.ok, true);
+  assert.match(seen.sql, /stream_key_hash = \? OR stream_key = \?/);
+  assert.deepStrictEqual(seen.params, [keyHash('live_abc'), 'live_abc']);
+  assert.strictEqual(keyHash('live_abc'), require('crypto').createHash('sha256').update('live_abc').digest('hex'));
+  assert.strictEqual(isSealedKey('enc1:aa:bb:cc'), true);
+  assert.strictEqual(isSealedKey('plainkey'), false);
+});

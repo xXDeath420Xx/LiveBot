@@ -9,8 +9,16 @@
  *   YouTube youtube.readonly (Google; the least that says which channel is yours), with PKCE. channels.list mine=true gives
  *           the channel (1 quota unit). The stream bot's Google client (GOOGLE_OAUTH_CLIENT_ID; H-741).
  *
- * The token is used once to read the identity and then revoked; nothing from the provider is stored. The caller keeps
- * { state, verifier } in the visitor's session between start and callback, and the identity afterwards.
+ * The token is used once to read the identity; nothing from the provider is stored. Twitch and Kick tokens are then
+ * revoked (a Twitch or Kick revoke ends that one token only). The Google token is NEVER revoked here: Google's revoke
+ * endpoint withdraws the whole grant the Google account gave this OAuth client, and it is the same client as the stream
+ * bot's "Link YouTube" (youtube.force-ssl), so a streamer who signed in here with their own channel silently lost their
+ * stream bot link (found recording the Google verification demo, 2026-11-21). The Google access token (there is no
+ * refresh token: no access_type=offline) is dropped when finish() returns, never written anywhere, and expires at Google
+ * within the hour. The viewer removes the youtube.readonly grant on Google's third-party connections page;
+ * dashboard/routes/privacy-viewer.js says so, or points to Connections when the channel is also a linked stream bot
+ * channel. The caller keeps { state, verifier } in the visitor's session between start and callback, and the identity
+ * afterwards.
  *
  *   createViewerSignIn({ creds: { twitch: { clientId, clientSecret }, kick: {...} }, baseUrl, fetchImpl?, timeoutMs?, logger? })
  *     .configured(provider)              both id and secret present
@@ -42,7 +50,7 @@ export const VIEWER_PROVIDERS = Object.freeze({
         authorize: 'https://accounts.google.com/o/oauth2/v2/auth',
         token: 'https://oauth2.googleapis.com/token',
         channels: 'https://www.googleapis.com/youtube/v3/channels?part=snippet&mine=true',
-        revoke: 'https://oauth2.googleapis.com/revoke',
+        revoke: null,   // never: a Google revoke also ends the stream bot's YouTube link for that account (see the header)
         scope: 'https://www.googleapis.com/auth/youtube.readonly',
         pkce: true,
     }),
@@ -93,12 +101,11 @@ export function createViewerSignIn({ creds = {}, baseUrl, fetchImpl = globalThis
 
     async function revoke(provider, token) {
         const p = VIEWER_PROVIDERS[provider];
+        if (provider === 'youtube' || !p.revoke) return;   // Google: never revoked (the header says why); the token is just dropped
         try {
             if (provider === 'twitch') {
                 await call(p.revoke, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
                     body: new URLSearchParams({ client_id: creds.twitch.clientId, token }) });
-            } else if (provider === 'youtube') {
-                await call(p.revoke, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ token }) });
             } else {
                 const u = new URL(p.revoke);
                 u.searchParams.set('token', token);

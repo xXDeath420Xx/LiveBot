@@ -5,6 +5,11 @@
  *
  *   mthreat_ban:<userId>   ban (deletes their last hour of messages) — needs Ban Members
  *   mthreat_ok:<userId>    dismiss — needs a moderation permission or a bot-manager role
+ *   mthreat_undo:<detectionId>  undo an automatic action (core/auto-escalation.js): unban (Ban Members) or lift the
+ *                          timeout (Moderate Members); labels the detections behind it as fine; takes back the ban's
+ *                          signal to the global ban network (and an automatic network entry that needed it)
+ *   mthreat_wundo:<waveId> undo a whole raid wave: the same for every member, and the channels' slow mode / lock
+ *                          put back
  */
 import { EmbedBuilder, PermissionFlagsBits } from 'discord.js';
 import { decideReviews } from '../../core/message-threats.js';
@@ -16,8 +21,65 @@ const MOD_PERMS = [
     PermissionFlagsBits.ModerateMembers, PermissionFlagsBits.ManageMessages,
 ];
 
+async function canUndo(interaction) {
+    const member = interaction.member;
+    const owner = interaction.guild.ownerId === interaction.user.id;
+    return owner || [PermissionFlagsBits.Administrator, PermissionFlagsBits.BanMembers, PermissionFlagsBits.ModerateMembers].some(p => member?.permissions?.has(p))
+        || (await isManager(member));
+}
+
+async function handleUndo(interaction, detectionId) {
+    if (!(await canUndo(interaction))) return interaction.reply({ content: 'You need Ban Members or Moderate Members (or a bot-manager role) to undo this.', ...EPHEMERAL });
+    await interaction.deferReply(EPHEMERAL);
+    const { undoAutoAction } = await import('../../core/auto-escalation.js');
+    const out = await undoAutoAction(interaction.guild, Number(detectionId), interaction.user.id);
+    if (!out.ok) return interaction.editReply(out.error);
+    const original = interaction.message?.embeds?.[0];
+    if (original) {
+        const embed = EmbedBuilder.from(original)
+            .setColor(0x57F287)
+            .setFooter({ text: `Undone by ${interaction.user.tag} (${out.done})${original.footer?.text ? ` | ${original.footer.text}` : ''}`.slice(0, 2048) });
+        // On the card: what Undo did, the global ban network included.
+        if (out.network) embed.addFields({ name: 'Undone', value: `${out.done}. ${out.network.charAt(0).toUpperCase()}${out.network.slice(1)}.`.slice(0, 1024), inline: false });
+        await interaction.message.edit({ embeds: [embed], components: [] }).catch(() => {});
+    }
+    return interaction.editReply(`Undone: <@${out.userId}> ${out.done}.${out.network ? ` ${out.network.charAt(0).toUpperCase()}${out.network.slice(1)}.` : ''} The detections behind it are marked as fine, so similar messages count for less.`);
+}
+
+async function handleWaveUndo(interaction, waveId) {
+    if (!(await canUndo(interaction))) return interaction.reply({ content: 'You need Ban Members or Moderate Members (or a bot-manager role) to undo this.', ...EPHEMERAL });
+    await interaction.deferReply(EPHEMERAL);
+    const { undoWave } = await import('../../core/auto-escalation.js');
+    const out = await undoWave(interaction.guild, Number(waveId), interaction.user.id);
+    if (!out.ok) return interaction.editReply(out.error);
+    const lines = out.results.map(r => `<@${r.user}> ${r.done}`);
+    const nets = [...new Set(out.results.map(r => r.network).filter(Boolean))];
+    const summary = [
+        lines.length ? lines.join('\n') : 'No member actions to reverse.',
+        out.guard?.released ? `Channels put back: ${(out.guard.channels || []).map(id => `<#${id}>`).join(', ') || 'nothing had been changed'}.` : null,
+        ...nets.map(n => `${n.charAt(0).toUpperCase()}${n.slice(1)}.`),
+    ].filter(Boolean).join('\n');
+    const original = interaction.message?.embeds?.[0];
+    if (original) {
+        const embed = EmbedBuilder.from(original)
+            .setColor(0x57F287)
+            .addFields({ name: 'Undone', value: summary.slice(0, 1024), inline: false })
+            .setFooter({ text: `Undone by ${interaction.user.tag}${original.footer?.text ? ` | ${original.footer.text}` : ''}`.slice(0, 2048) });
+        await interaction.message.edit({ embeds: [embed], components: [] }).catch(() => {});
+    }
+    return interaction.editReply(`Raid wave #${waveId} undone.\n${summary}`.slice(0, 1900));
+}
+
 export async function handleMessageThreatButton(interaction) {
     const [prefix, userId] = interaction.customId.split(':');
+    if (prefix === 'mthreat_undo') {
+        if (!interaction.guild || !/^\d{1,12}$/.test(userId || '')) return interaction.reply({ content: 'This card is no longer valid.', ...EPHEMERAL });
+        return handleUndo(interaction, userId);
+    }
+    if (prefix === 'mthreat_wundo') {
+        if (!interaction.guild || !/^\d{1,12}$/.test(userId || '')) return interaction.reply({ content: 'This card is no longer valid.', ...EPHEMERAL });
+        return handleWaveUndo(interaction, userId);
+    }
     if (!interaction.guild || !/^\d{15,25}$/.test(userId || '')) {
         return interaction.reply({ content: 'This card is no longer valid.', ...EPHEMERAL });
     }

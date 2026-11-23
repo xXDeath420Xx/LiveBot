@@ -19,7 +19,8 @@ const APPROVAL_GRACE_MS = 60_000;
 
 /** Each apply-to-join guild once, on the client that owns it (custom bot if mapped). */
 async function targetGuilds() {
-    const clients = global.botManager?.clients;
+    // every bot, incl. bots in custom-bot workers (reliability phase 3; REST clients here)
+    const clients = global.botManager?.allClientEntries ? new Map(global.botManager.allClientEntries()) : global.botManager?.clients;
     if (!clients) return [];
     const [mapping] = await pool.execute('SELECT guild_id, bot_id FROM guild_bot_mapping');
     const owner = new Map(mapping.map(r => [r.guild_id, r.bot_id]));

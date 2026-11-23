@@ -93,29 +93,69 @@
             <div class="cf-row cf-row--switch">
                 <div class="cf-row-text">
                     <label class="cf-row-label" for="antiNukeEnabled">Anti-nuke</label>
-                    <p class="cf-row-desc" id="antiNukeEnabled-desc">Protect against rapid channel or role deletions and mass bans.</p>
+                    <p class="cf-row-desc" id="antiNukeEnabled-desc">Stops one person or bot deleting channels or roles, removing members or creating webhooks in bulk. Alerts go to the log channel and the alert channel below.</p>
                 </div>
                 <div class="cf-row-control">
                     <input class="cf-switch" type="checkbox" role="switch" id="antiNukeEnabled" name="enabled" aria-describedby="antiNukeEnabled-desc" <%= antiNukeConfig && antiNukeConfig.enabled ? 'checked' : '' %>>
                 </div>
             </div>
-            <div class="cf-row cf-row--stack">
+            <%
+              // Unsaved servers get the column defaults (limits 3, 3, 3, webhooks 5; remove dangerous roles), as
+              // /protection antinuke enable does. Rules: core/anti-nuke-logic.js.
+              const an = antiNukeConfig || {};
+              const anN = (v, d) => (v == null || v === '' ? d : Number(v));
+              const anRaw = String(an.action_on_trigger || 'strip').toLowerCase();
+              const anKey = ['strip', 'kick', 'ban', 'alert'].includes(anRaw) ? anRaw : (['strip_roles', 'remove_roles', 'strip_permissions'].includes(anRaw) ? 'strip' : 'alert');
+              const anHasNew = an.notify_owner !== undefined && an.notify_owner !== null;
+              const anLimits = [
+                  ['max_channel_deletes', 'Channel deletions', 3],
+                  ['max_role_deletes', 'Role deletions', 3],
+                  ['max_kick_bans', 'Bans and kicks', 3],
+                  ['max_webhook_creates', 'Webhooks created', 5],
+              ];
+            %>
+            <% anLimits.forEach(([col, label, def]) => { %>
+            <div class="cf-row cf-row--sub">
                 <div class="cf-row-text">
-                    <%
-                      // Unsaved servers get the column defaults (3, 3, 3, kick), as /protection antinuke enable does.
-                      const an = antiNukeConfig || {};
-                      const anN = (v) => (v == null || v === '' ? 3 : Number(v));
-                      const anAct = { kick: 'kicks them', ban: 'bans them', strip: 'removes their roles', alert: 'only alerts' };
-                      const anRaw = String(an.action_on_trigger || 'kick').toLowerCase();
-                      const anKey = anAct[anRaw] ? anRaw : (['strip_roles', 'remove_roles', 'strip_permissions'].includes(anRaw) ? 'strip' : 'alert');
-                    %>
-                    <span class="cf-row-label">What it watches</span>
-                    <ul class="sec-points">
-                        <li>Channel deletions: <%= anN(an.max_channel_deletes) %> or more by one person within 5 minutes</li>
-                        <li>Role deletions: <%= anN(an.max_role_deletes) %> or more by one person within 5 minutes</li>
-                        <li>Bans: <%= anN(an.max_kick_bans) %> or more by one person within 5 minutes</li>
-                    </ul>
-                    <p class="cf-row-desc">Then it <%= anAct[anKey] %>. The server owner and people on the anti-nuke trusted list are never acted on. Change the limits, the action and the trusted list with <code>/protection antinuke config</code> and <code>/protection antinuke whitelist</code>.</p>
+                    <label class="cf-row-label" for="an-<%= col %>"><%= label %></label>
+                    <p class="cf-row-desc" id="an-<%= col %>-desc">By one person or bot within 5 minutes. From 1 to 100.</p>
+                </div>
+                <div class="cf-row-control">
+                    <div class="cf-input-unit"><input class="form-control" type="number" min="1" max="100" id="an-<%= col %>" name="<%= col %>" value="<%= anN(an[col], def) %>" aria-describedby="an-<%= col %>-desc"><span class="cf-unit">or more</span></div>
+                </div>
+            </div>
+            <% }); %>
+            <div class="cf-row">
+                <div class="cf-row-text">
+                    <label class="cf-row-label" for="an-action">Then</label>
+                    <p class="cf-row-desc" id="an-action-desc">Removing roles takes away their roles with dangerous permissions (Administrator, Manage Server, Roles, Channels, Webhooks or Messages, Ban, Kick, Timeout). For a bot, those permissions come off its own role. The server owner, our bots and the anti-nuke trusted list are never counted.</p>
+                </div>
+                <div class="cf-row-control">
+                    <select class="form-select" id="an-action" name="action_on_trigger" aria-describedby="an-action-desc">
+                        <option value="strip" <%= anKey === 'strip' ? 'selected' : '' %>>Remove their dangerous roles</option>
+                        <option value="kick" <%= anKey === 'kick' ? 'selected' : '' %>>Kick them</option>
+                        <option value="ban" <%= anKey === 'ban' ? 'selected' : '' %>>Ban them</option>
+                        <option value="alert" <%= anKey === 'alert' ? 'selected' : '' %>>Only alert</option>
+                    </select>
+                </div>
+            </div>
+            <input type="hidden" name="advanced" value="1">
+            <div class="cf-row cf-row--switch">
+                <div class="cf-row-text">
+                    <label class="cf-row-label" for="an-lockdown">Also lock down the server</label>
+                    <p class="cf-row-desc" id="an-lockdown-desc">Starts the server lockdown with the settings on the <a href="/manage/<%= guild.id %>?page=advanced-protection">Raid lockdown</a> page (pausing invites and locking the channels picked there).</p>
+                </div>
+                <div class="cf-row-control">
+                    <input class="cf-switch" type="checkbox" role="switch" id="an-lockdown" name="lockdown_on_trigger" aria-describedby="an-lockdown-desc" <%= Number(an.lockdown_on_trigger) ? 'checked' : '' %>>
+                </div>
+            </div>
+            <div class="cf-row cf-row--switch">
+                <div class="cf-row-text">
+                    <label class="cf-row-label" for="an-owner">DM the server owner</label>
+                    <p class="cf-row-desc" id="an-owner-desc">The same alert card as the log channel: who did it, what was done, and anything the bot could not do.</p>
+                </div>
+                <div class="cf-row-control">
+                    <input class="cf-switch" type="checkbox" role="switch" id="an-owner" name="notify_owner" aria-describedby="an-owner-desc" <%= (!anHasNew || Number(an.notify_owner)) ? 'checked' : '' %>>
                 </div>
             </div>
             <div class="cf-row">
@@ -130,6 +170,51 @@
                         <option value="<%= ch.id %>" data-kind="text" <%= antiNukeConfig && antiNukeConfig.alert_channel_id === ch.id ? 'selected' : '' %>>#<%= ch.name %></option>
                         <% }); %>
                     </select>
+                </div>
+            </div>
+            <div class="cf-section-foot">
+                <button type="submit" class="btn btn-primary">Save</button>
+            </div>
+        </form>
+    </section>
+
+    <%# Leaked secrets, high-risk change alerts and the permission check (core/secret-scanner.js,
+        core/high-risk-alerts.js, core/perm-drift.js); POST security/guard, core/security-guard-settings.js. %>
+    <% const sg = locals.securityGuard || { secret_scan: true, high_risk_alerts: true, drift_dm_owner: false }; %>
+    <section class="cf-section" aria-labelledby="sec-guard-title">
+        <header class="cf-section-head">
+            <div>
+                <h2 class="cf-section-title" id="sec-guard-title">Leaked secrets and risky changes</h2>
+                <p class="cf-section-desc">Catches tokens pasted in chat and flags changes that hand over control of the server.</p>
+            </div>
+            <div class="cf-section-actions"><span class="cf-pill<%= sg.secret_scan ? ' is-ok' : '' %>"><%= sg.secret_scan ? 'Scanner on' : 'Scanner off' %></span></div>
+        </header>
+        <form class="cf-rows" action="/manage/<%= guild.id %>/security/guard" method="POST">
+            <div class="cf-row cf-row--switch">
+                <div class="cf-row-text">
+                    <label class="cf-row-label" for="sg-secret">Remove leaked secrets</label>
+                    <p class="cf-row-desc" id="sg-secret-desc">Deletes messages containing a Discord bot token, a webhook URL or an API key (GitHub, OpenAI, Anthropic, AWS, Stripe, Google, private keys, JWTs) and tells the author by DM to reset it. The secret is never saved: logs show its type and last 4 characters only.</p>
+                </div>
+                <div class="cf-row-control">
+                    <input class="cf-switch" type="checkbox" role="switch" id="sg-secret" name="secret_scan" aria-describedby="sg-secret-desc" <%= sg.secret_scan ? 'checked' : '' %>>
+                </div>
+            </div>
+            <div class="cf-row cf-row--switch">
+                <div class="cf-row-text">
+                    <label class="cf-row-label" for="sg-risk">Priority alerts for risky changes</label>
+                    <p class="cf-row-desc" id="sg-risk-desc">A highlighted card in the log channel when someone gets Administrator (a role given to them, or a role edited to include it), a webhook is created, or a bot is added. Posted through the Member, Role, Webhook and Integration categories on the <a href="/manage/<%= guild.id %>?page=logging">Logging page</a>.</p>
+                </div>
+                <div class="cf-row-control">
+                    <input class="cf-switch" type="checkbox" role="switch" id="sg-risk" name="high_risk_alerts" aria-describedby="sg-risk-desc" <%= sg.high_risk_alerts ? 'checked' : '' %>>
+                </div>
+            </div>
+            <div class="cf-row cf-row--switch">
+                <div class="cf-row-text">
+                    <label class="cf-row-label" for="sg-drift">DM the owner when bot permissions break</label>
+                    <p class="cf-row-desc" id="sg-drift-desc">The bot checks every day that it still has what your features need. Problems always show on the server overview and in the log channel; this also DMs the server owner.</p>
+                </div>
+                <div class="cf-row-control">
+                    <input class="cf-switch" type="checkbox" role="switch" id="sg-drift" name="drift_dm_owner" aria-describedby="sg-drift-desc" <%= sg.drift_dm_owner ? 'checked' : '' %>>
                 </div>
             </div>
             <div class="cf-section-foot">

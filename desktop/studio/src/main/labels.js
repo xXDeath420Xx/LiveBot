@@ -11,6 +11,15 @@ const ACTION_LABELS = Object.freeze({
     'light.scene': 'Light scene', 'light.flash': 'Flash a light', 'light.preset': 'Light preset', 'voicemeeter.mute': 'Voicemeeter mute',
     'voicemeeter.gain': 'Voicemeeter gain', 'voicemeeter.profile': 'Voicemeeter settings file', 'voicemeeter.macro': 'Voicemeeter macro button',
     'voice.enable': 'Turn on voice commands', 'voice.set': 'Change voice command settings', 'obs.alert_audio': 'Manage Sound Alerts and Blerp audio', 'system.run': 'Run a program', 'music.prepare': 'Check VOD-safe music', 'devices.check': 'Look for lights and Voicemeeter',
+    // 0.2.15
+    'obs.media': 'Play or pause media', 'obs.media_file': 'Change a media or image file', 'obs.transform': 'Move or turn a source', 'obs.random_source': 'Show a random source',
+    'obs.color': 'Set a colour source', 'obs.record_chapter': 'Add a recording chapter', 'obs.raw': 'Raw OBS request', 'midi.send': 'Send MIDI',
+    'file.write': 'Write to a file', 'file.read_line': 'Read a line from a file', 'vts.hotkey': 'VTube Studio hotkey', 'vts.model': 'VTube Studio model',
+    'vts.expression': 'VTube Studio expression', 'vts.move': 'Move the VTube Studio model', 'voicemod.voice': 'Voicemod voice', 'voicemod.toggle': 'Voicemod switch',
+    'voicemod.sound': 'Voicemod sound', 'voicemod.stop_sounds': 'Stop Voicemod sounds', 'voicemod.beep': 'Voicemod beep', 'wavelink.channel': 'Wave Link channel',
+    'wavelink.mix': 'Wave Link mix', 'lumia.command': 'Lumia command', 'lumia.color': 'Lumia colour', 'lumia.default': 'Lumia back to default', 'lumia.tts': 'Lumia text to speech',
+    'tits.throw': 'T.I.T.S. throw', 'tits.trigger': 'T.I.T.S. trigger', 'obsbot.preset': 'OBSBOT preset', 'obsbot.zoom': 'OBSBOT zoom', 'obsbot.tracking': 'OBSBOT tracking',
+    'obsbot.gimbal': 'OBSBOT gimbal', 'obsbot.power': 'OBSBOT sleep or wake',
 });
 
 const EVENT_LABELS = Object.freeze({
@@ -56,6 +65,30 @@ function summarise(action, p = {}) {
         case 'voicemeeter.profile': return pick('profile');
         case 'system.run': return pick('program');
         case 'voicemeeter.macro': return `button ${p.button} · ${p.state}`;
+        case 'obs.media': return pick('source', 'state');
+        case 'obs.media_file': return pick('source', 'file');
+        case 'obs.transform': case 'obs.color': return pick('source', 'color');
+        case 'obs.random_source': return pick('scene');
+        case 'obs.record_chapter': return pick('name');
+        case 'obs.raw': return pick('request');
+        case 'midi.send': return pick('device', 'kind', 'number');
+        case 'file.write': case 'file.read_line': return [p.folder, p.file].filter(Boolean).join('\\');
+        case 'vts.hotkey': return pick('hotkey');
+        case 'vts.model': return pick('model');
+        case 'vts.expression': return pick('expression', 'state');
+        case 'voicemod.voice': return pick('voice');
+        case 'voicemod.toggle': return pick('what', 'state');
+        case 'voicemod.sound': return pick('sound');
+        case 'wavelink.channel': return pick('channel', 'mix', 'state', 'level');
+        case 'wavelink.mix': return pick('mix', 'state', 'level');
+        case 'lumia.command': return pick('command');
+        case 'lumia.color': return pick('color');
+        case 'tits.throw': return pick('item', 'count');
+        case 'tits.trigger': return pick('trigger');
+        case 'obsbot.preset': return pick('preset');
+        case 'obsbot.zoom': return pick('zoom');
+        case 'obsbot.tracking': return pick('mode');
+        case 'obsbot.gimbal': return pick('action');
         default: return '';
     }
 }

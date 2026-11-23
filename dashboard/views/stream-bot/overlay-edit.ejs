@@ -6,9 +6,15 @@
   frames; the Poll widget starts and ends chat polls, the Tip jar can be emptied, and Stream labels list their text addresses.
   Every setting carries data-cfg="<path>"; /js/stream-bot-overlays.js reads them into the config it saves (PUT), runs Test,
   goal, copy and new-address buttons, and scales the live preview. Nothing here builds markup from viewer text.
+  Studio Web hub (2026-11-22): hub ('alerts' | 'layout' | null) shows the hub's navigation instead of the stream bot tabs
+  (/studio/web/alerts/:id, /studio/web/layout/:id). An alert box gets Preview buttons (unsaved settings, shown only in the
+  preview below) and a custom code section (general.code, run only in the sandboxed frame); a layout gets the canvas editor
+  (/js/stream-bot-layout-editor.js). codeExample is the starter code.
 %>
 <%- include('_head', { pageTitle: overlay.name, active: 'overlays', sbPage: 'overlay-edit' }) %>
 <link rel="stylesheet" href="/css/stream-bot-overlays.css">
+<% const _hub = typeof hub === 'string' ? hub : null; %>
+<% if (_hub) { %><link rel="stylesheet" href="/css/studio-web.css"><%- include('../partials/studio-web-shell-open', { current: _hub }) %><% } %>
 <%
   const _e = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const _opts = (list, value) => list.map((o) => `<option value="${_e(o.value)}"${String(o.value) === String(value) ? ' selected' : ''}>${_e(o.label)}</option>`).join('');
@@ -21,12 +27,12 @@
 %>
 <div class="cf-page-head">
     <div>
-        <p class="sbo-back"><a href="/stream/bot/overlays">All overlays</a></p>
+        <p class="sbo-back"><% if (_hub === 'alerts') { %><a href="/studio/web/alerts">All alert boxes</a><% } else if (_hub === 'layout') { %><a href="/studio/web/layout">All layouts</a><% } else { %><a href="/stream/bot/overlays">All overlays</a><% } %></p>
         <h1 class="cf-page-title"><%= overlay.name %></h1>
         <p class="cf-page-sub"><%= overlay.typeLabel %>. In OBS it is the browser source <strong><%= overlay.sourceName %></strong>, 1920 × 1080.</p>
     </div>
 </div>
-<%- include('_tabs', { active: 'overlays' }) %>
+<% if (!_hub) { %><%- include('_tabs', { active: 'overlays' }) %><% } %>
 
 <div class="cf-notice" id="sbo-msg" role="status" aria-live="polite" hidden><div class="cf-notice-body" id="sbo-msg-text"></div></div>
 
@@ -44,7 +50,7 @@
 
 <section class="cf-section" aria-labelledby="sbo-prev-title">
     <header class="cf-section-head"><div><h2 class="cf-section-title" id="sbo-prev-title">Preview</h2>
-        <p class="cf-section-desc">The real overlay, scaled down, over a checkerboard where OBS shows your scene. It updates when you save. Live events show here too.</p></div>
+        <p class="cf-section-desc">The real overlay, scaled down, over a checkerboard where OBS shows your scene. It updates when you save. Live events show here too.<% if (t === 'alerts') { %> Preview on an alert below shows it here with your unsaved changes (only here, not in OBS).<% } %></p></div>
         <div class="cf-section-actions"><label class="sb-check"><input type="checkbox" id="sbo-prev-sound"> Play sounds here</label></div></header>
     <div class="cf-rows">
         <div class="sbo-preview" id="sbo-preview"><iframe id="sbo-frame" title="Overlay preview" data-src="<%= locals.previewSrc || (url ? url + '?preview=1' : '') %>" loading="lazy" tabindex="-1"></iframe></div>
@@ -82,7 +88,7 @@
 </section>
 <% } %>
 
-<% const _widget = ['train', 'tipjar', 'credits', 'emotewall', 'poll', 'labels', 'viewers', 'heartrate', 'events', 'chat'].includes(t); %>
+<% const _widget = ['train', 'tipjar', 'credits', 'emotewall', 'poll', 'labels', 'viewers', 'heartrate', 'events', 'chat', 'leaderboard', 'widget'].includes(t) || t === 'boss'; %>
 <% if (_widget) { %>
 <section class="cf-section" aria-labelledby="sbo-wtest-title">
     <header class="cf-section-head"><div><h2 class="cf-section-title" id="sbo-wtest-title">Test</h2>
@@ -271,7 +277,9 @@
             <div class="cf-row-control"><select id="sbo-lb-layout" data-cfg="layout"><%- _opts([{ value: 'column', label: 'One under another' }, { value: 'row', label: 'Side by side' }], c.layout) %></select></div></div>
         <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="sbo-lb-titles">Show what each one is</label></div>
             <div class="cf-row-control"><input type="checkbox" id="sbo-lb-titles" data-cfg="showTitles"<%= _on(c.showTitles) %>></div></div>
-        <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sbo-lb-scope">Top cheer from</label></div>
+        <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sbo-lb-goal">Goal label shows</label><p class="cf-row-desc">One of your Goal overlays, as "45 / 100".</p></div>
+            <div class="cf-row-control"><select id="sbo-lb-goal" data-cfg="goalId"><option value="">The first goal</option><%- _opts(typeof goalChoices !== 'undefined' ? goalChoices : [], c.goalId) %></select></div></div>
+        <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sbo-lb-scope">Top cheer, donor and gifter from</label></div>
             <div class="cf-row-control"><select id="sbo-lb-scope" data-cfg="topCheerScope"><%- _opts([{ value: 'stream', label: 'This stream' }, { value: 'all', label: 'All time' }], c.topCheerScope) %></select></div></div>
         <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sbo-lb-empty">Before there is one</label></div>
             <div class="cf-row-control"><input type="text" id="sbo-lb-empty" data-cfg="empty" maxlength="40" value="<%= c.empty %>"></div></div>
@@ -308,8 +316,54 @@
             <div class="cf-row-control"><input type="number" id="sbo-hr-hot" data-cfg="hotAt" min="40" max="240" value="<%= c.hotAt %>"> <input type="color" aria-label="Red colour" data-cfg="hotColor" value="<%= c.hotColor %>"></div></div>
         <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sbo-hr-hide">Hide after no reading for (seconds)</label><p class="cf-row-desc">0 keeps the last number on screen.</p></div>
             <div class="cf-row-control"><input type="number" id="sbo-hr-hide" data-cfg="hideAfterSec" min="0" max="600" value="<%= c.hideAfterSec %>"></div></div>
+        <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sbo-hr-pause">Show "reconnecting" after a pause of (seconds)</label><p class="cf-row-desc">Watches stop sending for a while with the link still up. Until then the last number stays and the heart keeps beating. 10 to 55; a dropped link shows "reconnecting" at once.</p></div>
+            <div class="cf-row-control"><input type="number" id="sbo-hr-pause" data-cfg="pauseToleranceSec" min="10" max="55" value="<%= c.pauseToleranceSec %>"></div></div>
         <% } %>
-        <% if (t !== 'nowplaying' && t !== 'scene' && t !== 'emotewall') { %>
+        <% if (t === 'boss') { %>
+        <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sbo-bs-title">Heading</label><p class="cf-row-desc">Above the boss's name. Empty shows no heading.</p></div>
+            <div class="cf-row-control"><input type="text" id="sbo-bs-title" data-cfg="title" maxlength="60" value="<%= c.title %>"></div></div>
+        <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sbo-bs-start">First boss</label><p class="cf-row-desc">Whose name shows until someone takes the crown.</p></div>
+            <div class="cf-row-control"><input type="text" id="sbo-bs-start" data-cfg="startName" maxlength="40" value="<%= c.startName %>"></div></div>
+        <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sbo-bs-hp">Health of the first boss</label></div>
+            <div class="cf-row-control"><input type="number" id="sbo-bs-hp" data-cfg="baseHp" min="10" max="1000000" value="<%= c.baseHp %>"></div></div>
+        <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sbo-bs-step">Extra health for each new boss</label></div>
+            <div class="cf-row-control"><input type="number" id="sbo-bs-step" data-cfg="hpStep" min="0" max="1000000" value="<%= c.hpStep %>"></div></div>
+        <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sbo-bs-follow">Damage: a follow</label></div>
+            <div class="cf-row-control"><input type="number" id="sbo-bs-follow" data-cfg="followDamage" min="0" max="100000" value="<%= c.followDamage %>"></div></div>
+        <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sbo-bs-sub">Damage: a sub or each gifted sub</label></div>
+            <div class="cf-row-control"><input type="number" id="sbo-bs-sub" data-cfg="subDamage" min="0" max="100000" value="<%= c.subDamage %>"></div></div>
+        <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sbo-bs-bit">Damage: each Bit or Kick</label></div>
+            <div class="cf-row-control"><input type="number" id="sbo-bs-bit" data-cfg="bitDamage" min="0" max="1000" step="0.1" value="<%= c.bitDamage %>"></div></div>
+        <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sbo-bs-tip">Damage: each 1.00 tipped</label><p class="cf-row-desc">Tips from your tip services, in any currency.</p></div>
+            <div class="cf-row-control"><input type="number" id="sbo-bs-tip" data-cfg="tipDamage" min="0" max="100000" value="<%= c.tipDamage %>"></div></div>
+        <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sbo-bs-raid">Damage: each raiding viewer</label></div>
+            <div class="cf-row-control"><input type="number" id="sbo-bs-raid" data-cfg="raidDamage" min="0" max="1000" step="0.1" value="<%= c.raidDamage %>"></div></div>
+        <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="sbo-bs-heal">The boss's own support heals them</label><p class="cf-row-desc">When the boss subs or cheers, the bar goes up instead of down.</p></div>
+            <div class="cf-row-control"><input type="checkbox" id="sbo-bs-heal" data-cfg="healSelf"<%= _on(c.healSelf) %>></div></div>
+        <div class="cf-row"><div class="cf-row-text"><span class="cf-row-label">Twitch and Kick</span><p class="cf-row-desc">YouTube activity does not hit the boss.</p></div></div>
+        <% } %>
+        <% if (t === 'sponsors') { %>
+        <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sbo-sp-items">Sponsors</label><p class="cf-row-desc" id="sbo-sp-items-desc">One per line: the text, then | and the name of an image from Images and videos (optional). For example: Thanks to Maple Mugs | maple-logo.png</p></div>
+            <div class="cf-row-control"><textarea id="sbo-sp-items" data-cfg="items" rows="6" maxlength="3200" aria-describedby="sbo-sp-items-desc"><%= (c.items || []).map((i) => i.media ? `${i.text} | ${i.media}` : i.text).join('\n') %></textarea></div></div>
+        <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sbo-sp-sec">Each one shows for (seconds)</label></div>
+            <div class="cf-row-control"><input type="number" id="sbo-sp-sec" data-cfg="intervalSec" min="3" max="120" value="<%= c.intervalSec %>"></div></div>
+        <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sbo-sp-logo">Image height (px)</label></div>
+            <div class="cf-row-control"><input type="number" id="sbo-sp-logo" data-cfg="logoHeight" min="40" max="600" value="<%= c.logoHeight %>"></div></div>
+        <% } %>
+        <% if (t === 'clock') { %>
+        <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sbo-ck-tz">Time zone</label><p class="cf-row-desc">Such as Europe/London or America/Chicago. Empty uses the clock of the PC running OBS.</p></div>
+            <div class="cf-row-control"><input type="text" id="sbo-ck-tz" data-cfg="timeZone" maxlength="64" spellcheck="false" value="<%= c.timeZone %>"></div></div>
+        <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="sbo-ck-12">12-hour clock</label></div>
+            <div class="cf-row-control"><input type="checkbox" id="sbo-ck-12" data-cfg="hour12"<%= _on(c.hour12) %>></div></div>
+        <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="sbo-ck-sec">Seconds</label></div>
+            <div class="cf-row-control"><input type="checkbox" id="sbo-ck-sec" data-cfg="showSeconds"<%= _on(c.showSeconds) %>></div></div>
+        <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="sbo-ck-date">Date under the time</label></div>
+            <div class="cf-row-control"><input type="checkbox" id="sbo-ck-date" data-cfg="showDate"<%= _on(c.showDate) %>></div></div>
+        <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sbo-ck-label">Line above the time</label><p class="cf-row-desc">Such as "My time". Empty shows none.</p></div>
+            <div class="cf-row-control"><input type="text" id="sbo-ck-label" data-cfg="label" maxlength="40" value="<%= c.label %>"></div></div>
+        <% } %>
+        <%- include('_wave4b-overlay-settings', { t, c, _e, _opts, _on, form }) %>
+        <% if (t !== 'nowplaying' && t !== 'scene' && t !== 'emotewall' && t !== 'widget' && t !== 'layout') { %>
         <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sbo-font">Font</label><p class="cf-row-desc">Fonts every Windows PC has, so OBS shows them without downloading anything.</p></div>
             <div class="cf-row-control"><select id="sbo-font" data-cfg="<%= gp %>font"><%- _opts(form.fonts, g.font) %></select></div></div>
         <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sbo-size"><%= t === 'canvas' ? 'Default text size (px)' : 'Text size (px at 1080p)' %></label></div>
@@ -320,7 +374,7 @@
         <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sbo-accent">Accent colour</label><p class="cf-row-desc"><%= t === 'alerts' ? "The viewer's name and the message line." : 'Highlights.' %></p></div>
             <div class="cf-row-control"><input type="color" id="sbo-accent" data-cfg="<%= gp %>accentColor" value="<%= g.accentColor %>"></div></div>
         <% } %>
-        <% if (['goal', 'train', 'poll'].includes(t)) { %>
+        <% if (['goal', 'train', 'poll', 'boss'].includes(t)) { %>
         <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sbo-bar">Bar colour</label></div>
             <div class="cf-row-control"><input type="color" id="sbo-bar" data-cfg="barColor" value="<%= c.barColor %>"></div></div>
         <% } %>
@@ -339,13 +393,13 @@
         <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sbo-ttsvol">Read-aloud volume</label></div>
             <div class="cf-row-control"><input type="number" id="sbo-ttsvol" data-cfg="general.ttsVolume" min="0" max="100" value="<%= c.general.ttsVolume %>"></div></div>
         <% } %>
-        <% if (['chat', 'events', 'goal', 'counter', 'nowplaying', 'train', 'tipjar', 'poll', 'labels', 'viewers', 'heartrate'].includes(t)) { %>
+        <% if (['chat', 'events', 'goal', 'counter', 'nowplaying', 'train', 'tipjar', 'poll', 'labels', 'viewers', 'heartrate', 'boss', 'sponsors', 'clock'].includes(t)) { %>
         <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sbo-pos">Where on screen</label></div>
             <div class="cf-row-control"><select id="sbo-pos" data-cfg="position"><%- _opts(form.positions, c.position) %></select></div></div>
         <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sbo-margin">Distance from the edge (px)</label></div>
             <div class="cf-row-control"><input type="number" id="sbo-margin" data-cfg="margin" min="0" max="400" value="<%= c.margin %>"></div></div>
         <% } %>
-        <% if (['chat', 'events', 'goal', 'train', 'poll'].includes(t)) { %>
+        <% if (['chat', 'events', 'goal', 'train', 'poll', 'boss'].includes(t)) { %>
         <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sbo-width">Width (px)</label></div>
             <div class="cf-row-control"><input type="number" id="sbo-width" data-cfg="width" min="160" max="1920" value="<%= c.width %>"></div></div>
         <% } %>
@@ -477,13 +531,62 @@
 </section>
 <% } %>
 
+<% if (t === 'alerts') { const _code = c.general.code || {}; %>
+<section class="cf-section" aria-labelledby="sbo-code-title">
+    <header class="cf-section-head"><div><h2 class="cf-section-title" id="sbo-code-title">Your own code</h2>
+        <p class="cf-section-desc">Draw every alert with your own HTML, CSS and JavaScript, like StreamElements and Streamlabs custom alerts. It runs walled off from CertiFried and the internet: it cannot read your sign-in, keys or any other page, and it can load only your own uploaded images and videos. Your code gets <code>CertiFried.on('alert', fn)</code> with the title, name, second line, message, amount and media of each alert, and <code>CertiFried.on('alert_end', fn)</code> when it should go. Sounds and read-aloud still play as set below. Save to see it in the preview.</p></div></header>
+    <div class="cf-rows">
+        <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="sbo-code-on">Use my own code for this alert box</label><p class="cf-row-desc">Off: CertiFried draws the alerts with the look and layouts on this page.</p></div>
+            <div class="cf-row-control"><input type="checkbox" id="sbo-code-on" data-cfg="general.code.enabled"<%= _on(_code.enabled) %>></div></div>
+        <div class="cf-row sbo-code-row"><div class="cf-row-text"><label class="cf-row-label" for="sbo-code-html">HTML</label></div>
+            <div class="cf-row-control"><textarea id="sbo-code-html" class="sbo-code" data-cfg="general.code.html" rows="8" spellcheck="false" maxlength="<%= form.widgetLimits.html %>"><%= _code.html %></textarea></div></div>
+        <div class="cf-row sbo-code-row"><div class="cf-row-text"><label class="cf-row-label" for="sbo-code-css">CSS</label></div>
+            <div class="cf-row-control"><textarea id="sbo-code-css" class="sbo-code" data-cfg="general.code.css" rows="8" spellcheck="false" maxlength="<%= form.widgetLimits.css %>"><%= _code.css %></textarea></div></div>
+        <div class="cf-row sbo-code-row"><div class="cf-row-text"><label class="cf-row-label" for="sbo-code-js">JavaScript</label></div>
+            <div class="cf-row-control"><textarea id="sbo-code-js" class="sbo-code" data-cfg="general.code.js" rows="12" spellcheck="false" maxlength="<%= form.widgetLimits.js %>"><%= _code.js %></textarea></div></div>
+        <div class="cf-row"><div class="cf-row-text"><p class="cf-row-desc">At most <%= (form.widgetLimits.totalBytes / 1024) %> KB in all. A super admin can switch custom code off if it is abused; the alerts then show with CertiFried's own look.</p></div>
+            <div class="cf-row-control"><button type="button" class="btn btn-secondary btn-sm" id="sbo-code-example">Start again from the example</button></div></div>
+        <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sbo-code-sample">Preview my code</label><p class="cf-row-desc">Runs the code above as typed, saved or not, with a sample alert, in a walled-off frame on this page only. Nothing is saved and nothing reaches OBS.</p></div>
+            <div class="cf-row-control sbo-code-tools"><select id="sbo-code-sample"><option value="follow">Follow</option><option value="sub">Subscription</option><option value="cheer">Bits</option><option value="raid">Raid</option><option value="tip">Tip</option></select>
+                <button type="button" class="btn btn-secondary btn-sm" id="sbo-code-preview">Preview</button></div></div>
+    </div>
+    <p class="cf-status-line sbo-code-status" id="sbo-code-status" role="status" aria-live="polite"></p>
+    <div class="sbo-preview sbo-code-stage" id="sbo-code-stage" hidden></div>
+</section>
+<script type="application/json" id="sbo-code-example-data"><%- (JSON.stringify(locals.codeExample || {}) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %></script>
+<% } %>
+
+<% if (t === 'layout') { %>
+<section class="cf-section" aria-labelledby="sbo-lay-title">
+    <header class="cf-section-head"><div><h2 class="cf-section-title" id="sbo-lay-title">Canvas</h2>
+        <p class="cf-section-desc">1920 × 1080, like OBS. Drag a box to move it and its corner to resize it, or pick one and type its place. Arrow keys move the chosen box (Shift: 50 px steps); Alt with the arrow keys resizes it. Save, and the preview above and OBS show the new layout.</p></div>
+        <div class="cf-section-actions"><span class="cf-status-line" id="sbo-lay-status" role="status" aria-live="polite"></span></div></header>
+    <div class="cf-rows">
+        <div class="sbo-lay-wrap"><div class="sbo-lay-canvas" id="sbo-lay-canvas" role="group" aria-label="Layout canvas, 1920 by 1080"></div></div>
+        <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sbo-lay-add">Add an overlay</label><p class="cf-row-desc">Your other overlays. Make new ones on <a href="/stream/bot/overlays">Overlays and widgets</a>.</p></div>
+            <div class="cf-row-control"><div class="cf-inline"><select id="sbo-lay-add"></select> <button type="button" class="btn btn-secondary btn-sm" id="sbo-lay-add-btn">Add</button></div></div></div>
+        <div class="cf-row sbo-lay-props is-off" id="sbo-lay-props" role="group" aria-labelledby="sbo-lay-sel">
+            <div class="cf-row-text"><p class="cf-row-label" id="sbo-lay-sel">No box chosen</p><p class="cf-row-desc">Place and size in px of the canvas; Inside the box is where the overlay's own widget sits.</p></div>
+            <div class="cf-row-control sb-fields">
+                <div class="sb-field"><label for="sbo-lay-x">Left</label><input type="number" id="sbo-lay-x" min="0" max="1880" inputmode="numeric"></div>
+                <div class="sb-field"><label for="sbo-lay-y">Top</label><input type="number" id="sbo-lay-y" min="0" max="1040" inputmode="numeric"></div>
+                <div class="sb-field"><label for="sbo-lay-w">Width</label><input type="number" id="sbo-lay-w" min="40" max="1920" inputmode="numeric"></div>
+                <div class="sb-field"><label for="sbo-lay-h">Height</label><input type="number" id="sbo-lay-h" min="40" max="1080" inputmode="numeric"></div>
+                <div class="sb-field is-wide"><label for="sbo-lay-pos">Inside the box</label><select id="sbo-lay-pos"><%- _opts(form.positions, 'center') %></select></div>
+                <div class="sb-field is-wide sbo-lay-tools"><button type="button" class="btn btn-secondary btn-sm" id="sbo-lay-front">Bring to front</button> <button type="button" class="btn btn-secondary btn-sm" id="sbo-lay-remove">Remove</button></div>
+            </div>
+        </div>
+    </div>
+</section>
+<% } %>
+
 <% if (t === 'alerts') { form.alertKinds.forEach((k) => { const a = c.alerts[k.key]; const id = 'sbo-a-' + k.key; const p = 'alerts.' + k.key + '.'; %>
 <section class="cf-section" aria-labelledby="<%= id %>-title">
     <details class="cf-expand sbo-alert-set">
         <summary><span id="<%= id %>-title"><%= k.label %></span> <span class="sbo-alert-state" data-state-for="<%= k.key %>"><%= a.enabled ? 'On' : 'Off' %><%= a.variations.length ? ', ' + a.variations.length + ' variation' + (a.variations.length === 1 ? '' : 's') : '' %></span></summary>
         <div class="cf-expand-body cf-rows" data-alert="<%= k.key %>">
             <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="<%= id %>-on">Show this alert</label></div>
-                <div class="cf-row-control"><input type="checkbox" id="<%= id %>-on" data-cfg="<%= p %>enabled"<%= _on(a.enabled) %>> <button type="button" class="btn btn-secondary btn-sm" data-test-alert="<%= k.key %>">Test</button></div></div>
+                <div class="cf-row-control"><input type="checkbox" id="<%= id %>-on" data-cfg="<%= p %>enabled"<%= _on(a.enabled) %> aria-label="Show this alert: <%= k.label %>"> <button type="button" class="btn btn-secondary btn-sm" data-preview-alert="<%= k.key %>" aria-label="Preview <%= k.label %> with unsaved changes">Preview</button> <button type="button" class="btn btn-secondary btn-sm" data-test-alert="<%= k.key %>" aria-label="Test <%= k.label %> on the real overlay">Test</button></div></div>
             <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="<%= id %>-msg">Text</label><p class="cf-row-desc">Variables such as {user.name}, {amount}, {months}, {count}, {viewers}, {reward} and {tier} work here. The name shows in the accent colour.</p></div>
                 <div class="cf-row-control"><input type="text" id="<%= id %>-msg" data-cfg="<%= p %>message" maxlength="300" value="<%= a.message %>"></div></div>
             <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="<%= id %>-detail">Second line</label><p class="cf-row-desc">Optional, smaller.</p></div>
@@ -492,8 +595,18 @@
                 <div class="cf-row-control"><input type="checkbox" id="<%= id %>-showmsg" data-cfg="<%= p %>showMessage"<%= _on(a.showMessage) %>></div></div>
             <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="<%= id %>-layout">Layout</label></div>
                 <div class="cf-row-control"><select id="<%= id %>-layout" data-cfg="<%= p %>layout"><%- _layoutOpts(a.layout) %></select></div></div>
-            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="<%= id %>-anim">Animation</label></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="<%= id %>-anim">Comes in</label></div>
                 <div class="cf-row-control"><select id="<%= id %>-anim" data-cfg="<%= p %>animation"><%- _opts(form.animations, a.animation) %></select></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="<%= id %>-exit">Leaves</label></div>
+                <div class="cf-row-control"><select id="<%= id %>-exit" data-cfg="<%= p %>exitAnimation"><%- _opts(form.exitAnimations, a.exitAnimation) %></select></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="<%= id %>-font">Font</label><p class="cf-row-desc">Fonts every Windows PC has.</p></div>
+                <div class="cf-row-control"><select id="<%= id %>-font" data-cfg="<%= p %>font"><option value="">Same as the alert box</option><%- _opts(form.fonts, a.font) %></select></div></div>
+            <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="<%= id %>-own">Own colours</label><p class="cf-row-desc">Off uses the alert box's text and accent colours.</p></div>
+                <div class="cf-row-control"><input type="checkbox" id="<%= id %>-own" data-cfg="<%= p %>ownColors"<%= _on(a.ownColors) %>></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="<%= id %>-tcol">Text colour</label></div>
+                <div class="cf-row-control"><input type="color" id="<%= id %>-tcol" data-cfg="<%= p %>textColor" value="<%= a.textColor %>"></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="<%= id %>-acol">Name colour</label></div>
+                <div class="cf-row-control"><input type="color" id="<%= id %>-acol" data-cfg="<%= p %>accentColor" value="<%= a.accentColor %>"></div></div>
             <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="<%= id %>-media">Image or video</label><p class="cf-row-desc">From Images and videos on the Overlays tab.</p></div>
                 <div class="cf-row-control"><select id="<%= id %>-media" data-cfg="<%= p %>media"><%- _mediaOpts(a.media) %></select></div></div>
             <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="<%= id %>-scale">Image size (%)</label><p class="cf-row-desc">A share of the file's own size. 100 keeps the layout's usual size.</p></div>
@@ -513,7 +626,7 @@
                 <div class="cf-row-control"><input type="number" id="<%= id %>-ttsmin" data-cfg="<%= p %>ttsMin" min="0" step="any" value="<%= a.ttsMin %>"></div></div>
             <% } %>
             <% if (k.amountLabel) { %>
-            <div class="cf-row sbo-var-head"><div class="cf-row-text"><p class="cf-row-label">Variations</p><p class="cf-row-desc">A bigger <%= k.amountLabel.replace(/ at least.*$/, '').toLowerCase() %> can show something else. The highest one reached wins; empty fields keep the alert's own.</p></div>
+            <div class="cf-row sbo-var-head"><div class="cf-row-text"><p class="cf-row-label">Variations</p><p class="cf-row-desc">Another look for a <%= k.amountLabel.replace(/ at least.*$/, '').toLowerCase() %> in a range (equal From and Up to is "exactly"), a message that contains a word, or only some of the time. The highest From that matches wins; empty fields keep the alert's own.</p></div>
                 <div class="cf-row-control"><button type="button" class="btn btn-secondary btn-sm" data-add-variation="<%= k.key %>">Add a variation</button></div></div>
             <div class="sbo-vars" data-variations="<%= k.key %>" data-amount-label="<%= k.amountLabel %>">
                 <% a.variations.forEach((v, vi) => { const vid = id + '-v' + vi; %>
@@ -521,12 +634,18 @@
                     <legend class="sbo-var-title">Variation <%= vi + 1 %></legend>
                     <div class="sb-fields">
                         <div class="sb-field"><label for="<%= vid %>-min"><%= k.amountLabel %></label><input type="number" id="<%= vid %>-min" data-var="min" min="0" step="any" value="<%= v.min %>"></div>
+                        <div class="sb-field"><label for="<%= vid %>-max">Up to (empty: no limit)</label><input type="number" id="<%= vid %>-max" data-var="max" min="0" step="any" value="<%= v.max %>"></div>
+                        <div class="sb-field"><label for="<%= vid %>-has">Message contains</label><input type="text" id="<%= vid %>-has" data-var="contains" maxlength="60" value="<%= v.contains %>"></div>
+                        <div class="sb-field"><label for="<%= vid %>-chance">Chance (%)</label><input type="number" id="<%= vid %>-chance" data-var="chance" min="1" max="100" value="<%= v.chance == null ? 100 : v.chance %>"></div>
                         <div class="sb-field is-wide"><label for="<%= vid %>-msg">Text</label><input type="text" id="<%= vid %>-msg" data-var="message" maxlength="300" value="<%= v.message %>"></div>
                         <div class="sb-field is-wide"><label for="<%= vid %>-detail">Second line</label><input type="text" id="<%= vid %>-detail" data-var="detail" maxlength="300" value="<%= v.detail %>"></div>
                         <div class="sb-field"><label for="<%= vid %>-media">Image or video</label><select id="<%= vid %>-media" data-var="media"><%- _mediaOpts(v.media).replace('>None<', '>Same as the alert<') %></select></div>
                         <div class="sb-field"><label for="<%= vid %>-sound">Sound</label><select id="<%= vid %>-sound" data-var="sound"><%- _soundOpts(v.sound).replace('>None<', '>Same as the alert<') %></select></div>
                         <div class="sb-field"><label for="<%= vid %>-layout">Layout</label><select id="<%= vid %>-layout" data-var="layout"><%- _layoutOpts(v.layout, true) %></select></div>
                         <div class="sb-field"><label for="<%= vid %>-dur">Show for (ms)</label><input type="number" id="<%= vid %>-dur" data-var="durationMs" min="2000" max="30000" step="500" value="<%= v.durationMs %>"></div>
+                        <div class="sb-field"><label for="<%= vid %>-anim">Comes in</label><select id="<%= vid %>-anim" data-var="animation"><option value="">Same as the alert</option><%- _opts(form.animations, v.animation) %></select></div>
+                        <div class="sb-field"><label for="<%= vid %>-exit">Leaves</label><select id="<%= vid %>-exit" data-var="exitAnimation"><option value="">Same as the alert</option><%- _opts(form.exitAnimations, v.exitAnimation) %></select></div>
+                        <div class="sb-field"><label for="<%= vid %>-font">Font</label><select id="<%= vid %>-font" data-var="font"><option value="">Same as the alert</option><%- _opts(form.fonts, v.font) %></select></div>
                     </div>
                     <div class="sbo-var-tools"><button type="button" class="btn btn-secondary btn-sm" data-remove-variation>Remove variation <%= vi + 1 %></button></div>
                 </fieldset>
@@ -544,6 +663,27 @@
 </div>
 </form>
 
+<% if (t === 'boss') { %>
+<section class="cf-section" aria-labelledby="sbo-boss-title" data-sbx-overlay="<%= overlay.id %>">
+    <header class="cf-section-head"><div><h2 class="cf-section-title" id="sbo-boss-title">The boss now</h2>
+        <p class="cf-section-desc"><%= state.boss && state.boss.name ? `${state.boss.name}, ${Math.max(0, Math.round(state.boss.hp))} of ${state.boss.maxHp} health.` : `${c.startName}, full health.` %> Test events never hit the boss.</p></div>
+        <div class="cf-section-actions"><span class="cf-status-line" id="sbx-boss-status" role="status" aria-live="polite"></span> <button type="button" class="btn btn-secondary btn-sm" data-sbx-boss-reset>Start again with the first boss</button></div></header>
+</section>
+<% } %>
+<% const _looks = typeof looks !== 'undefined' && Array.isArray(looks) ? looks : []; if (_looks.length) { %>
+<section class="cf-section" aria-labelledby="sbo-looks-title" data-sbx-overlay="<%= overlay.id %>">
+    <header class="cf-section-head"><div><h2 class="cf-section-title" id="sbo-looks-title">Ready-made looks</h2>
+        <p class="cf-section-desc">Sets the font, colours and background panel in one go and saves. Your text, sources and other settings stay as they are.</p></div>
+        <div class="cf-section-actions"><span class="cf-status-line" id="sbx-looks-status" role="status" aria-live="polite"></span></div></header>
+    <div class="cf-rows">
+        <% _looks.forEach((l) => { %>
+        <div class="cf-row"><div class="cf-row-text"><span class="cf-row-label"><%= l.label %></span><p class="cf-row-desc"><%= l.description %></p></div>
+            <div class="cf-row-control"><button type="button" class="btn btn-secondary btn-sm" data-sbx-look="<%= l.key %>" aria-label="Use the <%= l.label %> look">Use this look</button></div></div>
+        <% }) %>
+    </div>
+</section>
+<% } %>
+
 <section class="cf-section" aria-labelledby="sbo-del-title">
     <header class="cf-section-head"><div><h2 class="cf-section-title" id="sbo-del-title">Delete this overlay</h2>
         <p class="cf-section-desc">Its address stops working at once. Remove the browser source from OBS yourself.</p></div>
@@ -554,5 +694,12 @@
 <template id="sbo-media-options"><%- _mediaOpts('').replace('>None<', '>Same as the alert<') %></template>
 <template id="sbo-sound-options"><%- _soundOpts('').replace('>None<', '>Same as the alert<') %></template>
 <template id="sbo-layout-options"><%- _layoutOpts('', true) %></template>
+<template id="sbo-anim-options"><option value="">Same as the alert</option><%- _opts(form.animations, '') %></template>
+<template id="sbo-exit-options"><option value="">Same as the alert</option><%- _opts(form.exitAnimations, '') %></template>
+<template id="sbo-font-options"><option value="">Same as the alert</option><%- _opts(form.fonts, '') %></template>
+<% if (t === 'alerts') { %><script src="/js/stream-bot-code-preview.js" defer></script><% } %>
 <script src="/js/stream-bot-overlays.js" defer></script>
+<script src="/js/stream-bot-extras.js" defer></script>
+<% if (t === 'layout') { %><script src="/js/stream-bot-layout-editor.js" defer></script><% } %>
+<% if (_hub) { %><%- include('../partials/studio-web-shell-close') %><% } %>
 <%- include('_foot') %>

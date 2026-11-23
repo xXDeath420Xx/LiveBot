@@ -16,7 +16,8 @@
  *     GET    /super-admin/voice                       invites, voices, jobs, events, the watermark detection tool
  *     GET    /api/super-admin/voice
  *     POST   /api/super-admin/voice/invites           { userId, note }   ·   POST /api/super-admin/voice/invites/:userId/revoke
- *     POST   /api/super-admin/voice/voices/:id/:action   approve | allow-training | suspend | unsuspend | delete
+ *     POST   /api/super-admin/voice/voices/:id/:action   approve | allow-training | suspend | unsuspend | delete | rollback-model
+ *            (approve: when that makes a piper_models voice's new model live, it is installed there, the previous kept)
  *     POST   /api/super-admin/voice/detect            body: an audio file (at most 10 MB) → made by CertiFried? which voice?
  *   Public
  *     GET    /legal/voice                             notice, retention schedule, Consumer Health Data Privacy Policy, credits
@@ -164,6 +165,7 @@ router.post('/api/super-admin/voice/voices/:id/:action', apiCheckSuperAdmin, jso
         case 'suspend': return vc.service.suspend(req.user.id, id, req.body?.note || null);
         case 'unsuspend': return vc.service.unsuspend(req.user.id, id);
         case 'delete': return { result: await vc.service.deleteVoice(id, { actor: 'admin', reason: 'owner_deleted', byUserId: req.user.id }) };
+        case 'rollback-model': return vc.legacy.rollbackInstalled(req.user.id, id);
         default: throw Object.assign(new Error('Unknown action.'), { status: 404 });
     }
 }));

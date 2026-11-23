@@ -1,13 +1,39 @@
 'use strict';
 const NodeMediaServer = require('node-media-server');
 const { config } = require('./config');
-const { validateStreamKey } = require('./keys');
+const { validateStreamKey, isSealedKey } = require('./keys');
 const { createSession, endSession } = require('./sessions');
 const { resolveWithFailures } = require('./resolver-client');
 const { createTargetTracker, redactError, uniqueNames } = require('./targets');
+const { checkDestinationUrl } = require('./dest-guard');
 
 // db: { query }, registry: StatusRegistry, makeMultistreamer: (onState) => Multistreamer
+// node-media-server 2.x calls server.listen(port, cb) without a host, i.e. on every interface. Wrap the listen of the
+// server it creates so it binds to the configured host (null = all interfaces, the NMS default).
+function bindListen(server, host) {
+  if (!server || !host || server.__cfBound) return server;
+  const orig = server.listen;
+  server.listen = function (port, ...rest) {
+    if (typeof port === 'number' && (rest.length === 0 || typeof rest[0] === 'function')) return orig.call(this, port, host, ...rest);
+    return orig.call(this, port, ...rest);
+  };
+  server.__cfBound = host;
+  return server;
+}
+
+// Patch the NMS server classes once so the servers they create in run() honour our hosts.
+function patchNmsHosts(hosts) {
+  const NodeHttpServer = require('node-media-server/src/node_http_server');
+  const NodeRtmpServer = require('node-media-server/src/node_rtmp_server');
+  for (const [Cls, key, host] of [[NodeHttpServer, 'httpServer', hosts.http], [NodeRtmpServer, 'tcpServer', hosts.rtmp]]) {
+    if (!Cls.prototype.__cfOrigRun) Cls.prototype.__cfOrigRun = Cls.prototype.run;
+    const origRun = Cls.prototype.__cfOrigRun;
+    Cls.prototype.run = function (...a) { bindListen(this[key], host); return origRun.apply(this, a); };
+  }
+}
+
 function createRelay({ db, registry, makeMultistreamer }) {
+  patchNmsHosts({ http: config.httpHost, rtmp: config.rtmpHost });
   const nms = new NodeMediaServer({
     rtmp: { port: config.rtmpPort, chunk_size: 60000, gop_cache: true, ping: 30, ping_timeout: 60 },
     // NMS v2 always starts an HTTP server; port 0 misbinds to :80 (EACCES), so
@@ -69,10 +95,22 @@ function createRelay({ db, registry, makeMultistreamer }) {
           "SELECT id, name, platform, rtmp_url, dest_stream_key FROM stream_destinations WHERE stream_key_id = ? AND enabled = 1 AND resolution = 'static' ORDER BY priority ASC",
           [keyId]
         );
-        destinations = rows;
+        // Sealed keys (privacy 2026-11-22) open only through the dashboard's resolver: without it they cannot start.
+        destinations = rows.filter((r) => !isSealedKey(r.dest_stream_key));
+        for (const r of rows) if (isSealedKey(r.dest_stream_key)) failed.push({ id: r.id, name: r.name, platform: r.platform, error: 'Could not start: the dashboard was unreachable to open this stream key' });
       } catch (e) { console.error('[relay] static fallback failed:', e.message); return; }
     }
     destinations = uniqueNames(destinations.slice(0, config.maxDestinationsPerKey));
+    // Never push to a private, loopback or metadata address, whatever the resolver or the static rows said.
+    {
+      const allowed = [];
+      for (const d of destinations) {
+        const chk = await checkDestinationUrl(d.rtmp_url);
+        if (chk.ok) allowed.push(d);
+        else failed = [...failed, { id: d.id, name: d.name, platform: d.platform, error: `Destination address refused (${chk.error})` }];
+      }
+      destinations = allowed;
+    }
     if (destinations.length === 0 && failed.length === 0) { console.log('[relay] no destinations enabled'); return; }
 
     await db.query('UPDATE stream_keys SET last_used_at = NOW() WHERE id = ?', [keyId]);
@@ -118,4 +156,4 @@ function createRelay({ db, registry, makeMultistreamer }) {
   return { nms, run: () => nms.run() };
 }
 
-module.exports = { createRelay };
+module.exports = { createRelay, bindListen, patchNmsHosts };

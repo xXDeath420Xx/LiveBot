@@ -45,7 +45,8 @@ test('Studio facts on the pages match the app', () => {
     assert.ok(logger.includes(`keep = ${STUDIO_FACTS.logKeep}`), `${STUDIO_FACTS.logKeep} old log files`);
     for (const re of [/SECRET_KEY = \/pass\(word\)\?\|token\|secret/, /TOKEN_RE = \/sbd_/, /CODE_RE/]) assert.ok(re.test(logger), `logger redacts ${re}`);
     const updater = fs.readFileSync(path.join(studio, 'src/main/updater.js'), 'utf8');
-    assert.ok(updater.includes(`everyMs = ${STUDIO_FACTS.updateHours} * 60 * 60 * 1000`), 'update interval');
+    assert.ok(updater.includes(`CHECK_EVERY_MS = ${STUDIO_FACTS.updateHours} * 60 * 60 * 1000`), 'update interval');
+    assert.ok(updater.includes(`RETRY_MS = [${STUDIO_FACTS.updateRetryMinutes.map((m) => (m === 1 ? '60 * 1000' : `${m} * 60 * 1000`)).join(', ')}]`), 'retries after a failed check');
     const main = fs.readFileSync(path.join(studio, 'src/main/main.js'), 'utf8');
     assert.ok(main.includes("`CertiFried Studio on ${require('node:os').hostname()}`"), 'default device name is "CertiFried Studio on <PC name>"');
     assert.ok(main.includes("path.join(app.getPath('pictures'), 'CertiFried Studio')"), 'screenshots folder');
@@ -111,9 +112,57 @@ test('no telemetry: dependencies, source, window policy and the OBS report are w
 
 // ── retention ─────────────────────────────────────────────────────────────────────────────────
 
+test('Studio 0.2.15: triggers, files and apps are off by default, local only, and on the privacy page', () => {
+    const { DEFAULTS } = require(path.join(studio, 'src/main/config.js'));
+    for (const k of ['midi', 'gamepad', 'mouse']) assert.equal(DEFAULTS[k].enabled, false, `${k} off by default`);
+    assert.deepEqual(DEFAULTS.files.folders, [], 'no folders until the streamer picks one');
+    assert.deepEqual(DEFAULTS.triggers, []);
+    assert.equal(DEFAULTS.obs.allowRaw, false, 'raw OBS requests off');
+    for (const [k, v] of Object.entries(DEFAULTS.integrations)) assert.equal(v.enabled, false, `${k} off by default`);
+    const dir = path.join(studio, 'src/main/integrations');
+    for (const f of fs.readdirSync(dir)) {
+        const src = fs.readFileSync(path.join(dir, f), 'utf8').replace(/\/\*[^]*?\*\//g, '');
+        const hosts = src.match(/(?:wss?|https?):\/\/[^'"`/:$]+|host: '[^']+'|, '\d+\.\d+\.\d+\.\d+'/g) || [];
+        for (const h of hosts) assert.ok(h.includes('127.0.0.1'), `${f}: connects only to 127.0.0.1 (${h})`);
+    }
+    const helper = fs.readFileSync(path.join(studio, 'src/input/input-helper.cs'), 'utf8');
+    assert.ok(!/System\.Net|Socket|HttpClient|WebClient/.test(helper), 'the input helper has no network code');
+    const audio = fs.readFileSync(path.join(studio, 'src/renderer/audio.js'), 'utf8');
+    assert.ok(audio.includes("bridge.voiceState('error', 'NoDeviceError'); return;"), 'no microphone is opened without a device id');
+    const page = render('studio-privacy', { user: null, facts: STUDIO_FACTS });
+    for (const s of ['VTube Studio, Voicemod, Wave Link, Lumia Stream, T.I.T.S. and OBSBOT Center', 'Which automation to run, when one of your triggers', 'input helper for MIDI and game controllers', 'Lumia Stream token']) {
+        assert.ok(page.includes(s), `privacy: ${s}`);
+    }
+});
+
+test('Studio 0.2.18: a trigger sends what it saw only when ticked, obs.read only reads, and the pages say so', () => {
+    const { validateTrigger, triggerValues } = require(path.join(studio, 'src/main/triggers.js'));
+    const act = { kind: 'automation', automationId: 1 };
+    assert.equal(validateTrigger({ source: 'process', match: { name: 'Game.exe' }, action: act }).value.sendValues, false, 'off by default');
+    assert.equal(validateTrigger({ source: 'process', match: { name: 'Game.exe' }, action: { kind: 'action', type: 'obs.scene', params: { scene: 'x' } }, sendValues: true }).value.sendValues, false);
+    for (const [src, ev, keys] of [['midi', { kind: 'note_on', channel: 1, number: 60, velocity: 9, device: 'Pad' }, ['device', 'kind', 'channel', 'number', 'note', 'velocity']],
+        ['gamepad', { pad: 'p', control: 'A' }, ['pad', 'control']], ['mouse', { button: 'middle' }, ['button']],
+        ['file', { type: 'file.line', folder: 'F', file: 'f.log', line: 'x' }, ['folder', 'file', 'line']], ['process', { name: 'game.exe' }, ['program']]]) {
+        assert.deepEqual(Object.keys(triggerValues(src, ev)), keys, `${src}: exactly what /studio/privacy lists`);
+    }
+    const { OBS_READ } = require(path.join(studio, 'src/main/obs-actions.js'));
+    assert.equal(OBS_READ.length, 14);
+    const obsSrc = fs.readFileSync(path.join(studio, 'src/main/obs-actions.js'), 'utf8');
+    const start = obsSrc.indexOf("case 'obs.read':");
+    const readCase = obsSrc.slice(start, obsSrc.indexOf("throw fail('unknown_action'", start));
+    const requests = readCase.match(/call\(obs, '([A-Za-z]+)'/g) || [];
+    assert.ok(requests.length >= 10 && requests.every((r) => r.includes("'Get")), 'obs.read sends only Get requests');
+    const privacy = render('studio-privacy', { user: null, facts: STUDIO_FACTS });
+    for (const s of ['What the trigger saw, only for a trigger where you ticked', 'One value from OBS, when an automation has', 'Studio 0.2.18: a trigger can send what it saw']) assert.ok(privacy.includes(s), `privacy: ${s}`);
+    const how = render('studio-how-it-works', { user: null, facts: STUDIO_FACTS });
+    for (const s of ['Send what it saw to the automation', 'It is off for every trigger until you tick it', 'OBS: read a value into an argument']) assert.ok(how.includes(s), `how it works: ${s}`);
+    const html = fs.readFileSync(path.join(studio, 'src/renderer/index.html'), 'utf8');
+    assert.ok(html.includes('id="tr-send"> Send what it saw to the automation'), 'the window uses the same words');
+});
+
 test('stream bot retention on /legal/data equals the migrations, and every table row has a fallback', async () => {
     const rows = new Map();
-    for (const m of ['454_stream_bot.js', '455_stream_bot_imports.js', '457_stream_bot_music.js', '462_stream_bot_device_retention.js', '464_stream_bot_viewers.js', '470_stream_bot_youtube.js', '475_stream_bot_community.js', '480_youtube_google_verification.js']) {
+    for (const m of ['454_stream_bot.js', '455_stream_bot_imports.js', '457_stream_bot_music.js', '462_stream_bot_device_retention.js', '464_stream_bot_viewers.js', '470_stream_bot_youtube.js', '475_stream_bot_community.js', '481_youtube_google_verification.js']) {
         for (const [table, , days] of (await import(`../migrations/${m}`)).RETENTION_ROWS) rows.set(table, days);
     }
     let checked = 0;
@@ -206,7 +255,7 @@ test('the legal documents cover the stream bot, Studio and song requests, keep t
     const privacy = render('privacy-tailwind', { user: null });
     const eula = render('eula-tailwind', { user: null });
     for (const [name, html] of [['terms', terms], ['privacy', privacy], ['eula', eula]]) {
-        assert.match(html, /Last updated November (19|20|21), 2026/, `${name}: last updated`);   // terms: November 20 (YouTube, H-741); privacy: November 21 (Google user data)
+        assert.match(html, /Last updated November (19|20|21|22), 2026/, `${name}: last updated`);   // terms: November 20 (YouTube, H-741); privacy: November 22 (message copies kept while the message exists)
         assert.ok(html.includes('id="changelog"'), `${name}: changelog`);
         assert.ok(!/\bMIT\b/.test(html), `${name}: no MIT wording`);
     }

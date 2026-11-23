@@ -61,3 +61,26 @@ export function postUrlFor(post) {
     const rkey = uri.split('/').pop();
     return `https://bsky.app/profile/${handle}/post/${rkey}`;
 }
+
+/**
+ * getAuthorFeed with the outcome, for feed health and push follow-ups: { feed, ok, status }.
+ * A 404 (no such account) is ok:false; an empty list from a working AppView is ok:true.
+ */
+export async function getAuthorFeedDetailed(handle, { limit = 20, filter = 'posts_no_replies', get = axios.get } = {}) {
+    const actor = normalizeActor(handle);
+    if (!actor) return { feed: [], ok: false, status: 'bad actor' };
+    try {
+        const r = await get(APPVIEW + '/app.bsky.feed.getAuthorFeed', { params: { actor, limit, filter }, timeout: TIMEOUT });
+        return { feed: Array.isArray(r.data?.feed) ? r.data.feed : [], ok: true, status: r.status || 200 };
+    } catch (err) {
+        const status = err.response?.status || err.code || err.message;
+        if (err.response?.status !== 404) logger.warn(`[BlueskyAPI] getAuthorFeed error for ${actor}: ${status}`);
+        return { feed: [], ok: false, status };
+    }
+}
+
+/** The DID in an at:// URI (at://did:plc:xxx/collection/rkey), or null. */
+export function didFromUri(uri) {
+    const m = /^at:\/\/(did:[a-z]+:[A-Za-z0-9._:%-]+)\//.exec(String(uri || ''));
+    return m ? m[1] : null;
+}

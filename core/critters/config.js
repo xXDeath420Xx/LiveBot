@@ -1,6 +1,7 @@
 /*
  * Per-guild config with a 30 s cache, invalidated on every write made through this module.
  */
+import { registerInvalidator, publishInvalidate } from '../../core/cache-bus.js';
 import { q, T, CritterError } from './db.js';
 import { CONFIG_CACHE_TTL_MS } from './constants.js';
 import {
@@ -9,7 +10,7 @@ import {
 
 const cache = new Map();
 
-export function invalidateConfig(guildId) {
+function invalidateConfigInProcess(guildId) {
     if (guildId == null) cache.clear();
     else cache.delete(String(guildId));
 }
@@ -80,3 +81,7 @@ export async function gate(guildId, { featureKey = null, channelId = null, roleI
 }
 
 export { checkGates };
+
+// Every process drops its copy when any process invalidates (cache bus (reliability phase 2), core/cache-bus.js).
+export function invalidateConfig(...args) { const r = invalidateConfigInProcess(...args); publishInvalidate('core/critters/config.js#invalidateConfig', args); return r; }
+registerInvalidator('core/critters/config.js#invalidateConfig', invalidateConfigInProcess);

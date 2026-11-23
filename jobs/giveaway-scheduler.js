@@ -10,8 +10,9 @@ export function startGiveawayScheduler(giveawayManager) {
   // Run every 15 seconds using setInterval
   const interval = setInterval(async () => {
     // Check for default bot
+    // a REST-only client (custom-bot worker: the main bot) carries RPC proxies, not managers: its own process runs them
     const defaultClient = global.botManager?.getDefaultClient();
-    if (defaultClient && defaultClient.giveawayManager) {
+    if (defaultClient && !defaultClient.isRemote && defaultClient.giveawayManager) {
       try {
         await defaultClient.giveawayManager.checkGiveaways(defaultClient);
       } catch (error) {
@@ -27,7 +28,8 @@ export function startGiveawayScheduler(giveawayManager) {
       for (const [botId, botClient] of global.botManager.clients.entries()) {
         if (botId === 'default') continue;
 
-        if (botClient.giveawayManager) {
+        // REST-only clients (bots whose session is in another process) are checked by that process
+        if (botClient.giveawayManager && !botClient.isRemote) {
           try {
             await botClient.giveawayManager.checkGiveaways(botClient);
           } catch (error) {

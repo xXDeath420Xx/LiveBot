@@ -33,7 +33,7 @@ export async function crossPollinateStreamer(streamerId, discordUserId, originGu
         const botManager = global.botManager;
 
         if (botManager?.clients) {
-            for (const [, botClient] of botManager.clients) {
+            for (const [, botClient] of (botManager.allClientEntries?.() || botManager.clients)) {
                 if (!botClient.isReady() || !botClient.guilds?.cache) continue;
                 for (const [guildId, guild] of botClient.guilds.cache) {
                     if (guildId === originGuildId) continue;
@@ -79,7 +79,7 @@ export async function crossPollinateStreamer(streamerId, discordUserId, originGu
             if (requiredRoleId) {
                 let userHasRole = false;
                 if (botManager?.clients) {
-                    for (const [, botClient] of botManager.clients) {
+                    for (const [, botClient] of (botManager.allClientEntries?.() || botManager.clients)) {
                         if (!botClient.isReady()) continue;
                         const targetGuild = botClient.guilds.cache.get(guildConfig.guild_id);
                         if (!targetGuild) continue;
@@ -185,7 +185,7 @@ export async function crossPollinateGuild(guildId, channelId) {
 
     // Find the bot client that serves this guild
     let guild = null;
-    for (const [, botClient] of botManager.clients) {
+    for (const [, botClient] of (botManager.allClientEntries?.() || botManager.clients)) {
         if (!botClient.isReady()) continue;
         const g = botClient.guilds.cache.get(guildId);
         if (g) { guild = g; break; }

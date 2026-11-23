@@ -121,6 +121,13 @@ export function createStore({ db, prefix = 'stream_bot_', encryption = null } = 
             const p = await store.getProfile(profileId);
             return p?.settings?.[key] ?? null;
         },
+        /** The enabled profile whose public tip links page has this key and is switched on (tip-links.js), or null. */
+        async getProfileByTipKey(key) {
+            if (!/^[A-Za-z0-9_-]{16}$/.test(String(key || ''))) return null;
+            const p = profileRow((await q(`SELECT * FROM ${T('profiles')} WHERE enabled = 1
+                AND JSON_UNQUOTE(JSON_EXTRACT(settings, '$.tipLinks.key')) = ? LIMIT 1`, [String(key)]))[0]);
+            return p && p.settings?.tipLinks?.public === true && p.settings.tipLinks.key === String(key) ? p : null;
+        },
 
         // ── channels ──
         async listChannels(profileId) {
@@ -224,11 +231,11 @@ export function createStore({ db, prefix = 'stream_bot_', encryption = null } = 
                               WHERE s.source = ? AND s.ref = ? AND s.enabled = 1 AND p.enabled = 1`, [source, String(ref ?? '')]))
                 .map((r) => ({ profileId: Number(r.id), sourceId: Number(r.source_id) }));
         },
-        /** Enabled StreamElements/Streamlabs sources with their decrypted tokens (tip-feeds only). */
+        /** Enabled StreamElements/Streamlabs/Tipeee sources with their decrypted tokens (tip-feeds only; Tipeee's ref is the username). */
         async socketTipSources() {
-            return (await q(`SELECT s.id, s.profile_id, s.source, s.secret FROM ${T('tip_sources')} s JOIN ${T('profiles')} p ON p.id = s.profile_id
-                              WHERE s.source IN ('streamelements', 'streamlabs') AND s.enabled = 1 AND p.enabled = 1 AND s.secret IS NOT NULL`))
-                .map((r) => ({ id: Number(r.id), profileId: Number(r.profile_id), source: r.source, token: dec(r.secret) }))
+            return (await q(`SELECT s.id, s.profile_id, s.source, s.ref, s.secret FROM ${T('tip_sources')} s JOIN ${T('profiles')} p ON p.id = s.profile_id
+                              WHERE s.source IN ('streamelements', 'streamlabs', 'tipeee') AND s.enabled = 1 AND p.enabled = 1 AND s.secret IS NOT NULL`))
+                .map((r) => ({ id: Number(r.id), profileId: Number(r.profile_id), source: r.source, ref: r.ref || '', token: dec(r.secret) }))
                 .filter((r) => r.token);
         },
         async setTipSourceStatus(id, status, error = null) {
@@ -236,6 +243,18 @@ export function createStore({ db, prefix = 'stream_bot_', encryption = null } = 
         },
         async touchTipSource(id) {
             await q(`UPDATE ${T('tip_sources')} SET last_event_at = NOW(), status = 'ok', last_error = NULL WHERE id = ?`, [id]);
+        },
+        /** Wave 3: a tip source by its webhook key (Patreon, Shopify: ref) with its decrypted signing secret, or null. */
+        async tipSourceByHook(source, ref) {
+            const r = (await q(`SELECT s.id, s.profile_id, s.secret FROM ${T('tip_sources')} s JOIN ${T('profiles')} p ON p.id = s.profile_id
+                                 WHERE s.source = ? AND s.ref = ? AND s.enabled = 1 AND p.enabled = 1`, [source, String(ref)]))[0];
+            return r ? { id: Number(r.id), profileId: Number(r.profile_id), secret: dec(r.secret) } : null;
+        },
+        /** Wave 3: enabled DonorDrive sources (ref 'host/participant id'), for the poller. */
+        async pollTipSources(source) {
+            return (await q(`SELECT s.id, s.profile_id, s.source, s.ref FROM ${T('tip_sources')} s JOIN ${T('profiles')} p ON p.id = s.profile_id
+                              WHERE s.source = ? AND s.enabled = 1 AND p.enabled = 1`, [source]))
+                .map((r) => ({ id: Number(r.id), profileId: Number(r.profile_id), source: r.source, ref: r.ref }));
         },
         async bmacOwnersWithSource() {
             return (await q(`SELECT DISTINCT s.ref FROM ${T('tip_sources')} s JOIN ${T('profiles')} p ON p.id = s.profile_id
@@ -265,15 +284,21 @@ export function createStore({ db, prefix = 'stream_bot_', encryption = null } = 
         },
 
         // ── events ──
-        /** Store an event. Returns the new id, or null when the dedupe key was seen already. */
+        /**
+         * Store an event. Returns the new id, or null when the dedupe key was seen already. ev.createdAt (optional) sets
+         * created_at, which the retention sweep ages rows by: the history backfill (backfill.js) passes the event's own
+         * time, so a backfilled row is kept exactly as long as it would have been had it arrived live.
+         */
         async insertEvent(profileId, ev) {
             const meta = { ...(ev.metadata || {}) };
             if (ev.user?.roles?.length) meta._roles = ev.user.roles;
+            const createdAt = ev.createdAt == null ? null : (ev.createdAt instanceof Date ? ev.createdAt : new Date(ev.createdAt));
             try {
-                const r = await q(`INSERT INTO ${T('events')} (profile_id, platform, type, channel_id, dedupe_key, actor_id, actor_login, actor_name, amount, currency, message, metadata, raw, is_test, occurred_at)
-                                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                const r = await q(`INSERT INTO ${T('events')} (profile_id, platform, type, channel_id, dedupe_key, actor_id, actor_login, actor_name, amount, currency, message, metadata, raw, is_test, occurred_at, created_at)
+                                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, CURRENT_TIMESTAMP(3)))`,
                     [profileId, ev.platform, ev.type, ev.channelId ?? null, ev.dedupeKey ?? null, ev.user?.id ?? null, ev.user?.login ?? null, ev.user?.name ?? null,
-                        ev.amount ?? null, ev.currency ?? null, ev.message ?? null, json(meta), rawText(ev.raw), ev.test ? 1 : 0, ev.occurredAt instanceof Date ? ev.occurredAt : new Date(ev.occurredAt || Date.now())]);
+                        ev.amount ?? null, ev.currency ?? null, ev.message ?? null, json(meta), rawText(ev.raw), ev.test ? 1 : 0, ev.occurredAt instanceof Date ? ev.occurredAt : new Date(ev.occurredAt || Date.now()),
+                        createdAt && !Number.isNaN(createdAt.getTime()) ? createdAt : null]);
                 await named.record(Number(r.insertId), profileId, ev);   // never throws
                 return Number(r.insertId);
             } catch (err) {
@@ -285,12 +310,21 @@ export function createStore({ db, prefix = 'stream_bot_', encryption = null } = 
             if (!key) return false;
             return (await q(`SELECT 1 FROM ${T('events')} WHERE profile_id = ? AND dedupe_key = ? LIMIT 1`, [profileId, key])).length > 0;
         },
+        /**
+         * Events newest first by when they happened (occurred_at, then id). `before` is the id of the last row of the previous
+         * page. Ordered by time, not id, since the history backfill (backfill.js) adds old events with new ids: "the newest
+         * stream.offline" must be the newest one, not the last one written (2026-11-22).
+         */
         async listEvents(profileId, { q: text = '', type = '', platform = '', before = null, limit = 50, includeTest = true } = {}) {
             const where = ['profile_id = ?'];
             const params = [profileId];
             if (type) { where.push('type = ?'); params.push(String(type)); }
             if (platform) { where.push('platform = ?'); params.push(String(platform)); }
-            if (before) { where.push('id < ?'); params.push(Number(before)); }
+            if (before) {
+                const [b] = await q(`SELECT occurred_at FROM ${T('events')} WHERE profile_id = ? AND id = ?`, [profileId, Number(before)]);
+                if (b) { where.push('(occurred_at < ? OR (occurred_at = ? AND id < ?))'); params.push(b.occurred_at, b.occurred_at, Number(before)); }
+                else { where.push('id < ?'); params.push(Number(before)); }
+            }
             if (!includeTest) where.push('is_test = 0');
             const t = String(text || '').trim().slice(0, 100);
             if (t) {
@@ -299,7 +333,7 @@ export function createStore({ db, prefix = 'stream_bot_', encryption = null } = 
                 params.push(like, like, like);
             }
             const n = Math.min(200, Math.max(1, Number(limit) || 50));
-            return (await q(`SELECT * FROM ${T('events')} WHERE ${where.join(' AND ')} ORDER BY id DESC LIMIT ${n}`, params)).map(eventRow);
+            return (await q(`SELECT * FROM ${T('events')} WHERE ${where.join(' AND ')} ORDER BY occurred_at DESC, id DESC LIMIT ${n}`, params)).map(eventRow);
         },
         async getEvent(profileId, id) {
             const r = (await q(`SELECT * FROM ${T('events')} WHERE profile_id = ? AND id = ?`, [profileId, id]))[0];

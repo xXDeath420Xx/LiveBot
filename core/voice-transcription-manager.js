@@ -15,6 +15,7 @@
  * so music and the chat reader keep working while it runs.
  */
 
+import { registerInvalidator, publishInvalidate } from './cache-bus.js';
 import { AttachmentBuilder, escapeMarkdown, PermissionFlagsBits } from 'discord.js';
 import { createRequire } from 'node:module';
 import pool from '../utils/db.js';
@@ -73,7 +74,7 @@ export async function getTranscriptionConfig(guildId) {
     return value;
 }
 
-export function invalidateTranscriptionConfig(guildId) {
+function invalidateTranscriptionConfigInProcess(guildId) {
     configCache.delete(guildId);
 }
 
@@ -481,8 +482,15 @@ export async function initTranscription() {
     if (cleanupTimer) return;
     await loadOptOuts().catch(() => {});
     // A restart kills every live session without running stop(); close their rows honestly.
-    await pool.execute("UPDATE voice_transcription_sessions SET ended_at = NOW(), end_reason = 'restart' WHERE ended_at IS NULL")
-        .catch(err => logger.warn(`[Transcribe] Could not close orphaned sessions: ${err.message}`));
+    // Only sessions of guilds whose bot runs in THIS process (reliability phase 3: a custom-bot worker restarting must
+    // not end the bot process's live sessions, nor the other way round). Without workers that is every session.
+    try {
+        const { ownedGuildPredicate } = await import('./bot-workers.js');
+        const owns = await ownedGuildPredicate({ db: pool });
+        const [open] = await pool.execute('SELECT id, guild_id FROM voice_transcription_sessions WHERE ended_at IS NULL');
+        const mine = open.filter((r) => owns(r.guild_id)).map((r) => r.id);
+        if (mine.length) await pool.query("UPDATE voice_transcription_sessions SET ended_at = NOW(), end_reason = 'restart' WHERE ended_at IS NULL AND id IN (?)", [mine]);
+    } catch (err) { logger.warn(`[Transcribe] Could not close orphaned sessions: ${err.message}`); }
     await purgeExpired();
     cleanupTimer = setInterval(purgeExpired, 60 * 60_000);
     cleanupTimer.unref?.();
@@ -492,3 +500,7 @@ export default {
     startSession, stopSession, getSession, setOptOut, isOptedOut, canControl,
     getTranscriptionConfig, invalidateTranscriptionConfig, handleVoiceStateUpdate, initTranscription,
 };
+
+// Every process drops its copy when any process invalidates (cache bus (reliability phase 2), core/cache-bus.js).
+export function invalidateTranscriptionConfig(...args) { const r = invalidateTranscriptionConfigInProcess(...args); publishInvalidate('core/voice-transcription-manager.js#invalidateTranscriptionConfig', args); return r; }
+registerInvalidator('core/voice-transcription-manager.js#invalidateTranscriptionConfig', invalidateTranscriptionConfigInProcess);

@@ -578,14 +578,16 @@ class PhishingDetectionManager {
         }
 
         // Log to database
+        let detectionId = null;
+        const detectionSource = source || (this.domainSet.has(matchedDomain) ? 'auto-list' : 'manual');
         if (config.log_detections) {
             try {
-                const detectionSource = source || (this.domainSet.has(matchedDomain) ? 'auto-list' : 'manual');
-                await pool.execute(
+                const [res] = await pool.execute(
                     `INSERT INTO phishing_detections (guild_id, user_id, channel_id, matched_domain, matched_url, source, action_taken)
                      VALUES (?, ?, ?, ?, ?, ?, ?)`,
                     [guild.id, author.id, channel.id, matchedDomain, matchedUrl, detectionSource, held ? 'none' : config.action]
                 );
+                detectionId = res?.insertId ?? null;
             } catch (error) {
                 logger.error('[PhishingDetection] Failed to log detection', { error: error.message });
             }
@@ -664,6 +666,18 @@ class PhishingDetectionManager {
             domain: matchedDomain,
             action: config.action
         });
+
+        // Automatic escalation (core/auto-escalation.js), when the server has it on and this action did not already
+        // remove the member: a listed phishing domain is a known signature (acted on at first sight); scam text read
+        // from an image is a flag (acted on when it spans several channels).
+        if (!held && member && !['ban', 'kick'].includes(config.action)) {
+            const known = detectionSource === 'auto-list' || detectionSource === 'image-domain';
+            await import('./auto-escalation.js').then(m => m.onFlag(message, {
+                detector: 'phishing', strength: known ? 'known' : 'flag', category: known ? 'malicious_link' : 'scam',
+                signature: known ? `a known phishing domain (${matchedDomain})` : null, label: known ? 'phishing domain' : 'scam text in an image',
+                detectionId, removed: true,
+            })).catch(err => logger.warn('[PhishingDetection] auto-escalation failed', { error: err.message }));
+        }
     }
 }
 

@@ -35,3 +35,15 @@ tests/stream-bot-heart.test.js gitleaks:generic-api-key
 core/link-intel-logic.js email-address
 scripts/ai-moderation-eval.mjs email-address
 tests/link-intel.test.js email-address
+tests/error-tracking.test.js email-address
+tests/error-tracking.test.js public-ip
+utils/turnstile.js generic-secret-assignment
+tests/web-push.test.js email-address
+tests/web-push.test.js generic-secret-assignment
+tests/web-push.test.js gitleaks:generic-api-key
+scripts/renovate/config.cjs email-address
+# reliability phase 2: CF_EDGE_DASH is the loopback address of cf-dashboard, not a secret; these files name it
+ecosystem.config.cjs env-value:CF_EDGE_DASH
+services/edge/edge.js env-value:CF_EDGE_DASH
+# reliability phase 3: CF_BOT_WORKER_BOTS=rollout:<step> names a custom-bot worker rollout step (core/bot-loop-routing.js ROLLOUT), not a secret; the test spells it
+tests/bot-loop-routing.test.js env-value:CF_BOT_WORKER_BOTS

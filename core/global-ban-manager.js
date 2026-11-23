@@ -601,12 +601,65 @@ class GlobalBanManager {
         }
     }
 
+    /**
+     * Take back the signal one server's ban gave the network, because that ban was a mistake and was reversed (the
+     * Undo on an automatic action, core/auto-escalation.js). The reverse of ingestBan / recordCrossGuildAction:
+     *   1. the server's 'ban' row(s) for the user recorded since the ban are deleted (a row from before it, which the
+     *      ban only upgraded, is left: that earlier signal stands on its own);
+     *   2. an automatic entry (source auto_aggregate) is recomputed from the signals left, as processAutoAggregate
+     *      does: without enough independent servers it is switched off (active = 0, the same as an approved appeal),
+     *      otherwise its confidence and severity follow the remaining signals. Curated entries are never touched.
+     * @returns {Promise<{ removed:number, entry:'none'|'withdrawn'|'lowered'|'kept'|'error', entryId?:number }>}
+     */
+    async withdrawBanSignal(guild, userId, { since = null, by = null, why = null } = {}) {
+        const guildId = String(guild?.id ?? guild);
+        const uid = String(userId);
+        try {
+            const from = since ? new Date(new Date(since).getTime() - 60_000) : new Date(Date.now() - 86_400_000);
+            const [del] = await pool.execute(
+                "DELETE FROM global_ban_auto_aggregate WHERE user_id = ? AND guild_id = ? AND action_type = 'ban' AND occurred_at >= ?",
+                [uid, guildId, from]);
+            if (!del?.affectedRows) return { removed: 0, entry: 'none' };
+            const note = `Signal from ${guildId} withdrawn${why ? `: ${why}` : ''}`.slice(0, 2000);
+            let cached = this.banCache.get(uid) || null;
+            if (!cached) {
+                const [[row]] = await pool.execute(
+                    'SELECT id, severity, category, source, confidence FROM global_ban_entries WHERE user_id = ? AND active = 1 ORDER BY id DESC LIMIT 1', [uid]);
+                if (row) cached = { severity: row.severity, category: row.category, entryId: row.id, source: row.source, confidence: row.confidence ?? null };
+            }
+            if (!cached) return { removed: del.affectedRows, entry: 'none' };
+            if (cached.source !== 'auto_aggregate') return { removed: del.affectedRows, entry: 'kept', entryId: cached.entryId };
+            const [signals] = await pool.execute(
+                `SELECT guild_id, action_type, source_kind, context, guild_trust, burst, guild_owner_id
+                   FROM global_ban_auto_aggregate WHERE user_id = ?`, [uid]);
+            const result = computeConfidence(signals, { curated: null });
+            if (!signals.length || !shouldCreateEntry(result)) {
+                await pool.execute("UPDATE global_ban_entries SET active = 0 WHERE id = ? AND source = 'auto_aggregate'", [cached.entryId]);
+                this.banCache.delete(uid);
+                await this.logAction(cached.entryId, guildId, uid, 'entry_removed', by, `${note}; not enough independent servers left, entry switched off`);
+                logger.info('[GlobalBan] Automatic entry withdrawn after a reversed ban', { userId: uid, guildId, entryId: cached.entryId });
+                return { removed: del.affectedRows, entry: 'withdrawn', entryId: cached.entryId };
+            }
+            const severity = result.severity || 'low';
+            await pool.execute('UPDATE global_ban_entries SET confidence = ?, severity = ?, signal_guilds = ? WHERE id = ?',
+                [result.computed, severity, result.groups, cached.entryId]);
+            this.banCache.set(uid, { ...cached, confidence: result.computed, severity });
+            await this.logAction(cached.entryId, guildId, uid, 'entry_updated', by, `${note}; confidence now ${result.computed} from ${result.groups} independent servers`);
+            return { removed: del.affectedRows, entry: 'lowered', entryId: cached.entryId };
+        } catch (error) {
+            logger.error('[GlobalBan] Failed to withdraw a ban signal', { error: error.message, guildId, userId: uid });
+            return { removed: 0, entry: 'error' };
+        }
+    }
+
     /** Our own bots' user ids (every client in this process). */
     fleetIds() {
         const ids = new Set();
         if (this.client?.user?.id) ids.add(this.client.user.id);
-        const clients = global.botManager?.clients;
-        if (clients?.values) for (const c of clients.values()) if (c?.user?.id) ids.add(c.user.id);
+        // every bot of ours, wherever its session runs (custom-bot workers: REST clients here, reliability phase 3)
+        const bm = global.botManager;
+        const all = bm?.allClientValues?.() || (bm?.clients?.values ? [...bm.clients.values()] : []);
+        for (const c of all) if (c?.user?.id) ids.add(c.user.id);
         return ids;
     }
 

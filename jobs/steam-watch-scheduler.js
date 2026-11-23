@@ -26,7 +26,7 @@ export function startSteamWatchScheduler(client) {
 
   // Initialize managers for custom bots
   if (global.botManager && global.botManager.clients) {
-    for (const [botId, botClient] of global.botManager.clients.entries()) {
+    for (const [botId, botClient] of (global.botManager.allClientEntries?.() || global.botManager.clients.entries())) {
       managers.set(botId, new SteamWatcherManager(botClient));
       logger.info(`[SteamWatch] Initialized manager for bot ${botId}`);
     }

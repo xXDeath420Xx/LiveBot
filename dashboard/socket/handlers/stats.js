@@ -10,14 +10,17 @@ import logger from '../../../utils/logger.js';
 const statsCache = new Map();
 const CACHE_TTL = 30000; // 30 seconds
 
+// Only for guilds this socket was authorised for by join:guild (audit 2026-11-22 H5).
+const mayRead = (socket, guildId) => !!guildId && socket.authorizedGuilds instanceof Set && socket.authorizedGuilds.has(String(guildId));
+
 export function statsHandler(io, socket) {
     /**
      * Request current stats for a guild
      */
     socket.on('stats:get', async (data) => {
         try {
-            const { guildId } = data;
-            if (!guildId) return;
+            const { guildId } = data || {};
+            if (!guildId || !mayRead(socket, guildId)) return;
 
             // Check cache
             const cached = statsCache.get(guildId);
@@ -46,7 +49,7 @@ export function statsHandler(io, socket) {
      * Subscribe to real-time stats updates
      */
     socket.on('stats:subscribe', (guildId) => {
-        if (!guildId) return;
+        if (!guildId || !mayRead(socket, guildId)) return;
         socket.statsSubscription = guildId;
 
         // Send initial stats

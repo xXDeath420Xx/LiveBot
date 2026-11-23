@@ -1,0 +1,289 @@
+// Log shipper for the CertiFried server (Grafana Alloy, Docker, see compose.yml).
+// Reads host logs through read-only bind mounts as uid 1001 (death) with the adm and systemd-journal groups;
+// no root on the host. Every line passes the scrub stages in loki.process "scrub" before it reaches Loki.
+// The scrub rules mirror utils/error-tracking-scrub.js (tests/logging-scrub-parity.test.js keeps them in step).
+
+logging {
+  level  = "warn"
+  format = "logfmt"
+}
+
+// ----------------------------------------------------------------------------- file sources
+
+local.file_match "files" {
+  path_targets = [
+    // CertiFried pm2 apps (user certifried, PM2_HOME=/var/lib/certifried/.pm2)
+    {"__path__" = "/logs/certifried-pm2/logs/*.log", "job" = "pm2", "owner" = "certifried"},
+    {"__path__" = "/logs/certifried-pm2/pm2.log",    "job" = "pm2-daemon", "owner" = "certifried"},
+    // death's pm2 apps: havendock, oregon, windrose-agent (the old CertiFriedUtility-* files there are stale)
+    {"__path__" = "/logs/death-pm2/logs/{havendock-cp,havendock-tunnel}-{out,error}.log", "job" = "pm2", "owner" = "death"},
+    {"__path__" = "/logs/death-pm2/logs/oregon-trail-activity-{out,error}.log",           "job" = "pm2", "owner" = "death"},
+    {"__path__" = "/logs/death-pm2/logs/windrose-agent-{out,error}-*.log",                "job" = "pm2", "owner" = "death"},
+    {"__path__" = "/logs/death-pm2/pm2.log", "job" = "pm2-daemon", "owner" = "death"},
+    // Windrose game server (Docker container writes these into its bind mount)
+    {"__path__" = "/logs/windrose/R5.log",         "job" = "windrose", "app" = "windrose-server"},
+    {"__path__" = "/logs/windrose-plus/20*.log",   "job" = "windrose", "app" = "windrose-plus"},
+    // YourMafia (Laravel daily channel)
+    {"__path__" = "/logs/yourmafia/laravel*.log", "job" = "laravel", "app" = "yourmafia"},
+    // nginx (vhost and kind come from the file name)
+    {"__path__" = "/var/log/nginx/*.log", "job" = "nginx"},
+    // mail (Postfix, Dovecot via rsyslog)
+    {"__path__" = "/var/log/mail.log", "job" = "mail"},
+    {"__path__" = "/var/log/mail.err", "job" = "mail"},
+    // MariaDB slow query log (long_query_time 1 s)
+    {"__path__" = "/var/log/mysql/mariadb-slow.log", "job" = "mariadb-slow", "app" = "mariadb"},
+    // our own samplers (mail queue, size guard)
+    {"__path__" = "/logs/state/mailq.log",      "job" = "mailq"},
+    {"__path__" = "/logs/state/size-guard.log", "job" = "logging-guard"},
+    // dependency probe (ops/logging/bin/probe.sh) and the daily R2 usage check (scripts/backup/r2-usage.sh)
+    {"__path__" = "/logs/state/probe.log",      "job" = "probe"},
+    {"__path__" = "/logs/state/r2-usage.log",   "job" = "r2-usage"},
+  ]
+  sync_period = "30s"
+}
+
+loki.source.file "files" {
+  targets       = local.file_match.files.targets
+  forward_to    = [loki.process.files.receiver]
+  tail_from_end = true
+}
+
+loki.process "files" {
+  forward_to = [loki.process.scrub.receiver]
+
+  stage.static_labels {
+    values = { host = "server" }
+  }
+
+  stage.match {
+    selector = "{job=\"pm2\"}"
+    stage.regex {
+      source     = "filename"
+      expression = `/(?P<app>[^/]+?)-(?P<stream>out|error)(?:-\d+)?\.log$`
+    }
+    stage.labels {
+      values = { app = "", stream = "" }
+    }
+  }
+
+  stage.match {
+    selector = "{job=\"nginx\"}"
+    stage.regex {
+      source     = "filename"
+      expression = `/var/log/nginx/(?:(?P<vhost>[^/]+)\.)?(?P<kind>access|error)\.log$`
+    }
+    stage.template {
+      source   = "vhost"
+      template = `{{ if .Value }}{{ .Value }}{{ else }}default{{ end }}`
+    }
+    stage.regex {
+      expression = `" (?P<status>[1-5]\d\d) \d+ "`
+    }
+    stage.template {
+      source   = "status_class"
+      template = `{{ if .status }}{{ printf "%.1s" .status }}xx{{ end }}`
+    }
+    stage.labels {
+      values = { vhost = "", kind = "", status_class = "" }
+    }
+  }
+
+  stage.match {
+    selector = "{job=\"laravel\"}"
+    stage.multiline {
+      firstline     = `^\[\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}`
+      max_wait_time = "3s"
+      max_lines     = 200
+    }
+  }
+
+  stage.match {
+    selector = "{job=\"mariadb-slow\"}"
+    stage.multiline {
+      firstline     = `^# User@Host:`
+      max_wait_time = "5s"
+      max_lines     = 300
+    }
+  }
+
+  stage.label_drop {
+    values = ["filename"]
+  }
+}
+
+// ----------------------------------------------------------------------------- journald
+
+loki.relabel "journal" {
+  forward_to = []
+
+  rule {
+    source_labels = ["__journal__systemd_unit"]
+    target_label  = "unit"
+  }
+  rule {
+    source_labels = ["__journal__transport"]
+    regex         = "kernel"
+    target_label  = "unit"
+    replacement   = "kernel"
+  }
+  rule {
+    source_labels = ["__journal_syslog_identifier"]
+    target_label  = "ident"
+  }
+  rule {
+    source_labels = ["__journal_priority_keyword"]
+    regex         = "(emerg|alert|crit|err|error)"
+    target_label  = "level"
+    replacement   = "error"
+  }
+  rule {
+    source_labels = ["__journal_priority_keyword"]
+    regex         = "(warning|warn)"
+    target_label  = "level"
+    replacement   = "warn"
+  }
+}
+
+loki.source.journal "journal" {
+  max_age       = "12h"
+  relabel_rules = loki.relabel.journal.rules
+  labels        = { job = "journal", host = "server" }
+  forward_to    = [loki.process.journal.receiver]
+}
+
+loki.process "journal" {
+  forward_to = [loki.process.scrub.receiver]
+
+  // mail.log already carries Postfix/Dovecot; debug lines are noise
+  stage.drop {
+    source     = "ident"
+    expression = `^(postfix/.*|dovecot|postsrsd|opendkim)$`
+  }
+  stage.label_drop {
+    values = ["ident"]
+  }
+}
+
+// ----------------------------------------------------------------------------- scrub (all lines), then level
+
+loki.process "scrub" {
+  forward_to = [loki.process.level.receiver]
+
+  stage.drop {
+    expression = `^\s*$`
+  }
+
+  // Same rules and order as utils/error-tracking-scrub.js PATTERNS. Only the capture group is replaced.
+  // scrub:begin
+  stage.replace {
+    expression = `\b([MNO][A-Za-z\d_-]{23,27}\.[A-Za-z\d_-]{6}\.[A-Za-z\d_-]{27,40})\b`
+    replace    = "[token]"
+  }
+  stage.replace {
+    expression = `\b(eyJ[A-Za-z\d_-]{8,}\.[A-Za-z\d_-]{8,}\.[A-Za-z\d_-]{8,})\b`
+    replace    = "[jwt]"
+  }
+  stage.replace {
+    expression = `(?i)(https?://(?:[\w.-]+\.)?discord(?:app)?\.com/api/webhooks/\S+)`
+    replace    = "[webhook]"
+  }
+  stage.replace {
+    expression = `(?i)\b[a-z][a-z\d+.-]*://([^\s/@:]+(?::[^\s/@]*)?)@`
+    replace    = "[userinfo]"
+  }
+  stage.replace {
+    expression = `\b(?:Bearer|Bot|Basic|OAuth)\s+([A-Za-z\d._~+/=-]{8,})`
+    replace    = "[redacted]"
+  }
+  stage.replace {
+    expression = `(?i)\boauth:([a-z\d]{10,})\b`
+    replace    = "[redacted]"
+  }
+  stage.replace {
+    expression = `(?i)\b(?:(?:access|refresh|id|api|client|bot|session|csrf)?_?(?:token|secret|password|passwd|pwd|apikey|api_key|key|authorization|cookie|signature|dsn))["']?\s*[:=]\s*["']?([^\s"'&,;}]{4,})`
+    replace    = "[redacted]"
+  }
+  stage.replace {
+    expression = `\b([A-Za-z\d._%+-]+@[A-Za-z\d.-]+\.[A-Za-z]{2,})\b`
+    replace    = "[email]"
+  }
+  stage.replace {
+    expression = `\b((?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d))\b`
+    replace    = "[ip]"
+  }
+  stage.replace {
+    expression = `\b((?:[A-Fa-f\d]{1,4}:){4,7}[A-Fa-f\d]{1,4})\b`
+    replace    = "[ip]"
+  }
+  stage.replace {
+    expression = `(::ffff:\[ip\])`
+    replace    = "[ip]"
+  }
+  stage.replace {
+    expression = `(?i)https?://[^\s?#]+\?([^\s#)]*)`
+    replace    = "[query]"
+  }
+  // nginx request lines have no scheme ("GET /cb?code=... HTTP/2.0"); their query strings carry OAuth codes too
+  stage.replace {
+    expression = `"[A-Z]{3,7} [^\s?"]*\?([^\s"]*) HTTP/`
+    replace    = "[query]"
+  }
+  stage.replace {
+    expression = `\b([A-Fa-f\d]{32,})\b`
+    replace    = "[hex]"
+  }
+  stage.replace {
+    expression = `\b([A-Za-z\d+/_-]{40,}={0,2})`
+    replace    = "[blob]"
+  }
+  // scrub:end
+}
+
+loki.process "level" {
+  forward_to = [loki.write.loki.receiver]
+
+  // journald lines already have level from the journal priority (loki.relabel "journal")
+  stage.match {
+    selector = "{job!=\"journal\"}"
+
+    // level: generic markers first, more specific ones after (a later match wins)
+    stage.regex {
+      expression = `(?i)\[(?P<level>error|err|fatal|crit|critical|warn|warning)\]`
+    }
+    stage.regex {
+      expression = `(?i)\blevel=(?P<level>error|fatal|warn|warning|panic)\b`
+    }
+    stage.regex {
+      expression = `"level"\s*:\s*"(?P<level>error|fatal|warn|warning)"`
+    }
+    stage.regex {
+      expression = `^(?:\S+: )?(?P<level>Uncaught\w*|Unhandled\w*|(?:[A-Z]\w*)?Error)[: ]`
+    }
+    stage.regex {
+      expression = `\b\d{2}:\d{2}:\d{2}(?:\.\d+)?Z? (?P<level>ERR|WRN|FTL) `
+    }
+    stage.regex {
+      expression = `\] \w+\.(?P<level>DEBUG|INFO|NOTICE|WARNING|ERROR|CRITICAL|ALERT|EMERGENCY):`
+    }
+    stage.regex {
+      expression = `\]\w+: (?P<level>Error|Warning|Fatal):`
+    }
+    stage.regex {
+      expression = `(?:postfix|dovecot)\S*: (?P<level>warning|error|fatal|panic):`
+    }
+    stage.template {
+      source   = "level"
+      template = `{{ $l := ToLower .Value }}{{ $l = regexReplaceAll "^(uncaught\\w*|unhandled\\w*|\\w*error|err|fatal|crit|critical|alert|emergency|panic|ftl)$" $l "error" }}{{ $l = regexReplaceAll "^(warn|warning|wrn)$" $l "warn" }}{{ if or (eq $l "error") (eq $l "warn") }}{{ $l }}{{ end }}`
+    }
+    stage.labels {
+      values = { level = "" }
+    }
+  }
+}
+
+loki.write "loki" {
+  endpoint {
+    url = "http://loki:3100/loki/api/v1/push"
+  }
+  external_labels = {}
+}

@@ -66,7 +66,7 @@ const OTHER_KINDS = { prune: resolvePruneDeadline, verify: resolveVerifyDeadline
 
 function resolveGuild(guildId) {
     if (!global.botManager?.clients) return null;
-    for (const [, client] of global.botManager.clients) {
+    for (const [, client] of global.botManager.allClientEntries()) {
         const guild = client.guilds.cache.get(guildId);
         if (guild) return guild;
     }

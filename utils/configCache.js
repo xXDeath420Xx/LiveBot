@@ -1,3 +1,4 @@
+import { registerInvalidator, publishInvalidate } from '../core/cache-bus.js';
 import logger from './logger.js';
 
 /**
@@ -81,6 +82,11 @@ class ConfigCache {
    * Call this when config is updated
    */
   invalidate(type, id) {
+    this.invalidateInProcess(type, id);
+    publishInvalidate('utils/configCache.js#invalidate', [type, id]);
+  }
+
+  invalidateInProcess(type, id) {
     const key = this._key(type, id);
     this.cache.delete(key);
     logger.debug('[ConfigCache] Invalidated', { type, id });
@@ -90,6 +96,11 @@ class ConfigCache {
    * Invalidate all entries of a specific type
    */
   invalidateType(type) {
+    this.invalidateTypeInProcess(type);
+    publishInvalidate('utils/configCache.js#invalidateType', [type]);
+  }
+
+  invalidateTypeInProcess(type) {
     const prefix = `${type}:`;
     let count = 0;
     for (const key of this.cache.keys()) {
@@ -105,6 +116,11 @@ class ConfigCache {
    * Invalidate all entries for a guild
    */
   invalidateGuild(guildId) {
+    this.invalidateGuildInProcess(guildId);
+    publishInvalidate('utils/configCache.js#invalidateGuild', [guildId]);
+  }
+
+  invalidateGuildInProcess(guildId) {
     let count = 0;
     for (const key of this.cache.keys()) {
       if (key.endsWith(`:${guildId}`) || key.includes(`:${guildId}:`)) {
@@ -170,3 +186,8 @@ const configCache = new ConfigCache();
 
 export default configCache;
 export { ConfigCache };
+
+// Every process drops its copy when any process invalidates (cache bus (reliability phase 2), core/cache-bus.js).
+registerInvalidator('utils/configCache.js#invalidate', (type, id) => configCache.invalidateInProcess(type, id));
+registerInvalidator('utils/configCache.js#invalidateType', (type) => configCache.invalidateTypeInProcess(type));
+registerInvalidator('utils/configCache.js#invalidateGuild', (guildId) => configCache.invalidateGuildInProcess(guildId));

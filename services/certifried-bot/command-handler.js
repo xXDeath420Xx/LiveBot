@@ -9,7 +9,7 @@ import { getCommand, incrementCustomCommandUse } from './command-registry.js';
 import { processTemplate } from './template-processor.js';
 import { runAutoResponders } from './auto-responder.js';
 import { checkFirstChatter } from './first-chatter.js';
-import { tryEnterGiveaway } from './giveaway.js';
+import { tryEnterGiveaway, getActiveGiveaway, shouldTellGiveaway, refusalLine } from './giveaway.js';
 import { countMessage } from './chat-stats.js';
 import { runKickAutomod } from './kick-automod.js';
 import { resolveChannel } from './defender/channel-tokens.js';
@@ -17,6 +17,7 @@ import { deleteMessage as kickDeleteMessage } from './defender/kick-moderation.j
 import { enforcer } from './defender/index.js';
 import { resolveDefenderCommand, meetsMinRole, resolvePermissionContext } from './defender/commands/index.js';
 import { isGameSwitchedOff } from './game-switches.js';
+import { isOwnBotSync, ownBotReply } from '../../core/stream-bot/channel-basics/bot-accounts.js';
 
 // Cooldown tracking (in memory; a restart clears them, which only ever lets a command through early).
 //   userCooldowns:    `${channelId}-${commandKey}-${userId}` -> last use  (each command's own cooldown)
@@ -201,8 +202,17 @@ export async function handleMessage(context) {
         messageId,       // Platform message id (Kick chat message UUID; for delete fallback)
         isBroadcaster,   // Is user the channel owner
         isMod,           // Is user a moderator
-        reply           // Function to send reply: (text) => void
+        isVip = false,         // Is user a VIP (Twitch badge / Kick badge; giveaway rules and filter exemptions)
+        isSubscriber = false,  // Is user a subscriber (founders included)
+        reply: sharedReply     // Function to send reply: (text) => void (CertiFried's shared bot account)
     } = context;
+
+    // Wave A: the streamer's own bot account (core/stream-bot/channel-basics/bot-accounts.js). Its own lines come back through
+    // the shared bot's chat connection: never act on them (a reply loop with an auto-responder). Replies go out as the own bot
+    // when one is linked and working, otherwise as the shared bot, as before.
+    if (isOwnBotSync(platform, userId)) return;
+    const reply = typeof sharedReply === 'function' && (platform === 'twitch' || platform === 'kick')
+        ? ownBotReply(platform, channelId, sharedReply) : sharedReply;
 
     // Kick Defender: ban-on-event. Runs BEFORE channel-config / prefix checks so
     // banlisted users are handled even when they aren't issuing a command and even
@@ -241,7 +251,7 @@ export async function handleMessage(context) {
     // token. No-op unless the channel has automod rules enabled.
     if (platform === 'kick') {
         const actioned = await runKickAutomod({
-            channelPk: channel.id, messageId, message, username, isMod, isBroadcaster, reply,
+            channelPk: channel.id, channelId, userId, messageId, message, username, isMod, isBroadcaster, isVip, isSubscriber, reply,
             deleteMessage: async (msgId) => {
                 const ch = await resolveChannel(channelId);
                 if (ch?.token) await kickDeleteMessage(msgId, ch.token);
@@ -305,9 +315,18 @@ export async function handleMessage(context) {
     // Runs regardless of the commands master switch — starting a giveaway IS
     // the opt-in.
     try {
-        const entered = await tryEnterGiveaway(channel.id, commandName, userId, username);
+        const entered = await tryEnterGiveaway(channel.id, commandName, userId, username,
+            { broadcaster: !!isBroadcaster, mod: !!isMod, vip: !!isVip, sub: !!isSubscriber });
         if (entered) {
-            if (entered === 'entered' && typeof reply === 'function') reply(`@${username} you're entered! 🎉`);
+            if (typeof reply === 'function') {
+                if (entered === 'entered') reply(`@${username} you're entered! 🎉`);
+                // Refused entries (Studio Web giveaway rules) are answered once per viewer per giveaway.
+                else {
+                    const g = await getActiveGiveaway(channel.id);
+                    const line = refusalLine(entered, g?.rules, username);
+                    if (line && shouldTellGiveaway(g?.id, userId, entered)) reply(line);
+                }
+            }
             return;
         }
     } catch (_) { /* giveaways must never break chat */ }

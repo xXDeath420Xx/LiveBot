@@ -1529,8 +1529,11 @@
         'stat-roles': 'Stat Roles',
         'logging': 'Logging',
         'action-log': 'Action Log',
+        'message-lookup': 'Message Lookup',
         'analytics': 'Analytics',
         'serverstats': 'Server Stats',
+        'insights': 'Server Insights',
+        'mod-accuracy': 'Moderation Accuracy',
         'emojistats': 'Emoji Stats',
         'emoji-manager': 'Emoji Manager',
         'feeds': 'Social Feeds',
@@ -1780,6 +1783,7 @@
                     'stat-roles': { partial: 'stat-roles', data: { guild, statroles: statroleConfigs, statroleConfigs, statroleGrantCounts: locals.statroleGrantCounts || {}, roles } },
                     'logging': { partial: 'logging', data: { guild, settings: logConfig, auditLogs: typeof auditLogs !== 'undefined' ? auditLogs : [], channels, channelSettingsMap: typeof channelSettingsMap !== 'undefined' ? channelSettingsMap : new Map() } },
                     'action-log': { partial: 'action-log', data: { guild, actionLogs: typeof actionLogs !== 'undefined' ? actionLogs : [] } },
+                    'message-lookup': { partial: 'message-lookup', data: { guild } },
                     'analytics': { partial: 'analytics', data: { guild, serverStats: typeof serverStats !== 'undefined' ? serverStats : [] } },
                     'feeds': { partial: 'feeds', data: { guild, guildId: guild.id, redditFeeds, youtubeFeeds, twitterFeeds, blueskyFeeds: (locals.blueskyFeeds || []), channels } },
                     'twitch-schedules': { partial: 'streaming', tab: 'schedules', data: streamingData },
@@ -1814,6 +1818,8 @@
                     'achievements': { partial: 'achievements', data: { guild } },
                     'serverstats': { partial: 'serverstats', data: { guild, statDisplayChannels: typeof statDisplayChannels !== 'undefined' ? statDisplayChannels : [], voiceChannels: typeof voiceChannels !== 'undefined' ? voiceChannels : [] } },
                     'emojistats': { partial: 'emojistats', data: { guild } },
+                    'insights': { partial: 'insights', data: { guild } },
+                    'mod-accuracy': { partial: 'mod-accuracy', data: { guild } },
                     'emoji-manager': { partial: 'emoji-manager', data: { guild } },
                     'confessions': { partial: 'confessions', data: { guild, channels } },
                     'timecapsules': { partial: 'timecapsules', data: { guild } },
@@ -1888,14 +1894,14 @@
                     -->
                     <script>
                         // Which tab this page opens on, for partials that serve more than one page.
-                        window.MANAGE_PAGE = <%- JSON.stringify(page) %>;
-                        window.MANAGE_PAGE_TAB = <%- JSON.stringify(activePage.tab || null) %>;
+                        window.MANAGE_PAGE = <%- (JSON.stringify(page) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %>;
+                        window.MANAGE_PAGE_TAB = <%- (JSON.stringify(activePage.tab || null) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %>;
                         Discord.init({
                             guildId: '<%= guild.id %>',
-                            channels: <%- JSON.stringify((channels || []).map(c => ({ id: c.id, name: c.name }))) %>,
-                            voiceChannels: <%- JSON.stringify((voiceChannels || []).map(c => ({ id: c.id, name: c.name }))) %>,
-                            categories: <%- JSON.stringify((categories || []).map(c => ({ id: c.id, name: c.name }))) %>,
-                            roles: <%- JSON.stringify((roles || []).map(r => ({ id: r.id, name: r.name, color: r.color }))) %>
+                            channels: <%- (JSON.stringify((channels || []).map(c => ({ id: c.id, name: c.name }))) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %>,
+                            voiceChannels: <%- (JSON.stringify((voiceChannels || []).map(c => ({ id: c.id, name: c.name }))) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %>,
+                            categories: <%- (JSON.stringify((categories || []).map(c => ({ id: c.id, name: c.name }))) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %>,
+                            roles: <%- (JSON.stringify((roles || []).map(r => ({ id: r.id, name: r.name, color: r.color }))) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %>
                         });
                     </script>
                     <%- include('partials/kit/_help', { help: locals.pageHelp || null }) %>
@@ -3758,7 +3764,7 @@
 
         // Individual settings (cf-field-search.js), listed after the matching pages.
         var FIELD_GUILD = '<%= guild.id %>';
-        var FIELD_VERSION = <%- JSON.stringify(locals.settingsIndexVersion || 0) %>;
+        var FIELD_VERSION = <%- (JSON.stringify(locals.settingsIndexVersion || 0) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %>;
         function fieldResults(query) {
             if (!query || !window.CFFields || !window.CFFields.entries()) return [];
             return window.CFFields.match(window.CFFields.entries(), query, 8).map(function (e) {
@@ -3964,7 +3970,7 @@
         // Feature status dots — inject from server-side data
         <% if (typeof featureStatus !== 'undefined') { %>
         (function() {
-            var status = <%- JSON.stringify(featureStatus) %>;
+            var status = <%- (JSON.stringify(featureStatus) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %>;
             document.querySelectorAll('.module-card').forEach(function(card) {
                 var href = card.getAttribute('href') || '';
                 var match = href.match(/page=([^&]+)/);
@@ -3998,8 +4004,8 @@
                 'automemes': 'fa-laugh-squint', 'moderation': 'fa-gavel', 'automod': 'fa-robot',
                 'security': 'fa-lock', 'rejoin': 'fa-repeat', 'advanced-protection': 'fa-shield-virus', 'phishing': 'fa-link',
                 'quarantine': 'fa-user-shield', 'global-ban': 'fa-globe', 'mass': 'fa-users-cog',
-                'logging': 'fa-file-alt', 'action-log': 'fa-history', 'analytics': 'fa-chart-line',
-                'serverstats': 'fa-server', 'stat-roles': 'fa-chart-pie', 'emojistats': 'fa-smile',
+                'logging': 'fa-file-alt', 'action-log': 'fa-history', 'message-lookup': 'fa-search', 'analytics': 'fa-chart-line',
+                'serverstats': 'fa-server', 'stat-roles': 'fa-chart-pie', 'emojistats': 'fa-smile', 'insights': 'fa-chart-area', 'mod-accuracy': 'fa-bullseye',
                 'auto-purge': 'fa-broom', 'smart-purge': 'fa-hourglass-half', 'reminders': 'fa-bell', 'schedule': 'fa-calendar-alt',
                 'sticky': 'fa-thumbtack', 'timecapsules': 'fa-hourglass-half', 'weather': 'fa-cloud-sun',
                 'tickets': 'fa-ticket-alt', 'utilities': 'fa-toolbox', 'custom-commands': 'fa-terminal',
@@ -4116,7 +4122,7 @@
                 input: search,
                 after: search.closest('.overview-search-wrap') || search,
                 guildId: '<%= guild.id %>',
-                version: <%- JSON.stringify(locals.settingsIndexVersion || 0) %>,
+                version: <%- (JSON.stringify(locals.settingsIndexVersion || 0) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %>,
                 onCount: function (n) { if (n && noResults) noResults.style.display = 'none'; },
             });
         } else {
@@ -4193,8 +4199,8 @@
     if (!main || !container) return;
 
     const CSRF = '<%= typeof csrfToken !== "undefined" ? csrfToken : "" %>';
-    const serverOrder = <%- JSON.stringify(locals.uiSectionOrder || []) %>;
-    const hidden = new Set(<%- JSON.stringify((locals.userPrefs && userPrefs.hiddenSections) || []) %>);
+    const serverOrder = <%- (JSON.stringify(locals.uiSectionOrder || []) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %>;
+    const hidden = new Set(<%- (JSON.stringify((locals.userPrefs && userPrefs.hiddenSections) || []) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %>);
 
     const sections = () => [...container.querySelectorAll('.modules-section')];
     const keyOf = (el) => el.dataset.category;

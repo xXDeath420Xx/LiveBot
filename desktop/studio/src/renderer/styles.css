@@ -114,6 +114,10 @@ input.recording { border-color: var(--cf-accent); box-shadow: 0 0 0 3px var(--cf
 #pair-code { font-family: var(--cf-mono); letter-spacing: 0.06em; text-transform: uppercase; width: 140px; }
 .check { display: flex; gap: 8px; align-items: center; margin: 8px 0; font-size: 14px; }
 .check input { accent-color: var(--cf-accent); width: 15px; height: 15px; }
+/* Setup step 5: a starter scene, and the OBS scene picked for it by hand */
+.scene-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 12px; }
+.scene-row .check { flex: 1 1 260px; }
+.scene-row .scene-pick { font-size: 13px; padding: 3px 8px; max-width: 100%; }
 .form-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 12px; margin: 8px 0; }
 .row-form { display: flex; gap: 10px; align-items: flex-end; flex-wrap: wrap; }
 
@@ -137,6 +141,7 @@ input.recording { border-color: var(--cf-accent); box-shadow: 0 0 0 3px var(--cf
 .table td { padding: 7px 8px 7px 0; border-bottom: 1px solid var(--cf-border); vertical-align: middle; }
 .table tr:last-child td { border-bottom: 0; }
 .table td.right { text-align: right; white-space: nowrap; }
+.table td.nowrap { white-space: nowrap; }
 .table .warn-note { color: var(--cf-warning); font-size: 12px; display: block; }
 kbd { font-family: var(--cf-mono); font-size: 12px; background: var(--cf-surface-2); border: 1px solid var(--cf-border-strong); border-radius: var(--cf-radius-sm); padding: 1px 6px; }
 
@@ -171,6 +176,17 @@ select.small { font-size: 12px; padding: 2px 6px; }
 #voice-train .row-form { margin: 8px 0; }
 #voice-train-takes { width: 80px; }
 #voice-train .actions { margin-top: 10px; }
+/* 0.2.21: the voice log in pages, with a filter row */
+.log-filters { margin: 10px 0 6px; }
+.log-filters .field.grow { flex: 1 1 220px; }
+.log-filters select { min-width: 190px; }
+.log-newer { margin: 6px 0; font-size: 13px; }
+.link-btn { font: inherit; background: none; border: 0; padding: 0; color: var(--cf-accent-fg); cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
+.link-btn:hover { color: var(--cf-text); }
+.link-btn:focus-visible { outline: 2px solid var(--cf-accent-line); outline-offset: 2px; border-radius: 2px; }
+.log-pager { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--cf-border); font-size: 13px; color: var(--cf-text-2); }
+.log-pages { display: inline-flex; align-items: center; gap: 10px; font-variant-numeric: tabular-nums; }
+.log-per { display: inline-flex; align-items: center; gap: 6px; }
 
 /* Heart rate (0.2.14) */
 .hr-live { display: flex; align-items: center; gap: 24px; margin: 4px 0 14px; flex-wrap: wrap; }

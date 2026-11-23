@@ -723,6 +723,7 @@ function describeVoiceTool(reason) {
     if (text.startsWith('held by ')) {
         const keys = text.slice(8).split(', ');
         if (keys.includes('recording')) return 'a voice recording is in progress (`/music record action:Stop` ends it)';
+        if (keys.includes('pin')) return 'it is pinned to this channel with `/voice join` (`/voice leave` unpins it)';
         return `it is still in use (${keys.join(', ')})`;
     }
     if (text === 'transcription running') return 'live transcription is running in this server';

@@ -23,6 +23,8 @@ const FFZ = /^\d{1,12}$/;
 const TW_EMOTE = /^[A-Za-z0-9_]{1,80}$/;
 const KICK_EMOTE = /^\d{1,12}$/;
 const BADGE_PART = /^[A-Za-z0-9_-]{1,40}$/;
+// Wave 4: a Twitch profile picture (the file name under static-cdn.jtvnw.net/jtv_user_pictures/), for the shoutout card.
+const TW_PIC = /^[A-Za-z0-9_.-]{1,160}\.(?:png|jpe?g|gif|webp)$/;
 
 export function createImageProxy({ fetchImpl = (...a) => fetch(...a), appToken = null, clientId = process.env.TWITCH_CLIENT_ID, now = () => Date.now(), limits = {}, logger = null } = {}) {
     const L = { ...IMAGE_LIMITS, ...limits };
@@ -105,6 +107,7 @@ export function createImageProxy({ fetchImpl = (...a) => fetch(...a), appToken =
             if (kind === '7tv-emote' && STV.test(String(a))) return fetchImage(`https://cdn.7tv.app/emote/${a}/2x.webp`);
             if (kind === 'bttv-emote' && BTTV.test(String(a))) return fetchImage(`https://cdn.betterttv.net/emote/${a}/2x`);
             if (kind === 'ffz-emote' && FFZ.test(String(a))) return fetchImage(`https://cdn.frankerfacez.com/emote/${a}/2`);
+            if (kind === 'tw-pic' && TW_PIC.test(String(a)) && !String(a).startsWith('.')) return fetchImage(`https://static-cdn.jtvnw.net/jtv_user_pictures/${a}`);
             if (kind === 'tw-badge' && BADGE_PART.test(String(a)) && BADGE_PART.test(String(b))) {
                 const key = `${a}/${b}`;
                 let url = null;

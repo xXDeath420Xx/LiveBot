@@ -8,7 +8,15 @@ import { SOLD_DECORATIONS, replantBonus } from '../../../services/cfx/domain/met
 import { SEASON_TIERS } from '../../../services/cfx/config/catalog.js';
 import { REPLANT, SEASON } from '../../../services/cfx/config/game.js';
 
-const run = (profile, days, opts = {}) => simulate({ profile, strategy: 'balanced', days, seed: 1, ...opts }).summary;
+// simulate() is deterministic and these tests read the summary without changing it, so identical runs are
+// computed once. The file is CPU bound (half a year of simulated play per call); without this it took long
+// enough to hit the runner's per-file timeout when CI or other test files shared the cores.
+const memo = new Map();
+const run = (profile, days, opts = {}) => {
+    const key = JSON.stringify([profile, days, opts]);
+    if (!memo.has(key)) memo.set(key, simulate({ profile, strategy: 'balanced', days, seed: 1, ...opts }).summary);
+    return memo.get(key);
+};
 const META = { meta: true, decorate: true };
 
 describe('phase 4 options leave the phase 2 economy alone', () => {

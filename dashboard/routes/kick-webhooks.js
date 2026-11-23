@@ -14,6 +14,7 @@ import express from 'express';
 import logger from '../../utils/logger.js';
 import { verifyKickSignature, getKickPublicKey, handleKickEvent } from '../../services/certifried-bot/kick-events.js';
 import { noteChatDelivery } from '../../services/certifried-bot/kick-event-subscriptions.js';
+import { timestampFresh, firstDelivery } from '../../utils/webhook-replay.js';
 
 const router = express.Router();
 
@@ -32,6 +33,18 @@ async function receiveKickEvent(req, res) {
         if (!verifyKickSignature({ messageId, timestamp, rawBody, signatureB64: signature, publicKeyPem })) {
             logger.warn('[KickWebhooks] Rejected event with invalid signature', { eventType, messageId });
             return res.status(401).json({ error: 'invalid signature' });
+        }
+
+        // Replay protection (audit 2026-11-22 M12): Kick signs every app's deliveries with one key, so a valid
+        // signature alone does not make a delivery new. Kick-Event-Message-Timestamp is RFC 3339.
+        if (!timestampFresh(timestamp)) {
+            logger.warn('[KickWebhooks] Rejected event outside the 10-minute window', { eventType, messageId, timestamp });
+            return res.status(401).json({ error: 'stale timestamp' });
+        }
+        if (!(await firstDelivery('kick', messageId))) {
+            // Already handled: answer 200 so Kick stops retrying, but do nothing.
+            logger.debug('[KickWebhooks] Duplicate delivery ignored', { eventType, messageId });
+            return res.status(200).json({ ok: true, duplicate: true });
         }
 
         let event;

@@ -237,10 +237,10 @@ export function createMusicStore({ db, prefix = 'stream_bot_', playLogTable = 'm
             } catch { return []; }
         },
 
-        // ── live state (from the event log: the newest online / offline event) ──
+        // ── live state (from the event log: the newest online / offline event by time; backfilled history has newer ids) ──
         async isLive(profileId) {
             try {
-                const r = (await q(`SELECT type FROM ${T('events')} WHERE profile_id = ? AND type IN ('stream.online', 'stream.offline') AND is_test = 0 ORDER BY id DESC LIMIT 1`, [profileId]))[0];
+                const r = (await q(`SELECT type FROM ${T('events')} WHERE profile_id = ? AND type IN ('stream.online', 'stream.offline') AND is_test = 0 ORDER BY occurred_at DESC, id DESC LIMIT 1`, [profileId]))[0];
                 return r?.type === 'stream.online';
             } catch { return false; }
         },

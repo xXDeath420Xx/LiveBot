@@ -30,6 +30,7 @@
  * kind = 'trial'; the generic queue helpers at the bottom serve the other kinds, and the one reaper
  * (jobs/temp-access-reaper.js) sweeps all of them.
  */
+import { registerInvalidator, publishInvalidate } from './cache-bus.js';
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
 
@@ -106,7 +107,7 @@ export async function getConfig(guildId) {
     return cfg;
 }
 
-export function invalidateConfig(guildId) {
+function invalidateConfigInProcess(guildId) {
     if (guildId) configCache.delete(guildId); else configCache.clear();
 }
 
@@ -591,3 +592,7 @@ export default {
     getTrackedInvites, trackInvite, untrackInvite, attributeJoin, resyncInviteCounts, postLog,
     hasDeadline, upsertDeadline, getDeadline, addAttempt, closeDeadline, listDeadlines, countDeadlines, cancelDeadlines,
 };
+
+// Every process drops its copy when any process invalidates (cache bus (reliability phase 2), core/cache-bus.js).
+export function invalidateConfig(...args) { const r = invalidateConfigInProcess(...args); publishInvalidate('core/temp-access-manager.js#invalidateConfig', args); return r; }
+registerInvalidator('core/temp-access-manager.js#invalidateConfig', invalidateConfigInProcess);

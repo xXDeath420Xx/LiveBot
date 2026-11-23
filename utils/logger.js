@@ -4,6 +4,7 @@ import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
 import { EmbedBuilder } from 'discord.js';
+import { getCorrelationId } from '../core/correlation.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -303,6 +304,18 @@ const fileFormat = winston.format.printf((info) => {
   return output;
 });
 
+/**
+ * Adds `cid` (the current request's correlation id) to a line logged inside a request context. The message is
+ * untouched; the id lands in the line's Context JSON, so Loki finds a whole request with |= `"cid":"<id>"`.
+ */
+const addCorrelationId = winston.format((info) => {
+  if (info.cid === undefined) {
+    const cid = getCorrelationId();
+    if (cid) info.cid = cid;
+  }
+  return info;
+});
+
 // ==================== LOGGER CREATION ====================
 
 /**
@@ -405,6 +418,8 @@ function createBaseLogger(config = defaultConfig) {
   return winston.createLogger({
     level: config.level,
     levels: winston.config.npm.levels,
+    // The request's correlation id (core/correlation.js) as the field `cid`, on every line logged inside one.
+    format: addCorrelationId(),
     transports,
     exitOnError: false,
     exceptionHandlers: [

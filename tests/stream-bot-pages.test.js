@@ -9,6 +9,7 @@ import * as demo from '../scripts/site-shots/demo-data.mjs';
 import { streamBotPages, STREAM_BOT_IDS } from '../scripts/site-shots/stream-bot-demo.mjs';
 import { scopeRows, connectionNotice, managedGuilds, pageJson, catalog } from '../dashboard/services/stream-bot-view.js';
 import { STREAM_BOT_SCOPES } from '../core/stream-bot/scopes.js';
+import { TWITCH_ADDED } from '../core/stream-bot/scope-plan.js';
 
 /*
  * The stream bot dashboard (/stream/bot: dashboard/routes/stream-bot.js, views/stream-bot/, public/js/stream-bot.js).
@@ -124,7 +125,8 @@ test('the scope table covers every Stream bot scope and marks the Phase 4 ones',
     for (const r of rows) assert.ok(r.enables.length > 3, `${r.scope}: says what it is for`);
     const later = rows.filter((r) => r.later).map((r) => r.scope).sort();
     // The stream actions use the manage scopes now (2026-11-19) and the Redemptions queue uses channel:manage:redemptions (2026-11-20).
-    assert.deepEqual(later, []);
+    // 2026-11-23 scope plan: the added scopes are asked for now; the features they turn on are on the gap list.
+    assert.deepEqual(later, [...TWITCH_ADDED.streamBot].sort());
     assert.equal(rows.find((r) => r.scope === 'user:read:chat').enables, 'Chat messages, Message deleted, chat cleared and chat mode triggers');
 });
 

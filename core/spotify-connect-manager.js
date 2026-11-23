@@ -104,8 +104,14 @@ function openFifoReader(fifo) {
   return fd;
 }
 
+// A go-librespot session is one stream, held in this module's memory (busyGuildId, preemption). Only the bot process
+// drives them: a custom-bot worker (CF_PROCESS_ROLE=worker, reliability phase 3) would take the same account at the
+// same time, so there getSessionForUser() answers null and a worker's queues play Spotify tracks through the matched
+// source (the same fallback as "account busy"). Linking (/spotify link) still works there: it only stores credentials.
+const IN_WORKER = String(process.env.CF_PROCESS_ROLE || '') === 'worker';
+
 // Owner account (the shared fallback). Lives under PM2 as "spotify-owner".
-registerSession('owner', 3678, '/home/death/go-librespot/accounts/owner/audio.pipe');
+if (!IN_WORKER) registerSession('owner', 3678, '/home/death/go-librespot/accounts/owner/audio.pipe');
 
 function req(session, method, path, body) {
   return new Promise((resolve, reject) => {
@@ -434,6 +440,7 @@ async function spawnUserSession(userId, credentialsJson) {
  *   - everyone else falls back to the owner account (shared), which the owner can preempt.
  */
 export async function getSessionForUser(userId) {
+  if (IN_WORKER) return null;
   if (isOwnerUser(userId)) return sessions.get('owner') || null;
   if (userId) {
     const id = `u_${userId}`;

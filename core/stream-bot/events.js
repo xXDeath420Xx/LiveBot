@@ -16,8 +16,9 @@
  */
 
 export const ROLES = Object.freeze(['broadcaster', 'moderator', 'vip', 'subscriber']);
-export const PLATFORMS = Object.freeze(['twitch', 'kick', 'youtube', 'streamelements', 'streamlabs', 'kofi', 'bmac', 'throne', 'fourthwall', 'studio', 'bot', 'test']);
-export const TIP_SOURCES = Object.freeze(['streamelements', 'streamlabs', 'kofi', 'bmac', 'throne', 'fourthwall']);
+// Wave 3 (W3.7, 2026-11-21): Tipeee, Patreon, Shopify and DonorDrive (Extra Life) join the tip services.
+export const PLATFORMS = Object.freeze(['twitch', 'kick', 'youtube', 'streamelements', 'streamlabs', 'kofi', 'bmac', 'throne', 'fourthwall', 'tipeee', 'patreon', 'shopify', 'donordrive', 'studio', 'bot', 'test']);
+export const TIP_SOURCES = Object.freeze(['streamelements', 'streamlabs', 'kofi', 'bmac', 'throne', 'fourthwall', 'tipeee', 'patreon', 'shopify', 'donordrive']);
 
 const MESSAGE_MAX = 1000;
 const TEXT_MAX = 100;
@@ -52,7 +53,7 @@ export const EVENT_TYPES = [   // not frozen: registerEventType() adds feature t
     // channel.chat.notification (user:read:chat + user:bot, already held for chat): watch streaks and charity donations.
     { type: 'watch_streak', label: 'Watch streak shared', group: 'Community', platforms: ['twitch'], fields: ['user', 'amount', 'message'],
         sample: sample({ user: SAMPLE_USER, amount: 5, currency: 'streams', message: 'Five in a row', metadata: { streak: 5, points: 450 } }) },
-    { type: 'charity', label: 'Charity donation', group: 'Support', platforms: ['twitch'], fields: ['user', 'amount', 'currency'],
+    { type: 'charity', label: 'Charity donation', group: 'Support', platforms: ['twitch', 'streamlabs', 'donordrive'], fields: ['user', 'amount', 'currency'],
         sample: sample({ user: SAMPLE_USER, amount: 10, currency: 'USD', metadata: { charity: 'Maple Hollow Food Bank' } }) },
     { type: 'hype_train.begin', label: 'Hype train started', group: 'Hype train', platforms: ['twitch'], fields: ['level'],
         sample: sample({ amount: 1, currency: 'level', metadata: { level: 1, total: 1200, goal: 1800 } }) },
@@ -84,9 +85,9 @@ export const EVENT_TYPES = [   // not frozen: registerEventType() adds feature t
         sample: sample({ user: SAMPLE_USER, message: '!hello' }) },
     { type: 'tip', label: 'Tip or Super Chat', group: 'Tips', platforms: [...TIP_SOURCES, 'youtube'], fields: ['user', 'amount', 'currency', 'message'],
         sample: sample({ platform: 'streamelements', user: { id: null, login: null, name: 'Juniper', roles: [] }, amount: 5, currency: 'USD', message: 'Coffee is on me', metadata: { kind: 'donation' } }) },
-    { type: 'membership', label: 'Membership (YouTube or tip service)', group: 'Tips', platforms: ['kofi', 'bmac', 'fourthwall', 'youtube'], fields: ['user', 'amount', 'currency', 'tier'],
+    { type: 'membership', label: 'Membership (YouTube or tip service)', group: 'Tips', platforms: ['kofi', 'bmac', 'fourthwall', 'patreon', 'youtube'], fields: ['user', 'amount', 'currency', 'tier'],
         sample: sample({ platform: 'kofi', user: { id: null, login: null, name: 'Juniper', roles: [] }, amount: 3, currency: 'USD', metadata: { tier: 'Supporter', first: true } }) },
-    { type: 'merch_order', label: 'Merch order', group: 'Tips', platforms: ['kofi', 'fourthwall'], fields: ['user', 'amount', 'currency'],
+    { type: 'merch_order', label: 'Merch order', group: 'Tips', platforms: ['kofi', 'fourthwall', 'shopify'], fields: ['user', 'amount', 'currency'],
         sample: sample({ platform: 'fourthwall', user: { id: null, login: null, name: 'Juniper', roles: [] }, amount: 28, currency: 'USD', metadata: { items: 2 } }) },
     // Phase 2: OBS events reported by CertiFried Studio (platform 'studio', no channel, no viewer).
     { type: 'obs.scene_changed', label: 'OBS: scene changed', group: 'OBS', platforms: ['studio'], fields: [],
@@ -232,7 +233,8 @@ export function normaliseTwitch(subType, e, specKey = subType) {
                 amount: e.bits, currency: 'bits', message: e.message, metadata: { anonymous: anon } });
         }
         case 'channel.raid':
-            if (specKey === 'channel.raid:out' || !e.to_broadcaster_user_id) return null;
+            // An outgoing raid ("You raided a channel", core/stream-bot/extras) goes to the feature converters.
+            if (specKey === 'channel.raid:out' || !e.to_broadcaster_user_id) return extraNormalise('twitch', subType, e, specKey);
             return make('twitch', 'raid', { ...base, channelId: e.to_broadcaster_user_id,
                 user: user(e.from_broadcaster_user_id, e.from_broadcaster_user_login, e.from_broadcaster_user_name),
                 amount: e.viewers, currency: 'viewers', metadata: { viewers: num(e.viewers) } });
@@ -286,7 +288,8 @@ export function normaliseTwitch(subType, e, specKey = subType) {
                 return make('twitch', 'charity', { ...base, channelId: bid, user: who, amount: v == null ? null : v / 10 ** places, currency: str(a.currency, 8), dedupeKey: dk,
                     metadata: { charity: str(e.charity_donation.charity_name, 200) } });
             }
-            return null;
+            // Other notices (sub upgrades, pay it forward, Bits badges, announcements, cancelled raids) go to the feature converters.
+            return extraNormalise('twitch', subType, e, specKey);
         }
         default:
             break;
@@ -376,12 +379,17 @@ export function normaliseTip(source, p, { now = Date.now() } = {}) {
         }
         case 'streamlabs': {
             // socket "event" { type: 'donation', message: [{ id, name, amount, formatted_amount, currency, message }] }
-            if (p.type !== 'donation') return null;
+            // Wave 3: { type: 'streamlabscharitydonation', message: [{ id, from, amount, currency, message, charityName }] }
+            if (p.type !== 'donation' && p.type !== 'streamlabscharitydonation') return null;
             const m = Array.isArray(p.message) ? p.message[0] : p.message;
             if (!m) return null;
             const amount = num(m.amount);
             if (amount == null) return null;
             const id = m.id ?? m.donation_id ?? m._id ?? null;
+            if (p.type === 'streamlabscharitydonation') {
+                return make('streamlabs', 'charity', { ...base, user: user(null, null, m.from || m.name || 'Anonymous'), amount, currency: m.currency || null,
+                    message: m.message ?? null, dedupeKey: id != null ? `slc:${id}` : null, metadata: { charity: str(m.charityName || m.charity_name || m.campaign, 200) } });
+            }
             return make('streamlabs', 'tip', { ...base, user: user(null, null, m.from || m.name || 'Anonymous'),
                 amount, currency: m.currency || null, message: m.message ?? null,
                 dedupeKey: id != null ? `sl:${id}` : null, metadata: { kind: 'donation' } });
@@ -438,6 +446,54 @@ export function normaliseTip(source, p, { now = Date.now() } = {}) {
             if (t === 'SUBSCRIPTION_PURCHASED') return make('fourthwall', 'membership', { ...fw, user: user(null, null, who), amount: value, currency, dedupeKey: dk,
                 metadata: { tier: str(d.subscription?.variant?.name || d.tier?.name) } });
             return null;
+        }
+        case 'tipeee': {
+            // socket.io "new-event" { appKey, event: { id, type, parameters: { username, message, amount, currency }, formattedAmount } }
+            const e = p.event || p;
+            if (String(e.type || '') !== 'donation') return null;
+            const prm = e.parameters || {};
+            const amount = num(prm.amount ?? e['parameters.amount']);
+            if (amount == null) return null;
+            return make('tipeee', 'tip', { raw: { type: e.type, id: e.id ?? null, parameters: { amount, currency: prm.currency ?? null } },
+                user: user(null, null, prm.username || 'Anonymous'), amount, currency: prm.currency || null,
+                message: prm.message ?? prm.formattedMessage ?? null, occurredAt: e.created_at || e.inserted_at,
+                dedupeKey: e.id != null ? `tipeee:${e.id}` : null, metadata: { kind: 'donation' } });
+        }
+        case 'patreon': {
+            // dashboard/routes/stream-bot-hooks.js passes { trigger: X-Patreon-Event, body }. Only a new pledge is an event; the
+            // patron's email, address and full name are never kept: the public vanity name, else the first name.
+            const trig = String(p.trigger || '');
+            if (trig !== 'members:pledge:create' && trig !== 'members:create') return null;
+            const d = p.body?.data || {};
+            const a = d.attributes || {};
+            if (a.patron_status && a.patron_status !== 'active_patron') return null;
+            const inc = Array.isArray(p.body?.included) ? p.body.included : [];
+            const u = inc.find((x) => x?.type === 'user')?.attributes || {};
+            const first = String(a.full_name || u.full_name || '').trim().split(/\s+/)[0] || '';
+            const cents = num(a.currently_entitled_amount_cents ?? a.will_pay_amount_cents);
+            const tier = inc.find((x) => x?.type === 'tier')?.attributes?.title || null;
+            return make('patreon', 'membership', { raw: { trigger: trig, id: d.id ?? null },
+                user: user(null, null, u.vanity || first || 'A patron'), amount: cents == null ? null : cents / 100, currency: a.currency || null,
+                occurredAt: a.pledge_relationship_start, dedupeKey: d.id ? `patreon:${d.id}:${a.pledge_relationship_start || ''}` : null,
+                metadata: { tier: str(tier), first: true, kind: 'membership' } });
+        }
+        case 'shopify': {
+            // { topic: X-Shopify-Topic, order }: only orders/create. No customer details are kept, only the total and the item count.
+            if (String(p.topic || '') !== 'orders/create') return null;
+            const o = p.order || {};
+            const value = num(o.current_total_price ?? o.total_price);
+            return make('shopify', 'merch_order', { raw: { topic: p.topic, id: o.id ?? null },
+                user: user(null, null, 'A customer'), amount: value, currency: o.currency || o.presentment_currency || null,
+                occurredAt: o.created_at, dedupeKey: o.id != null ? `shopify:${o.id}` : null,
+                metadata: { items: Array.isArray(o.line_items) ? o.line_items.reduce((n, li) => n + (num(li?.quantity) || 1), 0) : null } });
+        }
+        case 'donordrive': {
+            // core/stream-bot/extras/tips.js polls { donationID, displayName, amount, message, createdDateUTC, recipientName } (Extra Life).
+            const amount = num(p.amount);
+            if (amount == null || !p.donationID) return null;
+            return make('donordrive', 'charity', { raw: { donationID: p.donationID, amount },
+                user: user(null, null, p.displayName || 'Anonymous'), amount, currency: p.currency || 'USD', message: p.message ?? null,
+                occurredAt: p.createdDateUTC, dedupeKey: `dd:${p.donationID}`, metadata: { charity: str(p.recipientName || p.eventName || 'Extra Life', 200) } });
         }
         default:
             return null;

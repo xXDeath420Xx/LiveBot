@@ -14,13 +14,14 @@
  * forum_channel_id, so a guild can configure several forums independently.
  */
 
+import { registerInvalidator, publishInvalidate } from './cache-bus.js';
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
 
 const CACHE_TTL_MS = 60_000;
 const cache = new Map(); // forumChannelId -> { value, expires }
 
-export function invalidate(forumChannelId) {
+function invalidateInProcess(forumChannelId) {
     if (forumChannelId) cache.delete(forumChannelId);
     else cache.clear();
 }
@@ -155,3 +156,7 @@ export async function applyOnArchive(oldThread, newThread) {
 }
 
 export default { getForumConfig, applyToNewThread, applyOnArchive, invalidate };
+
+// Every process drops its copy when any process invalidates (cache bus (reliability phase 2), core/cache-bus.js).
+export function invalidate(...args) { const r = invalidateInProcess(...args); publishInvalidate('core/forum-manager.js#invalidate', args); return r; }
+registerInvalidator('core/forum-manager.js#invalidate', invalidateInProcess);

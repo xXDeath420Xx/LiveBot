@@ -248,6 +248,12 @@ export function stopWorkersFor(modelPath) {
     return n;
 }
 
+/** A model file was replaced in place (core/voice-clone/install.js): stop its workers and re-read its tuning. */
+export function forgetModel(modelPath) {
+    tuningCache.delete(modelPath);
+    return stopWorkersFor(modelPath);
+}
+
 async function piperAt(modelPath, text, options) {
     const opts = { ...DEFAULTS, ...voiceTuning(modelPath), ...options };
     const clean = String(text).replace(/[\r\n]+/g, ' ').trim();

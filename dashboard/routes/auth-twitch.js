@@ -72,6 +72,13 @@ function sanitizeReturnTo(returnTo) {
 }
 
 // Twitch OAuth login - redirects to Twitch
+/** Constant-time compare of the OAuth state. */
+export function stateMatches(given, expected) {
+    if (typeof given !== 'string' || typeof expected !== 'string') return false;
+    const a = Buffer.from(given), b = Buffer.from(expected);
+    return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
 router.get('/auth/twitch', (req, res) => {
     // Sanitize returnTo to prevent open redirect attacks
     const returnTo = sanitizeReturnTo(req.query.returnTo);
@@ -83,13 +90,18 @@ router.get('/auth/twitch', (req, res) => {
         // cannot leave a stale flag behind and divert this callback into the wrong flow.
         delete req.session.twitchLinkFlow;
     }
+    // OAuth state (audit 2026-11-22 S4): the callback refuses a code that does not come back with it.
+    const state = crypto.randomBytes(24).toString('base64url');
+    if (req.session) req.session.twitchLoginState = state;
 
     const params = new URLSearchParams({
         client_id: TWITCH_CLIENT_ID,
         redirect_uri: REDIRECT_URI,
         response_type: 'code',
-        scope: 'user:read:email',
-        force_verify: 'false'
+        // Identity only: Get Users needs no scope; the e-mail is not requested or stored (privacy 2026-11-22).
+        scope: '',
+        force_verify: 'false',
+        state
     });
 
     res.redirect(`https://id.twitch.tv/oauth2/authorize?${params}`);
@@ -113,6 +125,13 @@ router.get('/auth/twitch/callback', async (req, res) => {
 
     if (!code) {
         return res.redirect('/schedule?error=no_code');
+    }
+
+    const expectedState = req.session?.twitchLoginState;
+    if (req.session) delete req.session.twitchLoginState;
+    if (!expectedState || !stateMatches(req.query.state, expectedState)) {
+        logger.warn('[Twitch Auth] Login callback with a missing or wrong state; refused');
+        return res.redirect('/schedule?error=twitch_auth_failed');
     }
 
     try {
@@ -170,14 +189,13 @@ router.get('/auth/twitch/callback', async (req, res) => {
                 `UPDATE schedule_users SET
                     twitch_login = ?,
                     twitch_display_name = ?,
-                    twitch_email = ?,
+                    twitch_email = NULL,
                     twitch_avatar = ?,
                     last_login = NOW()
                 WHERE twitch_id = ?`,
                 [
                     twitchUser.login,
                     twitchUser.display_name,
-                    twitchUser.email || null,
                     twitchUser.profile_image_url,
                     twitchUser.id
                 ]
@@ -187,13 +205,12 @@ router.get('/auth/twitch/callback', async (req, res) => {
             // Create new user
             const [result] = await pool.execute(
                 `INSERT INTO schedule_users
-                    (twitch_id, twitch_login, twitch_display_name, twitch_email, twitch_avatar)
-                VALUES (?, ?, ?, ?, ?)`,
+                    (twitch_id, twitch_login, twitch_display_name, twitch_avatar)
+                VALUES (?, ?, ?, ?)`,
                 [
                     twitchUser.id,
                     twitchUser.login,
                     twitchUser.display_name,
-                    twitchUser.email || null,
                     twitchUser.profile_image_url
                 ]
             );

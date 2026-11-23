@@ -144,6 +144,10 @@ export function makeHandleKickEvent({ pool, send = sendChannelMessage, allow = a
 
 const streamBotHook = (eventType, event) => {
     import('../../core/stream-bot/index.js').then(({ onKick }) => onKick(eventType, event)).catch(() => {});
+    // Go-live posts for tracked Kick channels, at once instead of the next stream-check cycle (core/feeds/kick-live-push.js).
+    if (eventType === 'livestream.status.updated') {
+        import('../../core/feeds/kick-live-push.js').then(({ onKickLiveStatus }) => onKickLiveStatus(event)).catch(() => {});
+    }
 };
 
 export const handleKickEvent = makeHandleKickEvent({ pool: realPool, onEvent: streamBotHook });

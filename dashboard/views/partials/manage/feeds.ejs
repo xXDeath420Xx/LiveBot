@@ -511,11 +511,11 @@ const fdSummary = (kind, f) => {
     // Drawn the way the posters build their messages (core/reddit-feed.js, youtube-feed.js,
     // twitter-feed.js, bluesky-feed.js, rss-feed.js and buildFeedContent in core/feed-message.js),
     // with sample post values.
-    var FD_CTX = <%- JSON.stringify({
+    var FD_CTX = <%- (JSON.stringify({
         channels: fdTargets.map(c => ({ id: String(c.id), name: String(c.label || c.name).replace(/^#/, '') })),
         roles: fdRoles.map(r => ({ id: String(r.id), name: r.name, color: r.hexColor || null })),
-    }).replace(/</g, '\\u003c') %>;
-    var FD_BOT = <%- JSON.stringify({ name: (guild.members && guild.members.me && guild.members.me.displayName) || 'CertiFried', avatar: (guild.members && guild.members.me && guild.members.me.displayAvatarURL ? guild.members.me.displayAvatarURL({ size: 64 }) : null) }).replace(/</g, '\\u003c') %>;
+    }) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %>;
+    var FD_BOT = <%- (JSON.stringify({ name: (guild.members && guild.members.me && guild.members.me.displayName) || 'CertiFried', avatar: (guild.members && guild.members.me && guild.members.me.displayAvatarURL ? guild.members.me.displayAvatarURL({ size: 64 }) : null) }) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %>;
 
     function fdTemplate(tpl, vars) {
         var lower = {};
@@ -598,8 +598,8 @@ const fdSummary = (kind, f) => {
     }
     // ---- "Post to": threads, and making a thread for a feed (POST <api>/threads) ------------------------
     var NEW_THREAD = '__new_thread';
-    var FD_PARENTS = <%- JSON.stringify(fdTargets.filter(t => !t.thread).map(t => ({ id: t.id, label: t.label }))).replace(/</g, '\\u003c') %>;
-    var FD_THREAD_PARENT = <%- JSON.stringify(Object.fromEntries(fdTargets.filter(t => t.thread).map(t => [t.id, t.parentId]))).replace(/</g, '\\u003c') %>;
+    var FD_PARENTS = <%- (JSON.stringify(fdTargets.filter(t => !t.thread).map(t => ({ id: t.id, label: t.label }))) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %>;
+    var FD_THREAD_PARENT = <%- (JSON.stringify(Object.fromEntries(fdTargets.filter(t => t.thread).map(t => [t.id, t.parentId]))) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %>;
     var TARGET_SEL = 'select[name="channel_id"], select[name="discord_channel_id"], select[data-rss-add="channel_id"], select[data-f="channel_id"]';
     var THREAD_NAMES = { youtube: 'YouTube', twitter: 'X', bluesky: 'Bluesky', reddit: 'Reddit', rss: 'News', fortnite: 'Fortnite' };
     function kindOf(sel) {

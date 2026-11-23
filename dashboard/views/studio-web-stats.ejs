@@ -1,0 +1,69 @@
+<%#
+  GET /studio/web/stats (dashboard/routes/studio-web.js), signed in: stream stats from the stream bot's event log (the
+  StreamElements / Streamlabs stats and session data). /js/studio-web/stats.js reads GET /stream/bot/api/stats?range=&tz=
+  (dashboard/routes/studio-web-tools.js) and draws the tiles, a per-day bar chart (one series, with a table view), the top
+  supporters and the streams in the range. Tips are only what the streamer's own tip services reported.
+%>
+<!DOCTYPE html>
+<html data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>" lang="en">
+<head>
+<%- include('partials/site-head', { title: 'Stream stats · Studio Web · CertiFried', description: 'Followers, subs, Bits, tips and top supporters for this stream or the last 7, 30 or 90 days.', noindex: true }) %>
+    <link rel="stylesheet" href="/css/cf-settings.css">
+    <link rel="stylesheet" href="/css/studio-web.css">
+</head>
+<%- include('partials/studio-web-page-open', { current: 'stats', swTitle: 'Stream stats',
+
+    swSub: 'Counted from your event log on Twitch, Kick and YouTube. Tips are what your own tip services reported: CertiFried never takes payments.' }) %>
+
+    <div class="sw-filterbar" role="group" aria-label="Period">
+        <% [['stream', 'This stream'], ['7d', '7 days'], ['30d', '30 days'], ['90d', '90 days']].forEach(([v, l], i) => { %>
+        <button type="button" class="btn btn-secondary btn-sm" data-range="<%= v %>" aria-pressed="<%= i === 0 ? 'true' : 'false' %>"><%= l %></button>
+        <% }) %>
+        <span class="cf-status-line" id="sws-since" role="status" aria-live="polite"></span>
+    </div>
+    <p class="sw-tops" id="sws-counted" hidden></p>
+
+    <section class="cf-section" aria-labelledby="sws-tot-title">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="sws-tot-title">Totals</h2></div>
+            <div class="cf-section-actions"><span class="cf-pill" id="sws-live" hidden>Live now</span></div></header>
+        <dl class="sw-kpis sw-kpis--4" id="sws-kpis">
+            <% [['followers', 'New followers'], ['subs', 'Subs'], ['gifted', 'Gifted subs'], ['bits', 'Bits'], ['tips', 'Tips'], ['raids', 'Raids'], ['kicks', 'Kicks'], ['members', 'YouTube members']].forEach(([k, l]) => { %>
+            <div class="sw-kpi"><dt><%= l %></dt><dd data-kpi="<%= k %>">0</dd></div>
+            <% }) %>
+        </dl>
+        <p class="sw-tops" id="sws-truncated" hidden>Only the newest 5,000 events in this period are counted.</p>
+    </section>
+
+    <section class="cf-section" aria-labelledby="sws-day-title" id="sws-days-box" hidden>
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="sws-day-title">Per day</h2>
+            <p class="cf-section-desc" id="sws-day-desc">Days in your time zone.</p></div>
+            <div class="cf-section-actions"><label class="sw-sr" for="sws-metric">Show</label>
+                <select id="sws-metric"><option value="followers">New followers</option><option value="subs">Subs</option><option value="bits">Bits</option><option value="tips">Tips</option></select></div></header>
+        <figure class="sw-chart" id="sws-chart" aria-describedby="sws-day-desc"></figure>
+        <details class="cf-expand">
+            <summary>As a table</summary>
+            <div class="sw-table-wrap"><table class="sw-table"><thead><tr><th scope="col">Day</th><th scope="col" class="is-num">Followers</th><th scope="col" class="is-num">Subs</th><th scope="col" class="is-num">Bits</th><th scope="col" class="is-num" id="sws-tips-head">Tips</th></tr></thead>
+                <tbody id="sws-day-rows"></tbody></table></div>
+        </details>
+    </section>
+
+    <section class="cf-section" aria-labelledby="sws-top-title">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="sws-top-title">Top supporters</h2>
+            <p class="cf-section-desc">Tips are ranked in the currency that brought in the most.</p></div></header>
+        <div class="sw-tops-grid">
+            <div><h3 class="sw-h3">Tippers</h3><ol class="sw-list sw-rank" id="sws-top-tippers"></ol></div>
+            <div><h3 class="sw-h3">Cheerers</h3><ol class="sw-list sw-rank" id="sws-top-cheerers"></ol></div>
+            <div><h3 class="sw-h3">Gifters</h3><ol class="sw-list sw-rank" id="sws-top-gifters"></ol></div>
+        </div>
+    </section>
+
+    <section class="cf-section" aria-labelledby="sws-streams-title">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="sws-streams-title">Streams</h2>
+            <p class="cf-section-desc">Each stream from going live to going offline, newest first.</p></div></header>
+        <div class="sw-table-wrap"><table class="sw-table">
+            <thead><tr><th scope="col">Went live</th><th scope="col" class="is-num">Length</th><th scope="col" class="is-num">Followers</th><th scope="col" class="is-num">Subs</th><th scope="col" class="is-num">Bits</th><th scope="col">Tips</th></tr></thead>
+            <tbody id="sws-streams"><tr><td colspan="6" class="sw-muted">Loading…</td></tr></tbody>
+        </table></div>
+    </section>
+
+<%- include('partials/studio-web-page-close', { swScript: 'stats.js' }) %>

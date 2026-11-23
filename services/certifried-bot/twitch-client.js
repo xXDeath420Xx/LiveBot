@@ -175,6 +175,8 @@ export class TwitchBot {
                     message: message.trim(),
                     isBroadcaster: tags.badges?.broadcaster === '1',
                     isMod: tags.mod || tags.badges?.moderator === '1',
+                    isVip: !!(tags.badges?.vip || tags.vip),
+                    isSubscriber: !!(tags.subscriber || tags.badges?.subscriber || tags.badges?.founder),
                     reply: (text) => this.say(channel, text)
                 });
             } catch (error) {

@@ -179,7 +179,9 @@ export function ensureIndex(client) {
 
 /**
  * Turn tokens into a command path.
- * @returns {{entry, rest: string[], path: string} | {needsSub: string, subs: string[]} | null}
+ * @returns {{entry, rest: string[], path: string} | {needsSub: string, subs: string[], unknown?: string} | null}
+ *   needsSub: the typed command (or `command group`) that needs a subcommand; subs are relative to it;
+ *   unknown: the word typed where a subcommand was expected that is not one (`/voice jion` -> 'jion').
  */
 export function resolve(tokens, _aliasDepth = 0) {
   if (!tokens.length) return null;
@@ -194,9 +196,16 @@ export function resolve(tokens, _aliasDepth = 0) {
     if (entry) return { entry, rest: tokens.slice(depth), path: entry.canonical || path, depth, typed: path };
   }
 
-  // A top-level command that needs a subcommand we didn't get.
+  // A top-level command that needs a subcommand we didn't get (or got a word that is not one).
   const top = tops.get(t[0]);
-  if (top?.hasSubs) return { needsSub: t[0], subs: top.subs, depth: 1 };
+  if (top?.hasSubs) {
+    // `/voice reader` or `/voice reader nope`: list the group's subcommands, not the whole command's.
+    const inGroup = t[1] ? top.subs.filter(s => s.startsWith(`${t[1]} `)).map(s => s.slice(t[1].length + 1)) : [];
+    if (inGroup.length) {
+      return { needsSub: `${t[0]} ${t[1]}`, subs: inGroup, depth: 2, path: `${t[0]} ${t[1]}`, unknown: t[2] ?? null };
+    }
+    return { needsSub: t[0], subs: top.subs, depth: 1, unknown: t[1] ?? null };
+  }
 
   // A bare GROUP name: `birthday list` -> `/engage birthday list`.
   const group = groups.get(t[0]);
@@ -234,6 +243,14 @@ const FALSE = new Set(['false', 'no', 'n', '0', 'off', 'disable', 'disabled']);
 const looksLikeUser = s => /^<@!?\d+>$/.test(s);
 const looksLikeChannel = s => /^<#\d+>$/.test(s);
 const looksLikeRole = s => /^<@&\d+>$/.test(s);
+// A channel option limited to voice and stage channels (2, 13), whose names may contain spaces (text channel
+// names cannot): typed `/voice join Chill Lounge` keeps the whole name for it (2026-11-22).
+const isVoiceNameOption = def => def?.type === CHANNEL && Array.isArray(def.channel_types) && def.channel_types.length > 0
+  && def.channel_types.every(t => t === 2 || t === 13);
+const isNamedToken = (tok, byName) => {
+  const m = /^--([a-z0-9_-]+)$/i.exec(tok) || /^([a-z0-9_-]+):/i.exec(tok);
+  return !!(m && byName.has(m[1].toLowerCase()));
+};
 
 /** Whether a typed word clearly belongs to this option rather than to free text before it. */
 function fitsOption(def, word) {
@@ -272,6 +289,10 @@ export function parseOptions(optionDefs, tokens, message = null) {
     if (m && byName.has(m[1].toLowerCase())) {
       const name = m[1].toLowerCase();
       args[name] = m[2] || (tokens[++i] ?? '');
+      // `channel:Chill Lounge`: a voice channel's name runs until the next named option.
+      if (isVoiceNameOption(byName.get(name)) && !looksLikeChannel(args[name])) {
+        while (i + 1 < tokens.length && !isNamedToken(tokens[i + 1], byName)) args[name] += ` ${tokens[++i]}`;
+      }
       continue;
     }
     positional.push(tok);
@@ -310,6 +331,8 @@ export function parseOptions(optionDefs, tokens, message = null) {
     }
 
     if (def.type === STRING && isLast) { args[def.name] = positional.join(' '); positional.length = 0; continue; }
+    // The last option is a voice channel named in words (no #mention was typed): the name is all of them.
+    if (isLast && isVoiceNameOption(def)) { args[def.name] = positional.join(' '); positional.length = 0; continue; }
     // The last REQUIRED text option takes the rest of the words too (H-809): `/notes remind me 2h Stretch
     // your legs` used to put "Stretch" in message, "your" in dm and "legs" in repeat. Trailing words that
     // clearly fit a later optional option (a yes/no, a number, a mention, one of its choices) still go there.
@@ -533,6 +556,22 @@ export function trackChatUse(message, command, path, prefixUsed, startedAt, erro
   });
 }
 
+/**
+ * The reply when a command needs a subcommand: names the word that is not one (when a word was typed) and lists
+ * the valid next words, groups once each (`reader`, not every `reader …`).
+ *   "`jion` isn't a `/voice` subcommand. Try: `join`, `leave`, `disconnect`, `reader` … (e.g. `/voice join`)"
+ */
+export function needsSubReply(hit, prefixUsed = '/') {
+  const base = `${prefixUsed}${hit.needsSub}`;
+  const words = [...new Set((hit.subs || []).map(s => String(s).split(' ')[0]).filter(Boolean))];
+  const shown = words.slice(0, 25).map(w => `\`${w}\``).join(', ') + (words.length > 25 ? ` …and ${words.length - 25} more` : '');
+  const example = words[0] ? ` (e.g. \`${base} ${words[0]}\`)` : '';
+  const head = hit.unknown
+    ? `\`${String(hit.unknown).slice(0, 40)}\` isn't a \`${base}\` subcommand.`
+    : `\`${base}\` needs a subcommand.`;
+  return `${head} Try: ${shown}${example}`;
+}
+
 /** Is a resolved chat path served as text only (not registered with Discord)? */
 export function isTextOnlyPath(path) {
   const words = String(path || '').split(' ');
@@ -613,12 +652,7 @@ export async function runUniversalCommand(message, tokens, prefixUsed = '!', opt
   }
 
   if (hit.needsSub) {
-    const list = hit.subs.slice(0, 20).map(s => `\`${prefixUsed}${hit.needsSub} ${s.split(' ').slice(1).join(' ') || s}\``);
-    await message.reply({
-      content: `\`${prefixUsed}${hit.needsSub}\` needs a subcommand:\n${list.join(', ')}` +
-        (hit.subs.length > 20 ? `\n…and ${hit.subs.length - 20} more.` : ''),
-      allowedMentions: { repliedUser: false },
-    }).catch(() => {});
+    await message.reply({ content: needsSubReply(hit, prefixUsed), allowedMentions: { repliedUser: false } }).catch(() => {});
     return true;
   }
 

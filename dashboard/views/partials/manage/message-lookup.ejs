@@ -1,0 +1,251 @@
+<%# Message lookup: paste a message ID or link from this server and see what CertiFried stored about it: author, channel, sent time, text and embeds, attachments (re-hosted evidence links), every edit version and the deletion (core/message-lookup.js). API-driven (dashboard/routes/api/features/message-lookup.js, staff of this server only); needs `guild` in locals. Built on the settings-row kit (cf-settings.css). Read-only. %>
+<div class="page-section" id="messageLookupPage" data-guild-id="<%= guild.id %>">
+    <div class="page-section-header">
+        <div>
+            <div class="page-section-title">
+                <i class="fas fa-search"></i>
+                <span>Message lookup</span>
+            </div>
+            <div class="page-section-subtitle">What CertiFried stored about one message in this server: what it said, each edit, and who deleted it.</div>
+        </div>
+    </div>
+
+    <section class="cf-section" aria-labelledby="ml-find-title">
+        <header class="cf-section-head">
+            <div>
+                <h2 class="cf-section-title" id="ml-find-title">Find a message</h2>
+                <p class="cf-section-desc">In Discord, right-click a message and choose Copy Message Link (or Copy Message ID with Developer Mode on). Only messages from this server can be looked up.</p>
+            </div>
+        </header>
+        <div class="cf-rows">
+            <div class="cf-row cf-row--stack">
+                <div class="cf-row-text">
+                    <label class="cf-row-label" for="mlQuery">Message ID or link</label>
+                    <p class="cf-row-desc" id="mlQuery-desc">For example https://discord.com/channels/<%= guild.id %>/&hellip;</p>
+                </div>
+                <form class="cf-input-group" id="mlForm" autocomplete="off">
+                    <input id="mlQuery" class="form-control" inputmode="url" maxlength="300" spellcheck="false" aria-describedby="mlQuery-desc">
+                    <button type="submit" class="btn btn-primary" id="mlGo">Look up</button>
+                </form>
+            </div>
+        </div>
+    </section>
+
+    <div id="mlStatus" class="cf-notice is-info" role="status" hidden></div>
+    <div id="mlError" class="cf-notice is-bad" role="alert" hidden></div>
+
+    <div id="mlResult" hidden>
+        <section class="cf-section" aria-labelledby="ml-msg-title">
+            <header class="cf-section-head">
+                <div>
+                    <h2 class="cf-section-title" id="ml-msg-title">Message</h2>
+                    <p class="cf-section-desc" id="mlSummary"></p>
+                </div>
+            </header>
+            <div class="cf-rows" id="mlFacts"></div>
+        </section>
+
+        <section class="cf-section" aria-labelledby="ml-content-title">
+            <header class="cf-section-head">
+                <div>
+                    <h2 class="cf-section-title" id="ml-content-title">Content</h2>
+                    <p class="cf-section-desc">The latest stored version.</p>
+                </div>
+            </header>
+            <div class="cf-rows" id="mlContent"></div>
+        </section>
+
+        <section class="cf-section" aria-labelledby="ml-versions-title" id="mlVersionsSection">
+            <header class="cf-section-head">
+                <div>
+                    <h2 class="cf-section-title" id="ml-versions-title">Edit history</h2>
+                    <p class="cf-section-desc" id="mlVersionsDesc"></p>
+                </div>
+            </header>
+            <div class="cf-rows" id="mlVersions"></div>
+        </section>
+
+        <section class="cf-section" aria-labelledby="ml-del-title" id="mlDeletionSection">
+            <header class="cf-section-head">
+                <div>
+                    <h2 class="cf-section-title" id="ml-del-title">Deletion</h2>
+                </div>
+            </header>
+            <div class="cf-rows" id="mlDeletion"></div>
+        </section>
+    </div>
+</div>
+
+<style>
+  #messageLookupPage .ml-value { min-width: 0; overflow-wrap: anywhere; color: var(--cf-text); font-size: var(--cf-text-sm); text-align: right; }
+  #messageLookupPage .ml-value .ml-sub { display: block; color: var(--cf-text-3); font-size: var(--cf-text-xs); }
+  #messageLookupPage .ml-mono { font-family: var(--cf-mono); font-size: var(--cf-text-xs); }
+  #messageLookupPage .ml-text { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--cf-text-sm); line-height: 1.55; color: var(--cf-text); }
+  #messageLookupPage .ml-muted { color: var(--cf-text-3); font-size: var(--cf-text-sm); margin: 0; }
+  #messageLookupPage .ml-embed { border-left: 3px solid var(--cf-border-strong); padding: 2px 0 2px var(--cf-3); display: grid; gap: 4px; font-size: var(--cf-text-sm); overflow-wrap: anywhere; }
+  #messageLookupPage .ml-embed + .ml-embed { margin-top: var(--cf-3); }
+  #messageLookupPage .ml-embed-title { font-weight: 600; color: var(--cf-text); }
+  #messageLookupPage .ml-embed-meta { color: var(--cf-text-3); font-size: var(--cf-text-xs); }
+  #messageLookupPage .ml-files { margin: 0; padding: 0; list-style: none; display: grid; gap: 6px; font-size: var(--cf-text-sm); }
+  #messageLookupPage .ml-files li { overflow-wrap: anywhere; }
+  #messageLookupPage .ml-version-head { display: flex; flex-wrap: wrap; gap: 4px var(--cf-3); align-items: baseline; font-size: var(--cf-text-sm); }
+  #messageLookupPage .ml-version-head strong { color: var(--cf-text); font-weight: 600; }
+  #messageLookupPage .ml-version-head span { color: var(--cf-text-3); font-size: var(--cf-text-xs); font-variant-numeric: tabular-nums; }
+  #messageLookupPage .ml-version-body { display: grid; gap: var(--cf-2); margin-top: var(--cf-2); }
+  @media (max-width: 640px) { #messageLookupPage .ml-value { text-align: left; } }
+</style>
+
+<script>
+(function () {
+  const root = document.getElementById('messageLookupPage');
+  if (!root) return;
+  const guildId = root.dataset.guildId;
+  const $ = (id) => document.getElementById(id);
+
+  // DOM builder: every stored value goes in through textContent / attributes, never markup.
+  function el(tag, attrs = {}, ...kids) {
+    const n = document.createElement(tag);
+    for (const [k, v] of Object.entries(attrs)) {
+      if (v == null || v === false) continue;
+      if (k === 'class') n.className = v;
+      else if (k === 'text') n.textContent = v;
+      else n.setAttribute(k, v === true ? '' : v);
+    }
+    for (const kid of kids.flat()) if (kid != null) n.append(kid.nodeType ? kid : document.createTextNode(String(kid)));
+    return n;
+  }
+  const when = (t) => (t ? new Date(t).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'medium' }) : 'Unknown');
+  const fmtSize = (b) => (b == null ? '' : b >= 1048576 ? `${(b / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(b / 1024))} KB`);
+  const safeUrl = (u) => (/^https:\/\//i.test(String(u || '')) ? String(u) : null);
+  const link = (url, text) => { const href = safeUrl(url); return href ? el('a', { href, target: '_blank', rel: 'noopener noreferrer', text }) : el('span', { text }); };
+  const fact = (label, ...value) => el('div', { class: 'cf-row' },
+    el('div', { class: 'cf-row-text' }, el('span', { class: 'cf-row-label', text: label })),
+    el('div', { class: 'ml-value' }, ...value));
+  const block = (...kids) => el('div', { class: 'cf-row cf-row--stack' }, ...kids);
+  const muted = (text) => el('p', { class: 'ml-muted', text });
+
+  const SOURCE = {
+    bot: 'One of our bots', moderator: 'A moderator', author: 'The author', unknown: 'Unknown',
+  };
+
+  function embedsView(embeds) {
+    return (embeds || []).map((e) => el('div', { class: 'ml-embed' },
+      e.author ? el('div', { class: 'ml-embed-meta', text: e.author }) : null,
+      e.title ? (safeUrl(e.url) ? el('div', { class: 'ml-embed-title' }, link(e.url, e.title)) : el('div', { class: 'ml-embed-title', text: e.title }))
+        : (safeUrl(e.url) ? link(e.url, e.url) : null),
+      e.description ? el('p', { class: 'ml-text', text: e.description }) : null,
+      (e.fields || []).map((f) => el('p', { class: 'ml-text' }, el('strong', { text: f.name ? `${f.name}: ` : '' }), f.value || '')),
+      e.footer ? el('div', { class: 'ml-embed-meta', text: e.footer }) : null,
+      safeUrl(e.image) ? el('div', { class: 'ml-embed-meta' }, 'Image: ', link(e.image, e.image))
+        : (safeUrl(e.thumbnail) ? el('div', { class: 'ml-embed-meta' }, 'Thumbnail: ', link(e.thumbnail, e.thumbnail)) : null),
+    ));
+  }
+
+  function filesView(files) {
+    return el('ul', { class: 'ml-files' }, files.map((f) => el('li', {},
+      f.evidenceUrl ? link(f.evidenceUrl, f.name) : (f.originalUrl ? link(f.originalUrl, f.name) : el('span', { text: f.name })),
+      el('span', { class: 'ml-embed-meta', text: ` ${[
+        fmtSize(f.size),
+        f.evidenceUrl ? `evidence copy${f.rehostedAt ? `, saved ${when(f.rehostedAt)}` : ''}` : 'Discord link (stops working once the message is deleted)',
+      ].filter(Boolean).join(' · ')}` }),
+    )));
+  }
+
+  function render(m) {
+    const author = m.withheld ? null : m.author;
+    $('mlSummary').textContent = m.withheld ? m.notice
+      : `${m.deleted ? 'Deleted' : 'Stored'} message${author?.tag ? ` by ${author.tag}` : ''}${m.channelName ? ` in #${m.channelName}` : ''}.`;
+
+    $('mlFacts').replaceChildren(
+      fact('Author', m.withheld ? el('span', { text: 'Withheld' })
+        : el('span', {}, author.tag || 'Unknown', el('span', { class: 'ml-sub ml-mono', text: `${author.id}${author.webhookId ? ' · webhook' : author.bot ? ' · bot' : ''}` }))),
+      fact('Channel', el('span', {}, m.channelName ? `#${m.channelName}` : 'Unknown channel', el('span', { class: 'ml-sub ml-mono', text: m.channelId }))),
+      fact('Sent', el('span', { text: when(m.sentAt) })),
+      fact('Message ID', el('span', { class: 'ml-mono', text: m.messageId })),
+      fact('Status', el('span', { class: `cf-pill ${m.deleted ? 'is-bad' : 'is-ok'}`, text: m.deleted ? 'Deleted' : 'Not deleted' })),
+    );
+
+    const content = [];
+    if (m.withheld) content.push(block(muted(m.notice)));
+    else {
+      content.push(block(m.content ? el('p', { class: 'ml-text', text: m.content }) : muted('No text.')));
+      if (m.embeds?.length) content.push(block(el('span', { class: 'cf-row-label', text: 'Embeds' }), ...embedsView(m.embeds)));
+      if (m.attachments?.length) content.push(block(el('span', { class: 'cf-row-label', text: 'Attachments' }), filesView(m.attachments)));
+    }
+    $('mlContent').replaceChildren(...content);
+
+    const versions = m.withheld ? [] : (m.versions || []);
+    $('mlVersionsSection').hidden = m.withheld;
+    $('mlVersionsDesc').textContent = versions.length
+      ? `${versions.length} version${versions.length === 1 ? '' : 's'}, oldest first.`
+      : 'No edits stored. Edits are kept from November 22, 2026.';
+    const hasOriginal = versions.length > 0 && !versions[0].edited;
+    $('mlVersions').replaceChildren(...versions.map((v, i) => {
+      const label = hasOriginal ? (i === 0 ? 'As sent' : `Edit ${i}`) : `Version ${i + 1}`;
+      const details = el('details', { class: 'cf-expand' },
+        el('summary', {}, el('div', { class: 'ml-version-head' },
+          el('strong', { text: i === versions.length - 1 ? `${label} (latest)` : label }),
+          el('span', { text: when(v.at) }),
+          v.editorTag ? el('span', { text: `by ${v.editorTag}` }) : null,
+          v.collapsed ? el('span', { text: `${v.collapsed} later edit${v.collapsed === 1 ? '' : 's'} folded in` }) : null)),
+        el('div', { class: 'cf-expand-body ml-version-body' },
+          v.content ? el('p', { class: 'ml-text', text: v.content }) : muted('No text.'),
+          ...embedsView(v.embeds),
+          v.attachments?.length ? el('p', { class: 'ml-muted', text: `Attachments: ${v.attachments.join(', ')}` }) : null));
+      if (i === versions.length - 1 || i === versions.length - 2) details.open = true;
+      return el('div', { class: 'cf-row cf-row--stack' }, details);
+    }));
+
+    $('mlDeletionSection').hidden = !m.deleted;
+    if (m.deleted && m.deletion) {
+      const d = m.deletion;
+      $('mlDeletion').replaceChildren(
+        fact('Deleted', el('span', { text: d.at ? when(d.at) : 'Time not recorded' })),
+        fact('Deleted by', el('span', {}, d.byTag || (d.byId ? d.byId : SOURCE[d.source] || 'Unknown'),
+          d.byId ? el('span', { class: 'ml-sub ml-mono', text: d.byId }) : null)),
+        fact('Source', el('span', { text: `${SOURCE[d.source] || 'Unknown'}${d.kind === 'bulk' ? ' (bulk delete)' : ''}` })),
+        fact('Reason', el('span', { text: d.reason || 'None recorded' })),
+      );
+    }
+    $('mlResult').hidden = false;
+  }
+
+  function show(kind, text) {
+    $('mlError').hidden = kind !== 'error';
+    $('mlStatus').hidden = kind !== 'status';
+    if (kind === 'error') $('mlError').textContent = text;
+    if (kind === 'status') $('mlStatus').textContent = text;
+  }
+
+  async function lookup(q) {
+    $('mlResult').hidden = true;
+    show('status', 'Looking it up…');
+    $('mlGo').disabled = true;
+    try {
+      const res = await fetch(`/api/guilds/${guildId}/message-lookup?q=${encodeURIComponent(q)}`, { credentials: 'same-origin' });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok || !body.success) {
+        const sent = body.sentAt ? ` Sent ${when(body.sentAt)}.` : '';
+        show('error', `${body.error || `The lookup failed (${res.status}).`}${body.code === 'not_found' ? sent : ''}`);
+        return;
+      }
+      show(null);
+      render(body.message);
+      try { history.replaceState(null, '', `${location.pathname}?page=message-lookup&q=${encodeURIComponent(q)}`); } catch { /* keep the URL */ }
+    } catch (err) {
+      show('error', 'The lookup failed. Check your connection and try again.');
+    } finally {
+      $('mlGo').disabled = false;
+    }
+  }
+
+  $('mlForm').addEventListener('submit', (ev) => {
+    ev.preventDefault();
+    const q = $('mlQuery').value.trim();
+    if (!q) { show('error', 'Paste a message ID or a message link.'); return; }
+    lookup(q);
+  });
+  const initial = new URLSearchParams(location.search).get('q');
+  if (initial) { $('mlQuery').value = initial; lookup(initial); }
+})();
+</script>

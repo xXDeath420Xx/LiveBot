@@ -84,6 +84,11 @@ button, input, select { font: inherit; color: inherit; }
 .w-main { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) 340px; }
 .w-player { display: flex; flex-direction: column; min-width: 0; min-height: 0; background: #000; }
 .stage { position: relative; flex: 1; min-height: 0; display: grid; place-items: center; background: #000; }
+.player { cursor: pointer; }
+/* Full screen is the player with its controls (the picture alone left nobody able to pause). */
+.w-player:fullscreen { width: 100%; height: 100%; }
+.w-player:fullscreen .stage { flex: 1; aspect-ratio: auto; }
+.w-player:fullscreen .sound-help { display: none; }
 .player { width: 100%; height: 100%; object-fit: contain; background: #000; }
 .stage-overlay { position: absolute; inset: 0; display: grid; place-items: center; text-align: center; padding: var(--cf-6); background: rgba(0, 0, 0, .55); color: #f4f4f5; }
 .empty-title { font-size: var(--cf-text-lg); font-weight: 650; margin: 0 0 var(--cf-1); }
@@ -168,5 +173,6 @@ button, input, select { font: inherit; color: inherit; }
     .stage { aspect-ratio: 16 / 9; flex: none; }
     .panel { border-left: 0; border-top: 1px solid var(--cf-border); min-height: 360px; }
     .vol-wrap { display: none; }
+    .w-player:fullscreen .stage { flex: 1; aspect-ratio: auto; }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }

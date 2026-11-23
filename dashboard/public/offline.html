@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="robots" content="noindex">
+<title>Offline · CertiFried</title>
+<style>
+    :root { color-scheme: dark light; --bg: #0e0f11; --fg: #e8eaed; --muted: #9aa0a6; --line: #2a2d31; }
+    @media (prefers-color-scheme: light) { :root { --bg: #f6f7f8; --fg: #1d1f22; --muted: #5f6368; --line: #dadce0; } }
+    html, body { margin: 0; background: var(--bg); color: var(--fg); font: 16px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+    main { max-width: 28rem; margin: 18vh auto 0; padding: 0 1.25rem; }
+    img { width: 48px; height: 48px; border-radius: 10px; }
+    h1 { font-size: 1.25rem; margin: 1rem 0 .25rem; }
+    p { color: var(--muted); margin: 0 0 1.25rem; }
+    a.btn { display: inline-block; color: var(--fg); text-decoration: none; border: 1px solid var(--line); border-radius: 8px; padding: .5rem 1rem; }
+</style>
+</head>
+<body>
+<main>
+    <img src="/icons/icon-192.png" alt="">
+    <h1>You are offline</h1>
+    <p>CertiFried needs a connection to show your dashboard. Nothing from your account is stored on this device.</p>
+    <a class="btn" href="/dashboard">Try again</a>
+</main>
+</body>
+</html>

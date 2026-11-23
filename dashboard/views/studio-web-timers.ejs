@@ -1,0 +1,48 @@
+<%#
+  GET /studio/web/timers (dashboard/routes/studio-web-basics.js), signed in. Wave A: timer groups, timers that take turns
+  (core/stream-bot/channel-basics/timer-groups.js). The timers themselves are made on /stream/bot/timers. The stopwatch is an
+  automation step ("Stopwatch on stream"). /js/studio-web/timers.js reads and saves /stream/bot/api/basics/timers*.
+%>
+<!DOCTYPE html>
+<html data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>" lang="en">
+<head>
+<%- include('partials/site-head', { title: 'Timer groups · Studio Web · CertiFried', description: 'Timed chat messages that take turns, one per interval.', noindex: true }) %>
+    <link rel="stylesheet" href="/css/cf-settings.css">
+    <link rel="stylesheet" href="/css/studio-web.css">
+    <link rel="stylesheet" href="/css/studio-web-basics.css">
+</head>
+<%- include('partials/studio-web-page-open', { current: 'timergroups', swTitle: 'Timer groups',
+
+    swSub: 'Put timers in a group and they take turns: the group posts one of them each interval instead of all of them. A timer in a group follows the group\'s interval, "only while live" and chat lines.' }) %>
+
+    <p class="swb-links"><a href="/stream/bot/timers">Make and edit timers</a> · <a href="/stream/bot/automations">Stopwatch on stream is an automation step</a></p>
+
+    <section class="cf-section" aria-labelledby="swt-g-title">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="swt-g-title">Groups</h2></div>
+            <div class="cf-section-actions"><button type="button" class="btn btn-secondary btn-sm" id="swg-new">New group</button></div></header>
+        <div class="cf-rows" id="swg-list"><div class="cf-state cf-state--compact"><p class="cf-state-title">Loading…</p></div></div>
+    </section>
+
+    <form id="swg-form" novalidate hidden>
+    <section class="cf-section" aria-labelledby="swg-f-title">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="swg-f-title">New group</h2></div></header>
+        <div class="cf-rows">
+            <div class="cf-row swb-stack"><div class="sb-fields">
+                <div class="sb-field"><label for="swg-name">Name</label><input type="text" id="swg-name" maxlength="60" required></div>
+                <div class="sb-field"><label for="swg-every">One timer every (minutes)</label><input type="number" id="swg-every" min="1" max="1440" value="15"></div>
+                <div class="sb-field"><label for="swg-lines">After this many chat lines</label><input type="number" id="swg-lines" min="0" max="1000" value="0"></div>
+                <div class="sb-field"><label for="swg-where">Where</label><select id="swg-where"></select></div>
+                <div class="sb-field"><label for="swg-order">Order</label><select id="swg-order"><option value="rotate">In turn</option><option value="random">At random</option></select></div>
+                <div class="sb-field"><label for="swg-live">When</label><select id="swg-live"><option value="true">Only while live</option><option value="false">Always</option></select></div>
+            </div></div>
+            <div class="cf-row swb-stack"><div class="cf-row-text"><p class="cf-row-label">Timers in this group</p><p class="cf-row-desc">A timer can be in one group. Switched-off timers are skipped.</p></div>
+                <div class="swb-checks" id="swg-timers"></div></div>
+            <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="swg-on">Group on</label></div>
+                <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="swg-on" checked></div></div>
+        </div>
+        <div class="cf-section-foot"><span class="cf-status-line" id="swg-status" role="status" aria-live="polite"></span>
+            <button type="button" class="btn btn-secondary" id="swg-cancel">Close</button><button type="submit" class="btn btn-primary">Save</button></div>
+    </section>
+    </form>
+
+<%- include('partials/studio-web-page-close', { swScript: 'timers.js' }) %>

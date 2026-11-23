@@ -21,10 +21,12 @@
     <button class="nav-item" data-tab="activity">Activity</button>
     <button class="nav-item" data-tab="sounds">Sounds</button>
     <button class="nav-item" data-tab="hotkeys">Hotkeys</button>
+    <button class="nav-item" data-tab="triggers">Triggers</button>
     <button class="nav-item" data-tab="voice">Voice</button>
     <button class="nav-item" data-tab="lights">Lights</button>
     <button class="nav-item" data-tab="heart">Heart rate</button>
     <button class="nav-item" data-tab="audio">Audio</button>
+    <button class="nav-item" data-tab="apps">Apps</button>
     <button class="nav-item" data-tab="setup">Set up OBS</button>
     <button class="nav-item" data-tab="settings">Settings</button>
     <div class="side-foot">
@@ -185,22 +187,130 @@
         <label class="check"><input type="checkbox" id="heart-enabled"> Read heart rate from my watch or strap</label>
         <label class="check"><input type="checkbox" id="heart-share"> Send it to CertiFried, for the heart-rate overlay, automations and <code>{heart.bpm}</code></label>
         <p class="msg" id="heart-msg" role="status"></p>
-        <div class="actions"><button class="btn primary" type="button" id="heart-scan">Find my watch</button><button class="btn ghost" type="button" id="heart-forget" hidden>Forget this device</button></div>
-        <label class="check"><input type="checkbox" id="heart-all"> Show every Bluetooth device nearby, not only heart-rate ones</label>
+        <div class="actions"><button class="btn" type="button" id="heart-reconnect" hidden>Reconnect</button><button class="btn primary" type="button" id="heart-scan">Find my watch</button><button class="btn" type="button" id="heart-deep" hidden>Check the likely ones</button><button class="btn ghost" type="button" id="heart-forget" hidden>Forget this device</button></div>
+        <label class="check"><input type="checkbox" id="heart-all"> Show all nearby devices, not only heart-rate ones</label>
+        <p class="muted" id="heart-found" hidden></p>
         <table class="table" id="heart-table" hidden><thead><tr><th>Device</th><th>Signal</th><th></th></tr></thead><tbody></tbody></table>
       </div>
       <div class="card">
         <h2>Using a Galaxy Watch or another Wear OS watch</h2>
         <p class="muted">A Wear OS watch cannot send heart rate to a PC by itself. A small app on the watch does it, and then Studio reads it straight from the watch. Nothing goes through Pulsoid or your phone.</p>
         <ol class="steps">
-          <li>On the watch, open the Play Store and install <strong>Heart for Bluetooth</strong>, or another app that says it works as a Bluetooth heart-rate sensor.</li>
-          <li>Open the app on the watch and start broadcasting. Leave it running while you stream.</li>
-          <li>Turn on Bluetooth on this PC, choose <strong>Find my watch</strong> above, then <strong>Use this one</strong> next to your watch.</li>
+          <li>On the watch, install <strong>Heart for Bluetooth</strong> from the Play Store (Wear OS 3.5 or newer), or another app that works as a Bluetooth heart-rate sensor.</li>
+          <li>On the watch, open Settings, Apps, Heart for Bluetooth. Under Permissions, allow <strong>Nearby devices</strong>, and allow <strong>Sensors</strong> (heart rate) <strong>all the time</strong> if the watch offers it. Under Battery, choose <strong>Unrestricted</strong> so the app can keep running.</li>
+          <li>Open the app and wait until it shows your heart rate on its Activity screen.</li>
+          <li>Within two minutes, choose <strong>Find my watch</strong> above, then <strong>Use this one</strong> next to your watch. The app only lets new devices find it for 120 seconds. If that runs out, restart the beacon on the app's Connection screen.</li>
+          <li>While you stream, keep the app open on the watch screen and turn on <strong>Always on</strong> in the app's Configuration menu. Some watches stop sending when the app goes to the background.</li>
         </ol>
-        <p class="muted">You do not need to pair the watch in Windows Settings. If the watch is not listed, check the app is broadcasting, keep the watch near the PC, and tick Show every Bluetooth device nearby. After that, Studio connects by itself whenever the watch is broadcasting.</p>
+        <p class="muted">You do not need to pair the watch in Windows Settings. The watch being paired there for calls or audio is a different connection and does not send heart rate.</p>
+        <p class="muted">The app picks a new Bluetooth address each time it starts. Studio looks for the watch again by its name when the old address stops answering, so this normally fixes itself. If it does not, choose Find my watch again.</p>
+        <p class="muted">Still not listed? Tick Show all nearby devices and choose <strong>Check this device</strong> next to anything that could be your watch, or <strong>Check the likely ones</strong>. Every scan and check is written to Studio's log, under <code>[heart]</code>.</p>
         <p class="muted">A chest strap, or a Garmin with Broadcast heart rate on, works the same way.</p>
         <p class="muted">If you also use Pulsoid, CertiFried can use it when your watch has sent nothing for 10 seconds. Add your Pulsoid token on the dashboard, under Connections.</p>
       </div>
+      <div class="card">
+        <h2>If the heart rate keeps dropping</h2>
+        <p class="muted">The watch often pauses for 10 to 25 seconds between readings. Studio keeps the link through a pause and keeps your last reading on screen for up to a minute, so a pause is not a drop. When the link really drops, Studio reconnects within seconds, but it cannot bring back a watch app that Wear OS has paused. When this panel says the heart-rate app on the watch is not broadcasting, the app on the watch has stopped. On the watch:</p>
+        <ul class="steps">
+          <li>Settings, Display: turn on <strong>Always On Display</strong>, and set <strong>Show last app</strong> (or the screen timeout) as long as the watch allows, so the app stays in front.</li>
+          <li>Settings, Battery: turn off <strong>Power saving</strong> while you stream.</li>
+          <li>Settings, Apps, Heart for Bluetooth, Battery: <strong>Unrestricted</strong>.</li>
+          <li>Leave <strong>Bedtime</strong> and <strong>Theatre</strong> modes off, and do not use the app's Pause button.</li>
+        </ul>
+        <p class="muted">Battery: Heart for Bluetooth sends heart rate only. The watch does not share its battery level with this PC, so Studio shows "Not shared by this watch app" rather than a guess.</p>
+      </div>
+    </section>
+
+    <!-- Triggers (0.2.15): MIDI, controllers, mouse buttons, files, programs -->
+    <section class="tab" id="tab-triggers" hidden>
+      <h1>Triggers</h1>
+      <p class="muted">Like hotkeys, but started by a MIDI controller, a game controller, a mouse button, a file, or a program starting or stopping. A trigger runs an automation, or one of Studio's own actions. Nothing here is sent to CertiFried except, when a trigger runs an automation, which automation to run.</p>
+      <div class="card">
+        <table class="table" id="tr-table"><thead><tr><th>Starts it</th><th>Does</th><th>On</th><th></th></tr></thead><tbody></tbody></table>
+        <p class="empty" id="tr-empty">No triggers yet.</p>
+      </div>
+      <div class="card">
+        <h2 id="tr-form-title">Add a trigger</h2>
+        <form id="tr-form">
+          <div class="form-grid">
+            <label class="field"><span>Starts it</span>
+              <select id="tr-source">
+                <option value="midi">MIDI message</option>
+                <option value="gamepad">Game controller button</option>
+                <option value="mouse">Mouse button</option>
+                <option value="file">A file changes, or gets a new line</option>
+                <option value="process">A program starts or stops</option>
+              </select>
+            </label>
+            <label class="field"><span>Name (optional)</span><input id="tr-label" maxlength="80"></label>
+          </div>
+          <div class="form-grid" id="tr-match"></div>
+          <p class="muted" id="tr-hint"></p>
+          <div class="form-grid">
+            <label class="field"><span>Does</span>
+              <select id="tr-kind">
+                <option value="automation">Run an automation</option>
+                <option value="sound.play">Play a sound</option>
+                <option value="sound.stop">Stop all sounds</option>
+                <option value="obs.scene">OBS: switch scene</option>
+                <option value="obs.source">OBS: show or hide a source</option>
+                <option value="obs.mute">OBS: mute or unmute</option>
+                <option value="obs.record">OBS: recording</option>
+                <option value="obs.replay">OBS: save replay</option>
+                <option value="obs.screenshot">OBS: screenshot</option>
+              </select>
+            </label>
+            <label class="field"><span>Wait before it can run again (seconds)</span><input id="tr-cooldown" type="number" min="0" max="3600" step="0.1" value="1"></label>
+          </div>
+          <div class="form-grid" id="tr-fields"></div>
+          <label class="check" id="tr-send-row"><input type="checkbox" id="tr-send"> Send what it saw to the automation (the note, button, file line or program name, as <code>{args.note}</code>, <code>{args.line}</code> …). Off: CertiFried gets only which automation to run.</label>
+          <p class="msg" id="tr-msg" role="status"></p>
+          <div class="actions"><button class="btn primary" type="submit">Save trigger</button><button class="btn ghost" type="button" id="tr-cancel" hidden>Cancel</button></div>
+        </form>
+      </div>
+      <div class="card">
+        <div class="card-head"><h2>MIDI</h2><span class="pill" id="midi-pill">Off</span></div>
+        <p class="muted">For MIDI triggers, and for automations' "Send MIDI" step. Studio opens only the inputs you tick.</p>
+        <label class="check"><input type="checkbox" id="midi-enabled"> Use MIDI devices on this PC</label>
+        <div id="midi-inputs" class="check-grid"></div>
+        <dl class="kv wide"><dt>Outputs</dt><dd id="midi-outputs">-</dd><dt>Last message</dt><dd id="midi-last">-</dd></dl>
+        <p class="msg" id="midi-msg" role="status"></p>
+        <div class="actions"><button class="btn" type="button" id="midi-refresh">Look again</button></div>
+      </div>
+      <div class="card">
+        <div class="card-head"><h2>Game controllers</h2><span class="pill" id="pad-pill">Off</span></div>
+        <p class="muted">Xbox-style controllers and other pads or joysticks. Studio reads the buttons only while this is on, and only to start your triggers.</p>
+        <label class="check"><input type="checkbox" id="pad-enabled"> Use game controllers for triggers</label>
+        <dl class="kv wide"><dt>Plugged in</dt><dd id="pad-list">-</dd><dt>Last press</dt><dd id="pad-last">-</dd></dl>
+        <p class="msg" id="pad-msg" role="status"></p>
+      </div>
+      <div class="card">
+        <div class="card-head"><h2>Mouse buttons</h2><span class="pill" id="mouse-pill">Off</span></div>
+        <p class="muted">The middle button and the two side buttons can start a trigger on their own. Left and right clicks need Ctrl, Alt, Shift or Win held, so normal clicking never runs anything. Studio looks only at which button was pressed, never where the pointer is.</p>
+        <label class="check"><input type="checkbox" id="mouse-enabled"> Use mouse buttons for triggers</label>
+        <p class="msg" id="mouse-msg" role="status"></p>
+      </div>
+      <div class="card" id="folders-card">
+        <h2>Folders Studio may use</h2>
+        <p class="muted">File triggers, and automations' file steps ("Write to a file", "Show a line from a file in an OBS text source", "OBS: change the file of an image or media source"), work only inside these folders. CertiFried sends the folder's name and a file name in it, never a full path, and nothing outside the folder can be reached. Only text files can be written.</p>
+        <table class="table" id="folders-table"><thead><tr><th>Name</th><th>Folder</th><th></th></tr></thead><tbody></tbody></table>
+        <p class="empty" id="folders-empty">No folders yet, so file steps are refused.</p>
+        <form id="folders-form" class="row-form">
+          <label class="field"><span>Name automations use</span><input id="folders-name" maxlength="60" spellcheck="false" placeholder="Stream files"></label>
+          <label class="field grow"><span>Folder</span><input id="folders-path" readonly placeholder="Choose a folder"></label>
+          <button class="btn" type="button" id="folders-pick">Choose</button>
+          <button class="btn" type="submit">Add</button>
+        </form>
+        <p class="msg" id="folders-msg" role="status"></p>
+      </div>
+    </section>
+
+    <!-- Apps (0.2.15): VTube Studio, Voicemod, Wave Link, Lumia Stream, T.I.T.S., OBSBOT -->
+    <section class="tab" id="tab-apps" hidden>
+      <h1>Apps</h1>
+      <p class="muted">Your automations can control these apps on this PC. Each is off until you turn it on. Studio talks to them only on this PC (127.0.0.1), with your own keys, which stay in Windows' secure storage. Studio never starts or closes them.</p>
+      <div id="apps-list"></div>
+      <p class="muted">Elgato Camera Hub is not here: Elgato has not published a way for other apps to control it.</p>
     </section>
 
     <!-- Audio: Voicemeeter (Phase 5) -->
@@ -367,8 +477,38 @@
         <div class="card-head"><h2>What Studio heard</h2><div class="actions tight"><button class="btn" type="button" id="voice-log-clear">Clear</button></div></div>
         <p class="muted">Everything the voice detector picked up, newest first (the last 200): how long the speech was, what Whisper wrote down, the command it was closest to, how close, and what happened. "Ran" also says how long after you stopped speaking. Use it to see why a command did or did not run. This list is kept only while Studio is open. CertiFried gets the same list without your words: only the command it matched, how close it was and what happened.</p>
         <p class="muted">To teach Studio from this list: on a line that was meant as a command, click "This was ..." and its words are added to how you say that command. On a line that was not a command, click "Not a command" so Studio stops treating words like it as that command. If a command ran by mistake, click "Wrong, undo learning". Teaching from the list needs "Log all speech" on, so Studio has the words.</p>
+        <div class="row-form log-filters" id="voice-log-filters" role="search" aria-label="Filter what Studio heard">
+          <label class="field">What happened
+            <select id="voice-log-outcome">
+              <option value="">Anything</option>
+              <option value="fired">Ran</option>
+              <option value="below">Not sure enough</option>
+              <option value="cooldown">Waiting (ran recently)</option>
+              <option value="disabled">Automation is off</option>
+              <option value="noise">Not a command</option>
+              <option value="nowake">No wake phrase</option>
+              <option value="wake">Wake phrase heard</option>
+              <option value="short">Ignored: not speech</option>
+            </select>
+          </label>
+          <label class="field grow">Heard
+            <input type="search" id="voice-log-q" maxlength="100" placeholder="Words in the Heard column" autocomplete="off">
+          </label>
+        </div>
+        <p class="log-newer" id="voice-log-newer" hidden><button class="link-btn" type="button" id="voice-log-newest"></button></p>
         <table class="table voice-log" id="voice-log"><thead><tr><th>Time</th><th>Voice detector</th><th>Heard</th><th>Closest command</th><th>How sure</th><th>What happened</th><th>Teach</th></tr></thead><tbody></tbody></table>
         <p class="empty" id="voice-log-empty">Nothing heard yet.</p>
+        <div class="log-pager" id="voice-log-pager" hidden>
+          <span class="log-count" id="voice-log-count" aria-live="polite"></span>
+          <span class="log-pages">
+            <button class="btn small" type="button" id="voice-log-prev">Newer</button>
+            <span id="voice-log-page"></span>
+            <button class="btn small" type="button" id="voice-log-next">Older</button>
+          </span>
+          <label class="log-per">Per page
+            <select class="small" id="voice-log-per"><option value="25">25</option><option value="50">50</option><option value="100">100</option></select>
+          </label>
+        </div>
         <details class="privacy" id="voice-privacy">
           <summary>Log all speech (off)</summary>
           <p class="muted">Normally, when you say something that is not one of your commands, Studio only notes that it heard something else and throws the words away. Turn this on to see the words, for example to find out what keeps setting off a command. The words stay on this PC unless you also tick the second box. Turning it off also removes the words already in the list. With Windows speech recognition, Studio uses Windows dictation to write the words down, which can make commands a little harder to catch, so turn it off again when you are done.</p>
@@ -417,7 +557,7 @@
         </li>
         <li class="card" id="step-scenes">
           <div class="card-head"><h2>5. Starter scenes (optional)</h2><span class="pill" id="step-scenes-pill"></span></div>
-          <p class="muted">Creates the scenes you tick, each with a large centred text. Scenes that already exist are left alone. OBS must be connected.</p>
+          <p class="muted">Creates the scenes you tick, each with a large centred text. A scene you already have is found by its name or a common one (START, BRB, Intermission, Outro...) and left alone; if yours has another name, choose it in the list next to it. OBS must be connected.</p>
           <div id="step-scenes-list"></div>
           <div class="actions"><button class="btn primary" type="button" id="step-scenes-create">Add starter scenes</button></div>
           <p class="msg" id="step-scenes-msg" role="status"></p>
@@ -459,6 +599,9 @@
           <p class="msg" id="obs-msg" role="status"></p>
           <div class="actions"><button class="btn primary" type="submit">Save and connect</button></div>
         </form>
+        <label class="check"><input type="checkbox" id="obs-raw"> Allow automations' "OBS: raw request" step</label>
+        <p class="muted">Off unless you need it. Requests that could show your stream key or change your OBS profile, outputs or folders are refused either way.</p>
+        <p class="msg" id="obs-raw-msg" role="status"></p>
       </div>
 
       <div class="card">
@@ -496,6 +639,22 @@
         </div>
       </div>
 
+      <div class="card" id="update-card">
+        <h2>Updates</h2>
+        <dl class="kv wide">
+          <dt>This version</dt><dd id="update-current">-</dd>
+          <dt>Last checked</dt><dd id="update-last">Not yet</dd>
+        </dl>
+        <p class="msg" id="update-line" role="status"></p>
+        <div class="meter" id="update-meter" hidden><span id="update-bar"></span></div>
+        <p class="muted" id="update-detail"></p>
+        <label class="check"><input type="checkbox" id="app-updates"> Check automatically when Studio starts, then every 2 hours</label>
+        <div class="actions">
+          <button class="btn" type="button" id="app-check">Check for updates</button>
+          <button class="btn primary" type="button" id="update-install" hidden>Restart and update</button>
+        </div>
+      </div>
+
       <div class="card">
         <h2>App</h2>
         <div class="form-grid">
@@ -503,10 +662,8 @@
         </div>
         <label class="check"><input type="checkbox" id="app-login"> Start with Windows</label>
         <label class="check"><input type="checkbox" id="app-min"> When started with Windows, stay in the tray</label>
-        <label class="check"><input type="checkbox" id="app-updates"> Check for updates</label>
         <p class="msg" id="app-msg" role="status"></p>
         <div class="actions">
-          <button class="btn" id="app-check">Check for updates</button>
           <button class="btn" id="app-logs">Open log folder</button>
           <button class="btn" id="app-links" hidden>Open pairing links with this copy</button>
           <button class="btn ghost" data-page="guide">Guide</button>
@@ -528,6 +685,9 @@
     </section>
   </main>
 </div>
+<script src="update-text.js"></script>
+<script src="voice-log-view.js"></script>
 <script src="app.js"></script>
+<script src="extras.js"></script>
 </body>
 </html>

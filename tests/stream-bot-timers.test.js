@@ -28,6 +28,7 @@ test.before(async () => {
     timersTable = `sbtimer${tag}_timers`;
     channelsTable = `sbtimer${tag}_channels`;
     await pool.query(timersTestDdl(timersTable));
+    await pool.query(`ALTER TABLE \`${timersTable}\` ADD COLUMN group_id BIGINT UNSIGNED NULL`);   // migration 503 (wave A timer groups)
     await pool.query(`CREATE TABLE \`${channelsTable}\` (id INT PRIMARY KEY AUTO_INCREMENT, platform VARCHAR(10), channel_id VARCHAR(100), channel_name VARCHAR(100), is_enabled TINYINT(1) DEFAULT 1, defender_enabled TINYINT(1) DEFAULT 0)`);
     timers = createTimerStore({ db: pool, table: timersTable, channelsTable });
 });

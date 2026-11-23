@@ -2,11 +2,13 @@ import { EmbedBuilder, WebhookClient, DiscordAPIError, MessageFlags } from 'disc
 import pool from './db.js';
 import logger from './logger.js';
 import { renderStreamCard } from './stream-card.js';
+import { openSecret } from './secret-field.js';
 import { resolveStyle, sizePreviewUrl } from '../core/stream-render-style.js';
 import { mayCreate as mayCreateWebhook, register as registerWebhook } from '../core/webhook-registry.js';
 import { buildStreamAlertV2Container } from './stream-alert-v2.js';
 import crypto from 'crypto';
 import { createEditGovernor, parseUnexpected429 } from './announcement-edit-governor.js';
+import { renderAnnounceTemplate, firstTodayFor } from './announce-template.js';
 
 // Webhook client cache to reduce Discord API calls (5 minute TTL)
 const webhookCache = new Map();
@@ -173,7 +175,8 @@ async function getWebhookClient(client, channelId, desiredName, desiredAvatarURL
                 channelId,
                 category: 'announcer'
             });
-            const webhookClient = new WebhookClient({ url: channelSettings.webhook_url });
+            // Sealed at rest (utils/secret-field.js, privacy 2026-11-22).
+            const webhookClient = new WebhookClient({ url: await openSecret(channelSettings.webhook_url) });
             cacheWebhook(channelId, webhookClient);
             return webhookClient;
         }
@@ -295,30 +298,54 @@ async function getWebhookClient(client, channelId, desiredName, desiredAvatarURL
  * the dead channel go too — they hold a UNIQUE (guild, platform, username, channel)
  * slot that reserveAnnouncementSlot could otherwise never reclaim.
  */
-async function clearDeadAnnouncementChannel(subContext, targetChannelId) {
+async function clearDeadAnnouncementChannel(subContext, targetChannelId, guildDefaultChannelId = null) {
     if (!subContext?.guild_id || !subContext?.streamer_id || !targetChannelId) return;
 
     try {
-        const [result] = await pool.execute(
-            `UPDATE subscriptions SET announcement_channel_id = NULL
-             WHERE guild_id = ? AND streamer_id = ? AND announcement_channel_id = ?`,
-            [subContext.guild_id, subContext.streamer_id, targetChannelId]
-        );
-        if (result.affectedRows > 0) {
-            logger.warn(`[Announcer] Cleared deleted announcement channel ${targetChannelId} from subscription`, {
-                guildId: subContext.guild_id, streamerId: subContext.streamer_id, category: 'announcer'
-            });
+        // Only when the server has another channel to fall back on. Without one, clearing the column would
+        // just drop the go-live silently and lose WHICH channel was meant; the dashboard's setup warning
+        // (core/perm-drift.js: "channel no longer exists") tells the admin to pick a new one instead.
+        const fallback = guildDefaultChannelId && String(guildDefaultChannelId) !== String(targetChannelId);
+        if (fallback) {
+            const [result] = await pool.execute(
+                `UPDATE subscriptions SET announcement_channel_id = NULL
+                 WHERE guild_id = ? AND streamer_id = ? AND announcement_channel_id = ?`,
+                [subContext.guild_id, subContext.streamer_id, targetChannelId]
+            );
+            if (result.affectedRows > 0) {
+                logger.warn(`[Announcer] Cleared deleted announcement channel ${targetChannelId} from subscription (the server default takes over)`, {
+                    guildId: subContext.guild_id, streamerId: subContext.streamer_id, category: 'announcer'
+                });
+            }
         }
 
+        // This streamer's rows in that channel only. The whole-channel delete this used to run forgot every
+        // OTHER live post tracked there too, which then came back as ghost and late duplicate posts (B-5, D-4).
         await pool.execute(
-            'DELETE FROM live_announcements WHERE guild_id = ? AND channel_id = ?',
-            [subContext.guild_id, targetChannelId]
+            'DELETE FROM live_announcements WHERE guild_id = ? AND channel_id = ? AND streamer_id = ?',
+            [subContext.guild_id, targetChannelId, subContext.streamer_id]
         );
     } catch (error) {
         logger.error('[Announcer] Failed to clear deleted announcement channel', {
             guildId: subContext.guild_id, channelId: targetChannelId, error: error.message, category: 'announcer'
         });
     }
+}
+
+/** Discord's Unknown Channel: the only fetch error that means a channel was really deleted. */
+export function isChannelGone(error) {
+    return error?.code === 10003 || error?.rawError?.code === 10003;
+}
+
+// A deleted announcement channel is logged once per (server, channel) per process, not every check.
+const deadChannelsLogged = new Set();
+function logDeadChannelOnce(guildId, channelId) {
+    const key = `${guildId}:${channelId}`;
+    if (deadChannelsLogged.has(key)) return;
+    deadChannelsLogged.add(key);
+    logger.warn(`[Announcer] Announcement channel ${channelId} was deleted in ${guildId} (Unknown Channel). Go-lives for it are skipped until an admin picks another channel; the server's dashboard shows a setup warning.`, {
+        guildId, channelId, category: 'announcer'
+    });
 }
 
 /**
@@ -579,15 +606,27 @@ async function updateAnnouncementNow(
     const safeUsername = liveData.username.replace(/([_*~`|\\])/g, '\\$1');
 
     const messageTemplate = subContext.custom_message || serverDefaultMessage(guildSettings?.announcement_message);
+    // utils/announce-template.js: the placeholder list and the safety net for bad stored templates.
     let content = messageTemplate
-        ? messageTemplate
-            .replace(/{username}/g, safeUsername)
-            .replace(/{streamer}/g, safeUsername)
-            .replace(/{platform}/g, platformName)
-            .replace(/{url}/g, liveData.url)
-            .replace(/{title}/g, (liveData.title || 'Untitled Stream').replace(/([_*~`|\\])/g, '\\$1'))
-            .replace(/{game}/g, (liveData.game || 'N/A').replace(/([_*~`|\\])/g, '\\$1'))
-            .replace(/{everyone}/g, '@everyone')
+        ? renderAnnounceTemplate(messageTemplate, {
+            username: safeUsername,
+            streamer: safeUsername,
+            platform: platformName,
+            url: liveData.url,
+            title: (liveData.title || 'Untitled Stream').replace(/([_*~`|\\])/g, '\\$1'),
+            game: (liveData.game || 'N/A').replace(/([_*~`|\\])/g, '\\$1'),
+            everyone: '@everyone',
+            // A TikTok creator's message doubles as the new-video text, which may use these two.
+            ...(liveData.platform === 'tiktok' ? { description: '', here: '@here' } : {}),
+        }, {
+            onUnknown: (tokens) => {
+                if (!firstTodayFor(`announce:${subContext.guild_id}`)) return;
+                logger.warn(`[Announcer] Go-live template in guild ${subContext.guild_id} has unknown placeholders ${tokens.map(t => `{${t}}`).join(' ')}; rendered with the braces dropped (a link becomes {url}). Fix it on the dashboard.`, {
+                    guildId: subContext.guild_id, subscriptionId: subContext.subscription_id ?? null,
+                    source: subContext.custom_message ? 'subscription' : 'server_default', category: 'announcer',
+                });
+            },
+        })
         : null;
     // Discord rejects content over 2000 characters, which would lose the whole announcement.
     if (content && content.length > 2000) content = content.slice(0, 2000);
@@ -675,22 +714,24 @@ async function updateAnnouncementNow(
         // ── Bot-direct mode: send as the bot via channel.send() ──
         // If guild has a custom avatar, use webhook instead so the avatar appears
         if (!useWebhookPersona && !hasCustomAvatar) {
+            let channelError = null;
             const channel = client.channels.cache.get(targetChannelId)
-                || await client.channels.fetch(targetChannelId).catch(() => null);
+                || await client.channels.fetch(targetChannelId).catch((e) => { channelError = e; return null; });
 
             if (!channel) {
-                logger.error(`[Announcer] Channel ${targetChannelId} not found for bot-direct send.`, {
-                    guildId: subContext.guild_id, category: 'announcer'
-                });
-                // A deleted channel never comes back, so without this the same
-                // subscription re-fails every cycle forever — one dead channel was
-                // logging ~34 errors a day on its own. Detach the subscription from it
-                // so the guild-level announcement channel takes over on the next check.
-                //
-                // Only clear the column when it still literally points at the channel we
-                // just failed on: targetChannelId can also come from a live-routing rule
-                // or the guild default, and neither of those is ours to rewrite here.
-                await clearDeadAnnouncementChannel(subContext, targetChannelId);
+                // Only Discord's Unknown Channel (10003) means the channel is gone. Anything else (the owning
+                // bot still logging in after a restart, a client that cannot see that server, a 5xx or a rate
+                // limit) is temporary: skip this pass and try again on the next one. 2026-11-21 16:40 the main
+                // client, which cannot see a custom bot's server, got 50001 during boot and this path wiped
+                // two subscriptions' channel and every live post tracked in a channel that still exists.
+                if (isChannelGone(channelError)) {
+                    logDeadChannelOnce(subContext.guild_id, targetChannelId);
+                    await clearDeadAnnouncementChannel(subContext, targetChannelId, guildSettings?.announcement_channel_id ?? guildSettings?.guild_channel_id);
+                } else {
+                    logger.warn(`[Announcer] Channel ${targetChannelId} not reachable for bot-direct send (code ${channelError?.code ?? 'none'}); retrying next check`, {
+                        guildId: subContext.guild_id, category: 'announcer', code: channelError?.code ?? null
+                    });
+                }
                 return null;
             }
 

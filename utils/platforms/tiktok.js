@@ -733,7 +733,7 @@ async function getUserVideosWithPuppeteer(username, limit = 10) {
         logger.info(`[TikTok API] Launching Puppeteer for ${username}`);
 
         browser = await puppeteer.launch({
-            headless: 'new',
+            headless: true,
             executablePath: process.env.CHROME_EXECUTABLE_PATH || '/usr/bin/chromium-browser',
             args: [
                 '--no-sandbox',
@@ -1185,4 +1185,17 @@ async function downloadTikTokVideo(videoUrl) {
     }
 }
 
-export { isStreamerLive, getStreamDetails, getUserVideos, getUserVideosViaTikWM, getVideoEmbed, getAccessToken, queryVideosOfficial, getUserProfile, getUserVideosWithPuppeteer, downloadTikTokVideo };
+/**
+ * Forget everything cached about one account (profile/secUid, TikWM and yt-dlp video lists, live status), so the next
+ * lookup resolves it from scratch. Used by the feed self-heal (core/feeds/self-heal.js) when its feed goes down.
+ */
+function forgetTikTokUser(username) {
+    const clean = String(username || '').replace(/^@/, '').toLowerCase();
+    if (!clean) return 0;
+    let n = 0;
+    for (const m of [userProfileCache, tikwmCache, ytdlpCache]) if (m.delete(clean)) n++;
+    for (const k of [username, clean]) if (liveStatusCache.delete(k)) n++;
+    return n;
+}
+
+export { isStreamerLive, getStreamDetails, getUserVideos, getUserVideosViaTikWM, getVideoEmbed, getAccessToken, queryVideosOfficial, getUserProfile, getUserVideosWithPuppeteer, downloadTikTokVideo, forgetTikTokUser };

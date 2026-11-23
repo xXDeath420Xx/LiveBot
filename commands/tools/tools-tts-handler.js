@@ -74,7 +74,7 @@ export async function handleSpeak(interaction) {
     });
   }
 
-  logger.info(`[TTS] Synthesizing text for ${interaction.user.tag}: "${text.substring(0, 50)}..." using voice: ${voiceName}`);
+  logger.info(`[TTS] Synthesizing ${text.length} chars for ${interaction.user.id} using voice: ${voiceName}`);
 
   try {
     const { audioPath, voiceInfo } = await speak(text, voiceName);

@@ -267,8 +267,17 @@ export async function startMusicQueueRestore({ player = state.player, client = n
            FROM music_queues WHERE instance_id IS NULL OR instance_id <> ?`, [INSTANCE_ID]);
     if (!rows) return 0;
 
+    // Only the guilds whose bot has its gateway session in THIS process (reliability phase 3: a custom-bot worker
+    // restores its own bots' queues, the bot process the rest), so two processes never restore or discard one queue.
+    let owns = () => true;
+    try {
+        const { ownedGuildPredicate } = await import('./bot-workers.js');
+        owns = await ownedGuildPredicate({ db: { query: async (sql) => [await execute(sql, []) || []] } });
+    } catch (e) { logger.warn(`[MusicRestore] could not read which guilds this process serves: ${e.message}`); }
+
     let expired = 0;
     for (const row of rows) {
+        if (!owns(row.guild_id)) continue;
         const snap = snapshotFromRow(row);
         const ageMs = Math.max(0, Number(row.age_sec) || 0) * 1000;
         if (!snap || ageMs > maxAgeMs) {
@@ -329,8 +338,8 @@ function resolveClient(guildId, botUserId, waitedMs) {
         if (usable(owner)) return owner;
         if (waitedMs < OWNER_WAIT_MS) return null;
     }
-    const any = bm?.getClientForGuild?.(guildId);
-    if (usable(any)) return any;
+    const any = bm?.getLocalClientForGuild ? bm.getLocalClientForGuild(guildId) : bm?.getClientForGuild?.(guildId);
+    if (usable(any) && !any.isRemote) return any;
     if (usable(state.restoreClient)) return state.restoreClient;
     return null;
 }

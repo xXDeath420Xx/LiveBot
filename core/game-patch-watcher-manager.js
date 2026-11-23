@@ -382,20 +382,97 @@ PROVIDERS['cod-blog'] = async function fetchCodBlog(cfg, _row) {
   return items;
 };
 
+/*
+ * Playwright's browser (audit B-4). Since the bots run as the `certifried` user (2026-11-21) Playwright looks in
+ * /var/lib/certifried/.cache/ms-playwright, where nothing was installed, so the Fortnite watchers failed every 15 min
+ * and never posted. When the expected executable is missing, the same revision is looked for in the other caches
+ * on this server (PLAYWRIGHT_FALLBACK_BROWSERS, default death's ~/.cache/ms-playwright, which certifried can read
+ * and run). If none has it, the error says exactly what to install.
+ */
+const PLAYWRIGHT_FALLBACK_ROOTS = (process.env.PLAYWRIGHT_FALLBACK_BROWSERS || '/home/death/.cache/ms-playwright')
+  .split(',').map((s) => s.trim()).filter(Boolean);
+
+/** The executable path Playwright reported missing, re-rooted onto each fallback cache. Pure. */
+export function fallbackExecutables(message, roots = PLAYWRIGHT_FALLBACK_ROOTS) {
+  const m = String(message || '').match(/Executable doesn't exist at (\S+)/);
+  if (!m) return [];
+  const i = m[1].indexOf('/ms-playwright/');
+  if (i === -1) return [];
+  const rel = m[1].slice(i + '/ms-playwright/'.length);
+  return roots.map((r) => `${r.replace(/\/+$/, '')}/${rel}`).filter((p) => p !== m[1]);
+}
+
+const LAUNCH = { headless: true, args: ['--no-sandbox', '--disable-setuid-sandbox'] };
 let _playwrightBrowser = null;
+let _executablePath = null;
 async function getBrowser() {
   if (_playwrightBrowser && _playwrightBrowser.isConnected()) return _playwrightBrowser;
   const { chromium } = await import('playwright');
-  _playwrightBrowser = await chromium.launch({
-    headless: true,
-    args: ['--no-sandbox', '--disable-setuid-sandbox'],
-  });
-  return _playwrightBrowser;
+  try {
+    _playwrightBrowser = await chromium.launch({ ...LAUNCH, ...(_executablePath ? { executablePath: _executablePath } : {}) });
+    return _playwrightBrowser;
+  } catch (err) {
+    if (!/Executable doesn't exist/.test(err.message)) throw err;
+    const fs = await import('node:fs');
+    for (const candidate of fallbackExecutables(err.message)) {
+      try { fs.accessSync(candidate, fs.constants.X_OK); } catch { continue; }
+      _executablePath = candidate;
+      logger.info(`[GamePatchWatcher] Playwright browser not installed for this account; using ${candidate}`);
+      _playwrightBrowser = await chromium.launch({ ...LAUNCH, executablePath: candidate });
+      return _playwrightBrowser;
+    }
+    const e = new Error(`Playwright's headless Chromium is not installed for the ${process.env.USER || 'bot'} account `
+      + `(HOME ${process.env.HOME || '?'}), so the fortnite.com news page cannot be read. Install it once as that user: `
+      + `npx playwright install chromium-headless-shell (root: /home/death/migration/root-pending/audit-fixes-2026-11-22.sh step 8).`);
+    e.code = 'PLAYWRIGHT_BROWSER_MISSING';
+    throw e;
+  }
+}
+
+/*
+ * fortnite.com answers this server's address with a Cloudflare challenge (403, even to the headless browser:
+ * 2026-11-22 14:29, "index loaded status=403", 0 articles). Then the same news list comes from Google News' RSS
+ * search for site:fortnite.com/news (free, no key): titles, dates and links to the articles. Item ids are built from
+ * the article title in BOTH paths, so a poll that gets through to fortnite.com and one that falls back never post the
+ * same article twice. Exported for tests.
+ */
+export const FORTNITE_NEWS_RSS = 'https://news.google.com/rss/search?q=site:fortnite.com/news&hl=en-US&gl=US&ceid=US:en';
+export function fortniteNewsTitle(title) {
+  return String(title || '').replace(/\s+[-|]\s+Fortnite\s*$/i, '').trim();
+}
+export function fortniteNewsId(title) {
+  return 'fortnite:' + fortniteNewsTitle(title).toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+}
+export function fortniteFallbackItems(rssItems, cap = 6) {
+  const t = (x) => Date.parse(x?.posted_at || '') || 0;
+  return (rssItems || [])
+    .filter((it) => it?.title && it?.url && !/^2FA$/i.test(fortniteNewsTitle(it.title)))
+    .sort((a, b) => t(b) - t(a))
+    .slice(0, cap)
+    .map((it) => ({ id: fortniteNewsId(it.title), title: fortniteNewsTitle(it.title), description: '', image: null, url: it.url, posted_at: it.posted_at || null }));
+}
+let fortniteFallbackLogged = false;
+async function fortniteNewsFallback(cap, why) {
+  if (!fortniteFallbackLogged) {
+    fortniteFallbackLogged = true;
+    logger.info(`[GamePatchWatcher][fortnite-news] ${why}; reading the fortnite.com news list from Google News RSS instead`);
+  }
+  const items = fortniteFallbackItems(await PROVIDERS['rss']({ url: FORTNITE_NEWS_RSS, maxItems: 40 }, null), cap);
+  logger.info(`[GamePatchWatcher][fortnite-news] returning ${items.length} items (Google News RSS)`);
+  return items;
 }
 
 PROVIDERS['fortnite-news'] = async function fetchFortniteNews(cfg, _row) {
+  const cap = cfg.maxArticles || 6;
+  let browser;
+  try {
+    browser = await getBrowser();
+  } catch (err) {
+    if (err.code !== 'PLAYWRIGHT_BROWSER_MISSING') throw err;
+    logger.warn(`[GamePatchWatcher][fortnite-news] ${err.message}`);
+    return fortniteNewsFallback(cap, 'no browser for this account');
+  }
   // fortnite.com/news is an SPA behind Cloudflare; need real browser rendering.
-  const browser = await getBrowser();
   const ctx = await browser.newContext({
     userAgent: 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Safari/537.36',
     viewport: { width: 1280, height: 900 },
@@ -405,6 +482,7 @@ PROVIDERS['fortnite-news'] = async function fetchFortniteNews(cfg, _row) {
     logger.info('[GamePatchWatcher][fortnite-news] navigating to fortnite.com/news');
     const resp = await page.goto('https://www.fortnite.com/news', { waitUntil: 'domcontentloaded', timeout: 45000 });
     logger.info(`[GamePatchWatcher][fortnite-news] index loaded status=${resp?.status()} title="${await page.title()}"`);
+    if (resp && resp.status() >= 400) return await fortniteNewsFallback(cap, `fortnite.com answered ${resp.status()} (Cloudflare challenge)`);
     await page.waitForLoadState('networkidle', { timeout: 30000 }).catch(() => {
       logger.warn('[GamePatchWatcher][fortnite-news] networkidle timed out on index — proceeding anyway');
     });
@@ -420,7 +498,6 @@ PROVIDERS['fortnite-news'] = async function fetchFortniteNews(cfg, _row) {
     logger.info(`[GamePatchWatcher][fortnite-news] found ${handles.length} anchors, ${slugs.length} unique article slugs`);
 
     const items = [];
-    const cap = cfg.maxArticles || 6;
     for (const slug of slugs.slice(0, cap)) {
       const fullUrl = 'https://www.fortnite.com' + slug;
       try {
@@ -435,11 +512,12 @@ PROVIDERS['fortnite-news'] = async function fetchFortniteNews(cfg, _row) {
         const description = await descEl.getAttribute('content').catch(() => '');
         const image = await imgEl.getAttribute('content').catch(() => null);
 
-        items.push({ id: fullUrl, title, description: description || '', image, url: fullUrl });
+        items.push({ id: fortniteNewsId(title), title: fortniteNewsTitle(title), description: description || '', image, url: fullUrl });
       } catch (err) {
         logger.warn(`[GamePatchWatcher][fortnite-news] could not render ${fullUrl}: ${err.message}`);
       }
     }
+    if (!items.length) return await fortniteNewsFallback(cap, 'fortnite.com gave no articles');
     logger.info(`[GamePatchWatcher][fortnite-news] returning ${items.length} items`);
     return items;
   } finally {

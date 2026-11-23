@@ -17,6 +17,7 @@
 import cron from 'node-cron';
 import logger from '../utils/logger.js';
 import { reconcileCamps } from '../core/voice-camp-manager.js';
+import { reconcilePins } from '../core/voice-pin.js';
 
 let task = null;
 
@@ -29,6 +30,8 @@ export function startVoiceCampReconciler(player) {
   task = cron.schedule('*/2 * * * *', () => {
     reconcileCamps(player).catch(err =>
       logger.error(`[VoiceCamp] reconcile threw: ${err.message}`));
+    // Pinned channels (/voice join) get the same safety net: a silent drop is rejoined while people remain.
+    reconcilePins().catch(err => logger.error(`[VoicePin] reconcile threw: ${err.message}`));
   });
   logger.info('[VoiceCamp] camp reconciler scheduled every 2 minutes');
   return task;

@@ -18,7 +18,7 @@ async function main() {
 
     // 2. Scrape RecoCards
     console.log('Launching browser...');
-    const browser = await puppeteer.launch({ headless: 'new', args: ['--no-sandbox'] });
+    const browser = await puppeteer.launch({ headless: true, args: ['--no-sandbox'] });
     const page = await browser.newPage();
     await page.setViewport({ width: 1920, height: 1080 });
 

@@ -1,3 +1,4 @@
+import { registerInvalidator, publishInvalidate } from './cache-bus.js';
 import { PermissionFlagsBits, MessageFlags, MessageFlagsBitField } from 'discord.js';
 import pool from '../utils/db.js';
 import configCache from '../utils/configCache.js';
@@ -261,8 +262,12 @@ export function applyReplyPolicy(interaction, restriction) {
     return policy;
 }
 
-export function invalidate(guildId, commandName) {
+function invalidateInProcess(guildId, commandName) {
     configCache.invalidate('cmd_restrict', `${guildId}:${commandName}`);
 }
 
 export default { getRestriction, evaluate, ephemeralPreference, replyPolicy, applyReplyPolicy, invalidate };
+
+// Every process drops its copy when any process invalidates (cache bus (reliability phase 2), core/cache-bus.js).
+export function invalidate(...args) { const r = invalidateInProcess(...args); publishInvalidate('core/command-restrictions.js#invalidate', args); return r; }
+registerInvalidator('core/command-restrictions.js#invalidate', invalidateInProcess);

@@ -46,6 +46,9 @@ export const CONTROL_EVENT_TYPES = [
         sample: s({ user: SAMPLE_USER, message: 'Spam links', metadata: { moderator: 'QuietMod', reason: 'Spam links' } }) },
     { type: 'mod.timeout', label: 'Viewer timed out', group: 'Moderation', platforms: ['twitch', 'kick'], fields: ['user', 'amount', 'message'],
         sample: s({ user: SAMPLE_USER, amount: 600, currency: 'seconds', message: 'Calm down', metadata: { moderator: 'QuietMod', reason: 'Calm down', seconds: 600 } }) },
+    // Raised by CertiFried's own chat filters when a rule times a viewer out (services/certifried-bot/filter-punish.js).
+    { type: 'mod.filter', label: 'Chat filter timed out a viewer', group: 'Moderation', platforms: ['twitch', 'kick'], fields: ['user', 'amount', 'message'],
+        sample: s({ user: SAMPLE_USER, amount: 600, currency: 'seconds', message: 'Links', metadata: { rule: 'links', action: 'timeout', seconds: 600, ok: true, error: null, offence: 2 } }) },
     { type: 'mod.unban', label: 'Viewer unbanned', group: 'Moderation', platforms: ['twitch'], fields: ['user'],
         sample: s({ user: SAMPLE_USER, metadata: { moderator: 'QuietMod' } }) },
     { type: 'mod.delete', label: 'Chat message deleted', group: 'Moderation', platforms: ['twitch'], fields: ['user'],
@@ -238,6 +241,8 @@ export function describeControl(ev) {
     switch (ev.type) {
         case 'mod.ban': return `${who} was banned${m.moderator ? ` by ${m.moderator}` : ''}`;
         case 'mod.timeout': return `${who} was timed out${ev.amount ? ` for ${ev.amount} s` : ''}`;
+        case 'mod.filter': return m.ok === false ? `The chat filter could not time out ${who} (${ev.message || m.rule}): ${m.error || 'refused'}`
+            : `${who} was timed out by the chat filter${ev.amount ? ` for ${ev.amount} s` : ''} (${ev.message || m.rule})`;
         case 'mod.unban': return `${who} was unbanned`;
         case 'mod.delete': return `A message from ${who} was deleted`;
         case 'mod.clear': return m.scope === 'user' ? `${who}'s messages were cleared` : 'Chat was cleared';

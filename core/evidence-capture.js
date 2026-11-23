@@ -307,6 +307,28 @@ export async function purgeUserEvidenceCache(userId) {
     return rows.length;
 }
 
+/**
+ * Remove every cached image copy of one server's messages (the departed-server purge,
+ * core/departed-message-purge.js). Only paths inside the cache directory are touched
+ * (resolveCachePath); the rows themselves go with their message_logs rows.
+ * @returns {Promise<number>} cached files listed for removal
+ */
+export async function purgeGuildEvidenceCache(guildId) {
+    const [rows] = await pool.execute(
+        `SELECT ma.id, ma.cache_path
+           FROM message_attachments ma
+           JOIN message_logs ml ON ml.id = ma.message_log_id
+          WHERE ml.guild_id = ? AND ma.cache_path IS NOT NULL`,
+        [guildId]
+    );
+    for (const row of rows) await removeCached(row.cache_path);
+    for (let i = 0; i < rows.length; i += 500) {
+        const ids = rows.slice(i, i + 500).map(r => r.id);
+        await pool.execute(`UPDATE message_attachments SET cache_path = NULL WHERE id IN (${ids.map(() => '?').join(',')})`, ids);
+    }
+    return rows.length;
+}
+
 // ─── Re-hosting on delete ──────────────────────────────────────────────────────────────────
 
 async function resolveEvidenceChannel(guild, channelId) {
@@ -578,5 +600,5 @@ export function describeAttachments(evidence, fallback = []) {
 
 export default {
     getEvidenceConfig, captureAttachments, preserveDeletedAttachments, preserveBulkDeletedAttachments,
-    pruneEvidenceCache, purgeUserEvidenceCache, describeAttachments, CACHE_DIR,
+    pruneEvidenceCache, purgeUserEvidenceCache, purgeGuildEvidenceCache, describeAttachments, CACHE_DIR,
 };

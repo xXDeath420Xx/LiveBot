@@ -2,16 +2,13 @@ import axios from 'axios';
 import { XMLParser } from 'fast-xml-parser';
 import logger from '../logger.js';
 
-// Tweets come from FxTwitter's profile timeline first (fetchViaFxTimeline). These RSS sources are only a
-// fallback: as of 2026-10 every one of them was unreachable from the server or redirected away.
-const RSS_SOURCES = [
-    // Nitter instances (try various ones)
-    { type: 'nitter', url: 'https://nitter.poast.org/{username}/rss' },
-    { type: 'nitter', url: 'https://nitter.privacydev.net/{username}/rss' },
-    { type: 'nitter', url: 'https://nitter.net/{username}/rss' },
-    { type: 'nitter', url: 'https://nitter.cz/{username}/rss' },
-    { type: 'nitter', url: 'https://nitter.woodland.cafe/{username}/rss' }
-];
+// Tweets come from FxTwitter's profile timeline (fetchViaFxTimeline). The public Nitter mirrors this used to fall back
+// to are all gone (2026-11-22 audit: every one failed on every try, adding 5 timed-out requests to each FxTwitter
+// miss), so the list is empty unless TWITTER_RSS_MIRRORS names working ones ("https://host/{username}/rss,...").
+export function rssSourcesFrom(spec = process.env.TWITTER_RSS_MIRRORS || '') {
+    return String(spec).split(',').map(s => s.trim()).filter(s => /^https:\/\/[^\s]+\{username\}/.test(s)).map(url => ({ type: 'nitter', url }));
+}
+const RSS_SOURCES = rssSourcesFrom();
 
 // Track which instances are working
 const instanceHealth = new Map();
@@ -48,6 +45,7 @@ function isSourceOnCooldown(sourceUrl) {
  * Fetch tweets via RSS sources (Nitter/RssBridge)
  */
 async function fetchViaRSS(username, count = 10) {
+    if (!RSS_SOURCES.length) return [];
     const errors = [];
 
     for (const source of RSS_SOURCES) {
@@ -280,39 +278,80 @@ function fxStatusToTweet(status, username) {
  * were reposted). The public Nitter instances below are mostly gone, so this is the primary source.
  */
 async function fetchViaFxTimeline(username, count = 10) {
-    try {
-        const { data } = await axios.get(`https://api.fxtwitter.com/2/profile/${encodeURIComponent(username)}/statuses`, {
-            timeout: 15000,
-            headers: { 'User-Agent': 'CertiFriedBot/1.0 (+https://certifriedmultitool.com)' },
-        });
-        const results = Array.isArray(data?.results) ? data.results : [];
-        return results.slice(0, count).map(status => fxStatusToTweet(status, username));
-    } catch (error) {
-        logger.warn(`[Twitter API] FxTwitter timeline failed for ${username}: ${error.response?.status || error.code || error.message}`);
-        return [];
+    const r = await fetchFxTimelineDetailed(username, count);
+    return r.tweets;
+}
+
+// FxTwitter's timeline answers a random ~25-40 % of requests with 404 (measured 2026-11-21: 9 of 30 requests
+// for an account that exists; 2026-11-22: 40 % for one account, in runs), and 5xx now and then. A failed fetch used
+// to mean a whole missed cycle (5 min later). Retried here with a widening jittered pause (about 1, 2, 4 s); when
+// every try was a 404, one more after FX_LATE_RETRY_MS, because the 404s come in short runs. A real "no such
+// account" keeps answering 404 and still fails, as a soft failure (status 404) the feed logs quietly.
+const FX_ATTEMPTS = 4;
+export const FX_LATE_RETRY_MS = 20_000;
+const RETRYABLE = new Set([404, 500, 502, 503, 504, 520, 522, 524]);
+const pause = (ms) => new Promise(r => setTimeout(r, ms));
+const backoffMs = (i) => 500 * 2 ** (i - 1) + Math.floor(Math.random() * 500);
+
+/** Same as fetchViaFxTimeline, with the outcome: { tweets, ok, status, attempts }. */
+async function fetchFxTimelineDetailed(username, count = 10, { attempts = FX_ATTEMPTS, get = axios.get, wait = pause, lateRetryMs = FX_LATE_RETRY_MS } = {}) {
+    let last = null;
+    let all404 = true;
+    const total = attempts + (lateRetryMs > 0 ? 1 : 0);
+    for (let i = 1; i <= total; i++) {
+        if (i > attempts && !all404) break;       // the late try is only for a run of 404s
+        try {
+            const { data } = await get(`https://api.fxtwitter.com/2/profile/${encodeURIComponent(username)}/statuses`, {
+                timeout: 15000,
+                headers: { 'User-Agent': 'CertiFriedBot/1.0 (+https://certifriedmultitool.com)' },
+            });
+            const results = Array.isArray(data?.results) ? data.results : [];
+            if (i > 1) logger.debug(`[Twitter API] FxTwitter timeline for ${username} answered on attempt ${i}`);
+            return { tweets: results.slice(0, count).map(status => fxStatusToTweet(status, username)), ok: true, status: 200, attempts: i };
+        } catch (error) {
+            last = error.response?.status || error.code || error.message;
+            if (error.response?.status !== 404) all404 = false;
+            const retry = RETRYABLE.has(error.response?.status) || ['ECONNRESET', 'ETIMEDOUT', 'ECONNABORTED', 'EAI_AGAIN'].includes(error.code);
+            if (!retry || i === total) break;
+            await wait(i === attempts ? lateRetryMs : backoffMs(i));
+        }
     }
+    // A 404 run is FxTwitter's own flapping (or a deleted / protected account): not an error of ours.
+    (last === 404 ? logger.info : logger.warn)(`[Twitter API] FxTwitter timeline failed for ${username}: ${last}${last === 404 ? ' (FxTwitter answers 404 in runs; the next check retries)' : ''}`);
+    return { tweets: [], ok: false, status: last, attempts: Math.min(total, attempts + (all404 && lateRetryMs > 0 ? 1 : 0)) };
 }
 
 async function getUserTweets(username, count = 10) {
+    return (await getUserTweetsDetailed(username, count)).tweets;
+}
+
+/**
+ * Tweets plus whether the fetch worked: { tweets, ok, source, error }. `maxAgeMs` caps how old a cached answer
+ * may be (the adaptive X poller asks for fresher data than the 2-minute default when an account is hot).
+ */
+async function getUserTweetsDetailed(username, count = 10, { maxAgeMs = CACHE_DURATION } = {}) {
     username = username.replace(/^@/, '').toLowerCase();
 
     // Check cache
     const cached = userCache.get(`tweets:${username}`);
-    if (cached && Date.now() - cached.timestamp < CACHE_DURATION) {
+    if (cached && Date.now() - cached.timestamp < Math.min(maxAgeMs, CACHE_DURATION)) {
         logger.debug(`[Twitter API] Using cached tweets for ${username}`);
-        return cached.data;
+        return { tweets: cached.data, ok: true, source: 'cache' };
     }
 
-    // FxTwitter first; the Nitter RSS mirrors only as a fallback
-    let tweets = await fetchViaFxTimeline(username, count);
-    if (!tweets.length) tweets = await fetchViaRSS(username, count);
+    // FxTwitter first; RSS mirrors only when TWITTER_RSS_MIRRORS names some
+    const fx = await fetchFxTimelineDetailed(username, count);
+    let tweets = fx.tweets;
+    let source = 'fxtwitter';
+    if (!tweets.length && RSS_SOURCES.length) { tweets = await fetchViaRSS(username, count); source = 'rss'; }
     if (tweets && tweets.length > 0) {
         userCache.set(`tweets:${username}`, { data: tweets, timestamp: Date.now() });
-        return tweets;
+        return { tweets, ok: true, source };
     }
 
-    logger.warn(`[Twitter API] Could not fetch tweets for ${username}`);
-    return [];
+    // An account with no posts at all answers 200 with an empty list: that is not a failure.
+    if (!fx.ok && fx.status !== 404) logger.warn(`[Twitter API] Could not fetch tweets for ${username}`);
+    return { tweets: [], ok: fx.ok, source, status: fx.status, soft: fx.status === 404, error: fx.ok ? null : `FxTwitter ${fx.status}` };
 }
 
 /**
@@ -474,6 +513,8 @@ function extractMediaFromHtml(html) {
 
 export {
     getUserTweets,
+    getUserTweetsDetailed,
+    fetchFxTimelineDetailed,
     fxStatusToTweet,
     getUserProfile,
     validateUser,

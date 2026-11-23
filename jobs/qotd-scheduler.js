@@ -52,7 +52,7 @@ export function startQOTDScheduler(client) {
                         if (global.botManager && channelConfig.guild_id) {
                             const botId = global.botManager.guildBotMapping.get(channelConfig.guild_id);
                             if (botId) {
-                                botClient = global.botManager.clients.get(botId) || client;
+                                botClient = global.botManager.getClient(botId) || client;
                             }
                         }
 

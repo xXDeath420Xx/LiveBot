@@ -1,0 +1,69 @@
+# Logging stack: Loki + Grafana Alloy + an Alertmanager for log alerts. Runs as death (docker group), no root.
+# Installed by ops/logging/install.sh into /home/death/logging (configs copied, data and secrets stay there).
+# Everything listens on 127.0.0.1 only. Images pinned to releases at least 14 days old (2026-11-21).
+name: logging
+
+x-common: &common
+  restart: unless-stopped
+  user: "1001:1001"
+  cpu_shares: 128
+  logging:
+    driver: json-file
+    options: { max-size: "10m", max-file: "3" }
+
+services:
+  loki:
+    <<: *common
+    image: grafana/loki:3.7.9
+    command: ["-config.file=/etc/loki/loki.yaml", "-target=all"]
+    ports: ["127.0.0.1:3100:3100"]
+    volumes:
+      - ./loki.yaml:/etc/loki/loki.yaml:ro
+      - ./rules:/etc/loki/rules:ro
+      - ./data/loki:/loki
+    mem_limit: 1536m
+    cpus: 1.5
+
+  alloy:
+    <<: *common
+    image: grafana/alloy:v1.21.3
+    command:
+      - run
+      - --server.http.listen-addr=0.0.0.0:12345
+      - --storage.path=/alloy-data
+      - --disable-reporting
+      - /etc/alloy/config.alloy
+    # adm (4) reads nginx, mail and MariaDB logs; systemd-journal (999) reads the journal. Both read-only mounts.
+    group_add: ["4", "999"]
+    ports: ["127.0.0.1:12345:12345"]
+    volumes:
+      - ./config.alloy:/etc/alloy/config.alloy:ro
+      - ./data/alloy:/alloy-data
+      - /var/lib/certifried/.pm2:/logs/certifried-pm2:ro
+      - /home/death/.pm2:/logs/death-pm2:ro
+      - /home/death/YourMafia/v3/storage/logs:/logs/yourmafia:ro
+      - /srv/windrose/server-files/R5/Saved/Logs:/logs/windrose:ro
+      - /srv/windrose/server-files/windrose_plus_data:/logs/windrose-plus:ro
+      - ./state:/logs/state:ro
+      - /var/log:/var/log:ro
+      - /run/log/journal:/run/log/journal:ro
+      - /etc/machine-id:/etc/machine-id:ro
+    depends_on: [loki]
+    mem_limit: 512m
+    cpus: 1
+
+  alertmanager:
+    <<: *common
+    image: prom/alertmanager:v0.34.2
+    command:
+      - --config.file=/etc/alertmanager/alertmanager.yml
+      - --storage.path=/alertmanager
+      - --cluster.listen-address=
+      - --web.listen-address=0.0.0.0:9093
+    ports: ["127.0.0.1:9097:9093"]
+    volumes:
+      - ./alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+      - ./secrets:/etc/alertmanager/secrets:ro
+      - ./data/alertmanager:/alertmanager
+    mem_limit: 128m
+    cpus: 0.5

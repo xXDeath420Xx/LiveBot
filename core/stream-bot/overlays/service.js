@@ -13,6 +13,8 @@
  *     report(overlay, body)             the page acknowledges a dispatch
  *     isConnected(profileId, capability?)  an overlay page open in OBS (previews on the dashboard do not count)
  *     testAlert(profileId, overlayId, key, amount) → { sent }   the Overlays tab's Test buttons
+ *     replayAlert(profileId, ev) → { sent, reason? }   Studio Web's Replay: a stored event's alert again (nothing counted)
+ *     previewAlert(overlay, config, key, amount) → { alert, general } | null   the editor's preview of unsaved settings
  *     changeGoal(profileId, overlayId, mode, n) → { ok, current, target }   the "Change a goal" action and the dashboard
  *     invalidate(overlayId, { closeAll })  settings saved (pages restyle at once) or key regenerated (pages closed)
  *     onStudioRequest(conn, method)     'overlays.list' → { overlays: [{ id, type, name, sourceName, url, width, height, audio }] }
@@ -24,6 +26,11 @@
  *     labelValues(overlay) / labelText(overlay, key)   stream labels, also as plain text for OBS text sources
  *     onHeart(profileId, view)          Studio 0.2.14: a heart-rate reading (core/stream-bot/heart, at most once a second) to
  *                                       the profile's Heart rate overlays; heartView(profileId) gives a page its first state
+ *     use(plugin)                       wave 4b (core/stream-bot/wave4b): a plugin owns more overlay types and hooks into pages.
+ *                                       Every hook is optional: types[], bind(svc) (svc = { forProfile, all, sendAll, invalidate,
+ *                                       entry }), pageConfig(o, cfg), initialState(o), onAttach(entry, client, { preview }),
+ *                                       onEvent(profileId, ev), wantsChat(), onChat(profileId, r), test(o) (frames sent as 'ext'),
+ *                                       stale(profileId), tick() (every 5 s), stop(). A hook that throws never breaks the service.
  *
  * Widgets (widgets.js holds their rules): train (Twitch hype train bar and a sub train across Twitch, Kick and YouTube),
  * tipjar (a running total kept in the overlay's state like a goal, reset when the stream goes live), credits (this stream's
@@ -40,15 +47,17 @@
  * (utils/piper-tts.js, offline on this server) and played by the page like an alert sound.
  */
 import crypto from 'node:crypto';
-import { overlayType, typesFor, alertKeyFor, alertAmount, pickVariation, sampleFor, goalIncrement, withDefaults, ALERT_KINDS, LIMITS, FONTS, LABEL_KEYS } from './config.js';
+import { overlayType, typesFor, alertKeyFor, alertAmount, pickVariation, sampleFor, goalIncrement, withDefaults, ALERT_KINDS, LIMITS, FONTS, LABEL_KEYS, LABEL_TITLE } from './config.js';
+import { summarise, SESSION_TYPES } from '../session.js';
 import { visibleFor } from './chat.js';
 import { splitEmotes } from './emotes.js';
 import {
-    jarAmount, trainIncrement, hypeView, twitchPollView, predictionView, chatPollView, creditsFrom, labelLine, labelText as labelTextOf,
+    jarAmount, trainIncrement, hypeView, twitchPollView, predictionView, chatPollView, creditsFrom, labelLine, sessionLine, goalLine, labelText as labelTextOf,
     blockedText, sampleFrames, money,
 } from './widgets.js';
 import { describeEvent, publicEvent } from '../events.js';
 import { TEXT_SIZES, MEDIA_SIZES } from './actions.js';
+import { createExtraWidgets } from './extra-widgets.js';
 
 export const SERVICE_LIMITS = Object.freeze({
     clientsPerOverlay: 6, chatRing: 60, ttsPending: 6, ttsCache: 40, ttsTtlMs: 10 * 60_000, ttsWaitMs: 20_000, channelCacheMs: 60_000,
@@ -58,13 +67,13 @@ export const SERVICE_LIMITS = Object.freeze({
 });
 const GOAL_TYPES = new Set(['follow', 'sub', 'resub', 'gift_sub', 'cheer', 'bits.used', 'tip']);
 const JAR_TYPES = new Set(['tip', 'cheer', 'bits.used', 'kicks.gifted']);
-const LABEL_TYPES = new Set(['follow', 'sub', 'resub', 'gift_sub', 'membership', 'tip', 'cheer', 'stream.online']);
+const LABEL_TYPES = new Set(['follow', 'sub', 'resub', 'gift_sub', 'membership', 'tip', 'cheer', 'bits.used', 'raid', 'stream.online']);
 const THIRD_PARTY = /^img\/(7tv|bttv|ffz)-emote\//;
 
 export function createOverlayService({
     store, ostore, sounds = null, media = null, render = null, nowPlaying = () => null, synthesize = null, images = null,
     logger = null, now = () => Date.now(), baseUrl = 'https://certifriedmultitool.com', limits = {}, timers = true,
-    twitchFeatures = null, viewerCounts = null, emotes = null, chatPolls = () => null, heartView = null,
+    twitchFeatures = null, viewerCounts = null, emotes = null, chatPolls = () => null, heartView = null, random = Math.random,
 } = {}) {
     const L = { ...SERVICE_LIMITS, ...limits };
     const log = (level, msg, meta) => { try { logger?.[level]?.(`[StreamBotOverlay] ${msg}`, meta); } catch { /* ignore */ } };
@@ -90,6 +99,17 @@ export function createOverlayService({
     const forProfile = (profileId) => [...entries.values()].filter((e) => e.overlay.profileId === Number(profileId) && e.clients.size);
     const live = (e) => [...e.clients].filter((c) => !c.preview).length;
     const sendAll = (e, event, data) => { let n = 0; for (const c of e.clients) { try { if (c.send(event, data) !== false) n++; } catch { /* closed */ } } return n; };
+    // Wave 3 (extra-widgets.js): Stream Boss state, Sponsors' images, Clock.
+    const extra = createExtraWidgets({ ostore, media, persist: (...a) => persistState(...a), entries, sendAll, now, log });
+    // Wave 4b plugins (use() below): the Leaderboard and Custom widget overlay types, countdowns sent again to a page that reloads.
+    const plugins = [];
+    const pluginFor = (type) => plugins.find((p) => Array.isArray(p.types) && p.types.includes(type)) || null;
+    function callAll(name, ...args) {
+        for (const p of plugins) {
+            if (typeof p[name] !== 'function') continue;
+            try { const r = p[name](...args); if (r && typeof r.catch === 'function') r.catch((err) => log('warn', `plugin ${name} failed`, { error: err?.message })); } catch (err) { log('warn', `plugin ${name} failed`, { error: err?.message }); }
+        }
+    }
 
     // ── what a page needs to draw ──
     function pageConfig(o) {
@@ -98,8 +118,14 @@ export function createOverlayService({
         const cfg = JSON.parse(JSON.stringify(o.config || {}));
         if (cfg.general) cfg.general.fontCss = fontCss(cfg.general.font);
         else if (cfg.font) cfg.fontCss = fontCss(cfg.font);
-        if (o.type === 'alerts') delete cfg.alerts;   // the page gets each alert's settings with the alert itself
-        return { type: o.type, label: t?.label || o.type, config: cfg, textSizes: TEXT_SIZES, mediaSizes: MEDIA_SIZES, canvasFont: fontCss(o.config?.font || o.config?.general?.font) };
+        if (o.type === 'alerts') {
+            delete cfg.alerts;   // the page gets each alert's settings with the alert itself
+            // Custom code never goes to the page: it loads the sandboxed frame by URL (the route decides whether it may).
+            if (cfg.general?.code) cfg.general.code = { enabled: !!cfg.general.code.enabled };
+        }
+        try { pluginFor(o.type)?.pageConfig?.(o, cfg); } catch (err) { log('warn', 'plugin pageConfig failed', { error: err?.message }); }
+        return { type: o.type, label: t?.label || o.type, config: cfg, textSizes: TEXT_SIZES, mediaSizes: MEDIA_SIZES, canvasFont: fontCss(o.config?.font || o.config?.general?.font),
+            ...(o.type === 'labels' ? { labelTitles: LABEL_TITLE } : {}) };
     }
 
     const eventItem = (ev) => ({ id: ev.id ?? null, type: ev.type, platform: ev.platform, name: ev.user?.name || null, text: describeEvent(ev).slice(0, 200), at: ev.occurredAt || new Date(now()).toISOString() });
@@ -109,7 +135,8 @@ export function createOverlayService({
             switch (o.type) {
                 case 'events': {
                     const rows = await store.listEvents(o.profileId, { limit: 60, includeTest: false });
-                    return { items: rows.filter((r) => o.config.types.includes(r.type)).slice(0, o.config.max).map((r) => eventItem(publicEvent(r, r.id))) };
+                    // A backfilled row with no viewer (core/stream-bot/backfill.js: counted, name never stored) is not a recent event to show.
+                    return { items: rows.filter((r) => o.config.types.includes(r.type) && !(r.metadata?.backfilled && !r.user?.name)).slice(0, o.config.max).map((r) => eventItem(publicEvent(r, r.id))) };
                 }
                 case 'goal': {
                     const g = (await goalsFor(o.profileId)).find((x) => x.id === o.id);
@@ -126,7 +153,8 @@ export function createOverlayService({
                 case 'labels': return { values: await labelValues(o) };
                 case 'viewers': return { counts: await countsFor(o.profileId) };
                 case 'heartrate': return { heart: heartOf(o.profileId) };
-                default: return {};
+                case 'boss': case 'sponsors': case 'clock': return await extra.initialState(o);
+                default: { const p = pluginFor(o.type); return p?.initialState ? await p.initialState(o) : {}; }
             }
         } catch (err) {
             log('warn', 'initial state failed', { overlayId: o.id, error: err?.message });
@@ -260,21 +288,47 @@ export function createOverlayService({
         for (const e of forProfile(profileId)) if (e.overlay.type === 'poll') sendAll(e, 'poll', pollState(profileId));
     }
 
-    // stream labels
+    // stream labels (Studio Web, 2026-11-22: latest cheer, raid and gifter, top donor and gifter, this stream's numbers, a goal)
     async function labelValues(o) {
         const pid = o.profileId;
         const scope = o.config?.topCheerScope || 'stream';
         const hit = labelCache.get(pid);
-        if (hit && hit.scope === scope && now() - hit.at < L.labelsCacheMs) return pick(hit.values, o);
-        const start = scope === 'stream' ? (await ostore.lastStreamStart(pid, new Date(now() - L.creditsLookbackMs)).catch(() => null)) || new Date(now() - L.creditsFallbackMs) : null;
-        const [f, s, t, c] = await Promise.all([
-            ostore.latestEvent(pid, ['follow']).catch(() => null),
-            ostore.latestEvent(pid, ['sub', 'resub', 'gift_sub', 'membership'], { where: (e) => !(e.type === 'sub' && e.metadata?.isGift) && !(e.type === 'membership' && (e.platform !== 'youtube' || e.metadata?.kind === 'gift')) }).catch(() => null),
-            ostore.latestEvent(pid, ['tip'], { where: (e) => e.metadata?.kind !== 'jewels' }).catch(() => null),
-            ostore.biggestEvent(pid, 'cheer', start).catch(() => null),
-        ]);
-        const values = { latest_follower: labelLine('latest_follower', f), latest_sub: labelLine('latest_sub', s), latest_tip: labelLine('latest_tip', t), top_cheer: labelLine('top_cheer', c) };
-        labelCache.set(pid, { at: now(), values, scope });
+        let values = hit && hit.scope === scope && now() - hit.at < L.labelsCacheMs ? hit.values : null;
+        if (!values) {
+            const streamStart = (await ostore.lastStreamStart(pid, new Date(now() - L.creditsLookbackMs)).catch(() => null)) || new Date(now() - L.creditsFallbackMs);
+            const start = scope === 'stream' ? streamStart : null;
+            const none = () => null;
+            const [f, s, t, c, lc, lr, lg, events, allTip, allGift] = await Promise.all([
+                ostore.latestEvent(pid, ['follow']).catch(none),
+                ostore.latestEvent(pid, ['sub', 'resub', 'gift_sub', 'membership'], { where: (e) => !(e.type === 'sub' && e.metadata?.isGift) && !(e.type === 'membership' && (e.platform !== 'youtube' || e.metadata?.kind === 'gift')) }).catch(none),
+                ostore.latestEvent(pid, ['tip'], { where: (e) => e.metadata?.kind !== 'jewels' }).catch(none),
+                ostore.biggestEvent(pid, 'cheer', start).catch(none),
+                ostore.latestEvent(pid, ['cheer', 'bits.used'], { where: (e) => e.type === 'cheer' || (e.metadata?.kind !== 'cheer' && Number(e.amount) > 0) }).catch(none),
+                ostore.latestEvent(pid, ['raid']).catch(none),
+                ostore.latestEvent(pid, ['gift_sub']).catch(none),
+                ostore.eventsSince ? ostore.eventsSince(pid, streamStart, SESSION_TYPES, 5000).catch(() => []) : [],
+                scope === 'all' && ostore.topActor ? ostore.topActor(pid, ['tip']).catch(none) : null,
+                scope === 'all' && ostore.topActor ? ostore.topActor(pid, ['gift_sub']).catch(none) : null,
+            ]);
+            const sum = summarise(events || [], { since: streamStart });
+            const tip = scope === 'all' ? allTip : sum.top.tipper && { name: sum.top.tipper.name, amount: sum.top.tipper.amount, currency: sum.top.tipper.currency };
+            const gift = scope === 'all' ? allGift : sum.top.gifter && { name: sum.top.gifter.name, amount: sum.top.gifter.count };
+            values = {
+                latest_follower: labelLine('latest_follower', f), latest_sub: labelLine('latest_sub', s), latest_tip: labelLine('latest_tip', t), top_cheer: labelLine('top_cheer', c),
+                latest_cheer: labelLine('latest_cheer', lc), latest_raid: labelLine('latest_raid', lr), latest_gifter: labelLine('latest_gifter', lg),
+                top_donor: labelLine('top_donor', tip), top_gifter: labelLine('top_gifter', gift),
+                session_followers: sessionLine('session_followers', sum), session_subs: sessionLine('session_subs', sum),
+                session_bits: sessionLine('session_bits', sum), session_tips: sessionLine('session_tips', sum),
+            };
+            labelCache.set(pid, { at: now(), values, scope });
+        }
+        const items = o.config?.items || LABEL_KEYS;
+        if (items.includes('goal_progress')) {
+            const goalsList = await goalsFor(pid).catch(() => []);
+            const want = o.config?.goalId;
+            const g = want === '' || want == null ? goalsList[0] : goalsList.find((x) => x.id === Number(want));
+            values = { ...values, goal_progress: goalLine(g) };
+        }
         return pick(values, o);
     }
     function pick(values, o) {
@@ -285,6 +339,18 @@ export function createOverlayService({
         if (!LABEL_KEYS.includes(key)) return null;
         const v = await labelValues({ ...o, config: { ...o.config, items: LABEL_KEYS } });
         return labelTextOf(v[key], o.config?.empty || '');
+    }
+    /** Every label's value now, for Studio Web's Labels page: { values, titles }. A labels overlay's settings apply when given. */
+    async function labelsSnapshot(profileId, o = null) {
+        const cfg = { topCheerScope: 'stream', goalId: '', ...(o?.config || {}), items: LABEL_KEYS };
+        return { values: await labelValues({ profileId: Number(profileId), config: cfg }), titles: LABEL_TITLE };
+    }
+    /** A goal moved: open label overlays showing goal progress get the new numbers. */
+    async function pushGoalLabels(profileId) {
+        for (const e of forProfile(Number(profileId))) {
+            if (e.overlay.type !== 'labels' || !(e.overlay.config?.items || []).includes('goal_progress')) continue;
+            try { sendAll(e, 'labels', { values: await labelValues(e.overlay) }); } catch (err) { log('warn', 'goal label update failed', { error: err?.message }); }
+        }
     }
 
     // viewer count
@@ -310,6 +376,9 @@ export function createOverlayService({
         const e = entries.get(Number(overlayId));
         if (!e || e.overlay.profileId !== Number(profileId)) return { sent: 0 };
         let n = 0;
+        if (e.overlay.type === 'boss') return { sent: sendAll(e, 'boss', extra.test(e.overlay)) };
+        const plug = pluginFor(e.overlay.type);
+        if (plug?.test) return { sent: sendAll(e, 'ext', plug.test(e.overlay)) };
         for (const [name, data] of sampleFrames(e.overlay.type, e.overlay.config, now())) n = Math.max(n, sendAll(e, name, data));
         return { sent: n };
     }
@@ -357,6 +426,7 @@ export function createOverlayService({
         if (overlay.type === 'nowplaying') lastNow.set(overlay.id, nowSig(nowCard(overlay)));
         // Queued actions go to a page open in OBS; a dashboard preview does not take them off the queue.
         if (!preview) flushQueued(e, client).catch((err) => log('warn', 'queue flush failed', { error: err?.message }));
+        callAll('onAttach', e, client, { preview: !!preview });
         return () => {
             e.clients.delete(client);
             if (!e.clients.size && entries.get(overlay.id) === e) entries.delete(overlay.id);
@@ -497,15 +567,18 @@ export function createOverlayService({
         return r;
     }
 
-    async function buildAlert(o, key, ev, { test = false } = {}) {
+    async function buildAlert(o, key, ev, { test = false, replay = false, noTts = false } = {}) {
         const a = o.config.alerts?.[key];
         if (!a) return null;
         const amount = alertAmount(key, ev);
-        const v = pickVariation(a, amount);
+        const v = pickVariation(a, amount, { message: typeof ev?.message === 'string' ? ev.message : '', rand: random });
         const g = o.config.general;
         const out = {
-            id: crypto.randomBytes(6).toString('hex'), key, label: ALERT_KINDS[key].label, test,
-            layout: v.layout, animation: v.animation, durationMs: Number(v.durationMs) || a.durationMs,
+            id: crypto.randomBytes(6).toString('hex'), key, label: ALERT_KINDS[key].label, test, replay: !!replay,
+            layout: v.layout, animation: v.animation, exit: v.exitAnimation || 'fadeup', durationMs: Number(v.durationMs) || a.durationMs,
+            // Studio Web (2026-11-22): this alert's own font and colours (null: the box's)
+            fontCss: v.font && FONTS[v.font] ? FONTS[v.font].css : null,
+            textColor: a.ownColors ? a.textColor : null, accentColor: a.ownColors ? a.accentColor : null,
             mediaScale: Number(a.mediaScale) || 100, textDelayMs: Number(a.textDelayMs) || 0,
             title: await renderText(v.message, ev, o.profileId), name: ev.user?.name ? String(ev.user.name).slice(0, 60) : null,
             detail: v.detail ? await renderText(v.detail, ev, o.profileId) : '', message: v.showMessage ? viewerMessage(ev) : '',
@@ -519,7 +592,8 @@ export function createOverlayService({
             const s = await sounds.get(o.profileId, v.sound).catch(() => null);
             if (s) out.sound = { src: `sound/${s.id}`, volume: a.volume };
         }
-        if (a.tts && amount >= (Number(a.ttsMin) || 0)) {
+        out.amount = Number.isFinite(Number(amount)) ? Number(amount) : null;
+        if (!noTts && a.tts && amount >= (Number(a.ttsMin) || 0)) {
             const words = speakable(viewerMessage(ev));
             const ttsId = words ? queueTts(o, words) : null;
             if (ttsId) out.tts = { src: `tts/${ttsId}`, volume: g.ttsVolume };
@@ -537,6 +611,40 @@ export function createOverlayService({
         if (!e || e.overlay.profileId !== Number(profileId) || e.overlay.type !== 'alerts' || !ALERT_KINDS[key]) return { sent: 0 };
         const ev = sampleFor(key, amount == null || amount === '' || !Number.isFinite(Number(amount)) ? null : Number(amount));
         return { sent: await alertTo(e, key, ev, { test: true }) };
+    }
+
+    /**
+     * Studio Web: show a stored event's alert again on the profile's open alert boxes (Replay on the activity feed). Goals,
+     * jars and every other widget are left alone: only the alert is drawn again, marked replay. { sent, reason? }
+     */
+    async function replayAlert(profileId, ev) {
+        if (!ev || typeof ev !== 'object') return { sent: 0, reason: 'no_event' };
+        const live = { ...ev, test: false };
+        let sent = 0;
+        let open = 0;
+        let matched = false;
+        for (const e of forProfile(Number(profileId))) {
+            if (e.overlay.type !== 'alerts') continue;
+            open++;
+            const key = alertKeyFor(live, e.overlay.config.general);
+            if (!key || !e.overlay.config.alerts[key]?.enabled) continue;
+            matched = true;
+            sent += await alertTo(e, key, ev, { replay: true });
+        }
+        // not_open: no alert box is open (in OBS or a preview); no_alert: the open ones have this alert switched off or none for it
+        return { sent, ...(sent ? {} : { reason: !open || matched ? 'not_open' : 'no_alert' }) };
+    }
+
+    /**
+     * The alert editor's Preview with unsaved settings: the alert `key` built from `config` (already validated) with an
+     * invented event, never sent anywhere (the dashboard hands it to its own preview frame). Nothing is read aloud.
+     */
+    async function previewAlert(overlay, config, key, amount = null) {
+        if (!overlay || overlay.type !== 'alerts' || !ALERT_KINDS[key] || !config?.alerts?.[key]) return null;
+        const ev = sampleFor(key, amount == null || amount === '' || !Number.isFinite(Number(amount)) ? null : Number(amount));
+        const alert = await buildAlert({ ...overlay, config }, key, ev, { test: true, noTts: true });
+        const look = pageConfig({ ...overlay, config }).config.general;
+        return { alert, general: look };
     }
 
     // ── goals ──
@@ -573,6 +681,7 @@ export function createOverlayService({
         if (e) e.overlay = { ...e.overlay, state: { ...(e.overlay.state || {}), current: g.current } };
         persistGoal(Number(profileId), g);
         pushGoal(g);
+        await pushGoalLabels(profileId);
         return { ok: true, current: g.current, target: g.config.target };
     }
 
@@ -600,8 +709,10 @@ export function createOverlayService({
                 if (ev.type.startsWith('hype_train.')) hype.set(pid, hypeView(ev));
                 if (ev.type.startsWith('poll.') || ev.type.startsWith('prediction.')) notePoll(pid, ev);
                 if (LABEL_TYPES.has(ev.type)) labelCache.delete(pid);
+                await extra.onEvent(pid, ev);   // Stream Boss
             } catch (err) { log('warn', 'widget update failed', { type: ev.type, error: err?.message }); }
         }
+        callAll('onEvent', pid, ev);   // wave 4b plugins (Leaderboard refresh, Custom widget feed)
         const open = forProfile(pid);
         if (!open.length) return;
         for (const e of open) {
@@ -658,7 +769,8 @@ export function createOverlayService({
     const anyModWatch = () => [...entries.values()].some((e) => e.overlay.type === 'credits');
 
     async function onChat(platform, r) {
-        if (!r || !(anyChat() || (r.kind === 'message' && anyModWatch()))) return 0;
+        const pluginChat = plugins.some((p) => { try { return !!p.wantsChat?.(); } catch { return false; } });
+        if (!r || !(anyChat() || pluginChat || (r.kind === 'message' && anyModWatch()))) return 0;
         let n = 0;
         for (const pid of await profilesFor(platform, r.channelId)) {
             if (r.kind === 'message') {
@@ -669,6 +781,7 @@ export function createOverlayService({
                     mods.set(pid, seen);
                 }
             }
+            if (pluginChat) callAll('onChat', pid, r);   // wave 4b: Custom widgets that asked for chat
             const open = forProfile(pid).filter((e) => CHAT_USERS.has(e.overlay.type));
             if (!open.length) continue;
             let ring = chatRing.get(pid) || [];
@@ -707,7 +820,7 @@ export function createOverlayService({
     }
 
     // ── settings changed, key regenerated ──
-    const staleGoals = (pid) => { for (const m of [goals, jars]) { const hit = m.get(Number(pid)); if (hit) hit.at = 0; } labelCache.delete(Number(pid)); features.delete(Number(pid)); };
+    const staleGoals = (pid) => { for (const m of [goals, jars]) { const hit = m.get(Number(pid)); if (hit) hit.at = 0; } labelCache.delete(Number(pid)); features.delete(Number(pid)); extra.stale(pid); callAll('stale', Number(pid)); };
     async function invalidate(overlayId, { closeAll = false, profileId = null } = {}) {
         if (profileId) staleGoals(profileId);
         const e = entries.get(Number(overlayId));
@@ -752,6 +865,7 @@ export function createOverlayService({
     if (timers) {
         ticker = setInterval(() => {
             const t = now();
+            callAll('tick');
             for (const e of entries.values()) {
                 if (!e.clients.size) continue;
                 if (e.overlay.type === 'nowplaying') {
@@ -782,11 +896,19 @@ export function createOverlayService({
     }
 
     return {
-        attach, isConnected, dispatch, report, onEvent, onChat, testAlert, changeGoal, invalidate, onStudioRequest, ttsAudio, status,
+        attach, isConnected, dispatch, report, onEvent, onChat, testAlert, replayAlert, previewAlert, changeGoal, invalidate, onStudioRequest, ttsAudio, status, labelsSnapshot,
         testWidget, chatPoll, resetJar, labelValues, labelText, pollState, onHeart,
+        resetBoss: (profileId, overlayId) => extra.reset(profileId, overlayId),
         pageConfig, buildAlert, images,
+        use(plugin) {
+            if (!plugin || typeof plugin !== 'object') return null;
+            plugins.push(plugin);
+            try { plugin.bind?.({ forProfile, all: () => [...entries.values()], sendAll, invalidate, entry: (id) => entries.get(Number(id)) || null }); } catch (err) { log('warn', 'plugin bind failed', { error: err?.message }); }
+            return plugin;
+        },
         close() {
             if (ticker) clearInterval(ticker);
+            callAll('stop');
             for (const t of goalWrites.values()) clearTimeout(t);
             goalWrites.clear();
             for (const e of entries.values()) for (const c of e.clients) { try { c.close(); } catch { /* gone */ } }

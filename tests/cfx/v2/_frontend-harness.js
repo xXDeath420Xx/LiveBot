@@ -236,13 +236,20 @@ export async function clickSel(page, selector, timeout = 8000) {
     }, { timeout }, selector);
 }
 
-/** Click the first element matching selector whose text includes `text`. */
-export async function clickText(page, selector, text) {
-    const ok = await page.evaluate((sel, t) => {
-        const el = [...document.querySelectorAll(sel)].find(e => e.textContent.includes(t) && !e.disabled);
-        if (!el) return false;
-        el.click();
-        return true;
-    }, selector, text);
-    if (!ok) throw new Error(`nothing to click: ${selector} "${text}"`);
+/**
+ * Click the first enabled element matching selector whose text includes `text`. Find + click run in one page task and
+ * are retried (page.waitForFunction) until they succeed, so a panel that re-renders between a waitForSelector and the
+ * click (2026-11-22 "Node is detached" flake) is simply tried again instead of failing.
+ */
+export async function clickText(page, selector, text, { timeout = 10_000 } = {}) {
+    try {
+        await page.waitForFunction((sel, t) => {
+            const el = [...document.querySelectorAll(sel)].find(e => e.textContent.includes(t) && !e.disabled);
+            if (!el) return false;
+            el.click();
+            return true;
+        }, { timeout }, selector, text);
+    } catch (err) {
+        throw new Error(`nothing to click: ${selector} "${text}" (${err.message})`);
+    }
 }

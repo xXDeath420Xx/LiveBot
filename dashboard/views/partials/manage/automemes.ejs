@@ -117,7 +117,7 @@ const amText = (channels || []).filter(c => c.type === 0 || c.type === 5 || c.ty
 <script>
 (function () {
     const base = '/manage/<%= guild.id %>/automeme';
-    const BOT = <%- JSON.stringify({ name: (guild.members && guild.members.me && guild.members.me.displayName) || 'CertiFried', avatar: (guild.members && guild.members.me && guild.members.me.displayAvatarURL ? guild.members.me.displayAvatarURL({ size: 64 }) : null) }).replace(/</g, '\\u003c') %>;
+    const BOT = <%- (JSON.stringify({ name: (guild.members && guild.members.me && guild.members.me.displayName) || 'CertiFried', avatar: (guild.members && guild.members.me && guild.members.me.displayAvatarURL ? guild.members.me.displayAvatarURL({ size: 64 }) : null) }) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %>;
     const $ = (id) => document.getElementById(id);
     const form = $('automeme-config-form');
     const subs = () => $('subreddits').value.split(',').map(s => s.trim().replace(/^r\//i, '')).filter(Boolean);

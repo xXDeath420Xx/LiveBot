@@ -1,0 +1,112 @@
+<%#
+  GET /studio/web/live (dashboard/routes/studio-web.js), signed in: the Studio Web hub's home, in place of the StreamElements /
+  Streamlabs dashboard. Locals: user, panel (null, 'activity' or 'chat': one panel alone, for an OBS custom browser dock, with
+  no site header, footer or menu), page { panel } for /js/studio-web/live.js.
+  Everything live is read by live.js from /stream/bot/api/* (events, feed, chat/panel, session, overlays) and written with
+  textContent only; the page renders its empty states first, so it reads correctly before the script runs.
+%>
+<!DOCTYPE html>
+<html data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>" lang="en">
+<head>
+<%- include('partials/site-head', { title: (panel === 'chat' ? 'Chat' : panel === 'activity' ? 'Activity' : 'Activity and chat') + ' · Studio Web · CertiFried', description: 'Your live events, alerts to replay, chat with moderation and this stream at a glance.', noindex: true }) %>
+    <link rel="stylesheet" href="/css/cf-settings.css">
+    <link rel="stylesheet" href="/css/studio-web.css">
+</head>
+<body class="cfs-body cf-site<%= panel ? ' sw-dock sw-popout' : '' %>">
+<% if (!panel) { %><%- include('partials/site-header', { user: locals.user || null }) %><% } %>
+<main id="main-content" class="cf-main" tabindex="-1">
+<div class="cf-page sw-page">
+<% if (!panel) { %><%- include('partials/studio-web-shell-open', { current: 'live' }) %><% } %>
+    <div class="cf-page-head">
+        <div>
+            <h1 class="cf-page-title"><%= panel === 'chat' ? 'Chat' : panel === 'activity' ? 'Activity' : 'Activity and chat' %></h1>
+            <% if (!panel) { %><p class="cf-page-sub">Follows, subs, Bits, raids, tips and redemptions as they happen on Twitch, Kick and YouTube, with your chat beside them. Replay shows an alert again on your alert box.</p><% } %>
+        </div>
+        <% if (!panel) { %><div class="cf-page-actions"><a class="btn btn-secondary btn-sm" href="/studio/web/live?panel=activity" target="_blank" rel="noopener">Pop out activity</a> <a class="btn btn-secondary btn-sm" href="/studio/web/live?panel=chat" target="_blank" rel="noopener">Pop out chat</a></div><% } %>
+    </div>
+
+    <div class="cf-notice" id="swl-msg" role="status" aria-live="polite" hidden><div class="cf-notice-body" id="swl-msg-text"></div></div>
+    <noscript><p class="sw-banner">This page needs JavaScript.</p></noscript>
+
+    <% if (!panel) { %>
+    <section class="cf-section" aria-labelledby="swl-sess-title">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="swl-sess-title">This stream</h2>
+            <p class="cf-section-desc" id="swl-sess-since">Counted from your event log since the stream went live. Tips are what your tip services reported; CertiFried never takes payments.</p></div>
+            <div class="cf-section-actions"><span class="cf-pill" id="swl-live-pill">Offline</span></div></header>
+        <dl class="sw-kpis" id="swl-kpis">
+            <div class="sw-kpi"><dt>New followers</dt><dd data-kpi="followers">0</dd></div>
+            <div class="sw-kpi"><dt>Subs</dt><dd data-kpi="subs">0</dd></div>
+            <div class="sw-kpi"><dt>Bits</dt><dd data-kpi="bits">0</dd></div>
+            <div class="sw-kpi"><dt>Tips</dt><dd data-kpi="tips">0</dd></div>
+            <div class="sw-kpi"><dt>Raids</dt><dd data-kpi="raids">0</dd></div>
+            <div class="sw-kpi"><dt>Redemptions</dt><dd data-kpi="redemptions">0</dd></div>
+        </dl>
+        <p class="sw-tops" id="swl-tops">No supporters yet this stream.</p>
+    </section>
+    <% } %>
+
+    <div class="sw-live-grid<%= panel ? ' is-single' : '' %>">
+        <% if (panel !== 'chat') { %>
+        <section class="cf-section sw-live-col" aria-labelledby="swl-act-title">
+            <header class="cf-section-head"><div><h2 class="cf-section-title" id="swl-act-title">Activity</h2></div>
+                <div class="cf-section-actions sw-inline-tools">
+                    <label class="sw-sr" for="swl-filter">Show</label>
+                    <select id="swl-filter">
+                        <option value="">Everything</option>
+                        <option value="follow">Follows</option>
+                        <option value="subs">Subs and gifts</option>
+                        <option value="bits">Bits and Kicks</option>
+                        <option value="tip">Tips</option>
+                        <option value="raid">Raids</option>
+                        <option value="redemption">Redemptions</option>
+                        <option value="other">Other</option>
+                    </select>
+                    <button type="button" class="btn btn-secondary btn-sm" id="swl-pause" aria-pressed="false">Pause</button>
+                </div></header>
+            <ol class="sw-feed" id="swl-feed"><li class="sw-feed-empty">Loading your events…</li></ol>
+            <p class="cf-status-line" id="swl-feed-status" role="status" aria-live="polite"></p>
+        </section>
+        <% } %>
+        <% if (panel !== 'activity') { %>
+        <section class="cf-section sw-live-col" aria-labelledby="swl-chat-title">
+            <header class="cf-section-head"><div><h2 class="cf-section-title" id="swl-chat-title">Chat</h2></div>
+                <div class="cf-section-actions"><span class="cf-pill" id="swl-feed-pill">Connecting</span></div></header>
+            <ol class="sw-chat" id="swl-chat"><li class="sw-feed-empty">Loading chat…</li></ol>
+            <form class="sw-say" id="swl-say" autocomplete="off">
+                <label class="sw-sr" for="swl-say-platform">Send to</label>
+                <select id="swl-say-platform" disabled><option value="">No channel</option></select>
+                <label class="sw-sr" for="swl-say-text">Message</label>
+                <input type="text" id="swl-say-text" maxlength="500" placeholder="Send a message as yourself" disabled>
+                <button type="submit" class="btn btn-primary btn-sm" id="swl-say-send" disabled>Send</button>
+            </form>
+            <p class="cf-status-line" id="swl-chat-status" role="status" aria-live="polite"></p>
+        </section>
+        <% } %>
+    </div>
+
+    <% if (!panel) { %>
+    <section class="cf-section" aria-labelledby="swl-poll-title">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="swl-poll-title">Chat poll</h2>
+            <p class="cf-section-desc">Viewers vote with !vote and a number in Twitch, Kick or YouTube chat; the result shows on your Poll overlay. Twitch's own polls and predictions show there by themselves.</p></div>
+            <div class="cf-section-actions"><span class="cf-status-line" id="swl-poll-status" role="status" aria-live="polite"></span></div></header>
+        <div class="cf-rows" id="swl-poll" hidden>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="swl-poll-q">Question</label></div>
+                <div class="cf-row-control"><input type="text" id="swl-poll-q" maxlength="120"></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="swl-poll-opts">Answers</label><p class="cf-row-desc">2 to 6, one per line.</p></div>
+                <div class="cf-row-control"><textarea id="swl-poll-opts" rows="3" maxlength="400"></textarea></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="swl-poll-sec">Runs for (seconds)</label></div>
+                <div class="cf-row-control"><div class="cf-inline"><input type="number" id="swl-poll-sec" min="10" max="3600" value="60" inputmode="numeric">
+                    <button type="button" class="btn btn-primary btn-sm" id="swl-poll-start">Start</button> <button type="button" class="btn btn-secondary btn-sm" id="swl-poll-end">End now</button></div></div></div>
+        </div>
+        <div class="cf-state cf-state--compact" id="swl-poll-none" hidden><p class="cf-state-title">Add a Poll overlay first.</p><p class="cf-state-desc"><a href="/stream/bot/overlays">Overlays and widgets</a>, then Polls and predictions.</p></div>
+    </section>
+    <%- include('partials/studio-web-shell-close') %>
+    <% } %>
+    <script type="application/json" id="swl-data"><%- (JSON.stringify(page || {}) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %></script>
+</div>
+</main>
+<% if (!panel) { %><%- include('partials/site-footer') %><% } %>
+<script src="/js/csrf.js"></script>
+<script src="/js/studio-web/live.js" defer></script>
+</body>
+</html>

@@ -32,6 +32,7 @@
  * anti_raid_config table is no longer written or read (migrations/330_nsfw_cleanup.js); nothing ever
  * enforced it.
  */
+import { registerInvalidator, publishInvalidate } from './cache-bus.js';
 import { EmbedBuilder, PermissionFlagsBits } from 'discord.js';
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
@@ -79,7 +80,7 @@ export async function getRaidConfig(guildId) {
     }
 }
 
-export function invalidateRaidConfig(guildId) {
+function invalidateRaidConfigInProcess(guildId) {
     configCache.invalidate('raid_detection_config', guildId);
 }
 
@@ -777,3 +778,7 @@ export default {
     getRaidConfig, invalidateRaidConfig, saveSettings, enableRaidDetection, raidProtectionState, getActive, enforceJoin, actOnMember, startLockdown, endLockdown,
     extendLockdown, actOnGroup, readIncidents, syncIncidents, sweepExpiredLockdowns, renewIncidentActions, history,
 };
+
+// Every process drops its copy when any process invalidates (cache bus (reliability phase 2), core/cache-bus.js).
+export function invalidateRaidConfig(...args) { const r = invalidateRaidConfigInProcess(...args); publishInvalidate('core/raid-lockdown.js#invalidateRaidConfig', args); return r; }
+registerInvalidator('core/raid-lockdown.js#invalidateRaidConfig', invalidateRaidConfigInProcess);

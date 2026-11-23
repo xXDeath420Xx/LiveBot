@@ -17,6 +17,7 @@
  * This module imports from twitch-eventsub-manager.js carefully: no circular
  * dependencies — we only call helpers that don't call back into us.
  */
+import crypto from 'node:crypto';
 import axios from 'axios';
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
@@ -38,44 +39,61 @@ async function appHeaders() {
     return { 'Client-ID': process.env.TWITCH_CLIENT_ID, Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
 }
 
-function getCallbackUrl() {
-    if (process.env.TWITCH_EVENTSUB_CALLBACK_URL) return process.env.TWITCH_EVENTSUB_CALLBACK_URL;
-    const base = String(process.env.DASHBOARD_URL || '').replace(/\/+$/, '');
+function getCallbackUrl(env = process.env) {
+    if (env.TWITCH_EVENTSUB_CALLBACK_URL) return env.TWITCH_EVENTSUB_CALLBACK_URL;
+    const base = String(env.DASHBOARD_URL || '').replace(/\/+$/, '');
     return base ? `${base}/webhooks/twitch/eventsub` : '';
 }
-function getSecret() { return process.env.TWITCH_EVENTSUB_SECRET || ''; }
+function getSecret(env = process.env) { return env.TWITCH_EVENTSUB_SECRET || ''; }
+
+// Twitch never returns a shard's secret, so a TWITCH_EVENTSUB_SECRET rotation can't be seen by
+// reading the shard back. We keep a keyed hash of the secret we last registered next to the
+// conduit row (migration 482) and re-register shard 0 whenever the current secret's hash differs.
+// HMAC with a fixed label, so the stored value is useless for anything but this comparison.
+// The secret itself is never logged or stored.
+const SECRET_HASH_LABEL = 'certifried:twitch-eventsub-conduit-secret:v1';
+export function hashEventSubSecret(secret) {
+    return crypto.createHmac('sha256', SECRET_HASH_LABEL).update(String(secret)).digest('hex');
+}
 
 /**
  * Idempotent — find or create our single conduit, register shard 0 with our
  * webhook endpoint, cache the id. Safe to call on every boot.
+ * Shard 0 is re-registered (PATCH) when its callback/status is wrong, or when the stored
+ * secret hash is missing or differs from the current TWITCH_EVENTSUB_SECRET.
+ * The options are for tests; production calls it with none.
  */
-export async function ensureConduit() {
-    // Fast path: DB already has a row.
-    const [rows] = await pool.execute('SELECT conduit_id, shard_count FROM twitch_eventsub_conduit WHERE id = 1');
+export async function ensureConduit({ db = pool, http = axios, getHeaders = appHeaders, env = process.env } = {}) {
+    // Fast path: DB already has a row. SELECT * so a missing secret_hash column (migration 482
+    // not applied yet) is detectable instead of failing the query.
+    const [rows] = await db.execute('SELECT * FROM twitch_eventsub_conduit WHERE id = 1');
     let conduitId = rows[0]?.conduit_id || null;
     const shardCount = rows[0]?.shard_count || 1;
+    const hashColumn = !rows[0] || Object.prototype.hasOwnProperty.call(rows[0], 'secret_hash');
+    let storedHash = rows[0]?.secret_hash || null;
 
-    const headers = await appHeaders();
+    const headers = await getHeaders();
 
     if (conduitId) {
         // Verify Twitch still has it — if it got deleted externally we'll make a new one.
-        const vr = await axios.get(HELIX_CONDUITS, { headers, validateStatus: () => true, timeout: 15000 });
+        const vr = await http.get(HELIX_CONDUITS, { headers, validateStatus: () => true, timeout: 15000 });
         const exists = Array.isArray(vr.data?.data) && vr.data.data.some(c => c.id === conduitId);
         if (!exists) {
             logger.warn(`${LOG} stored conduit ${conduitId} is gone upstream — recreating`);
             conduitId = null;
+            storedHash = null;   // the hash belonged to the old conduit's shard
         }
     }
 
     if (!conduitId) {
-        const res = await axios.post(HELIX_CONDUITS, { shard_count: shardCount }, { headers, validateStatus: () => true, timeout: 15000 });
+        const res = await http.post(HELIX_CONDUITS, { shard_count: shardCount }, { headers, validateStatus: () => true, timeout: 15000 });
         if (res.status >= 300) {
             logger.error(`${LOG} create conduit failed: ${res.status} ${JSON.stringify(res.data).slice(0, 300)}`);
             throw new Error(`conduit create failed: ${res.status}`);
         }
         conduitId = res.data?.data?.[0]?.id;
         if (!conduitId) throw new Error('conduit create returned no id');
-        await pool.execute(
+        await db.execute(
             `INSERT INTO twitch_eventsub_conduit (id, conduit_id, shard_count) VALUES (1, ?, ?)
              ON DUPLICATE KEY UPDATE conduit_id = VALUES(conduit_id), shard_count = VALUES(shard_count)`,
             [conduitId, shardCount]);
@@ -85,23 +103,30 @@ export async function ensureConduit() {
     // Ensure shard 0 points at our webhook endpoint. Twitch marks shards whose
     // transport fails verification as `webhook_callback_verification_failed`;
     // this PATCH triggers a fresh verification challenge.
-    const callback = getCallbackUrl();
-    const secret = getSecret();
+    const callback = getCallbackUrl(env);
+    const secret = getSecret(env);
     if (!callback || !/^https:\/\//i.test(callback)) throw new Error(`conduit: invalid callback url "${callback}"`);
     if (!secret) throw new Error('conduit: TWITCH_EVENTSUB_SECRET not set');
 
-    const sr = await axios.get(`${HELIX_CONDUIT_SHARDS}?conduit_id=${encodeURIComponent(conduitId)}`,
+    const sr = await http.get(`${HELIX_CONDUIT_SHARDS}?conduit_id=${encodeURIComponent(conduitId)}`,
         { headers, validateStatus: () => true, timeout: 15000 });
     const shards = sr.data?.data || [];
     const shard0 = shards.find(s => String(s.id) === '0');
 
-    const needsPatch = !shard0
+    const secretHash = hashEventSubSecret(secret);
+    // No hash column yet: we cannot tell whether the secret changed, so re-register every boot
+    // until migration 482 runs. Missing or different hash: the secret changed (or was never recorded).
+    const secretChanged = !hashColumn || storedHash !== secretHash;
+    if (!hashColumn) logger.warn(`${LOG} twitch_eventsub_conduit.secret_hash missing (migration 482 not applied); re-registering shard 0`);
+
+    const transportWrong = !shard0
         || shard0.transport?.method !== 'webhook'
         || shard0.transport?.callback !== callback
         || !['enabled', 'webhook_callback_verification_pending'].includes(shard0.status);
+    const needsPatch = transportWrong || secretChanged;
 
     if (needsPatch) {
-        const pr = await axios.patch(HELIX_CONDUIT_SHARDS, {
+        const pr = await http.patch(HELIX_CONDUIT_SHARDS, {
             conduit_id: conduitId,
             shards: [{ id: '0', transport: { method: 'webhook', callback, secret } }],
         }, { headers, validateStatus: () => true, timeout: 15000 });
@@ -109,7 +134,15 @@ export async function ensureConduit() {
             logger.error(`${LOG} patch shard 0 failed: ${pr.status} ${JSON.stringify(pr.data).slice(0, 300)}`);
             throw new Error(`shard patch failed: ${pr.status}`);
         }
-        logger.info(`${LOG} shard 0 registered -> ${callback}`);
+        logger.info(`${LOG} shard 0 registered -> ${callback}${secretChanged && !transportWrong ? ' (secret changed or not recorded)' : ''}`);
+        if (hashColumn) {
+            try {
+                await db.execute('UPDATE twitch_eventsub_conduit SET secret_hash = ? WHERE id = 1', [secretHash]);
+            } catch (e) {
+                // The PATCH already succeeded; worst case we PATCH again next boot.
+                logger.warn(`${LOG} could not store the secret hash: ${e.message}`);
+            }
+        }
     } else {
         logger.info(`${LOG} shard 0 already registered correctly (status: ${shard0.status})`);
     }

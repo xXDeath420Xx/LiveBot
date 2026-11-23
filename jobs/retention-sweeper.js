@@ -48,7 +48,7 @@ import { pruneServerImageFiles } from '../core/server-image-uploads.js';
  * Finally the private image cache behind deleted-image evidence is pruned
  * (core/evidence-capture.js).
  *
- * ## Platform-scoped rows (YouTube, migration 480)
+ * ## Platform-scoped rows (YouTube, migration 481)
  *
  * data_retention_policy has one row per table, but YouTube API data may be kept 30 days at most (YouTube API Services
  * Developer Policies III.E.4) while the same stream bot tables keep Twitch and Kick rows longer. A policy row named
@@ -79,6 +79,54 @@ const SWEEP_GUARDS = Object.freeze({
     voice_clone_samples: "`status` = 'purged' AND `file_name` IS NULL",
     voice_clone_voices: "`status` = 'deleted' AND `files_removed_at` IS NOT NULL",
 });
+
+/**
+ * Lifetime totals (privacy 2026-11-22, migration 497): message_stats (180 days) and voice_activity (365 days) are rolled
+ * up per member and server into member_activity_totals before their rows are deleted, so all-time figures (stat roles,
+ * /stats, voice totals) survive the retention window. Each batch is one transaction: pick the oldest expired ids, add
+ * their sums, delete exactly those ids. Fixed SQL; `t` is the validated table name.
+ */
+export const ROLLUPS = Object.freeze({
+    message_stats: {
+        idColumn: 'id',
+        add: (t) => `INSERT INTO member_activity_totals (guild_id, user_id, messages, characters, words, rolled_messages_through)
+            SELECT guild_id, user_id, SUM(message_count), SUM(character_count), SUM(word_count), MAX(stat_date)
+              FROM \`${t}\` WHERE id IN (?) AND guild_id IS NOT NULL AND user_id IS NOT NULL GROUP BY guild_id, user_id
+            ON DUPLICATE KEY UPDATE messages = messages + VALUES(messages), characters = characters + VALUES(characters),
+              words = words + VALUES(words), rolled_messages_through = GREATEST(COALESCE(rolled_messages_through, VALUES(rolled_messages_through)), VALUES(rolled_messages_through))`,
+    },
+    voice_activity: {
+        idColumn: 'id',
+        add: (t) => `INSERT INTO member_activity_totals (guild_id, user_id, voice_seconds, voice_sessions, rolled_voice_through)
+            SELECT guild_id, user_id, SUM(COALESCE(duration, 0)), COUNT(*), MAX(joined_at)
+              FROM \`${t}\` WHERE id IN (?) AND guild_id IS NOT NULL AND user_id IS NOT NULL GROUP BY guild_id, user_id
+            ON DUPLICATE KEY UPDATE voice_seconds = voice_seconds + VALUES(voice_seconds), voice_sessions = voice_sessions + VALUES(voice_sessions),
+              rolled_voice_through = GREATEST(COALESCE(rolled_voice_through, VALUES(rolled_voice_through)), VALUES(rolled_voice_through))`,
+    },
+});
+
+/** Roll up and delete one batch of expired rows; returns how many were deleted. */
+async function rollupBatch(db, tableName, column, retainDays, extra, rollup) {
+    const conn = await db.getConnection();
+    try {
+        await conn.beginTransaction();
+        const [ids] = await conn.query(
+            `SELECT \`${rollup.idColumn}\` AS id FROM \`${tableName}\`
+              WHERE \`${column}\` < DATE_SUB(NOW(), INTERVAL ? DAY)${extra ? ` AND ${extra}` : ''}
+              ORDER BY \`${column}\` LIMIT ? FOR UPDATE`, [retainDays, BATCH_SIZE]);
+        if (!ids.length) { await conn.commit(); return 0; }
+        const list = ids.map((r) => r.id);
+        await conn.query(rollup.add(tableName), [list]);
+        const [del] = await conn.query(`DELETE FROM \`${tableName}\` WHERE \`${rollup.idColumn}\` IN (?)`, [list]);
+        await conn.commit();
+        return del.affectedRows;
+    } catch (err) {
+        await conn.rollback().catch(() => {});
+        throw err;
+    } finally {
+        conn.release();
+    }
+}
 
 /** The twitch_user_follows guard for a table name (tests sweep a throwaway copy with it). */
 export function followsGuard(table) {
@@ -181,7 +229,7 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
  * Sweep one policy row (exported for tests: tests/cfx/v2/retention.test.js runs it on throwaway tables).
  * `guard` overrides the table's SWEEP_GUARDS condition (tests/modmail-retention-h687.test.js).
  */
-export async function sweepTable(schema, { table_name: policyName, timestamp_column: column, retain_days: retainDays, guard }) {
+export async function sweepTable(schema, { table_name: policyName, timestamp_column: column, retain_days: retainDays, guard, rollupTable }) {
     const target = resolvePolicy(policyName);
     if (!target) {
         logger.warn(`[Retention] Skipping ${policyName}: not a known scoped policy (stale policy row?)`);
@@ -197,7 +245,17 @@ export async function sweepTable(schema, { table_name: policyName, timestamp_col
     let deleted = 0;
     let batches = 0;
 
+    // Tests pass rollupTable to roll a throwaway table up like the real one.
+    const rollup = target.scoped ? null : ROLLUPS[rollupTable || tableName] || null;
     while (batches < MAX_BATCHES_PER_TABLE) {
+        if (rollup) {
+            const n = await rollupBatch(pool, tableName, column, retainDays, extra, rollup);
+            deleted += n;
+            batches++;
+            if (n < BATCH_SIZE) break;
+            await sleep(PAUSE_BETWEEN_BATCHES_MS);
+            continue;
+        }
         const [result] = await pool.query(
             `DELETE FROM \`${tableName}\`
               WHERE \`${column}\` < DATE_SUB(NOW(), INTERVAL ? DAY)${extra ? ` AND ${extra}` : ''}

@@ -237,7 +237,7 @@ async function handleGenerate(interaction) {
 
     /* One provider is enough. Refusing because the fal-ai token is missing, while
        a Google key sits right there, is how this command stayed dead. */
-    const haveProvider = token || process.env.GOOGLE_API_KEY || process.env.GOOGLE_AI_KEY;
+    const haveProvider = token || process.env.GOOGLE_AI_KEY || process.env.GOOGLE_AI_KEY_2 || process.env.GOOGLE_API_KEY;
     if (!haveProvider || (chosenModel && !token)) {
         return interaction.reply({ content: 'Image generation is not configured. Missing API token.', ephemeral: true });
     }
@@ -284,7 +284,7 @@ async function handleGenerate(interaction) {
                 errorMsg = 'The image generation quota for this month is used up.';
             }
 
-            logger.warn(`[Imagine] API error ${result.status}: ${result.text}`, { userId, prompt, model: modelKey });
+            logger.warn(`[Imagine] API error ${result.status}: ${String(result.text ?? '').slice(0, 200)}`, { userId, promptLength: String(prompt ?? '').length, model: modelKey });
             cooldowns.delete(userId);
             return interaction.editReply({ content: errorMsg });
         }

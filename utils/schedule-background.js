@@ -12,6 +12,7 @@
 import logger from './logger.js';
 import { generateImage, persistImage } from './image-generation.js';
 import { discardReplacedUpload } from '../core/server-image-uploads.js';
+import { safeFetch } from './safe-fetch.js';
 
 const TIMEOUT = 120_000;
 const MAX_BYTES = 8 * 1024 * 1024;
@@ -146,17 +147,17 @@ export function restyleInstruction(extra = '') {
     ].filter(Boolean).join(' ');
 }
 
-/** Fetch an image, refusing anything that is not one or is absurdly large. */
+/**
+ * Fetch an image, refusing anything that is not one or is absurdly large. Through utils/safe-fetch.js
+ * (audit 2026-11-22 M9): a server admin types this URL, so private, loopback and metadata addresses are
+ * refused on every redirect hop, and only http(s) on 80/443 is fetched.
+ */
 export async function download(url) {
-    const res = await fetch(url, { signal: AbortSignal.timeout(30_000) });
-    if (!res.ok) throw new Error(`image fetch returned HTTP ${res.status}`);
-    const type = res.headers.get('content-type') || '';
+    const res = await safeFetch(url, { timeoutMs: 30_000, maxBytes: MAX_BYTES + 1, accept: 'image/*' });
+    const type = res.contentType || '';
     if (!type.startsWith('image/')) throw new Error(`that link is ${type || 'not an image'}`);
-    const size = Number(res.headers.get('content-length') || 0);
-    if (size && size > MAX_BYTES) throw new Error(`image is ${Math.round(size / 1048576)}MB — 8MB is the limit`);
-    const buf = Buffer.from(await res.arrayBuffer());
-    if (buf.length > MAX_BYTES) throw new Error('image is over the 8MB limit');
-    return buf;
+    if (res.truncated || res.buffer.length > MAX_BYTES) throw new Error('image is over the 8MB limit');
+    return res.buffer;
 }
 
 /**

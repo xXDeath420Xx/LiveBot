@@ -10,6 +10,7 @@
  *   retire  — removes a bot. Owner-only, typed confirmation, every gate re-checked live.
  */
 import express from 'express';
+import { openSecret } from '../../../../utils/secret-field.js';
 import pool from '../../../../utils/db.js';
 import logger from '../../../../utils/logger.js';
 import { isSuperAdmin } from '../../../../utils/constants.js';
@@ -435,7 +436,7 @@ router.get('/questionnaire', async (req, res) => {
             catalogue: set.catalogue,
             scanned: set.scanned,
             answers,
-            url: link ? ownerLink(link.token) : null,
+            url: link ? ownerLink(await openSecret(link.token)) : null,
             answered: rows.filter(r => r.value || r.note?.trim()).length,
         });
     } catch (err) {
@@ -454,7 +455,7 @@ router.post('/questionnaire/link', ownerOnly, async (req, res) => {
             'SELECT token FROM takeover_questionnaire_links WHERE guild_id = ? AND revoked = 0 LIMIT 1',
             [guild.id]);
 
-        const token = existing?.token ?? await createLink(guild.id, req.body?.label ?? null);
+        const token = existing?.token ? await openSecret(existing.token) : await createLink(guild.id, req.body?.label ?? null);
         if (!existing) logger.info(`[Takeover] ${req.user?.id} minted a questionnaire link for ${guild.name}`);
 
         res.json({ url: ownerLink(token) });
