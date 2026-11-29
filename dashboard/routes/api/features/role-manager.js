@@ -11,7 +11,7 @@
  */
 
 import express from 'express';
-import { PermissionFlagsBits, PermissionsBitField } from 'discord.js';
+import { PermissionFlagsBits, PermissionsBitField, Routes } from 'discord.js';
 import pool from '../../../../utils/db.js';
 import logger from '../../../../utils/logger.js';
 import {
@@ -20,7 +20,7 @@ import {
 import { partitionRestorable } from '../../../../core/sticky-roles-logic.js';
 import {
     actorAuthority, canManageRole, keyPermissions, validateRoleEdit, mergePermissionEdit,
-    rolesAtLastLeave, roleIdsOf, auditReason,
+    rolesAtLastLeave, roleIdsOf, auditReason, planRoleOrder,
 } from '../../../../core/role-manager-logic.js';
 
 const router = express.Router({ mergeParams: true });
@@ -234,6 +234,41 @@ router.get('/roles/:roleId/members', async (req, res) => {
         logger.error(`[API role-manager] members failed: ${err.message}`);
         res.status(500).json({ error: 'Failed to load members' });
     }
+});
+
+/**
+ * PUT /roles/order — { order: [roleId, ...], base: [roleId, ...] }: every role top to bottom, the page's dragged
+ * order and the live order it was built on (a base that is not Discord's order now is a 409).
+ * planRoleOrder refuses a stale list (409), a moved locked role (403) or an order Discord would not keep exactly
+ * (422) and returns the raw positions to change below the bot's role; those go to Discord in ONE PATCH /guilds/{id}/roles. RoleManager.setPositions takes
+ * no audit reason, so this calls the REST route directly and refetches the roles for the next GET.
+ * Registered before /roles/:roleId so the literal path wins.
+ */
+router.put('/roles/order', async (req, res) => {
+    const guild = req.guildObject;
+    const actor = await writer(req, res);
+    if (!actor) return;
+    // position = discord.js 14's computed rank (what canManageRole compares); rawPosition = Discord's stored value.
+    const live = guild.roles.cache.map(r => ({ id: r.id, name: r.name, position: r.position, rawPosition: r.rawPosition, managed: r.managed }));
+    const plan = planRoleOrder(live, req.body?.order, ctxFor(guild, actor), req.body?.base);
+    if (!plan.ok) return res.status(plan.status).json({ error: plan.error });
+    if (!plan.moves.length) return res.json({ moved: 0 });
+    try {
+        await guild.client.rest.patch(Routes.guildRoles(guild.id), {
+            body: plan.moves,
+            reason: auditReason(`Role order changed (${plan.moves.length} roles) by ${req.user.username} (${req.user.id}) via dashboard`),
+        });
+    } catch (err) {
+        return sendDiscordError(res, err, 'reorder the roles');
+    }
+    // The order is saved; a failed refetch only means the next GET may show cached positions until the
+    // gateway's role updates arrive, so it is logged, not reported as a failure.
+    try {
+        await guild.roles.fetch();
+    } catch (err) {
+        logger.warn(`[API role-manager] roles refetch after reorder failed in ${guild.id}: ${err?.message}`);
+    }
+    res.json({ moved: plan.moves.length });
 });
 
 /** PATCH /roles/:roleId — name, colour, hoist, mentionable, permissions. */

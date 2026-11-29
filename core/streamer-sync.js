@@ -15,6 +15,7 @@ import logger from '../utils/logger.js';
 import {
   isStreamerAlreadyTracked, getTeamSubscriptionId, createStreamerAndSubscription,
 } from './self-promo-handler.js';
+import { findBlockedStreamer } from './streamer-blocklist.js';
 
 const keyOf = (platform, username) => `${platform}:${String(username).toLowerCase()}`;
 
@@ -61,8 +62,23 @@ export async function getLinkedPlatforms(discordUserId) {
 }
 
 /**
+ * Pure: the subscription settings a synced platform gets. Auto-track passes its mapping's live role and stream-end
+ * setting so the extra platforms behave like the one that triggered them; self-promo passes none and keeps its own
+ * defaults (createStreamerAndSubscription: no live role, delete + edit on end).
+ */
+export function syncSubscriptionOptions(opts = {}) {
+  const out = {};
+  if (opts.liveRoleId) out.liveRoleId = String(opts.liveRoleId);
+  if (opts.deleteOnEnd !== undefined && opts.deleteOnEnd !== null) out.deleteOnEnd = opts.deleteOnEnd ? 1 : 0;
+  if (opts.editOnEnd !== undefined && opts.editOnEnd !== null) out.editOnEnd = opts.editOnEnd ? 1 : 0;
+  return out;
+}
+
+/**
  * Subscribe every linked platform for `discordUserId` to `channelId` in `guild`
  * that isn't already subscribed in the guild. Returns the platforms newly added.
+ * opts: { liveRoleId, deleteOnEnd, editOnEnd } for the new subscriptions (auto-track's mapping).
+ * Accounts on the server's blocked streamers list are skipped.
  */
 export async function syncLinkedPlatforms(guild, discordUserId, channelId, opts = {}) {
   const linked = (await getLinkedPlatforms(discordUserId)).filter(p => LIVE_PLATFORMS.has(p.platform));
@@ -89,13 +105,15 @@ export async function syncLinkedPlatforms(guild, discordUserId, channelId, opts 
   if (!toAdd.length) return [];
 
   const teamId = await getTeamSubscriptionId(guild.id, discordUserId).catch(() => null);
+  const subOpts = syncSubscriptionOptions(opts);
   const added = [];
   for (const p of toAdd) {
     try {
       const { tracked } = await isStreamerAlreadyTracked(guild.id, p.platform, p.platformUserId);
       if (tracked) continue; // already subscribed in this guild — never re-route it
+      if (await findBlockedStreamer(guild.id, { platform: p.platform, platformUserId: p.platformUserId, username: p.username })) continue;
       const ok = await createStreamerAndSubscription(
-        guild.id, p.platform, p.platformUserId, p.username, discordUserId, channelId, teamId
+        guild.id, p.platform, p.platformUserId, p.username, discordUserId, channelId, teamId, subOpts
       );
       if (ok) added.push(p);
     } catch (err) {

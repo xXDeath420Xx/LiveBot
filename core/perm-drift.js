@@ -1,7 +1,8 @@
 /*
  * Permission-drift check, the live side (2026-11-22). Rules: core/perm-drift-logic.js.
  *
- * Once a day per server (and 15 minutes after a bot starts), each bot checks the servers it serves: the features
+ * Once a day per server (and 15 minutes after a bot starts; and a few seconds after its settings change, or on the
+ * banner's "Re-check now", core/perm-drift-recheck.js, which never notify), each bot checks the servers it serves: the features
  * turned on there against the bot's effective permissions:
  *   - its role position against the roles it must give or take (verification, autoroles, level and reaction roles,
  *     live role, muted / quarantine role, stat roles)
@@ -163,14 +164,18 @@ export function botState(guild) {
 
 /**
  * Check one server, store the result, announce what newly broke. Returns the stored state.
+ * notify: false (the re-checks after a settings change and the banner's "Re-check now", core/perm-drift-recheck.js)
+ * only stores the state: nothing is posted in the server and nobody is DMed.
  * @param {import('discord.js').Guild} guild
  * @param {{ notify?: boolean }} [opts]
+ * @param {object} [deps] for tests: replaces the database reads and writes and the server log
  */
-export async function checkGuild(guild, { notify = true } = {}) {
+export async function checkGuild(guild, { notify = true } = {}, deps = {}) {
     if (!guild?.members?.me) return null;
-    const needs = await collectNeeds(guild.id);
+    const d = { collectNeeds, getDriftState, saveDriftState, getGuardSettings, logFeatureEvent, ...deps };
+    const needs = await d.collectNeeds(guild.id);
     const problems = findProblems(needs, botState(guild));
-    const previous = await getDriftState(guild.id);
+    const previous = await d.getDriftState(guild.id);
     // Setup problems (nothing configured where something must be) show on the dashboard banner only: they never post
     // in the server, and a server with logging on but no channel has nowhere to post anyway.
     const fresh = (previous ? newProblems(problems, previous.keys) : problems).filter((p) => !p.quiet);
@@ -178,17 +183,17 @@ export async function checkGuild(guild, { notify = true } = {}) {
         checkedAt: new Date().toISOString(), botId: guild.client.user?.id ?? null,
         problems: problems.slice(0, 50), keys: problems.map((p) => p.key), needs: needs.length,
     };
-    await saveDriftState(guild.id, state);
+    await d.saveDriftState(guild.id, state);
 
     if (notify && fresh.length) {
         const list = fresh.slice(0, 10).map((p) => `• ${p.text}\n  ${p.fix}`).join('\n');
-        logger.warn(`[PermDrift] ${fresh.length} new permission problem(s) in ${guild.id}: ${fresh.map((p) => p.key).join(', ')}`, { category: 'permDrift', guildId: guild.id });
-        void logFeatureEvent(() => guild, 'system.permissionProblem', () => ({
+        logger.info(`[PermDrift] ${fresh.length} new permission problem(s) in ${guild.id}: ${fresh.map((p) => p.key).join(', ')}`, { category: 'permDrift', guildId: guild.id });
+        void d.logFeatureEvent(() => guild, 'system.permissionProblem', () => ({
             title: '🔧 Bot Permissions Changed',
             description: `Something the bot needs stopped working:\n${list}${fresh.length > 10 ? `\n…and ${fresh.length - 10} more on the dashboard.` : ''}`.slice(0, 4000),
             fields: [['All problems', String(problems.length)], ['Checked', `<t:${Math.floor(Date.now() / 1000)}:R>`]],
         }));
-        const guard = await getGuardSettings(guild.id);
+        const guard = await d.getGuardSettings(guild.id);
         if (guard.drift_dm_owner) {
             const owner = await guild.fetchOwner().catch(() => null);
             await owner?.send({ content: `The bot lost permissions it needs in **${guild.name}**:\n${list}`.slice(0, 1990), allowedMentions: { parse: [] } })

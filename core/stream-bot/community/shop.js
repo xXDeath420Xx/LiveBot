@@ -20,6 +20,7 @@
 import { formatPoints } from '../viewers/settings.js';
 import { STORE_LIMITS } from './store.js';
 import { POINTS_PLATFORMS, noRewards, YT_POINTS_REPLY } from '../youtube/policy.js';
+import { economyHooks } from '../economy/hooks.js';
 
 export const STORE_COMMANDS = Object.freeze([
     { key: 'list', label: 'What is in the store (!store)' },
@@ -115,7 +116,15 @@ export function createShop({ cstore, store, viewersRef, engineRef = null, ingest
                 return { ok: false, reply: `${who}, ${item.name} costs ${formatPoints(item.cost)} ${cur} and you have ${formatPoints(r.balance ?? bal)}.` };
             }
         }
-        const redemptionId = await cstore.addRedemption(pid, { itemId: item.id, itemName: item.name, platform: ev.platform, platformUserId: ev.user.id, viewerId: row.personId || row.id, viewerName: who, cost: item.cost });
+        // Wave G (core/stream-bot/economy/inventory.js): an item set to go into the inventory, or to be delivered by hand, does not
+        // run its automation now. The redemption says which ('inventory' cannot be refunded; 'pending' waits on Studio Web).
+        const later = item.delivery === 'inventory' || item.delivery === 'manual' ? economyHooks.inventory : null;
+        const redemptionId = await cstore.addRedemption(pid, { itemId: item.id, itemName: item.name, platform: ev.platform, platformUserId: ev.user.id, viewerId: row.personId || row.id, viewerName: who, cost: item.cost,
+            status: later ? (item.delivery === 'manual' ? 'pending' : 'inventory') : 'done' });
+        if (later) {
+            const d = await later.deliver(profile, ev, item, row, redemptionId).catch((err) => { log('warn', 'delivery failed', { error: err?.message }); return null; });
+            return { ok: true, redemptionId, ran: null, reply: d?.reply || `${who} redeemed ${item.name}.` };
+        }
         const ran = await runItemAutomation(profile, item, ev, ctx).catch((err) => { log('warn', 'item automation failed', { error: err?.message }); return { status: 'failed', detail: err?.message }; });
         try {
             await ingest?.internal?.(pid, {
@@ -130,7 +139,8 @@ export function createShop({ cstore, store, viewersRef, engineRef = null, ingest
         const pid = profile.id;
         const r = await cstore.getRedemption(pid, redemptionId);
         if (!r) return { ok: false, error: 'That redemption does not exist.' };
-        if (r.status !== 'done') return { ok: false, error: 'It was already refunded.' };
+        if (r.status === 'inventory') return { ok: false, error: 'It is in the viewer\'s inventory, so it cannot be refunded.' };
+        if (r.status !== 'done' && r.status !== 'pending') return { ok: false, error: r.status === 'delivered' ? 'It was already delivered.' : 'It was already refunded.' };
         if (!(await cstore.markRefunded(pid, r.id, `Refunded by ${by}`))) return { ok: false, error: 'It was already refunded.' };
         if (r.cost && r.viewerId) {
             const c = await svc()?.changePoints(pid, r.viewerId, r.cost, { kind: 'store', note: `Refund: ${r.itemName}`, actor: String(by).slice(0, 100) }).catch(() => null);

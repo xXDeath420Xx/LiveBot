@@ -1,0 +1,4 @@
+/* Studio Web Wave H: developer API page and reference (views/studio-web-developer*.ejs). Theme tokens only. */
+.swd-code { margin: 0; padding: var(--cf-2, 8px) var(--cf-3, 12px); max-width: 100%; overflow-x: auto; white-space: pre-wrap; word-break: break-all;
+    font-size: var(--cf-text-xs); color: var(--cf-text); background: var(--cf-surface-2); border: 1px solid var(--cf-border); border-radius: var(--cf-radius, 6px); }
+.swd-key { width: min(100%, 40rem); font-family: var(--cf-mono, monospace); }

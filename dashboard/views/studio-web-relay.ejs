@@ -1,0 +1,88 @@
+<%#
+  GET /studio/web/relay (dashboard/routes/studio-web-relay.js), signed in. Wave H gap #25: pass chat lines between Twitch, Kick,
+  YouTube and one Discord channel, in the directions the streamer picks. Off by default. /js/studio-web/relay.js reads and saves
+  /stream/bot/api/relay; the Discord picker reads /stream/bot/api/guilds.
+%>
+<!DOCTYPE html>
+<html data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>" lang="en">
+<head>
+<%- include('partials/site-head', { title: 'Chat relay · Studio Web · CertiFried', description: 'Pass chat between Twitch, Kick, YouTube and a Discord channel.', noindex: true }) %>
+    <link rel="stylesheet" href="/css/cf-settings.css">
+    <link rel="stylesheet" href="/css/studio-web.css">
+</head>
+<%- include('partials/studio-web-page-open', { current: 'relay', swTitle: 'Chat relay',
+    swSub: 'Show what people say in one chat in your other chats, with the platform in front of each name. Pick the directions you want; nothing is passed on until you switch it on.' }) %>
+
+    <form id="rl-form" novalidate>
+    <section class="cf-section" aria-labelledby="rl-on-title">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="rl-on-title">Relay</h2>
+            <p class="cf-section-desc" id="rl-stats">Loading…</p></div></header>
+        <div class="cf-rows">
+            <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="rl-enabled">Relay on</label>
+                <p class="cf-row-desc">The master switch. The directions below only work while it is on.</p></div>
+                <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="rl-enabled"></div></div>
+        </div>
+    </section>
+
+    <section class="cf-section" aria-labelledby="rl-routes-title">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="rl-routes-title">Directions</h2>
+            <p class="cf-section-desc">Each row is where a line was written; each column is where it is shown too. A platform you have not linked is greyed out.</p></div></header>
+        <div class="sw-table-wrap"><table class="sw-table" id="rl-matrix"><thead><tr id="rl-matrix-head"><th scope="col">From</th></tr></thead><tbody id="rl-matrix-body"></tbody></table></div>
+    </section>
+
+    <section class="cf-section" aria-labelledby="rl-dc-title">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="rl-dc-title">Discord channel</h2>
+            <p class="cf-section-desc">One channel in a server you manage where CertiFried is. Messages people write there can be passed to your stream chats too, if you switch that direction on.</p></div></header>
+        <div class="cf-rows">
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="rl-guild">Server</label></div>
+                <div class="cf-row-control"><select id="rl-guild"><option value="">None</option></select></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="rl-channel">Channel</label></div>
+                <div class="cf-row-control"><select id="rl-channel"><option value="">None</option></select></div></div>
+        </div>
+    </section>
+
+    <section class="cf-section" aria-labelledby="rl-filter-title">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="rl-filter-title">What is passed on</h2>
+            <p class="cf-section-desc">Lines a moderator or a filter removes while they wait are not passed on.</p></div></header>
+        <div class="cf-rows">
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="rl-hold">Wait before passing a line on</label><p class="cf-row-desc">Gives your filters and moderators time to remove it.</p></div>
+                <div class="cf-row-control"><div class="cf-input-unit"><input type="number" id="rl-hold" min="<%= limits.holdSeconds[0] %>" max="<%= limits.holdSeconds[1] %>"><span class="cf-unit">seconds</span></div></div></div>
+            <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="rl-commands">Skip commands</label><p class="cf-row-desc">Lines that start with ! or ? stay in their own chat.</p></div>
+                <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="rl-commands"></div></div>
+            <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="rl-bots">Skip other bots</label><p class="cf-row-desc">Nightbot, StreamElements, Moobot, Fossabot and similar.</p></div>
+                <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="rl-bots"></div></div>
+            <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="rl-show">Show the platform</label><p class="cf-row-desc">"[Kick] name: hello" instead of "name: hello".</p></div>
+                <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="rl-show"></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="rl-links">Links</label></div>
+                <div class="cf-row-control"><select id="rl-links"><option value="strip">Replace the link with [link]</option><option value="skip">Do not pass the line on</option><option value="keep">Keep the link</option></select></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="rl-max">Longest line</label><p class="cf-row-desc">Longer lines are cut.</p></div>
+                <div class="cf-row-control"><div class="cf-input-unit"><input type="number" id="rl-max" min="<%= limits.maxLength[0] %>" max="<%= limits.maxLength[1] %>"><span class="cf-unit">characters</span></div></div></div>
+            <div class="cf-row"><div class="cf-row-text"><p class="cf-row-label" id="rl-roles-label">Only from</p><p class="cf-row-desc">Leave all unticked to pass on everyone's lines.</p></div>
+                <div class="cf-row-control sw-inline-tools" role="group" aria-labelledby="rl-roles-label">
+                    <label class="cf-inline"><input type="checkbox" name="rl-role" value="moderator"> Moderators</label>
+                    <label class="cf-inline"><input type="checkbox" name="rl-role" value="vip"> VIPs</label>
+                    <label class="cf-inline"><input type="checkbox" name="rl-role" value="subscriber"> Subscribers</label></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="rl-block">Never pass on lines with</label><p class="cf-row-desc">One word or phrase per line.</p></div>
+                <div class="cf-row-control"><textarea id="rl-block" rows="3" maxlength="6000"></textarea></div></div>
+        </div>
+    </section>
+
+    <section class="cf-section" aria-labelledby="rl-yt-title">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="rl-yt-title">YouTube chat</h2>
+            <p class="cf-section-desc"><%= ytNote %> Reading YouTube chat costs nothing extra.</p></div></header>
+        <div class="cf-rows">
+            <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="rl-yt-send">I understand this uses my YouTube quota</label><p class="cf-row-desc" id="rl-yt-today"></p></div>
+                <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="rl-yt-send"></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="rl-yt-cap">Lines into YouTube a day</label><p class="cf-row-desc">The relay stops sending to YouTube for the rest of the day (UTC) at this number.</p></div>
+                <div class="cf-row-control"><div class="cf-input-unit"><input type="number" id="rl-yt-cap" min="<%= limits.dailyCap[0] %>" max="<%= limits.dailyCap[1] %>"><span class="cf-unit">lines</span></div></div></div>
+        </div>
+        <div class="cf-section-foot">
+            <span class="cf-status-line" id="rl-status" role="status" aria-live="polite"></span>
+            <button type="submit" class="btn btn-primary btn-sm" id="rl-save">Save</button>
+        </div>
+    </section>
+    </form>
+
+    <p class="sw-muted">Each chat has its own limit: the relay sends at most 20 lines every 30 seconds to Twitch or Kick and 5 every 5 seconds to Discord. Lines over the limit are dropped and counted above.</p>
+
+<%- include('partials/studio-web-page-close', { swScript: 'relay.js' }) %>

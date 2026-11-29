@@ -99,7 +99,11 @@ test('H-762: the privacy manager exports and deletes it; nothing collects it aga
         for (const file of walk(f)) {
             if (file === path.join('core', 'twitch-follows-archive.js')) continue;   // reads and deletes only; its header tells the history
             const src = read(file).replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/(^|[^:'"`])\/\/.*$/gm, '$1');   // code, not comments
-            assert.ok(!/INSERT[^;]*twitch_user_follows|REPLACE[^;]*twitch_user_follows|channels\/followed/i.test(src), `${file} writes or collects follows`);
+            assert.ok(!/INSERT[^;]*twitch_user_follows|REPLACE[^;]*twitch_user_follows/i.test(src), `${file} writes follows`);
+            // The owner lifted the follows ban on 2026-11-23: only the live following list (gaps #73, #74) may read
+            // /channels/followed, and it keeps nothing (tests/studio-web-following.test.js proves no DB writes or logs).
+            if (file === path.join('core', 'stream-bot', 'following.js')) continue;
+            assert.ok(!/channels\/followed/i.test(src), `${file} collects follows`);
         }
     }
 });

@@ -18,6 +18,8 @@ tests/ai-moderation-logic.test.js
 tests/ai-moderation.test.js
 tests/backup-restore.test.js
 tests/birthday-edge-cases.test.js
+tests/birthday-guild-zone-db.test.js
+tests/birthday-card-close-db.test.js
 tests/card-giphy.test.js
 tests/cfx/v2/account-privacy.test.js
 tests/cfx/v2/api.test.js
@@ -123,6 +125,7 @@ tests/suggestion-approval.test.js
 tests/theme-footer-h719.test.js
 tests/ticket-alert-h714.test.js
 tests/ticket-numbers.test.js
+tests/ticket-parity-db.test.js
 tests/twitch-token-validator.test.js
 tests/twitch-unfollow-confirm.test.js
 tests/view-engine.test.js
@@ -136,3 +139,6 @@ tests/feed-latency-db.test.js
 tests/insights-db.test.js
 tests/privacy-map-db.test.js
 tests/retention-rollup-db.test.js
+tests/wave-g-db.test.js
+tests/wave-h-db.test.js
+tests/moderation-case-numbers-db.test.js

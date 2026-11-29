@@ -118,6 +118,7 @@ export const CATEGORIES = Object.freeze([
     { key: 'rewards', label: 'Channel point rewards and power-ups' },
     { key: 'quotes', label: 'Quotes' },
     { key: 'moderation', label: 'Chat moderation' },
+    { key: 'regulars', label: 'Regulars (a viewer group)' },
     { key: 'hotkeys', label: 'Hotkeys' },
     { key: 'integrations', label: 'Connected services' },
     { key: 'viewers', label: 'Viewer stats', optIn: true },

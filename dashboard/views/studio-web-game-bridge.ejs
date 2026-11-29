@@ -1,0 +1,54 @@
+<%#
+  GET /studio/web/game-bridge (dashboard/routes/studio-web-effects.js), signed in. Wave C (gaps #11, #12, #53): how CertiFried Studio
+  on the streamer's PC reaches game servers (RCON, Rust WebRCON, 7 Days to Die telnet), emulators (RetroArch network commands,
+  BizHawk Lua) and game mods (the local game connector), and what the connected Studio can do now. Passwords are typed in Studio
+  and never reach this site. /js/studio-web/game-bridge.js reads /stream/bot/api/game-bridge.
+%>
+<!DOCTYPE html>
+<html data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>" lang="en">
+<head>
+<%- include('partials/site-head', { title: 'Games · Studio Web · CertiFried', description: 'Game servers, emulators and game mods through CertiFried Studio.', noindex: true }) %>
+    <link rel="stylesheet" href="/css/cf-settings.css">
+    <link rel="stylesheet" href="/css/studio-web.css">
+    <link rel="stylesheet" href="/css/studio-web-effects.css">
+</head>
+<%- include('partials/studio-web-page-open', { current: 'gamebridge', swTitle: 'Games',
+    swSub: 'CertiFried Studio, on your PC, can send commands to your game server, control an emulator and talk to game mods. Set them up in Studio (Games tab); then use the Game steps in any automation or effect.' }) %>
+
+    <p class="swb-links"><a href="/downloads/studio">Download CertiFried Studio</a> · <a href="/studio/web/effects">Effect board</a> · <a href="/stream/bot/automations">Automations</a></p>
+
+    <section class="cf-section" aria-labelledby="gb-now-title">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="gb-now-title">Your Studio right now</h2></div></header>
+        <div class="cf-rows" id="gb-now"><div class="cf-state cf-state--compact"><p class="cf-state-title">Loading…</p></div></div>
+    </section>
+
+    <section class="cf-section" aria-labelledby="gb-servers-title">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="gb-servers-title">Game servers</h2>
+            <p class="cf-section-desc">Add the server in Studio with its address, port and password. The password stays in Windows' protected storage on your PC; CertiFried's servers never see it. Step: "Game server: send a command".</p></div></header>
+        <ul class="fx-code-list">
+            <li><strong>Minecraft</strong> (Java): RCON, port 25575. In <code>server.properties</code>: <code>enable-rcon=true</code>, <code>rcon.password=…</code>.</li>
+            <li><strong>Rust</strong>: WebRCON, port 28016. Start the server with <code>+rcon.web 1 +rcon.port 28016 +rcon.password …</code>.</li>
+            <li><strong>Project Zomboid</strong>: RCON, port 27015. In <code>servertest.ini</code>: <code>RCONPort</code> and <code>RCONPassword</code>.</li>
+            <li><strong>7 Days to Die</strong>: telnet, port 8081. In <code>serverconfig.xml</code>: <code>TelnetEnabled</code> true and a <code>TelnetPassword</code>.</li>
+            <li><strong>Factorio</strong>: RCON. Start with <code>--rcon-port 27015 --rcon-password …</code>.</li>
+            <li><strong>ARK: Survival Evolved / Ascended</strong>: RCON, port 27020. <code>RCONEnabled=True</code> and <code>ServerAdminPassword</code>.</li>
+            <li><strong>Palworld</strong>: RCON, port 25575. In <code>PalWorldSettings.ini</code>: <code>RCONEnabled=True</code>, <code>AdminPassword</code>.</li>
+            <li>Any other game with Source RCON works the same way.</li>
+        </ul>
+    </section>
+
+    <section class="cf-section" aria-labelledby="gb-emu-title">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="gb-emu-title">Emulators</h2>
+            <p class="cf-section-desc">Step: "Emulator: RetroArch or BizHawk command" (pause, reset, save and load states, a message, read or write memory for your own effect packs).</p></div></header>
+        <ul class="fx-code-list">
+            <li><strong>RetroArch</strong>: Settings, Network, turn on <em>Network Commands</em> (port 55355). Studio sends the commands on this PC only.</li>
+            <li><strong>BizHawk</strong>: in Studio, Games tab, turn on the BizHawk bridge, then load <code>certifried-bizhawk.lua</code> (Studio shows where it is) in BizHawk's Lua console.</li>
+        </ul>
+    </section>
+
+    <section class="cf-section" aria-labelledby="gb-mod-title">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="gb-mod-title">Game mods (game connector)</h2>
+            <p class="cf-section-desc">Studio can host a local game connector that speaks the open SimpleTCP JSON shape many community game mods already use: Studio listens on 127.0.0.1 (port 43384 unless you change it), or connects to a mod that listens itself. Step: "Game mod: start an effect". A mod's answers decide refunds: failed or not available gives the viewer's points back. A mod can also report events (trigger "A game on your PC reported something") and hide or lock effects on the board. Check each mod's own licence and setup notes.</p></div></header>
+    </section>
+
+<%- include('partials/studio-web-page-close', { swScript: 'game-bridge.js' }) %>

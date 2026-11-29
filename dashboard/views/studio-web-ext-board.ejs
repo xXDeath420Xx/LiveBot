@@ -1,0 +1,53 @@
+<%#
+  GET /studio/web/ext-board (dashboard/routes/studio-web-ext-board.js), signed in. Wave H gap #60: the leaderboard and the viewer's
+  own card in the CertiFried Twitch extension panel. Loyalty points and watch time only; no Bits. Off until switched on.
+  /js/studio-web/ext-board.js reads and saves through /stream/bot/api/ext-board.
+%>
+<!DOCTYPE html>
+<html data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>" lang="en">
+<head>
+<%- include('partials/site-head', { title: 'Extension leaderboard · Studio Web · CertiFried', description: 'A points and watch time leaderboard and each viewer\'s own card in the CertiFried Twitch panel.', noindex: true }) %>
+    <link rel="stylesheet" href="/css/cf-settings.css">
+    <link rel="stylesheet" href="/css/studio-web.css">
+</head>
+<%- include('partials/studio-web-page-open', { current: 'extboard', swTitle: 'Extension leaderboard',
+    swSub: 'A leaderboard and each viewer\'s own card in the CertiFried panel on your Twitch channel. It shows loyalty points and watch time only; nothing in it can be bought.' }) %>
+
+    <p class="cf-status-line is-warn" id="xb-twitch" role="status" hidden>Link your Twitch channel on the Connections page first: the panel lives on Twitch.</p>
+
+    <form id="xb-form" novalidate>
+    <section class="cf-section" aria-labelledby="xb-title">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="xb-title">In the panel</h2>
+            <p class="cf-section-desc">The panel shows this once the extension version with the leaderboard is approved by Twitch. Until then nothing changes on your channel.</p></div></header>
+        <div class="cf-rows">
+            <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="xb-on">Show the leaderboard and viewer cards</label><p class="cf-row-desc">Off by default.</p></div>
+                <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="xb-on"></div></div>
+            <div class="cf-row" role="group" aria-labelledby="xb-periods-l"><div class="cf-row-text"><p class="cf-row-label" id="xb-periods-l">Periods</p><p class="cf-row-desc">Each period lists the viewers seen in it, ranked by their totals on your channel.</p></div>
+                <div class="cf-row-control sw-inline-tools">
+                <% periods.forEach(([k, label]) => { %><label class="cf-inline"><input type="checkbox" name="period" value="<%= k %>"> <%= label %></label><% }) %>
+                </div></div>
+            <div class="cf-row" role="group" aria-labelledby="xb-kinds-l"><div class="cf-row-text"><p class="cf-row-label" id="xb-kinds-l">Lists</p></div>
+                <div class="cf-row-control sw-inline-tools">
+                <% kinds.forEach(([k, label]) => { %><label class="cf-inline"><input type="checkbox" name="kind" value="<%= k %>"> <%= label %></label><% }) %>
+                </div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="xb-size">Names per list</label></div>
+                <div class="cf-row-control"><input type="number" id="xb-size" min="5" max="25"></div></div>
+            <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="xb-warn">Show warnings on a viewer's own card</label><p class="cf-row-desc">How many Twitch warnings they got in your channel. Only the viewer sees their own card. Off by default.</p></div>
+                <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="xb-warn"></div></div>
+        </div>
+        <div class="cf-section-foot">
+            <span class="cf-status-line" id="xb-status" role="status" aria-live="polite"></span>
+            <button type="submit" class="btn btn-primary btn-sm" id="xb-save">Save</button>
+        </div>
+    </section>
+    </form>
+
+    <section class="cf-section" aria-labelledby="xb-prev-title">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="xb-prev-title">Preview</h2>
+            <p class="cf-section-desc" id="xb-prev-desc">The top of the first list, all time. YouTube accounts are never listed.</p></div></header>
+        <div id="xb-preview"></div>
+    </section>
+
+    <p class="sw-muted">Viewers need to share their Twitch identity with the panel to see their own card. The panel never offers Bits or anything to buy.</p>
+
+<%- include('partials/studio-web-page-close', { swScript: 'ext-board.js' }) %>

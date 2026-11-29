@@ -5,7 +5,9 @@ import { shouldIgnoreGuild } from '../utils/custom-bot-check.js';
 import pool from '../utils/db.js';
 import { crossPollinateStreamer } from '../utils/streamer-cross-pollinate.js';
 import { syncLinkedPlatforms } from '../core/streamer-sync.js';
-import { findBlockedStreamer } from '../core/streamer-blocklist.js';
+import { findBlockedStreamer, isDiscordUserBlocked } from '../core/streamer-blocklist.js';
+import { normalizeAutoTrackConfig, streamingActivity, parseYouTubeStreamUrl, twitchSkipScope } from '../core/auto-track-rules.js';
+import { autoTrackYouTube, sweepLinkedKick, grantStreamerRoleIfEnabled } from '../core/auto-track-platforms.js';
 
 // Track recently auto-registered streamers to avoid spamming DB lookups
 const recentlyChecked = new Map(); // `${guildId}:${userId}` -> timestamp
@@ -24,10 +26,13 @@ async function getAutoTrackConfigs(guildId) {
     if (cached && Date.now() - cached.ts < CONFIG_CACHE_TTL) return cached.data;
 
     try {
-        const [rows] = await pool.execute(
-            'SELECT role_id, announcement_channel_id, live_role_id, delete_on_end, edit_on_end, min_level FROM guild_streamer_auto_track WHERE guild_id = ? AND enabled = 1',
+        // SELECT *: the option columns of migration 517 (grant_streamer_role, track_youtube, track_kick) read as
+        // today's behaviour until that migration has run (normalizeAutoTrackConfig fills them in).
+        const [raw] = await pool.execute(
+            'SELECT * FROM guild_streamer_auto_track WHERE guild_id = ? AND enabled = 1 ORDER BY auto_id',
             [guildId]
         );
+        const rows = raw.map(normalizeAutoTrackConfig);
         autoTrackConfigCache.set(guildId, { data: rows, ts: Date.now() });
         return rows;
     } catch (error) {
@@ -52,13 +57,12 @@ export async function scanGuildForActiveStreamers(client, guildId) {
         const guild = client.guilds.cache.get(guildId);
         if (!guild) return 0;
 
+        const configs = await getAutoTrackConfigs(guildId);
+        const wantYouTube = configs.some(c => c.track_youtube);
         let found = 0;
         for (const [, member] of guild.members.cache) {
             if (member.user.bot) continue;
-            const streaming = member.presence?.activities?.find(
-                a => a.type === ActivityType.Streaming && a.url?.includes('twitch.tv')
-            );
-            if (!streaming) continue;
+            if (!isStreamingToTrack(member.presence, wantYouTube)) continue;
 
             await autoRegisterStreamer(null, member.presence);
             found++;
@@ -67,6 +71,8 @@ export async function scanGuildForActiveStreamers(client, guildId) {
         if (found > 0) {
             logger.info(`[AutoTrack] On-enable scan for guild ${guildId} found ${found} streaming member(s)`, { category: 'streams' });
         }
+        // Kick has no Discord status: members who linked a Kick channel are swept instead (track_kick mappings only).
+        await sweepLinkedKick(client, guildId, configs);
         return found;
     } catch (error) {
         logger.error('[AutoTrack] Error in guild scan:', { error: error.message, guildId, category: 'streams' });
@@ -91,18 +97,18 @@ export async function scanForActiveStreamers(client) {
             const guild = client.guilds.cache.get(guildId);
             if (!guild) continue;
 
+            const configs = await getAutoTrackConfigs(guildId);
+            const wantYouTube = configs.some(c => c.track_youtube);
             for (const [, member] of guild.members.cache) {
                 if (member.user.bot) continue;
-                const streaming = member.presence?.activities?.find(
-                    a => a.type === ActivityType.Streaming && a.url?.includes('twitch.tv')
-                );
-                if (!streaming) continue;
+                if (!isStreamingToTrack(member.presence, wantYouTube)) continue;
 
                 // Simulate a presence update with no old presence (fresh detection)
                 const fakeOldPresence = null;
                 await autoRegisterStreamer(fakeOldPresence, member.presence);
                 found++;
             }
+            await sweepLinkedKick(client, guildId, configs);
         }
 
         if (found > 0) {
@@ -111,6 +117,54 @@ export async function scanForActiveStreamers(client) {
     } catch (error) {
         logger.error('[AutoTrack] Error in startup scan:', { error: error.message, category: 'streams' });
     }
+}
+
+/** A Twitch streaming status (every mapping), or a YouTube one when a mapping of the server tracks YouTube. */
+function isStreamingToTrack(presence, wantYouTube) {
+    const activities = presence?.activities;
+    if (activities?.some(a => a.type === ActivityType.Streaming && a.url?.includes('twitch.tv'))) return true;
+    return Boolean(wantYouTube && streamingActivity(activities, 'youtube'));
+}
+
+const KICK_SWEEP_INTERVAL_MS = 6 * 3600_000;
+const kickSweepTimers = new Map();   // bot user id -> { client, timer }
+
+/** Stop the sweep timer of a bot (a custom bot being replaced or shut down). */
+export function stopLinkedKickSweeps(botId) {
+    const t = kickSweepTimers.get(String(botId));
+    if (t) clearInterval(t.timer);
+    kickSweepTimers.delete(String(botId));
+}
+
+/**
+ * Re-run the linked-Kick sweep every six hours for this client's servers with a track_kick mapping, so a member who
+ * links Kick later is picked up without anyone re-saving the mapping. Started from events/ready.js. One timer per bot
+ * id: a new client for the same bot (a custom bot restarted in place) replaces the old timer, and a timer whose
+ * client was destroyed stops itself.
+ */
+export function startLinkedKickSweeps(client) {
+    const botId = client?.user?.id ? String(client.user.id) : null;
+    if (!botId) return;
+    const prev = kickSweepTimers.get(botId);
+    if (prev?.client === client) return;
+    if (prev) clearInterval(prev.timer);
+    const timer = setInterval(async () => {
+        if (kickSweepTimers.get(botId)?.client !== client) { clearInterval(timer); return; }
+        if (!client.token) { stopLinkedKickSweeps(botId); return; }   // destroy() clears the token
+        if (client.isReady && !client.isReady()) return;              // reconnecting: try next time
+        try {
+            const [rows] = await pool.execute('SELECT DISTINCT guild_id FROM guild_streamer_auto_track WHERE enabled = 1 AND track_kick = 1');
+            for (const { guild_id: guildId } of rows) {
+                if (!client.guilds.cache.has(guildId)) continue;
+                await sweepLinkedKick(client, guildId, await getAutoTrackConfigs(guildId));
+            }
+        } catch (err) {
+            // Before migration 517 the column does not exist: nothing to sweep.
+            logger.debug(`[AutoTrack] Kick sweep skipped: ${err.message}`, { category: 'streams' });
+        }
+    }, KICK_SWEEP_INTERVAL_MS);
+    timer.unref?.();
+    kickSweepTimers.set(botId, { client, timer });
 }
 
 export default {
@@ -146,10 +200,47 @@ export default {
 };
 
 /**
+ * Auto-register a member who starts streaming: Twitch on every mapping, YouTube on mappings with track_youtube.
+ */
+async function autoRegisterStreamer(oldPresence, newPresence) {
+    await autoRegisterTwitch(oldPresence, newPresence);
+    await autoRegisterYouTubeStatus(oldPresence, newPresence);
+}
+
+/**
+ * YouTube: a Streaming status with a YouTube URL starts (core/auto-track-platforms.js does the rest).
+ * Its own cooldown key, so a Twitch check never holds a YouTube one back.
+ */
+async function autoRegisterYouTubeStatus(oldPresence, newPresence) {
+    try {
+        const now = streamingActivity(newPresence.activities, 'youtube');
+        if (!now || streamingActivity(oldPresence?.activities, 'youtube')) return;
+        const guildId = newPresence.guild.id;
+        const userId = newPresence.user.id;
+        const configs = await getAutoTrackConfigs(guildId);
+        if (!configs.some(c => c.track_youtube)) return;
+        if (newPresence.client?.isDefaultBot && await shouldIgnoreGuild(guildId)) return;
+
+        const cacheKey = `${guildId}:${userId}:youtube`;
+        const lastCheck = recentlyChecked.get(cacheKey);
+        if (lastCheck && Date.now() - lastCheck < CHECK_COOLDOWN_MS) return;
+        recentlyChecked.set(cacheKey, Date.now());
+
+        const member = newPresence.member || await newPresence.guild.members.fetch(userId).catch(() => null);
+        if (!member) return;
+        await autoTrackYouTube({
+            guild: newPresence.guild, member, configs, parsed: parseYouTubeStreamUrl(now.url), client: newPresence.client,
+        });
+    } catch (error) {
+        logger.error('[AutoTrack] Error in YouTube auto-track:', { error: error.message, category: 'streams' });
+    }
+}
+
+/**
  * Auto-register Twitch streamers when a member with a configured role starts streaming.
  * Acts as a fallback — skips members already tracked by self-promo, teams, or manual subs.
  */
-async function autoRegisterStreamer(oldPresence, newPresence) {
+async function autoRegisterTwitch(oldPresence, newPresence) {
     try {
         // Check if the user just started a Twitch streaming activity
         const allStreamingActivities = newPresence.activities?.filter(a => a.type === ActivityType.Streaming);
@@ -258,12 +349,18 @@ async function autoRegisterStreamer(oldPresence, newPresence) {
             return;
         }
 
+        // A member on the blocked streamers list by Discord account is never auto-tracked.
+        if (await isDiscordUserBlocked(guildId, userId)) return;
+
         // ── Skip if already tracked (fallback deduplication) ──────────
-        // Check by Discord user ID — skip if this user has ANY subscription in this guild
+        // Check by Discord user ID — skip if this user has ANY subscription in this guild. A mapping that also
+        // tracks YouTube/Kick counts only Twitch and team subscriptions, so its own YouTube/Kick subscriptions
+        // never block the member's Twitch (twitchSkipScope, core/auto-track-rules.js).
+        const onlyTwitch = twitchSkipScope(matchingConfig) === 'twitch';
         const [subsByUser] = await pool.execute(
             `SELECT sub.subscription_id FROM subscriptions sub
              JOIN streamers s ON sub.streamer_id = s.streamer_id
-             WHERE sub.guild_id = ? AND s.discord_user_id = ?`,
+             WHERE sub.guild_id = ? AND s.discord_user_id = ?${onlyTwitch ? " AND (s.platform = 'twitch' OR sub.team_subscription_id IS NOT NULL)" : ''}`,
             [guildId, userId]
         );
         if (subsByUser.length > 0) {
@@ -333,17 +430,9 @@ async function autoRegisterStreamer(oldPresence, newPresence) {
             guildId, streamerId, twitchUsername, category: 'streams'
         });
 
-        // Auto-assign Streamer role if one exists for this guild's auto-track config
-        try {
-            // Find a "Streamer" role in the guild (by name pattern)
-            const streamerRole = newPresence.guild.roles.cache.find(r => r.name.includes('Streamer') && !r.managed);
-            if (streamerRole && member && !member.roles.cache.has(streamerRole.id)) {
-                await member.roles.add(streamerRole, 'Auto-detected as Twitch streamer');
-                logger.info(`[AutoTrack] Auto-assigned Streamer role to ${member.user.tag} in guild ${guildId}`, { category: 'streams' });
-            }
-        } catch (roleErr) {
-            logger.debug(`[AutoTrack] Could not assign Streamer role: ${roleErr.message}`, { category: 'streams' });
-        }
+        // Give the server's "Streamer" role (first unmanaged role whose name contains "Streamer"), unless the
+        // mapping turned that off (grant_streamer_role = 0, migration 517). Never throws.
+        await grantStreamerRoleIfEnabled(newPresence.guild, member, matchingConfig, 'Twitch');
 
         // Cross-PLATFORM sync: pull in this user's other linked platforms
         // (kick/youtube/tiktok/…) to the same channel so all platforms ride along.

@@ -12,7 +12,7 @@
     #roleManagerPage .rm-rolelist { max-height: 70vh; overflow-y: auto; padding: var(--cf-2); }
     #roleManagerPage .rm-role {
         display: flex; align-items: center; gap: 10px; min-width: 0; padding: 7px 10px;
-        border-radius: var(--cf-radius-sm); cursor: pointer; font-size: var(--cf-text-sm); color: var(--cf-text);
+        border-radius: var(--cf-radius-sm); cursor: pointer; font-size: var(--cf-text-sm); color: var(--cf-text); position: relative;
     }
     #roleManagerPage .rm-role:hover { background: var(--cf-surface-2); }
     #roleManagerPage .rm-role.selected { background: var(--cf-accent-soft); box-shadow: inset 2px 0 0 var(--cf-accent); }
@@ -54,10 +54,35 @@
     #roleManagerPage #rmMemberDetail > :first-child { margin-top: var(--cf-6); }
     #roleManagerPage .rm-botline { display: flex; align-items: center; gap: 8px; margin: 4px 10px; font-size: var(--cf-text-xs); color: var(--cf-text-3); }
     #roleManagerPage .rm-botline::before, #roleManagerPage .rm-botline::after { content: ''; flex: 1; height: 1px; background: var(--cf-border); }
+
+    /* Reordering: a grip on each role that can move; locked roles keep their place (greyed name). */
+    #roleManagerPage .rm-grip, #roleManagerPage .rm-grip-space { flex: none; width: 20px; margin-left: -6px; }
+    #roleManagerPage .rm-grip {
+        display: inline-flex; align-items: center; justify-content: center; align-self: stretch;
+        border-radius: var(--cf-radius-sm); color: var(--cf-text-3); cursor: grab; touch-action: none;
+    }
+    #roleManagerPage .rm-grip:hover { color: var(--cf-text); background: var(--cf-surface-2); }
+    #roleManagerPage .rm-role.rm-locked .rm-name { color: var(--cf-text-3); }
+    #roleManagerPage .rm-role.rm-dragging { opacity: .55; }
+    #roleManagerPage .rm-rolelist.rm-is-dragging, #roleManagerPage .rm-rolelist.rm-is-dragging .rm-grip { cursor: grabbing; user-select: none; }
+    #roleManagerPage .rm-role.rm-drop-before::before, #roleManagerPage .rm-role.rm-drop-after::after {
+        content: ''; position: absolute; left: 6px; right: 6px; height: 2px; border-radius: 1px; background: var(--cf-accent); pointer-events: none;
+    }
+    #roleManagerPage .rm-role.rm-drop-before::before { top: -1px; }
+    #roleManagerPage .rm-role.rm-drop-after::after { bottom: -1px; }
+    #roleManagerPage .rm-filterhint { margin: 2px 10px 6px; }
+    #roleManagerPage .rm-orderbar {
+        position: sticky; bottom: 0; z-index: 1; display: flex; align-items: center; flex-wrap: wrap; gap: var(--cf-2);
+        padding: var(--cf-3) var(--cf-5); border-top: 1px solid var(--cf-border); background: var(--cf-surface);
+    }
+    #roleManagerPage .rm-orderbar[hidden] { display: none; }
+    #roleManagerPage .rm-orderbar-text { margin-right: auto; font-size: var(--cf-text-sm); color: var(--cf-text); }
     @media (max-width: 640px) {
         #roleManagerPage .rm-toolbar, #roleManagerPage .rm-head, #roleManagerPage .rm-note { padding-left: var(--cf-4); padding-right: var(--cf-4); }
         #roleManagerPage .rm-history-item { grid-template-columns: minmax(0, 1fr); gap: 2px; }
         #roleManagerPage .rm-role { min-height: 44px; }
+        #roleManagerPage .rm-grip, #roleManagerPage .rm-grip-space { width: 28px; }
+        #roleManagerPage .rm-orderbar { padding-left: var(--cf-4); padding-right: var(--cf-4); }
         #roleManagerPage .cf-rows .rm-member { flex-direction: row; align-items: center; }
     }
 </style>
@@ -90,7 +115,7 @@
                 <header class="cf-section-head">
                     <div>
                         <h2 class="cf-section-title" id="rm-roles-title">All roles</h2>
-                        <p class="cf-section-desc">Highest first. Pick one to edit it.</p>
+                        <p class="cf-section-desc">Highest first. Pick one to edit it. Drag a role by its handle (or select it and press Alt+↑ / Alt+↓) to change its place, then save.</p>
                     </div>
                     <div class="cf-section-actions"><span id="rmCount" class="cf-status-line"></span></div>
                 </header>
@@ -100,6 +125,11 @@
                     </div>
                     <div id="rmRoleList" class="rm-rolelist">
                         <%- include('../kit/_state', { kind: 'loading', title: 'Loading roles' }) %>
+                    </div>
+                    <div id="rmOrderBar" class="rm-orderbar" hidden>
+                        <span id="rmOrderText" class="rm-orderbar-text" role="status" aria-live="polite"></span>
+                        <button type="button" class="btn btn-secondary btn-sm" id="rmOrderReset">Reset</button>
+                        <button type="button" class="btn btn-primary btn-sm" id="rmOrderSave">Save</button>
                     </div>
                 </div>
             </section>
@@ -147,7 +177,9 @@
   const $ = (id) => document.getElementById(id);
   const when = (t) => t ? new Date(t).toLocaleString() : '';
 
-  let state = { roles: [], catalog: [], actor: {}, bot: {}, selected: null };
+  // pending: role ids top to bottom while the order has unsaved changes, else null (the live order).
+  // pendingBase: the live order (ids) the pending order was built on; Save sends it so the server can refuse a stale list.
+  let state = { roles: [], catalog: [], actor: {}, bot: {}, selected: null, pending: null, pendingBase: null };
 
   // DOM helper: every server value is set as text or a property, never parsed as HTML.
   function h(tag, props, ...kids) {
@@ -206,7 +238,9 @@
   root.querySelectorAll('.rm-tab').forEach(b => b.addEventListener('click', () => showTab(b.dataset.tab)));
 
   // ── roles list ───────────────────────────────────────────────────────────
-  async function load(keepSelection = true) {
+  // refreshDetail=false (after an order save) refreshes the list, order bar and ↑/↓ state but leaves the
+  // details panel alone, so unsaved edits there survive.
+  async function load(keepSelection = true, refreshDetail = true) {
     try {
       const data = await req(api('/'));
       state.roles = data.roles; state.catalog = data.permissionCatalog; state.actor = data.actor; state.bot = data.bot;
@@ -214,11 +248,17 @@
       if (!data.bot.canManageRoles) warn.push(["The bot doesn't have ", h('strong', { text: 'Manage Roles' }), ' here, so roles can be viewed but not changed.']);
       if (!data.actor.canManageRoles) warn.push(["You don't have ", h('strong', { text: 'Manage Roles' }), ' in this server, so this page is view-only for you.']);
       if (!data.memberCountsComplete) warn.push(["Member counts may be incomplete: Discord didn't return the full member list."]);
+      // Keep unsaved changes only while Discord's order is still the one they were built on.
+      if (state.pending && state.roles.map(r => r.id).join() !== state.pendingBase.join()) {
+        state.pending = null; state.pendingBase = null;
+        warn.push(['Roles changed in Discord, so your unsaved order was cleared.']);
+      }
       showWarn(warn);
       $('rmCount').textContent = `${data.roles.length} of ${data.roleLimit} roles`;
       renderList();
+      renderOrderBar();
       const still = keepSelection && state.selected && state.roles.find(r => r.id === state.selected);
-      if (still) renderDetail(still);
+      if (still) { if (refreshDetail) renderDetail(still); else syncArrows(); }
       else { state.selected = null; $('rmDetail').replaceChildren(kitState('empty', 'No role selected', 'Pick a role from the list.')); }
     } catch (err) {
       showError(err.message);
@@ -235,19 +275,109 @@
     return b;
   }
 
+  // ── order: drag, Alt+↑/↓ and the details ↑/↓ edit state.pending; Save sends it in one request ──
+  const canReorder = () => !!(state.actor.canManageRoles && state.bot.canManageRoles);
+  const movable = (r) => !!(r && canReorder() && r.manage.ok);
+  const filtering = () => $('rmFilter').value.trim() !== '';
+  let saving = false;   // while a Save is in flight nothing stages (drag, Alt+arrows, details ↑/↓)
+  function displayOrder() {
+    if (!state.pending) return state.roles;
+    const byId = new Map(state.roles.map(r => [r.id, r]));
+    return state.pending.map(id => byId.get(id));
+  }
+  // [start, end] of the run of movable rows around index i: nothing moves past a locked row.
+  function segmentOf(list, i) {
+    let s = i, e = i;
+    while (s > 0 && movable(list[s - 1])) s--;
+    while (e < list.length - 1 && movable(list[e + 1])) e++;
+    return [s, e];
+  }
+  function movedCount() {
+    return state.pending ? state.pending.filter((id, i) => id !== state.roles[i].id).length : 0;
+  }
+  // Put role `id` at index `to` (clamped to its run); false when nothing changes.
+  function moveTo(id, to) {
+    const list = displayOrder();
+    const from = list.findIndex(r => r.id === id);
+    if (saving || from < 0 || !movable(list[from])) return false;
+    const [s, e] = segmentOf(list, from);
+    to = Math.max(s, Math.min(e, to));
+    if (to === from) return false;
+    const ids = list.map(r => r.id);
+    ids.splice(to, 0, ...ids.splice(from, 1));
+    if (!state.pending) state.pendingBase = state.roles.map(r => r.id);
+    state.pending = ids.every((x, i) => x === state.roles[i].id) ? null : ids;
+    if (!state.pending) state.pendingBase = null;
+    return true;
+  }
+  function stageMove(id, delta) {
+    const i = displayOrder().findIndex(r => r.id === id);
+    if (!moveTo(id, i + delta)) return false;
+    renderList(); renderOrderBar(); syncArrows();
+    return true;
+  }
+  function renderOrderBar() {
+    const n = movedCount();
+    $('rmOrderBar').hidden = !n;
+    $('rmOrderText').textContent = n ? `Unsaved order changes · ${n} ${n === 1 ? 'role' : 'roles'} moved` : '';
+  }
+  // The details panel's ↑/↓ stop at the edge of the selected role's run.
+  function syncArrows() {
+    const up = $('rmUp'), down = $('rmDown');
+    if (!up || !down) return;
+    const list = displayOrder();
+    const i = list.findIndex(r => r.id === state.selected);
+    const [s, e] = i < 0 ? [0, 0] : segmentOf(list, i);
+    up.disabled = saving || i < 0 || i <= s;
+    down.disabled = saving || i < 0 || i >= e;
+  }
+  async function saveOrder() {
+    if (!state.pending) return;
+    showError('');
+    const save = $('rmOrderSave'), reset = $('rmOrderReset');
+    saving = true; syncArrows();
+    save.disabled = reset.disabled = true;
+    $('rmOrderText').textContent = 'Saving…';
+    try {
+      await req(api('/roles/order'), { method: 'PUT', body: JSON.stringify({ order: displayOrder().map(r => r.id), base: state.pendingBase }) });
+      state.pending = null; state.pendingBase = null;
+      await load(true, false);
+    } catch (err) {
+      showError(err.message);
+    } finally {
+      saving = false;
+      save.disabled = reset.disabled = false;
+      renderOrderBar(); syncArrows();
+    }
+  }
+  function resetOrder() {
+    state.pending = null; state.pendingBase = null;
+    renderList(); renderOrderBar(); syncArrows();
+  }
+  $('rmOrderSave').addEventListener('click', saveOrder);
+  $('rmOrderReset').addEventListener('click', resetOrder);
+  window.addEventListener('beforeunload', (e) => { if (movedCount()) { e.preventDefault(); e.returnValue = ''; } });
+
   function renderList() {
     const f = $('rmFilter').value.trim().toLowerCase();
-    const rows = state.roles.filter(r => !f || r.name.toLowerCase().includes(f));
+    const rows = displayOrder().filter(r => !f || r.name.toLowerCase().includes(f));
     const out = [];
     const botTopId = state.bot.topRole && state.bot.topRole.id;
+    const reorder = canReorder();
+    if (f && reorder && rows.length) out.push(h('p', { className: 'rm-muted rm-filterhint', text: 'Clear the filter to reorder roles.' }));
     rows.forEach(r => {
-      out.push(h('div', { className: 'rm-role' + (r.id === state.selected ? ' selected' : ''), 'data-id': r.id, role: 'button', tabindex: '0', 'aria-pressed': String(r.id === state.selected) },
-        dot(r.color), h('span', { className: 'rm-name', text: r.name }), badges(r),
+      const canMove = !f && movable(r);
+      // The grip is a pointer handle only; keyboard users reorder from the row itself (Alt+↑ / Alt+↓).
+      const lead = !reorder || f ? null
+        : canMove ? h('span', { className: 'rm-grip', 'aria-hidden': 'true', title: 'Drag to reorder (or select and press Alt+↑ / Alt+↓)' }, icon('fa-grip-vertical'))
+        : h('span', { className: 'rm-grip-space', 'aria-hidden': 'true' });
+      out.push(h('div', { className: 'rm-role' + (r.id === state.selected ? ' selected' : '') + (reorder && !r.manage.ok ? ' rm-locked' : ''), 'data-id': r.id, role: 'button', tabindex: '0', 'aria-pressed': String(r.id === state.selected), 'aria-keyshortcuts': canMove ? 'Alt+ArrowUp Alt+ArrowDown' : null },
+        lead, dot(r.color), h('span', { className: 'rm-name', text: r.name }), badges(r),
         h('span', { className: 'rm-num', title: 'Members', text: String(Number(r.memberCount)) })));
       // Everything under the bot's own role is what the bot can give and edit.
       if (!f && r.id === botTopId) out.push(h('div', { className: 'rm-botline', text: 'The bot can manage the roles below' }));
     });
-    $('rmRoleList').replaceChildren(...(out.length ? out : [kitState('empty', 'No roles match', 'Try a shorter filter.')]));
+    $('rmRoleList').replaceChildren(...(rows.length ? out : [kitState('empty', 'No roles match', 'Try a shorter filter.')]));
   }
 
   function selectRow(row) {
@@ -255,12 +385,78 @@
     renderList();
     renderDetail(state.roles.find(r => r.id === state.selected));
   }
-  $('rmRoleList').addEventListener('click', (e) => { const row = e.target.closest('.rm-role'); if (row) selectRow(row); });
+  let suppressClick = false;   // the click that ends a real drag (pointer moved past DRAG_THRESHOLD) must not select the row
+  $('rmRoleList').addEventListener('click', (e) => {
+    if (suppressClick) { suppressClick = false; return; }
+    const row = e.target.closest('.rm-role'); if (row) selectRow(row);
+  });
   $('rmRoleList').addEventListener('keydown', (e) => {
     const row = e.target.closest('.rm-role');
-    if (row && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); selectRow(row); }
+    if (!row) return;
+    if (e.altKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
+      e.preventDefault();
+      if (filtering()) return;
+      const id = row.dataset.id;
+      if (stageMove(id, e.key === 'ArrowUp' ? -1 : 1)) $('rmRoleList').querySelector(`.rm-role[data-id="${CSS.escape(id)}"]`)?.focus();
+      return;
+    }
+    if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); selectRow(row); }
   });
   $('rmFilter').addEventListener('input', renderList);
+
+  // Pointer drag (mouse, pen, touch) from a grip. The row stays put; a line shows where it will land.
+  let drag = null;
+  const DRAG_THRESHOLD = 4;   // px of pointer travel before a press on a grip counts as a drag rather than a click
+  function clearDropLine() { $('rmRoleList').querySelectorAll('.rm-drop-before, .rm-drop-after').forEach(n => n.classList.remove('rm-drop-before', 'rm-drop-after')); }
+  function endDrag(apply) {
+    if (!drag) return;
+    const d = drag; drag = null;
+    clearDropLine();
+    $('rmRoleList').classList.remove('rm-is-dragging');
+    d.row.classList.remove('rm-dragging');
+    try { d.grip.releasePointerCapture(d.pointerId); } catch {}
+    // Any real drag swallows the click that follows, even one dropped back where it started or cancelled.
+    if (d.moved) { suppressClick = true; setTimeout(() => { suppressClick = false; }, 0); }
+    if (!apply || d.to === d.from) return;
+    if (!moveTo(d.id, d.to)) return;
+    // Keep the current selection: re-rendering the details panel would throw away unsaved edits there.
+    // Only the selected role's ↑/↓ state can change, and syncArrows() updates that in place.
+    renderList(); renderOrderBar(); syncArrows();
+  }
+  $('rmRoleList').addEventListener('pointerdown', (e) => {
+    const grip = e.target.closest('.rm-grip');
+    if (!grip || drag || saving || (e.pointerType === 'mouse' && e.button !== 0)) return;
+    const row = grip.closest('.rm-role');
+    const list = displayOrder();
+    const from = list.findIndex(r => r.id === row.dataset.id);
+    if (from < 0 || !movable(list[from])) return;
+    e.preventDefault();
+    const [s, en] = segmentOf(list, from);
+    // DOM rows match list indexes here: drag only exists while unfiltered, and the bot line is not a .rm-role.
+    drag = { id: row.dataset.id, from, to: from, s, e: en, rows: [...$('rmRoleList').querySelectorAll('.rm-role')], row, grip, pointerId: e.pointerId, startY: e.clientY, moved: false };
+    grip.setPointerCapture(e.pointerId);
+    row.classList.add('rm-dragging');
+    $('rmRoleList').classList.add('rm-is-dragging');
+  });
+  $('rmRoleList').addEventListener('pointermove', (e) => {
+    if (!drag || e.pointerId !== drag.pointerId) return;
+    const listEl = $('rmRoleList'), box = listEl.getBoundingClientRect(), y = e.clientY;
+    if (!drag.moved && Math.abs(y - drag.startY) > DRAG_THRESHOLD) drag.moved = true;
+    if (y < box.top + 28) listEl.scrollTop -= 12; else if (y > box.bottom - 28) listEl.scrollTop += 12;
+    // Final index = start of the run + rows of the run (other than the dragged one) above the pointer.
+    const others = [];
+    for (let i = drag.s; i <= drag.e; i++) if (i !== drag.from) others.push(drag.rows[i]);
+    let above = 0;
+    for (const el of others) { const b = el.getBoundingClientRect(); if (y > b.top + b.height / 2) above++; }
+    drag.to = drag.s + above;
+    clearDropLine();
+    if (drag.to === drag.from) return;
+    if (above < others.length) others[above].classList.add('rm-drop-before');
+    else others[others.length - 1].classList.add('rm-drop-after');
+  });
+  $('rmRoleList').addEventListener('pointerup', (e) => { if (drag && e.pointerId === drag.pointerId) endDrag(true); });
+  $('rmRoleList').addEventListener('pointercancel', (e) => { if (drag && e.pointerId === drag.pointerId) endDrag(false); });
+  document.addEventListener('keydown', (e) => { if (drag && e.key === 'Escape') { e.preventDefault(); endDrag(false); } });
 
   // ── role detail ──────────────────────────────────────────────────────────
   function cfRow(cls, labelFor, label, desc, control) {
@@ -307,8 +503,8 @@
 
     if (can) parts.push(h('div', { className: 'cf-section-foot' },
       h('span', { className: 'cf-status-line', id: 'rmStatus', role: 'status' }),
-      btn('btn-secondary', icon('fa-arrow-up'), { id: 'rmUp', title: 'Move up one', 'aria-label': 'Move up one', onclick: () => moveRole(r, 'up') }),
-      btn('btn-secondary', icon('fa-arrow-down'), { id: 'rmDown', title: 'Move down one', 'aria-label': 'Move down one', onclick: () => moveRole(r, 'down') }),
+      btn('btn-secondary', icon('fa-arrow-up'), { id: 'rmUp', title: 'Move up one (then save the order)', 'aria-label': 'Move up one', onclick: () => stageMove(r.id, -1) }),
+      btn('btn-secondary', icon('fa-arrow-down'), { id: 'rmDown', title: 'Move down one (then save the order)', 'aria-label': 'Move down one', onclick: () => stageMove(r.id, 1) }),
       btn('btn-primary', 'Save', { id: 'rmSave', onclick: () => saveRole(r) })));
 
     if (!r.isEveryone) {
@@ -333,6 +529,7 @@
     }
 
     $('rmDetail').replaceChildren(...parts);
+    syncArrows();
     if (!r.isEveryone) loadRoleMembers(r, can);
     if (!can || r.isEveryone) return;
     colorIn.addEventListener('input', () => { colorText.value = colorIn.value; });
@@ -357,12 +554,6 @@
       await load();
       status(data.refused?.length ? `Saved, but not granted (you can't give them): ${data.refused.join(', ')}` : 'Saved.', !data.refused?.length);
     } catch (err) { status('', false); showError(err.message); }
-  }
-
-  async function moveRole(r, direction) {
-    showError('');
-    try { await req(api(`/roles/${r.id}/move`), { method: 'POST', body: JSON.stringify({ direction }) }); await load(); }
-    catch (err) { showError(err.message); }
   }
 
   async function deleteRole(r) {

@@ -11,6 +11,7 @@ import { PHRASE_GROUPS as COMMISSION_GROUPS, getGlobalStats as getCommissionGlob
 import { SOCIAL_PLATFORMS, MEDIA_HOSTS, BLOCKED_HOSTS, MONETISATION_HOSTS, registrable as linkRegistrable } from '../core/link-policy.js';
 import { invalidate as invalidateLinkPolicy } from '../core/link-filter.js';
 import { liveConfigAccess } from '../core/protection-exempt.js';
+import { dashboardChannelChoice, channelIdsForDb } from '../core/auto-publisher-rules.js';
 import logger from '../utils/logger.js';
 import { captureError } from '../utils/error-tracking.js';
 import configCache from '../utils/configCache.js';
@@ -26,6 +27,8 @@ import { ZONES as FOURTWENTY_ZONES } from '../utils/fourtwenty.js';
 import { getInstalledVoices } from '../utils/piper-tts.js';
 import { isSuperAdmin } from '../utils/constants.js';
 import { csrfProtection, csrfToken } from '../utils/csrf-protection.js';
+import { editorMiddleware, createEditorStore } from '../core/stream-bot/activity/editors.js';
+import { activityActorMiddleware } from '../core/stream-bot/activity/log.js';
 import { validateAnnounceTemplate } from '../utils/announce-template.js';
 import { parseRecoCardsUrl, guardBrowserRequests, RECOCARDS_HOSTS } from '../utils/browser-guard.js';
 import { liveGuildAccess } from './services/guild-access.js';
@@ -40,6 +43,7 @@ import { serverAccentCss } from '../core/accent-tint.js';
 import { LOG_ACTIONS, NOT_POSTED as LOG_NOT_POSTED, actionColorRows, defaultActionColors, planActionColorChanges, planDisabledActions, isOptInCategory } from '../core/log-actions.js';
 import { invalidateLogActionColors, _invalidateModlogV2Cache } from '../core/log-manager.js';
 import { logFeatureEvent, userLabel } from '../core/feature-log.js';
+import { preparePanelSave, isPanelColumnsUnknown } from '../core/reaction-role-embed.js';
 import {
     TYPES as FORM_QUESTION_TYPES,
     MODAL_FIELD_LIMIT as FORM_MODAL_FIELD_LIMIT,
@@ -92,6 +96,7 @@ import steamLinkRouter from './routes/steam-link.js';
 import musicHealthRouter from './routes/music-health.js';
 import featureAdoptionRouter from './routes/feature-adoption.js';
 import serviceKeysRouter from './routes/service-keys.js';
+import xFeedsRouter from './routes/x-feeds.js';
 import commandUsageReportRouter from './routes/command-usage-report.js';
 import streamInternalRouter from './routes/stream-internal.js';
 import streamConnectRouter from './routes/stream-connect.js';
@@ -101,6 +106,8 @@ import { GUIDES, AREAS, getGuide, guideImage, inline as guideInline } from './co
 import { createDocsSearch } from './services/docs-search.js';
 import apiOverviewPageRouter from './routes/api-overview-page.js';
 import { renderAuditBotPage, registerAuditBotRoutes } from './routes/audit-bot.js';
+import { registerPermDriftRoutes, RECHECK_PATH } from './routes/perm-drift-recheck.js';
+import { scheduleRecheck } from '../core/perm-drift-recheck.js';
 import { invalidateMusicConfigCache } from '../utils/music_helpers.js';
 import encryption from '../utils/encryption.js';
 import cookieParser from 'cookie-parser';
@@ -679,6 +686,14 @@ function start(botClient) {
             '/stream/bot/overlay/leaderboard/',   // wave 4b (dashboard/routes/stream-bot-wave4b.js)
             '/stream/bot/overlay/widget/',
             '/stream/bot/overlay/layout/',   // Studio Web hub: several overlays on one canvas
+            '/stream/bot/overlay/clips/',   // Wave D (core/stream-bot/media): the same overlay key credential
+            '/stream/bot/overlay/vods/',
+            '/stream/bot/overlay/emoterain/',
+            '/stream/bot/overlay/gif/',
+            '/stream/bot/overlay/weather/',
+            '/stream/bot/overlay/steam/',
+            '/stream/bot/overlay/topwords/',
+            '/stream/bot/overlay/socials/',
             // OBS docks (no session, no cookie): the credential is the dock key in the X-Dock-Key header, scoped to read
             // the feed and run an automation, rate limited per key and IP (dashboard/routes/stream-bot-dock.js).
             '/stream/bot/dock/api/run',
@@ -691,11 +706,26 @@ function start(botClient) {
             // credential; mounted before the body parsers, so they answer before this check anyway).
             '/stream/bot/hook/',
             '/stream/bot/tips/',
+            // Wave F: the Twitch extension's text to speech panel (no session, no cookie): the extension JWT in Authorization is the
+            // credential, checked with the extension secret; CORS only for <client id>.ext-twitch.tv (dashboard/routes/studio-web-tts.js).
+            '/stream/bot/api/ext/',
+            // Wave H: the same for the extension leaderboard and viewer card (/stream/bot/api/ext/board/*, studio-web-ext-board.js), and the
+            // developer event API (no session, no cookie): Authorization: Bearer cfk_… is the credential (studio-web-developer.js).
+            '/stream/bot/api/dev/v1/',
         ]
     }));
 
     // Make CSRF token available to all templates
     app.use(csrfToken);
+
+    // Wave H (#54): delegated editors and the activity log. An editor working on another streamer's channel runs that streamer's pages
+    // in the areas they were given (core/stream-bot/activity/editors.js); every request then carries its actor (log.js), so changes
+    // made while handling it are logged with who made them. Both are no-ops for signed-out requests.
+    {
+        let editorStore = null;
+        app.use(editorMiddleware({ storeP: async () => (editorStore ||= createEditorStore({ db: (await import('../utils/db.js')).default })) }));
+        app.use(activityActorMiddleware);
+    }
 
     // -----------------------------------------------------------------------
     // UI preferences for every template.
@@ -3140,6 +3170,8 @@ function start(botClient) {
     app.use('/', featureAdoptionRouter);
     // Service keys page + API (super-admin only) — dashboard/routes/service-keys.js
     app.use('/', serviceKeysRouter);
+    // X feeds: per-account source health + the X cookie fallback (super-admin only) — dashboard/routes/x-feeds.js
+    app.use('/', xFeedsRouter);
     // Command usage report (super-admin only) — dashboard/routes/command-usage-report.js
     app.use('/', commandUsageReportRouter);
 
@@ -3577,10 +3609,17 @@ function start(botClient) {
     // Any successful dashboard change to a server clears that server's cached settings, so it applies at
     // once instead of after the 60-second config cache expires. Covers every save route, present and future,
     // instead of an invalidate call per table (2026-11-18 audit: 5 cached settings had no invalidation).
+    // It also re-runs the permission check a few seconds later (core/perm-drift-recheck.js, debounced, never posts),
+    // so the overview banner stops showing a problem the save just fixed.
     app.use(['/manage/:guildId', '/api/guilds/:guildId'], (req, res, next) => {
         const gid = req.params.guildId;
         if (req.method !== 'GET' && req.method !== 'HEAD' && /^\d{17,20}$/.test(gid)) {
-            res.on('finish', () => { if (res.statusCode < 400) configCache.invalidateGuild(gid); });
+            const recheck = req.path !== RECHECK_PATH;   // the button runs its own check
+            res.on('finish', () => {
+                if (res.statusCode >= 400) return;
+                configCache.invalidateGuild(gid);
+                if (recheck) scheduleRecheck(gid, { reason: 'a dashboard save' });
+            });
         }
         next();
     });
@@ -3589,6 +3628,7 @@ function start(botClient) {
 
     // Server management page
     registerAuditBotRoutes(app, { checkAuth, checkGuildAdmin });
+    registerPermDriftRoutes(app, { checkAuth, checkGuildAdmin });   // the overview banner's "Re-check now"
 
     app.get('/manage/:guildId', checkAuth, checkGuildAdmin, async (req, res) => {
         // A server run only by an auxiliary bot gets that bot's own page (dashboard/routes/audit-bot.js).
@@ -4740,8 +4780,11 @@ function start(botClient) {
                 }
             } catch (error) {
                 logger.error('Error fetching autopublisher config:', error);
+                // read_failed: the Utilities page shows a notice instead of the form, so a Save can never write
+                // "off, every channel" over settings it could not read.
                 autoPublisherConfig = {
-                    is_enabled: 0
+                    is_enabled: 0,
+                    read_failed: true
                 };
             }
 
@@ -5416,10 +5459,12 @@ function start(botClient) {
                 birthdayStats: await (async () => {
                     try {
                         const [total] = await pool.execute('SELECT COUNT(*) as count FROM user_birthdays WHERE guild_id = ?', [guildId]);
-                        // Dates as the announcements see them: New York, with 29 February on the 28th in
-                        // common years (core/birthday-helpers.js). "Next 7 days" is today and the six after.
-                        const { dateIn, birthdaysOn } = await import('../core/birthday-helpers.js');
-                        const today = dateIn();
+                        // Dates as the announcements see them: the server's own time zone (Core settings,
+                        // else New York), with 29 February on the 28th in common years
+                        // (core/birthday-helpers.js). "Next 7 days" is today and the six after.
+                        const { dateInZone, birthdayZone, birthdaysOn } = await import('../core/birthday-helpers.js');
+                        const [tzRows] = await pool.execute('SELECT timezone FROM guild_settings WHERE guild_id = ?', [guildId]);
+                        const today = dateInZone(birthdayZone(tzRows[0]?.timezone));
                         const m = today.month;
                         const [thisMonth] = await pool.execute('SELECT COUNT(*) as count FROM user_birthdays WHERE guild_id = ? AND month = ?', [guildId, m]);
                         let upcoming = 0;
@@ -9600,22 +9645,58 @@ function start(botClient) {
         }
     });
 
-    // Autopublisher
+    // Autopublisher: the switch, and which announcement channels are published (auto_publisher_config.channel_ids,
+    // migration 516). channel_scope is 'all' (every announcement channel: the only way to clear a list) or 'only'
+    // (the selected channels; an empty selection is refused, never saved as "every channel"). A post without
+    // channel_scope (an older page) leaves the channels as they are. Chosen ids are kept if they are announcement
+    // channels of this server after a fresh fetch, or were already saved (a deleted channel stays until it is
+    // deselected). core/auto-publisher-rules.js dashboardChannelChoice.
     app.post('/manage/:guildId/update-autopublisher', checkAuth, checkGuildAdmin, async (req, res) => {
         try {
             const guildId = req.params.guildId;
             const { is_enabled } = req.body;
+            const back = (query) => res.redirect(`/manage/${guildId}?page=utilities&${query}`);
+            let choice = dashboardChannelChoice(req.body, null, () => false);
+            if (req.body.channel_scope === 'only') {
+                const guild = global.botManager?.getClientForGuild?.(guildId)?.guilds.cache.get(guildId);
+                if (!guild) return back('error=could_not_check_the_channels_try_again');
+                // The bot's cache can be behind (a channel made or converted a moment ago): fetch first. If the fetch
+                // fails the cache is used, and a selected channel it does not know refuses the save ("reload").
+                let stale = false;
+                try { await guild.channels.fetch(); } catch (error) { stale = true; logger.warn('[POST update-autopublisher] channel fetch failed, using the cache', { guildId, error: error.message }); }
+                const [savedRows] = await pool.execute('SELECT * FROM auto_publisher_config WHERE guild_id = ?', [guildId]);
+                // 5 = ChannelType.GuildAnnouncement
+                choice = dashboardChannelChoice(req.body, savedRows[0]?.channel_ids ?? null, id => guild.channels.cache.get(id)?.type === 5, { stale });
+            }
+            if (choice.action === 'error') return back(`error=${choice.error}`);
 
             logger.info('[POST /manage/:guildId/update-autopublisher] Updating:', {
                 guildId,
-                is_enabled: Boolean(is_enabled)
+                is_enabled: Boolean(is_enabled),
+                channels: choice.action === 'set' ? (choice.ids ? choice.ids.length : 'all') : 'unchanged'
             });
 
-            await pool.execute(`
+            const saveSwitchOnly = () => pool.execute(`
                 INSERT INTO auto_publisher_config (guild_id, is_enabled)
                 VALUES (?, ?)
                 ON DUPLICATE KEY UPDATE is_enabled = VALUES(is_enabled)
             `, [guildId, is_enabled ? 1 : 0]);
+            if (choice.action === 'set') {
+                try {
+                    await pool.execute(`
+                        INSERT INTO auto_publisher_config (guild_id, is_enabled, channel_ids)
+                        VALUES (?, ?, ?)
+                        ON DUPLICATE KEY UPDATE is_enabled = VALUES(is_enabled), channel_ids = VALUES(channel_ids)
+                    `, [guildId, is_enabled ? 1 : 0, channelIdsForDb(choice.ids)]);
+                } catch (error) {
+                    // Before migration 516 there is no channel_ids column: the switch still saves, a list cannot.
+                    if (error.code !== 'ER_BAD_FIELD_ERROR') throw error;
+                    if (choice.ids) return back('error=choosing_channels_needs_the_database_update_migration_516');
+                    await saveSwitchOnly();
+                }
+            } else {
+                await saveSwitchOnly();
+            }
 
             res.redirect(`/manage/${guildId}?page=utilities&success=updated`);
         } catch (error) {
@@ -10313,6 +10394,8 @@ function start(botClient) {
         try {
             const guildId = req.params.guildId;
             const { mod_log_channel_id, muted_role_id } = req.body;
+            // "Announce actions in the channel" (migration 518): an unticked box is not sent, so absent means off.
+            const publicActionReply = ['on', '1', 'true'].includes(String(req.body.public_action_reply ?? '').toLowerCase()) ? 1 : 0;
 
             // The mute role is given to members while they are timed out (core/mute-role.js), so it must be
             // a role in this server the bot can hand out. A role already saved may be re-saved unchanged
@@ -10335,16 +10418,18 @@ function start(botClient) {
             logger.info('[POST /manage/:guildId/update-moderation] Updating:', {
                 guildId,
                 mod_log_channel_id,
-                muted_role_id
+                muted_role_id,
+                publicActionReply
             });
 
             await pool.execute(`
-                INSERT INTO moderation_config (guild_id, mod_log_channel_id, muted_role_id)
-                VALUES (?, ?, ?)
+                INSERT INTO moderation_config (guild_id, mod_log_channel_id, muted_role_id, public_action_reply)
+                VALUES (?, ?, ?, ?)
                 ON DUPLICATE KEY UPDATE
                     mod_log_channel_id = VALUES(mod_log_channel_id),
-                    muted_role_id = VALUES(muted_role_id)
-            `, [guildId, mod_log_channel_id || null, muted_role_id || null]);
+                    muted_role_id = VALUES(muted_role_id),
+                    public_action_reply = VALUES(public_action_reply)
+            `, [guildId, mod_log_channel_id || null, muted_role_id || null, publicActionReply]);
 
             res.redirect(`/manage/${guildId}?page=moderation&success=updated`);
         } catch (error) {
@@ -13226,28 +13311,36 @@ function start(botClient) {
     app.post('/manage/:guildId/create-rr-panel', checkAuth, checkGuildAdmin, async (req, res) => {
         try {
             const guildId = req.params.guildId;
-            const { panel_name, channel_id, description, embed_color, thumbnail_url, image_url, panel_mode, interaction_type } = req.body;
+            const { panel_name, channel_id, description, embed_color, panel_mode, interaction_type } = req.body;
 
             if (!panel_name || !channel_id) {
                 return res.redirect(`/manage/${guildId}?page=reaction-roles&error=missing_fields`);
             }
 
+            // Links are http(s) only (anything else is saved empty). Author, title link, footer and
+            // "list the roles" (migration 515) are written only when they differ from the defaults, and
+            // never into a column this database does not have yet.
+            const { images, embed: embedExtras, ignored, unsupported } = await preparePanelSave(pool, req.body, { create: true });
+            if (unsupported.length) logger.warn(`[Reaction Roles] Migration 515 not applied; panel created without ${unsupported.join(', ')}`, { guildId });
+            const extraCols = Object.keys(embedExtras);
+
             // Insert panel into database with PENDING message_id
             const [result] = await pool.execute(
                 `INSERT INTO reaction_role_panels (
                     guild_id, channel_id, message_id, panel_name, description,
-                    embed_color, thumbnail_url, image_url, panel_mode, interaction_type
-                ) VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?)`, /* NULL = not posted yet: message_id is UNIQUE, so a 'PENDING' sentinel let only one unposted panel exist across every server */
+                    embed_color, thumbnail_url, image_url, panel_mode, interaction_type${extraCols.map(c => `, ${c}`).join('')}
+                ) VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?${extraCols.map(() => ', ?').join('')})`, /* NULL = not posted yet: message_id is UNIQUE, so a 'PENDING' sentinel let only one unposted panel exist across every server */
                 [
                     guildId,
                     channel_id,
                     panel_name,
                     description || null,
                     embed_color || '#a78bfa',
-                    thumbnail_url || null,
-                    image_url || null,
+                    images.thumbnail_url ?? null,
+                    images.image_url ?? null,
                     panel_mode || 'normal',
-                    interaction_type || 'button'
+                    interaction_type || 'button',
+                    ...extraCols.map(c => embedExtras[c])
                 ]
             );
 
@@ -13255,8 +13348,14 @@ function start(botClient) {
 
             // Note: Panel is created with message_id = 'PENDING'
             // User needs to add roles and then "post" the panel via the dashboard
-            res.redirect(`/manage/${guildId}?page=reaction-roles&success=panel_created&note=add_roles_then_post`);
+            // `ignored` names fields that were not saved as typed; the page says which.
+            const ignoredNote = ignored.length
+                ? `&ignored=${encodeURIComponent(ignored.join(','))}${unsupported.length ? `&unsupported=${encodeURIComponent(unsupported.join(','))}` : ''}`
+                : '';
+            res.redirect(`/manage/${guildId}?page=reaction-roles&success=panel_created&note=add_roles_then_post${ignoredNote}`);
         } catch (error) {
+            // The embed columns could not be checked; nothing was written and trying again is safe.
+            if (isPanelColumnsUnknown(error)) return res.redirect(`/manage/${req.params.guildId}?page=reaction-roles&error=columns_unknown`);
             logger.error('[POST /manage/:guildId/create-rr-panel Error]', error);
             res.redirect(`/manage/${req.params.guildId}?page=reaction-roles&error=create_failed`);
         }
@@ -14434,6 +14533,66 @@ function start(botClient) {
         app.use('/', studioWebBasicsRouter);
     }).catch(err => {
         logger.error('Failed to load the Studio Web wave A routes:', err);
+    });
+    // Studio Web Wave B, moderation (/studio/web/moderation|mod-settings|chat-history|tester and /stream/bot/api/moderation/*;
+    // dashboard/routes/studio-web-moderation.js).
+    import('./routes/studio-web-moderation.js').then(({ default: studioWebModerationRouter }) => {
+        app.use('/', studioWebModerationRouter);
+    }).catch(err => {
+        logger.error('Failed to load the Studio Web moderation routes:', err);
+    });
+    // Studio Web following list and follow-back check (gaps #73, #74; /studio/web/following, /stream/bot/api/following[.csv]): read live
+    // from Twitch, kept in memory three minutes at most, never stored (dashboard/routes/studio-web-following.js).
+    import('./routes/studio-web-following.js').then(({ default: studioWebFollowingRouter }) => {
+        app.use('/', studioWebFollowingRouter);
+    }).catch(err => {
+        logger.error('Failed to load the Studio Web following routes:', err);
+    });
+    // Studio Web Wave C, channel points and viewer effects (/studio/web/effects|rewards|votes|game-bridge, /stream/bot/api/effects*,
+    // /rewards*, /votes*, /game-bridge and the public board /stream/bot/page/:key/effects; dashboard/routes/studio-web-effects.js).
+    import('./routes/studio-web-effects.js').then(({ default: studioWebEffectsRouter }) => {
+        app.use('/', studioWebEffectsRouter);
+    }).catch(err => {
+        logger.error('Failed to load the Studio Web effects routes:', err);
+    });
+    // Studio Web Wave G, point games and the economy (/studio/web/economy, /stream/bot/api/economy*; dashboard/routes/studio-web-economy.js).
+    import("./routes/studio-web-economy.js").then(({ default: studioWebEconomyRouter }) => {
+        app.use("/", studioWebEconomyRouter);
+    }).catch(err => {
+        logger.error("Failed to load the Studio Web economy routes:", err);
+    });
+    // Studio Web Wave H (wave-h-report.md): own commands and their options, editors and the activity log, prize keys and scheduled
+    // giveaways, the prize page /prize/:token (dashboard/routes/studio-web-wave-h.js); packs (studio-web-packs.js); the chat relay
+    // (studio-web-relay.js); the developer event API and its keys (studio-web-developer.js, /stream/bot/api/dev/v1/*); AI tools on my
+    // PC (studio-web-mcp.js); the extension leaderboard and viewer card (studio-web-ext-board.js, /stream/bot/api/ext/board/*).
+    for (const [file, what] of [['studio-web-wave-h.js', 'Wave H'], ['studio-web-packs.js', 'packs'], ['studio-web-relay.js', 'relay'],
+        ['studio-web-developer.js', 'developer API'], ['studio-web-mcp.js', 'AI tools'], ['studio-web-ext-board.js', 'extension leaderboard']]) {
+        import(`./routes/${file}`).then(({ default: r }) => {
+            app.use('/', r);
+        }).catch(err => {
+            logger.error(`Failed to load the Studio Web ${what} routes:`, err);
+        });
+    }
+    // Studio Web Wave D, clips and media overlays (/studio/web/clips|media|widget-api, /stream/bot/api/media*;
+    // dashboard/routes/studio-web-media.js).
+    import('./routes/studio-web-media.js').then(({ default: studioWebMediaRouter }) => {
+        app.use('/', studioWebMediaRouter);
+    }).catch(err => {
+        logger.error('Failed to load the Studio Web media routes:', err);
+    });
+    // Studio Web Wave E, AI in chat (/studio/web/ai-chat|chat-guard, /stream/bot/api/ai-chat*; dashboard/routes/studio-web-ai.js).
+    import('./routes/studio-web-ai.js').then(({ default: studioWebAiRouter }) => {
+        app.use('/', studioWebAiRouter);
+    }).catch(err => {
+        logger.error('Failed to load the Studio Web AI routes:', err);
+    });
+    // Studio Web Wave F, text to speech 2 and overlay remote (/studio/web/tts|overlay-remote, /stream/bot/api/tts*, /overlay-remote,
+    // the public guide /stream/bot/page/:key/tts, Media Share sound bites and status, the extension panel /stream/bot/api/ext/tts/*;
+    // dashboard/routes/studio-web-tts.js).
+    import('./routes/studio-web-tts.js').then(({ default: studioWebTtsRouter }) => {
+        app.use('/', studioWebTtsRouter);
+    }).catch(err => {
+        logger.error('Failed to load the Studio Web TTS routes:', err);
     });
     // Viewer data without a CertiFried account (/privacy/viewer, H-772): Twitch or Kick identity-only sign-in, then
     // export or delete the stream bot data keyed to that account (dashboard/routes/privacy-viewer.js).

@@ -1,8 +1,8 @@
 {
   "name": "certifried-streamdeck-plugin",
-  "version": "0.2.6",
+  "version": "0.2.23",
   "private": true,
-  "description": "Stream Deck plugin for CertiFried Studio: run automations, switch scenes, toggle sources, mute inputs, counters, sounds and light presets.",
+  "description": "Stream Deck plugin for CertiFried Studio: run automations, switch scenes, toggle sources, mute inputs, counters, sounds, light presets, text to speech and overlays.",
   "author": "CertiFried",
   "license": "AGPL-3.0-or-later",
   "type": "module",

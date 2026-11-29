@@ -1,0 +1,40 @@
+<%#
+  GET /studio/web/overlay-remote (dashboard/routes/studio-web-tts.js), signed in. Wave F, gap #69: hide, show or reload each
+  overlay page open in OBS, and the text to speech controls, from any browser (a phone next to the stream PC works).
+  /js/studio-web/overlay-remote.js reads GET /stream/bot/api/overlay-remote and sends POST …/overlay-remote and
+  POST /stream/bot/api/tts/control.
+%>
+<!DOCTYPE html>
+<html data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>" lang="en">
+<head>
+<%- include('partials/site-head', { title: 'Overlay remote · Studio Web · CertiFried', description: 'Hide, show or reload your overlays in OBS, and control text to speech.', noindex: true }) %>
+    <link rel="stylesheet" href="/css/cf-settings.css">
+    <link rel="stylesheet" href="/css/studio-web.css">
+    <link rel="stylesheet" href="/css/studio-web-tts.css">
+</head>
+<%- include('partials/studio-web-page-open', { current: 'remote', swTitle: 'Overlay remote',
+    swSub: 'Hide an overlay without touching OBS, bring it back, or reload a page that got stuck. A hidden overlay stays connected, so it comes back at once. Automations can do the same with the "Overlay: hide, show or reload" step, and Stream Deck buttons through CertiFried Studio.' }) %>
+
+    <section class="cf-section" aria-labelledby="or-tts-t">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="or-tts-t">Text to speech</h2><p class="cf-section-desc"><a href="/studio/web/tts">All text to speech settings</a></p></div>
+            <div class="cf-section-actions"><span class="cf-pill" id="or-pill">…</span></div></header>
+        <div class="cf-rows">
+            <div class="cf-row"><div class="cf-row-text"><p class="cf-row-label">Controls</p><p class="cf-row-desc" id="or-tts-line"></p></div>
+                <div class="cf-row-control sw-inline-tools tts-buttons">
+                    <button type="button" class="btn btn-secondary btn-sm" data-act="pause">Pause</button>
+                    <button type="button" class="btn btn-secondary btn-sm" data-act="resume">Resume</button>
+                    <button type="button" class="btn btn-secondary btn-sm" data-act="skip">Skip</button>
+                    <button type="button" class="btn btn-secondary btn-sm" data-act="mute">Mute</button>
+                    <button type="button" class="btn btn-secondary btn-sm" data-act="unmute">Unmute</button>
+                    <button type="button" class="btn btn-secondary btn-sm" data-act="replay">Replay last</button></div></div>
+        </div>
+        <div class="cf-section-foot"><span class="cf-status-line" id="or-tts-status" role="status" aria-live="polite"></span></div>
+    </section>
+
+    <section class="cf-section" aria-labelledby="or-list-t">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="or-list-t">Overlays</h2><p class="cf-section-desc">Hidden is remembered until you show it again or CertiFried restarts.</p></div></header>
+        <div id="or-list" class="tts-list"></div>
+        <div class="cf-section-foot"><span class="cf-status-line" id="or-status" role="status" aria-live="polite"></span></div>
+    </section>
+
+<%- include('partials/studio-web-page-close', { swScript: 'overlay-remote.js' }) %>

@@ -51,6 +51,8 @@ export const PLATFORM_TABLES = Object.freeze([
     { table: 'tokes_spark_claims', column: 'platform_user_id', platform: 'any', platformColumn: 'platform', kind: 'delete' },
     { table: 'tokes_channel_stats', column: 'platform_user_id', platform: 'any', scope: TOKES_CHANNEL_ON_PLATFORM, kind: 'delete' },
     { table: 'tokes_giveaway_entries', column: 'platform_user_id', platform: 'any', scope: `giveaway_id IN (SELECT id FROM tokes_giveaways WHERE ${TOKES_CHANNEL_ON_PLATFORM})`, kind: 'delete' },
+    // Wave H (migration 511): a prize key set aside for a giveaway winner. Exported without the key (key_enc and reveal_hash are redacted).
+    { table: 'tokes_giveaway_prize_keys', column: 'winner_user_id', platform: 'any', platformColumn: 'winner_platform', kind: 'delete' },
     { table: 'tokes_session_participants', column: 'platform_user_id', platform: 'any', scope: `session_id IN (SELECT id FROM tokes_sessions WHERE ${TOKES_CHANNEL_ON_PLATFORM})`, kind: 'delete' },
 ]);
 
@@ -96,7 +98,7 @@ async function tokesUserIds(db, accounts) {
     return [...ids];
 }
 
-const SECRET_COLUMN = /(token|secret|password|cookie|session|ip_address|user_agent|refresh|hash)/i;
+const SECRET_COLUMN = /(token|secret|password|cookie|session|ip_address|user_agent|refresh|hash|_enc$)/i;
 const redact = (row) => Object.fromEntries(Object.entries(row).map(([k, v]) => [k, SECRET_COLUMN.test(k) && v != null ? '[redacted]' : (typeof v === 'bigint' ? v.toString() : v)]));
 
 export async function platformExport(db, accounts, { rowLimit = 1000 } = {}) {

@@ -4,6 +4,7 @@ import logger from '../../utils/logger.js';
 import { getSelfPromoConfig, invalidateSelfPromoConfig } from '../../core/self-promo-handler.js';
 import { invalidateConfig as invalidateCommunityConfig } from '../../core/community-support-manager.js';
 import { invalidateAutoTrackConfig, scanGuildForActiveStreamers } from '../../events/presenceUpdate.js';
+import { autoTrackOptionUpdates, describeAutoTrackOptions } from '../../core/auto-track-rules.js';
 import { STYLES, STYLE_LABELS, DEFAULT_STYLE, setStyle, clearStyle, listStyles, resolveStyle } from '../../core/stream-render-style.js';
 import {
     getConfig as getTempAccessConfig, invalidateConfig as invalidateTempAccessConfig,
@@ -160,6 +161,16 @@ export default {
                         )
                         .addRoleOption(opt =>
                             opt.setName('role').setDescription('Role to watch (omit for any member)')
+                        )
+                        // Migration 517. Omitted = keep the mapping's setting (new mapping: on / off / off).
+                        .addBooleanOption(opt =>
+                            opt.setName('streamer-role').setDescription('Give the server\'s "Streamer" role on first track')
+                        )
+                        .addBooleanOption(opt =>
+                            opt.setName('youtube').setDescription('Also track YouTube streaming statuses')
+                        )
+                        .addBooleanOption(opt =>
+                            opt.setName('kick').setDescription('Also track linked Kick channels')
                         )
                 )
                 .addSubcommand(sub =>
@@ -790,6 +801,13 @@ export default {
         const channel = interaction.options.getChannel('channel');
         const role = interaction.options.getRole('role');
         const roleId = role?.id || null;
+        // Only the options given are written; the rest keep their value (a new mapping gets the column defaults).
+        const opts = autoTrackOptionUpdates({
+            grant_streamer_role: interaction.options.getBoolean('streamer-role') ?? undefined,
+            track_youtube: interaction.options.getBoolean('youtube') ?? undefined,
+            track_kick: interaction.options.getBoolean('kick') ?? undefined,
+        });
+        const optNames = opts.columns.map(c => c.replace(' = ?', ''));
 
         // Application-layer enforcement: only one NULL-role row per guild
         if (!roleId) {
@@ -800,8 +818,8 @@ export default {
             if (existing.length > 0) {
                 // Update existing "any member" mapping
                 await pool.execute(
-                    'UPDATE guild_streamer_auto_track SET announcement_channel_id = ?, enabled = 1 WHERE guild_id = ? AND role_id IS NULL',
-                    [channel.id, guildId]
+                    `UPDATE guild_streamer_auto_track SET announcement_channel_id = ?, ${opts.columns.map(c => `${c}, `).join('')}enabled = 1 WHERE guild_id = ? AND role_id IS NULL`,
+                    [channel.id, ...opts.values, guildId]
                 );
                 invalidateAutoTrackConfig(guildId);
                 scanGuildForActiveStreamers(interaction.client, guildId).catch(() => {});
@@ -816,11 +834,13 @@ export default {
         }
 
         await pool.execute(`
-            INSERT INTO guild_streamer_auto_track (guild_id, role_id, announcement_channel_id, enabled)
-            VALUES (?, ?, ?, 1)
+            INSERT INTO guild_streamer_auto_track (guild_id, role_id, announcement_channel_id, ${optNames.map(n => `${n}, `).join('')}enabled)
+            VALUES (?, ?, ?, ${optNames.map(() => '?, ').join('')}1)
             ON DUPLICATE KEY UPDATE
-                announcement_channel_id = VALUES(announcement_channel_id), enabled = 1
-        `, [guildId, roleId, channel.id]);
+                announcement_channel_id = VALUES(announcement_channel_id), ${optNames.map(n => `${n} = VALUES(${n}), `).join('')}enabled = 1
+        `, [guildId, roleId, channel.id, ...opts.values]);
+        const [[saved]] = await pool.execute(
+            'SELECT * FROM guild_streamer_auto_track WHERE guild_id = ? AND role_id <=> ? LIMIT 1', [guildId, roleId]);
 
         invalidateAutoTrackConfig(guildId);
         scanGuildForActiveStreamers(interaction.client, guildId).catch(() => {});
@@ -830,7 +850,8 @@ export default {
             .setTitle('Auto-Track Configured')
             .addFields(
                 { name: 'Role', value: role ? `<@&${role.id}>` : 'Any Member', inline: true },
-                { name: 'Channel', value: `<#${channel.id}>`, inline: true }
+                { name: 'Channel', value: `<#${channel.id}>`, inline: true },
+                { name: 'Tracks', value: describeAutoTrackOptions(saved || {}), inline: false }
             )
             .setFooter({ text: 'Members already tracked by self-promo, teams, or manual subs will be skipped.' });
 
@@ -878,7 +899,7 @@ export default {
         const description = rows.map(r => {
             const roleDisplay = r.role_id ? `<@&${r.role_id}>` : '**Any Member**';
             const status = r.enabled ? '\\u2705' : '\\u274C';
-            return `${status} ${roleDisplay} → <#${r.announcement_channel_id}>`;
+            return `${status} ${roleDisplay} → <#${r.announcement_channel_id}> · ${describeAutoTrackOptions(r)}`;
         }).join('\n');
 
         const embed = new EmbedBuilder()

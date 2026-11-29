@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'">
+<title>CertiFried Studio</title>
+<link rel="stylesheet" href="styles.css">
+<link rel="stylesheet" href="prompt.css">
+</head>
+<body class="prompt">
+<main>
+  <p class="prompt-from">An automation is asking</p>
+  <p class="prompt-message" id="message"></p>
+  <form id="form">
+    <input id="text" maxlength="200" autocomplete="off" hidden>
+    <div class="prompt-choices" id="choices"></div>
+    <div class="prompt-foot"><span class="muted" id="left"></span><span class="prompt-buttons" id="buttons"></span></div>
+  </form>
+</main>
+<script src="prompt.js"></script>
+</body>
+</html>

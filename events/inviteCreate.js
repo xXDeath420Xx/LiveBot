@@ -3,6 +3,7 @@ import logger from '../utils/logger.js';
 import pool from '../utils/db.js';
 import { logInviteCreate } from '../core/log-manager.js';
 import { shouldIgnoreGuild } from '../utils/custom-bot-check.js';
+import { noteInviteCreate } from '../core/invite-cache.js';
 
 /** "30 minutes", "1 hour", "7 days" — for the DMs, which state the server's actual limit. */
 function describeSeconds(sec) {
@@ -25,6 +26,9 @@ export default {
 
             const inviter = invite.inviter;
             const channel = invite.channel;
+
+            // The join log's invite-use snapshot (core/invite-cache.js).
+            noteInviteCreate(invite);
 
             // Log to Discord channel
             await logInviteCreate(invite);

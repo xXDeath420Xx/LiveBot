@@ -502,7 +502,7 @@ class ScheduledAnnouncementsManager {
       const channel = guild.channels.cache.get(announcement.channel_id)
         || await guild.channels.fetch(announcement.channel_id).catch(() => null);
       if (!channel) {
-        logger.warn(`[ScheduledAnnouncementsManager] Channel ${announcement.channel_id} not found, disabling announcement ${announcement.id}`);
+        logger.info(`[ScheduledAnnouncementsManager] Channel ${announcement.channel_id} not found, disabling announcement ${announcement.id}`);
         await pool.execute('UPDATE scheduled_announcements SET enabled = 0, last_error = ? WHERE id = ?', ['Its channel was deleted', announcement.id]);
         const preview = String(announcement.message_content || '').trim();
         void logFeatureEvent(() => (guild), 'system.featureDisabled', () => ({

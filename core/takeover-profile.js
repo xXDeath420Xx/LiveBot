@@ -24,6 +24,7 @@ import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
 import { walkComponents } from './guild-analyzer.js';
 import { resolveBotMeta, featuresOf } from './takeover-bots.js';
+import { originalEmbedExtras } from './reaction-role-embed.js';
 
 /**
  * Which bot posted this?
@@ -651,6 +652,8 @@ async function derivePanels(messages, guild) {
       description: (m.embeds?.[0]?.description ?? m.content ?? '').trim() || null,
       fields: (m.embeds?.[0]?.fields ?? []).map(f => ({ name: f.name, value: f.value })),
       color: m.embeds?.[0]?.color ?? null,
+      // Its author, title link and footer, so the rebuilt panel (migration 515) can carry them too.
+      embedExtras: originalEmbedExtras(m.embeds?.[0]),
       options,
     });
     channels.set(m.channelId, (channels.get(m.channelId) ?? 0) + 1);

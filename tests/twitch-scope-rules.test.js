@@ -112,7 +112,8 @@ test('no Twitch scope list anywhere in the repo asks for a forbidden scope; user
         if (/(?<![\w:])user:read:follows(?![\w:])/.test(code)) follows.push(rel);
     }
     // Owner lifted the follows ban on 2026-11-23: the Stream bot grant asks for it (and the scope plan labels it); nothing else.
-    const allowed = new Set(['core/stream-bot/scopes.js', 'core/stream-bot/scope-plan.js']);
+    // following.js is the feature that uses it (gaps #73, #74): it only checks the Stream bot grant holds it, never asks for it.
+    const allowed = new Set(['core/stream-bot/scopes.js', 'core/stream-bot/scope-plan.js', 'core/stream-bot/following.js']);
     assert.deepEqual(follows.filter((f) => !allowed.has(f)), [], 'user:read:follows outside the Stream bot grant');
     assert.ok(follows.includes('core/stream-bot/scopes.js'), 'the Stream bot grant asks for user:read:follows');
     assert.ok(scanned > 200, `scanned ${scanned} files`);

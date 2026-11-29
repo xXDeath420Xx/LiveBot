@@ -1,6 +1,8 @@
 /*
  * Stream bot import (docs/superpowers/specs/2026-11-19-stream-bot-design.md §6): bring Firebot and Streamer.bot
- * setups into CertiFried, for the signed-in user's own stream bot profile only.
+ * setups into CertiFried, for the signed-in user's own stream bot profile only. Wave H (gap #24): also Nightbot and
+ * StreamElements exports (the JSON their own APIs return, saved by the streamer) and loyalty CSVs; nothing here signs in to
+ * either service. Names in those files are matched to Twitch accounts with CertiFried's app token (import/resolve-logins.js).
  *
  *   Page  GET  /stream/bot/import                              upload, preview (mapping report), import, saved rewards, history
  *   API   POST /stream/bot/api/import/upload?name=…            the file (or a pasted Streamer.bot import string) as the body;
@@ -30,6 +32,7 @@ import { createImportStore, recreateReward, pendingWordsView, applyPendingWords 
 import { clearKickAutomodCache } from '../../services/certifried-bot/kick-automod.js';
 import { CATEGORIES } from '../../core/stream-bot/import/catalog.js';
 import { pageJson } from '../../core/stream-bot/import/report.js';
+import { createLoginResolver } from '../../core/stream-bot/import/resolve-logins.js';
 import { addBlockedTerms, BLOCKED_TERMS_SCOPE } from '../../core/stream-bot/twitch-blocked-terms.js';
 
 const router = express.Router();
@@ -68,7 +71,8 @@ async function load(req) {
     const profile = await sb.store.ensureProfile(req.user.id, req.user.global_name || req.user.username || null);
     if (!service) {
         const importStore = createImportStore({ db: pool, prefix: sb.store.prefix });
-        service = { importStore, svc: createImportService({ store: sb.store, importStore, db: pool }) };
+        // Wave H (gap #24): names-only uploads (Nightbot, StreamElements, a loyalty CSV) find Twitch ids with the app token.
+        service = { importStore, svc: createImportService({ store: sb.store, importStore, db: pool, resolveLogins: createLoginResolver() }) };
     }
     return { sb, profile, ...service };
 }

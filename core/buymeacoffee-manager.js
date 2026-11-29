@@ -385,7 +385,7 @@ export default class BuyMeACoffeeManager {
             for (const target of targets) {
                 const channel = await this.findChannel(target.guild_id, target.channel_id);
                 if (!channel) {
-                    logger.warn(`${LOG_TAG} Channel ${target.channel_id} not found for guild ${target.guild_id} (user ${userId})`);
+                    logger.debug(`${LOG_TAG} Channel ${target.channel_id} not found for guild ${target.guild_id} (user ${userId})`);
                     continue;
                 }
                 try {

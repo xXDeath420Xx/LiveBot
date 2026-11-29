@@ -7,6 +7,8 @@
  *                  ttsSettingsOf(profileId) / saveTtsSettings(profileId, value)  (key `tts`)
  *     Page         pageKey(profileId, { rotate }) → key   profileForKey(key) → profileId | null   pageUrl(key)
  *                  attach(profileId, client) → detach     ttsAudio(profileId, id) → Buffer | null   status(profileId)
+ *                  Wave F (core/stream-bot/tts): speakParts(profile, parts, { volume, maxMs }) one message in several voices
+ *                  with sound bites; broadcast(pid, event, data) control frames; onAttach(fn) a hook when a page opens
  *     Speech       say(profile, { text, voice, volume, maxChars }) → { ok, status, detail }   the "Speak text on stream" step
  *                  voice "myvoice" (core/voice-clone, invite-only): the profile owner's own cloned voice, for fixed text the
  *                  owner typed only (register.js and core/voice-clone/policy.js refuse variables); watermarked; when the
@@ -69,6 +71,7 @@ export function createMediaShare({
     const pending = new Map();   // profileId -> [{ id, at, volume }]   speech waiting for a page
     const shown = new Map();     // profileId -> { sig, at, frame }
     const keyCache = new Map();
+    const attachHooks = [];      // Wave F (core/stream-bot/tts): send the TTS state to a page that opens
     const base = String(baseUrl || '').replace(/\/+$/, '');
     const music = () => musicRef?.current || null;
 
@@ -124,6 +127,7 @@ export function createMediaShare({
         const now1 = await currentFrame(id).catch(() => null);
         client.send('hello', { showCard: s.showCard, video: now1, preview: !!preview });
         if (!preview) flushSpeech(id, client);
+        for (const fn of attachHooks) { try { fn(id, client, { preview: !!preview }); } catch (err) { log('warn', 'attach hook failed', { error: err?.message }); } }
         ensureTimers();
         return () => { set.delete(client); if (!set.size && pages.get(id) === set) pages.delete(id); };
     }
@@ -133,8 +137,55 @@ export function createMediaShare({
     function flushSpeech(pid, client) {
         const list = pending.get(pid) || [];
         pending.delete(pid);
-        for (const x of list) client.send('speak', { src: `tts/${x.id}`, volume: x.volume });
+        for (const x of list) client.send('speak', x.frame || { src: `tts/${x.id}`, volume: x.volume });
     }
+
+    /**
+     * Wave F (core/stream-bot/tts): one message made of parts, read in order on the page: speech parts (each in its own voice,
+     * synthesised here like say()) and sound bites from the streamer's sound library (`sound/<id>`, served by
+     * dashboard/routes/studio-web-tts.js). The text is already prepared and checked (tts/index.js). maxMs: the page stops the
+     * message after that long. Voices are checked like say(): a voice trained from a real person only on its owner's profile.
+     */
+    async function speakParts(profile, parts, { volume = null, maxMs = 30_000, msgId = null } = {}) {
+        const pid = Number(profile.id);
+        const s = await ttsSettingsOf(pid);
+        if (!synthesize) return { ok: false, status: 'failed', detail: 'text to speech is not available on this server' };
+        sweepTts();
+        const mine = [...tts.values()].filter((x) => x.profileId === pid && !x.buffer).length;
+        if (mine >= L.ttsPending * 2) return { ok: false, status: 'skipped', detail: 'too many messages are waiting to be read' };
+        const srcs = [];
+        for (const p of (parts || []).slice(0, 40)) {
+            if (p.kind === 'sound') { if (/^[0-9a-f]{16}$/.test(String(p.id || ''))) srcs.push({ src: `sound/${p.id}` }); continue; }
+            const words = String(p.text || '').trim();
+            if (!words) continue;
+            const v = p.voice || s.voice;
+            if (v === OWN_VOICE_ID || !(await voiceAllowed(v, profile.ownerDiscordId))) return { ok: false, status: 'failed', detail: `the voice "${String(v).slice(0, 40)}" is not available` };
+            while (tts.size >= L.ttsCache) tts.delete(tts.keys().next().value);
+            const id = crypto.randomBytes(9).toString('base64url');
+            const item = { profileId: pid, at: now(), buffer: null, promise: null, volume: null };
+            item.promise = Promise.resolve().then(() => synthesize(words, v)).then((buf) => { item.buffer = Buffer.isBuffer(buf) && buf.length ? buf : null; return item.buffer; })
+                .catch((err) => { log('warn', 'speech failed', { error: err?.message }); return null; });
+            tts.set(id, item);
+            srcs.push({ src: `tts/${id}` });
+        }
+        if (!srcs.length) return { ok: false, status: 'skipped', detail: 'nothing to read aloud' };
+        const vol = Number.isFinite(Number(volume)) && volume !== null && volume !== '' ? Math.max(0, Math.min(100, Math.round(Number(volume)))) : s.volume;
+        const frame = { parts: srcs, volume: vol, maxMs: Math.max(1000, Math.min(180_000, Number(maxMs) || 30_000)), msg: msgId ? String(msgId).slice(0, 24) : null };
+        if (live(pid).length) {
+            for (const c of clientsOf(pid)) { try { c.send('speak', frame); } catch { /* closed */ } }
+            return { ok: true, status: 'ok', detail: `reading on the Media Share page (${srcs.length} part${srcs.length === 1 ? '' : 's'})` };
+        }
+        const list = pending.get(pid) || [];
+        list.push({ id: null, at: now(), volume: vol, frame });
+        pending.set(pid, list.slice(-L.ttsPending));
+        return { ok: true, status: 'queued', detail: 'waiting up to 2 minutes for the CertiFried Media Share source in OBS' };
+    }
+    /** Wave F: a frame to every open Media Share page of a profile (TTS pause, skip, mute, volume, state). → pages reached */
+    const broadcast = (pid, event, data) => sendAll(Number(pid), event, data);
+    /** Wave F: a function called with (profileId, client, { preview }) whenever a page opens. */
+    const onAttach = (fn) => { if (typeof fn === 'function') attachHooks.push(fn); };
+    /** Wave F: pending speech for a profile is dropped (Clear in the TTS controls). */
+    const dropPending = (pid) => pending.delete(Number(pid));
     async function say(profile, { text, voice = null, volume = null, maxChars = null, fixedText = false } = {}) {
         const pid = Number(profile.id);
         const s = await ttsSettingsOf(pid);
@@ -403,6 +454,7 @@ export function createMediaShare({
 
     return {
         settingsOf, saveSettings, ttsSettingsOf, saveTtsSettings, pageKey, profileForKey, pageUrl, attach, say, ttsAudio, request, decide, run, status,
+        speakParts, broadcast, onAttach, dropPending, pageCount: (pid) => live(pid).length,
         queue: (pid) => cstore.activeMedia(pid), history: (pid, n = 30) => cstore.mediaHistory(pid, n), syncPages, sweepStatuses, currentFrame,
         close() { clearInterval(syncTimer); clearInterval(sweepTimer); syncTimer = null; sweepTimer = null; for (const set of pages.values()) for (const c of set) { try { c.close(); } catch { /* gone */ } } pages.clear(); },
         _state: { pages, tts, pending, shown },

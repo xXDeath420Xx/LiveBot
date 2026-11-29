@@ -1,0 +1,21 @@
+<%#
+  GET /stream/bot/overlay/mediashare/:key/status (dashboard/routes/studio-web-tts.js): the text to speech status widget, an OBS
+  browser source (Wave F). It shows whether text to speech is on, paused or muted and how many messages wait. It listens to the
+  Media Share page's events as a preview client, so it never plays speech and never counts as the page that reads messages.
+  A fixed look on a transparent page, like the other OBS overlays. /js/stream-bot-tts-status.js.
+%>
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<meta name="referrer" content="no-referrer">
+<title>CertiFried TTS status</title>
+<link rel="stylesheet" href="/css/stream-bot-tts-status.css">
+</head>
+<body class="sbts">
+<div class="sbts-pill" id="sbts-pill" data-state="on"><span class="sbts-dot" aria-hidden="true"></span><span id="sbts-text">Text to speech on</span></div>
+<script src="/js/stream-bot-tts-status.js" defer></script>
+</body>
+</html>

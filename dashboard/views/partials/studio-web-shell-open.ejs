@@ -10,11 +10,13 @@
   const _swGroups = [
       ['Live', [['live', '/studio/web/live', 'Activity and chat'], ['channel', '/studio/web/channel', 'Channel and schedule']]],
       ['OBS', [['obs', '/studio/web', 'OBS connection'], ['panels', '/studio/web/panels', 'Docks and pop-outs']]],
-      ['On screen', [['alerts', '/studio/web/alerts', 'Alerts'], ['layout', '/studio/web/layout', 'Layout editor'], ['labels', '/studio/web/labels', 'Stream labels'], ['overlays', '/stream/bot/overlays', 'Overlays and widgets'], ['sounds', '/stream/bot/sounds', 'Sounds']]],
-      ['Chat bot', [['commands', '/studio/web/commands', 'Commands'], ['timers', '/stream/bot/timers', 'Timers'], ['timergroups', '/studio/web/timers', 'Timer groups'], ['filters', '/studio/web/filters', 'Chat filters'], ['automations', '/stream/bot/automations', 'Automations']]],
-      ['Community', [['viewers', '/stream/bot/viewers', 'Loyalty and viewers'], ['store', '/stream/bot/community/store', 'Points store'], ['giveaways', '/studio/web/giveaways', 'Giveaways (!join)'], ['games', '/stream/bot/community/games', 'Raffles and games'], ['music', '/stream/bot/music', 'Song requests'], ['media', '/stream/bot/community/media', 'Media share'], ['tips', '/studio/web/tips', 'Tip links']]],
-      ['Stats', [['stats', '/studio/web/stats', 'Stream stats'], ['events', '/stream/bot/events', 'Event log'], ['highlights', '/stream/bot/highlights', 'Highlights']]],
-      ['Settings', [['connections', '/stream/bot/connections', 'Connections and tips'], ['devices', '/stream/bot/devices', 'Devices'], ['import', '/stream/bot/import', 'Import']]],
+      ['On screen', [['alerts', '/studio/web/alerts', 'Alerts'], ['layout', '/studio/web/layout', 'Layout editor'], ['labels', '/studio/web/labels', 'Stream labels'], ['overlays', '/stream/bot/overlays', 'Overlays and widgets'], ['clips', '/studio/web/clips', 'Clips'], ['chatmedia', '/studio/web/media', 'GIFs and word votes'], ['widgetapi', '/studio/web/widget-api', 'Widget API'], ['remote', '/studio/web/overlay-remote', 'Overlay remote'], ['sounds', '/stream/bot/sounds', 'Sounds']]],
+      ['Chat bot', [['commands', '/studio/web/commands', 'Commands'], ['timers', '/stream/bot/timers', 'Timers'], ['timergroups', '/studio/web/timers', 'Timer groups'], ['filters', '/studio/web/filters', 'Chat filters'], ['aichat', '/studio/web/ai-chat', 'AI replies'], ['automations', '/stream/bot/automations', 'Automations'], ['relay', '/studio/web/relay', 'Chat relay']]],
+      ['Moderation', [['moderation', '/studio/web/moderation', 'Lockdown, sweep and queues'], ['modsettings', '/studio/web/mod-settings', 'Moderation settings'], ['chatguard', '/studio/web/chat-guard', 'Spoiler and backseat guard'], ['chathistory', '/studio/web/chat-history', 'Chat history and log'], ['tester', '/studio/web/tester', 'Message tester']]],
+      ['Viewer effects', [['effects', '/studio/web/effects', 'Effect board'], ['rewards', '/studio/web/rewards', 'Channel point rewards'], ['votes', '/studio/web/votes', 'Game vote and YouTube polls'], ['gamebridge', '/studio/web/game-bridge', 'Games and emulators']]],
+      ['Community', [['viewers', '/stream/bot/viewers', 'Loyalty and viewers'], ['store', '/stream/bot/community/store', 'Points store'], ['giveaways', '/studio/web/giveaways', 'Giveaways (!join)'], ['economy', '/studio/web/economy', 'Points games and economy'], ['games', '/stream/bot/community/games', 'Raffles and games'], ['music', '/stream/bot/music', 'Song requests'], ['media', '/stream/bot/community/media', 'Media share'], ['tts', '/studio/web/tts', 'Text to speech'], ['extboard', '/studio/web/ext-board', 'Extension leaderboard'], ['tips', '/studio/web/tips', 'Tip links']]],
+      ['Stats', [['stats', '/studio/web/stats', 'Stream stats'], ['events', '/stream/bot/events', 'Event log'], ['highlights', '/stream/bot/highlights', 'Highlights'], ['following', '/studio/web/following', 'Followers and following']]],
+      ['Settings', [['connections', '/stream/bot/connections', 'Connections and tips'], ['devices', '/stream/bot/devices', 'Devices'], ['import', '/stream/bot/import', 'Import'], ['packs', '/studio/web/packs', 'Packs'], ['editors', '/studio/web/editors', 'Editors and activity'], ['developer', '/studio/web/developer', 'Developer API'], ['mcp', '/studio/web/mcp', 'AI tools on my PC']]],
   ];
 %>
 <div class="sw-shell">
@@ -33,3 +35,6 @@
 </nav>
 <div class="sw-main">
 <script src="/js/scope-banner.js" defer></script>
+<% if (locals.cfEditing) { %>
+<p class="sw-editing" role="status">You are working on <strong><%= locals.cfEditing.ownerName %></strong>'s channel. <%= locals.cfEditing.inArea ? 'This page is theirs.' : 'This page is your own: you were given ' + locals.cfEditing.areas.join(', ') + '.' %> <a href="/studio/web/editors">Switch back</a></p>
+<% } %>

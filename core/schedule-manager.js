@@ -460,7 +460,7 @@ class ScheduleManager {
       if (!channel) {
         channel = await guild.channels.fetch(link.channel_id).catch(() => null);
         if (!channel?.isTextBased?.()) {
-          logger.warn('[ScheduleManager] Announcement channel missing', { guildId: link.guild_id, channelId: link.channel_id });
+          logger.debug('[ScheduleManager] Announcement channel missing', { guildId: link.guild_id, channelId: link.channel_id });
           return; // claims stay: the channel is gone, retrying every minute would only spam the log
         }
       }

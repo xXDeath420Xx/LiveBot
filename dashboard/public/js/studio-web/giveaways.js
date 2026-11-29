@@ -4,6 +4,8 @@
  * entry count refreshes every 5 seconds.
  * Part 3: "Followers only" (rules.followersOnly, minFollowDays). The GET's followGate says whether CertiFried may check follows
  * on this channel; without it the switch is off and disabled, with the reason and the Connections link.
+ * Wave G: how viewers take part (rules.mode keyword | chatters | number), "only viewers still chatting" (dropInactive), the claim
+ * time (claimSeconds) and VIP / regulars' luck. The number mode's secret is shown only here, on the streamer's own page.
  */
 (function () {
     'use strict';
@@ -29,7 +31,14 @@
         text('swg-now-title', g.title);
         var rules = g.rules || {};
         var who = rules.eligible === 'subscribers' ? 'Subscribers, VIPs and moderators' : 'Everyone';
-        text('swg-now-desc', 'Viewers type !' + g.keyword + '. ' + who + ' may enter' + (rules.subLuck > 1 ? ', subscribers with ' + rules.subLuck + ' tickets' : '') +
+        var how = rules.mode === 'chatters' ? 'The draw picks from who chatted in the last ' + rules.activeMinutes + ' minutes. '
+            : rules.mode === 'number' ? 'The first to type the secret number (1 to ' + rules.numberMax + ') wins. ' : 'Viewers type !' + g.keyword + '. ';
+        var luck = [];
+        if (rules.vipLuck > 1) luck.push('VIPs ' + rules.vipLuck + ' tickets');
+        if (rules.regularLuck > 1) luck.push('regulars (' + rules.regularHours + ' h watched) ' + rules.regularLuck + ' tickets');
+        if (rules.claimSeconds) luck.push('the winner has ' + rules.claimSeconds + ' s to claim');
+        if (rules.dropInactive) luck.push('only viewers who chatted in the last ' + rules.activeMinutes + ' min are drawn');
+        text('swg-now-desc', how + who + ' may take part' + (rules.subLuck > 1 ? ', subscribers with ' + rules.subLuck + ' tickets' : '') + (luck.length ? '; ' + luck.join('; ') : '') +
             (rules.skipWinnersDays ? '; winners of the last ' + rules.skipWinnersDays + ' days are skipped' : '') +
             (rules.followersOnly ? '; followers only' + (rules.minFollowDays ? ' (followed for ' + rules.minFollowDays + ' days or more)' : '') : '') + '. Opened ' + S.when(g.createdAt) + '.');
         text('swg-now-state', STATE[g.status] || g.status);
@@ -37,7 +46,13 @@
         text('swg-n-tickets', S.num(g.tickets));
         text('swg-n-subs', S.num(g.subscribers));
         text('swg-n-winners', S.num((g.winners || []).length));
-        text('swg-winners', (g.winners || []).length ? g.winners.map(function (w) { return w.name; }).join(', ') : 'None yet.');
+        text('swg-winners', (g.winners || []).length ? g.winners.map(function (w) { return w.name + (w.claimed ? ' (claimed)' : ''); }).join(', ') : 'None yet.');
+        var c = g.claim;
+        document.getElementById('swg-claim-row').hidden = !c;
+        if (c) text('swg-claim-text', c.status === 'waiting' ? c.name + ' has until ' + new Date(c.until).toLocaleTimeString() + ' to say something in chat.'
+            : c.status === 'claimed' ? c.name + ' claimed it.' : c.name + ' did not claim it in time' + ((g.forfeits || []).length ? ' (missed: ' + g.forfeits.join(', ') + ')' : '') + '.');
+        document.getElementById('swg-secret-row').hidden = !(rules.mode === 'number' && rules.secret);
+        text('swg-secret', rules.secret ? String(rules.secret) : '');
         document.getElementById('swg-close').hidden = g.status !== 'active';
         document.getElementById('swg-draw').textContent = (g.winners || []).length ? 'Draw again' : 'Draw a winner';
         var list = document.getElementById('swg-entrants');
@@ -49,11 +64,12 @@
             if (e.sub) tags.push('subscriber');
             if (e.tickets > 1) tags.push(e.tickets + ' tickets');
             if (e.won) tags.push('won');
+            if (e.forfeit) tags.push('did not claim');
             if (tags.length) li.appendChild(S.el('span', 'sw-muted', ' · ' + tags.join(', ')));
             list.appendChild(li);
         });
         clearInterval(timer);
-        if (g.status === 'active') timer = setInterval(function () { load(true); }, 5000);
+        if (g.status === 'active' || (g.claim && g.claim.status === 'waiting')) timer = setInterval(function () { load(true); }, 5000);
     }
     function drawHistory(rows) {
         var box = document.getElementById('swg-history-box');
@@ -102,12 +118,27 @@
             channel = d.channel;
             pick.value = channel;
             if (!quiet) gate(d.followGate);
-            if (!quiet || !current || !d.current || d.current.id !== current.id || d.current.entries !== current.entries || d.current.status !== current.status) drawCurrent(d.current);
+            var claimNow = d.current && d.current.claim ? d.current.claim.status + d.current.claim.name : '';
+            var claimWas = current && current.claim ? current.claim.status + current.claim.name : '';
+            if (!quiet || !current || !d.current || d.current.id !== current.id || d.current.entries !== current.entries || d.current.status !== current.status || claimNow !== claimWas) drawCurrent(d.current);
             if (!d.current || d.current.status !== 'active') openForm.hidden = false;
             drawHistory(d.history || []);
         });
     }
     pick.addEventListener('change', function () { channel = pick.value; current = null; load(); });
+    var modeSel = document.getElementById('swg-mode');
+    var MODE_DESC = { keyword: 'Viewers type a keyword to enter.', chatters: 'Nobody types anything: Draw picks from who chatted recently (moderators and the streamer left out).',
+        number: 'CertiFried picks a secret number; the first viewer to type it in chat wins at once.' };
+    function showMode() {
+        var m = modeSel.value;
+        Array.prototype.forEach.call(document.querySelectorAll('.swg-for-keyword'), function (n) { n.hidden = m !== 'keyword'; });
+        Array.prototype.forEach.call(document.querySelectorAll('.swg-for-number'), function (n) { n.hidden = m !== 'number'; });
+        text('swg-mode-desc', MODE_DESC[m] || '');
+        text('swg-active-desc', m === 'chatters' ? 'The draw picks from who chatted in this window.' : 'Used by "Only viewers still chatting".');
+        document.querySelector('.swg-for-active').hidden = m === 'number';
+    }
+    modeSel.addEventListener('change', showMode);
+    showMode();
 
     openForm.addEventListener('submit', function (e) {
         e.preventDefault();
@@ -115,7 +146,11 @@
         S.call('POST', base() + '/open', {
             title: document.getElementById('swg-title').value, keyword: document.getElementById('swg-keyword').value,
             rules: { eligible: document.getElementById('swg-eligible').value, subLuck: Number(document.getElementById('swg-luck').value), skipWinnersDays: Number(document.getElementById('swg-skip').value),
-                followersOnly: document.getElementById('swg-follow').checked, minFollowDays: Number(document.getElementById('swg-follow-days').value) || 0 },
+                followersOnly: document.getElementById('swg-follow').checked, minFollowDays: Number(document.getElementById('swg-follow-days').value) || 0,
+                mode: modeSel.value, activeMinutes: Number(document.getElementById('swg-active').value) || 10, dropInactive: document.getElementById('swg-drop').checked,
+                numberMax: Number(document.getElementById('swg-number-max').value) || 100, claimSeconds: Number(document.getElementById('swg-claim').value) || 0,
+                vipLuck: Number(document.getElementById('swg-vip-luck').value) || 1, regularLuck: Number(document.getElementById('swg-reg-luck').value) || 1,
+                regularHours: Number(document.getElementById('swg-reg-hours').value) || 10 },
         }).then(function (r) {
             if (!r.ok) {
                 if (r.data && r.data.followGate) gate(r.data.followGate);

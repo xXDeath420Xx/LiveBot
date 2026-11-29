@@ -57,6 +57,8 @@ export const QUOTA_COST = Object.freeze({
     'liveChatBans.insert': 200,
     'subscriptions.list': 1,       // new subscribers while live (youtube/service.js, 2026-11-20)
     'liveBroadcasts.update': 50,   // "Change the YouTube title" (core/stream-bot/control, 2026-11-20)
+    'liveChatMessages.poll': 20,   // Wave C: a native YouTube poll is a liveChatMessages.insert with type pollEvent (priced as an insert)
+    'liveChatMessages.transition': 20,   // Wave C: close the poll (liveChat/messages/transition status=closed, 20 units)
 });
 
 /** A YouTube channel id (UC + 22). */

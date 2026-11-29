@@ -360,6 +360,21 @@
         goalNodes.nums.textContent = cfg.showNumbers === false ? '' : fmt(g.current) + ' / ' + fmt(g.target);
         var pct = g.target > 0 ? Math.min(100, (Number(g.current) || 0) / g.target * 100) : 0;
         goalNodes.fill.style.width = pct.toFixed(2) + '%';
+        // Wave D (#59): the goal's tiers as marks on the bar with their labels; a tier reached just now pops.
+        var tiers = Array.isArray(g.tiers) ? g.tiers : [];
+        goalNodes.box.classList.toggle('has-tiers', tiers.length > 0);
+        clear(goalNodes.marks);
+        var seen = goalNodes.seen || (goalNodes.seen = {});
+        tiers.forEach(function (t) {
+            if (!(g.target > 0)) return;
+            var key = String(t.at);
+            var at = Math.max(0, Math.min(100, Number(t.at) / g.target * 100));
+            var m = el('span', 'sbo-goal-mark' + (t.reached ? ' is-reached' : '') + (t.reached && seen[key] === false ? ' is-new' : '') + (at >= 92 ? ' is-end' : at <= 8 ? ' is-start' : ''));
+            m.style.left = at.toFixed(2) + '%';
+            if (t.label) m.appendChild(el('span', 'sbo-goal-mark-label', t.label));
+            goalNodes.marks.appendChild(m);
+            seen[key] = !!t.reached;
+        });
     }
 
     // ── counter ──
@@ -422,11 +437,11 @@
         } else if (type === 'goal') {
             var g = el('div', 'sbo-goal sbo-panel');
             var head = el('div', 'sbo-goal-head');
-            goalNodes = { title: el('span', 'sbo-goal-title'), nums: el('span', 'sbo-goal-nums'), fill: el('div', 'sbo-goal-fill') };
+            goalNodes = { title: el('span', 'sbo-goal-title'), nums: el('span', 'sbo-goal-nums'), fill: el('div', 'sbo-goal-fill'), marks: el('div', 'sbo-goal-marks'), box: g, seen: {} };
             head.appendChild(goalNodes.title); head.appendChild(goalNodes.nums);
             var track = el('div', 'sbo-goal-track');
             track.appendChild(goalNodes.fill);
-            g.appendChild(head); g.appendChild(track);
+            g.appendChild(head); g.appendChild(track); g.appendChild(goalNodes.marks);
             widget.appendChild(placed(cfg.position, g, cfg.width));
             drawGoal(state);
         } else if (type === 'counter') {
@@ -1332,6 +1347,13 @@
         heart: function (d) { if (type === 'heartrate') WIDGETS.heartrate.frame(d); },
         boss: function (d) { if (type === 'boss') WIDGETS.boss.frame(d); },
         ext: function (d) { if (window.__sboExt && window.__sboExt[type]) window.__sboExt[type].frame(d, extApi()); },
+        // Wave F remote controls (core/stream-bot/tts/remote.js): hide or show the whole page, or reload it. A dashboard preview
+        // is never hidden.
+        remote: function (d) {
+            if (d.reload) { window.location.reload(); return; }
+            if (data.preview) return;
+            document.documentElement.style.visibility = d.hidden ? 'hidden' : '';
+        },
     };
     function run(name, d) { try { handlers[name](d || {}); } catch (err) { /* one bad frame never stops the page */ } }
     function connect() {

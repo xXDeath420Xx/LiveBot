@@ -12,6 +12,9 @@ import { labelLine, sessionLine, goalLine, labelText } from '../core/stream-bot/
 import { createOverlayService } from '../core/stream-bot/overlays/service.js';
 import { summarise, daily, streamsFrom, dayOf } from '../core/stream-bot/session.js';
 import { tipUrl, cleanTipLinks, publicView, chatLine, TIP_SERVICES } from '../core/stream-bot/tip-links.js';
+// Wave G giveaway modes (services/certifried-bot/giveaway.js): the new rule fields at their defaults.
+const WG = Object.freeze({ mode: 'keyword', activeMinutes: 10, dropInactive: false, numberMax: 100, claimSeconds: 0, vipLuck: 1, regularLuck: 1, regularHours: 10 });
+
 
 /*
  * Studio Web part 2 (2026-11-22, studio-web-gaps-report.md), the pure parts:
@@ -113,12 +116,12 @@ test('Kick badges: subscribers, founders and VIPs from sender.identity.badges', 
 test('giveaways: a new one is checked, the keyword loses its prefix, and the rules are clamped', () => {
     const g = cleanGiveaway({ title: '  A copy of Lantern Hollow ', keyword: '!Join', rules: { eligible: 'subscribers', subLuck: 50, skipWinnersDays: -1 } });
     assert.equal(g.ok, true);
-    assert.deepEqual(g.value, { title: 'A copy of Lantern Hollow', keyword: 'join', rules: { eligible: 'subscribers', subLuck: 10, skipWinnersDays: 0, followersOnly: false, minFollowDays: 0 } });
+    assert.deepEqual(g.value, { title: 'A copy of Lantern Hollow', keyword: 'join', rules: { eligible: 'subscribers', subLuck: 10, skipWinnersDays: 0, followersOnly: false, minFollowDays: 0, ...WG } });
     assert.equal(cleanGiveaway({ title: '', keyword: 'join' }).ok, false);
     assert.equal(cleanGiveaway({ title: 'x', keyword: 'two words' }).ok, false);
     assert.deepEqual(cleanGiveawayRules({ eligible: 'admins' }), { ...DEFAULT_RULES });
     assert.deepEqual(rulesOf(null), { ...DEFAULT_RULES }, 'old giveaways: everyone, one ticket');
-    assert.deepEqual(rulesOf('{"subLuck":3}'), { eligible: 'everyone', subLuck: 3, skipWinnersDays: 0, followersOnly: false, minFollowDays: 0 });
+    assert.deepEqual(rulesOf('{"subLuck":3}'), { eligible: 'everyone', subLuck: 3, skipWinnersDays: 0, followersOnly: false, minFollowDays: 0, ...WG });
     assert.deepEqual(rulesOf('not json'), { ...DEFAULT_RULES });
 });
 

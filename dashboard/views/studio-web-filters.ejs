@@ -56,13 +56,52 @@
         </div>
     </section>
 
+    <section class="cf-section" aria-labelledby="swf-more-title">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="swf-more-title">More filters</h2>
+            <p class="cf-section-desc">Each is off until you switch it on. They use the same punishments and skip the same people as the rules above.</p></div></header>
+        <div class="cf-rows">
+            <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="swf-lookalikes">Catch look-alike spellings</label><p class="cf-row-desc">Banned words also catch spellings with look-alike letters: "fr3e", "ｆｒｅｅ", Cyrillic or fancy letters, accents and hidden spaces.</p></div>
+                <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="swf-lookalikes" data-f="lookalikes"></div></div>
+            <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="swf-zalgo">Stacked characters (zalgo)</label><p class="cf-row-desc">Remove text with marks piled on top of letters, which spills over other lines.</p></div>
+                <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="swf-zalgo" data-f="zalgo"></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="swf-zalgo-n">Marks on one letter</label></div>
+                <div class="cf-row-control"><div class="cf-input-unit"><input id="swf-zalgo-n" type="number" min="2" max="20" value="3" data-f="zalgo_marks"><span class="cf-unit">marks</span></div></div></div>
+            <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="swf-emote-cap">Too many emotes</label><p class="cf-row-desc">Remove messages with more emotes than the limit. Twitch counts Twitch emotes; Kick counts Kick emotes.</p></div>
+                <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="swf-emote-cap" data-f="emote_cap"></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="swf-emote-max">Emotes allowed</label></div>
+                <div class="cf-row-control"><div class="cf-input-unit"><input id="swf-emote-max" type="number" min="1" max="100" value="10" data-f="emote_max"><span class="cf-unit">emotes</span></div></div></div>
+            <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="swf-numbers">Number spam</label><p class="cf-row-desc">Remove messages that are mostly digits, such as phone numbers or long codes.</p></div>
+                <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="swf-numbers" data-f="numbers"></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="swf-num-pct">Digits limit</label></div>
+                <div class="cf-row-control"><div class="cf-input-unit"><input id="swf-num-pct" type="number" min="30" max="100" value="70" data-f="numbers_pct"><span class="cf-unit">%</span></div></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="swf-num-min">Only messages with at least</label></div>
+                <div class="cf-row-control"><div class="cf-input-unit"><input id="swf-num-min" type="number" min="4" max="50" value="8" data-f="numbers_min"><span class="cf-unit">digits</span></div></div></div>
+            <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="swf-me">/me messages</label><p class="cf-row-desc">Remove coloured /me messages. Twitch only.</p></div>
+                <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="swf-me" data-f="me"></div></div>
+            <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="swf-fake">Pretend moderator messages</label><p class="cf-row-desc">Remove lines like "&lt;message deleted&gt;" or "was timed out" typed by viewers to fool chat.</p></div>
+                <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="swf-fake" data-f="fake_removal"></div></div>
+            <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="swf-stylised">Fancy lettering</label><p class="cf-row-desc">Remove messages written mostly in fancy Unicode letters (𝐛𝐨𝐥𝐝, ⓒⓘⓡⓒⓛⓔⓓ, ｗｉｄｅ).</p></div>
+                <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="swf-stylised" data-f="stylised"></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="swf-sty-pct">Fancy letters limit</label></div>
+                <div class="cf-row-control"><div class="cf-input-unit"><input id="swf-sty-pct" type="number" min="20" max="100" value="50" data-f="stylised_pct"><span class="cf-unit">%</span></div></div></div>
+            <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="swf-clips">Let clip links through</label><p class="cf-row-desc">With the link filter on, clips of your own channel still pass, and clips of the channels you list below.</p></div>
+                <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="swf-clips" data-f="clips_allow"></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="swf-clip-ch">Approved clip channels</label><p class="cf-row-desc">Channel names, separated by commas. Your own channel is always allowed.</p></div>
+                <div class="cf-row-control"><textarea id="swf-clip-ch" rows="2" maxlength="2000" spellcheck="false" data-f="clip_channels"></textarea></div></div>
+            <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="swf-purge">Second removal for laggy chat</label><p class="cf-row-desc">A few seconds after removing a message, CertiFried clears that viewer&#39;s lines again (a one-second timeout when it may time out, otherwise a second delete), so lines that arrived late go too.</p></div>
+                <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="swf-purge" data-f="double_purge"></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="swf-purge-s">Second removal after</label></div>
+                <div class="cf-row-control"><div class="cf-input-unit"><input id="swf-purge-s" type="number" min="1" max="10" value="2" data-f="purge_delay"><span class="cf-unit">seconds</span></div></div></div>
+        </div>
+    </section>
+
     <section class="cf-section" aria-labelledby="swf-pun-title">
         <header class="cf-section-head"><div><h2 class="cf-section-title" id="swf-pun-title">What happens to the viewer</h2>
             <p class="cf-section-desc">The message is always removed. A rule can also time the viewer out, every time or only when they break a rule again soon after. You and your moderators are never timed out.</p></div>
             <div class="cf-section-actions"><span class="cf-pill" id="swf-to-pill" hidden></span></div></header>
         <p class="cf-status-line sw-pun-note" id="swf-to-note" role="status" hidden><span id="swf-to-text"></span> <a id="swf-to-link" href="/stream/bot/connections">Open Connections</a></p>
         <div class="cf-rows" id="swf-pun">
-<% [['words', 'Banned words'], ['links', 'Links'], ['caps', 'Capital letters'], ['symbols', 'Symbols'], ['repeats', 'Repeats'], ['max_len', 'Longest message'], ['emotes', 'Emote-only messages']].forEach(function (r) { %>
+<% [['words', 'Banned words'], ['links', 'Links'], ['caps', 'Capital letters'], ['symbols', 'Symbols'], ['repeats', 'Repeats'], ['max_len', 'Longest message'], ['emotes', 'Emote-only messages'], ['zalgo', 'Stacked characters'], ['emote_cap', 'Too many emotes'], ['numbers', 'Number spam'], ['me', '/me messages'], ['fake_removal', 'Pretend moderator messages'], ['stylised', 'Fancy lettering']].forEach(function (r) { %>
             <div class="cf-row sw-pun-row" data-p="<%= r[0] %>"><div class="cf-row-text"><label class="cf-row-label" for="swf-p-<%= r[0] %>"><%= r[1] %></label></div>
                 <div class="cf-row-control sw-inline-tools">
                     <select id="swf-p-<%= r[0] %>" data-pf="action"><option value="delete">Delete the message</option><option value="timeout">Delete and time out</option><option value="escalate">Delete; time out a repeat</option></select>
@@ -95,7 +134,7 @@
 
     <section class="cf-section" aria-labelledby="swf-try-title">
         <header class="cf-section-head"><div><h2 class="cf-section-title" id="swf-try-title">Try a message</h2>
-            <p class="cf-section-desc">Uses the settings on this page, saved or not. Nothing is sent to chat.</p></div></header>
+            <p class="cf-section-desc">Uses the settings on this page, saved or not. Nothing is sent to chat. <a href="/studio/web/tester">The full tester</a> also shows which command, keyword and automation would answer.</p></div></header>
         <div class="cf-rows">
             <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="swf-try-text">Message</label></div>
                 <div class="cf-row-control"><input type="text" id="swf-try-text" maxlength="500" placeholder="FREE FOLLOWERS at example.com!!!!!!!!!!"></div></div>

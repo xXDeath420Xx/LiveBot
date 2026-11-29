@@ -1,0 +1,44 @@
+<%#
+  GET /studio/web/developer/docs (dashboard/routes/studio-web-developer.js): the developer event API reference. No data on it.
+%>
+<!DOCTYPE html>
+<html data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>" lang="en">
+<head>
+<%- include('partials/site-head', { title: 'Developer API reference · CertiFried', description: 'Read your CertiFried stream events and run your automations from your own tools.', noindex: true }) %>
+    <link rel="stylesheet" href="/css/cf-settings.css">
+    <link rel="stylesheet" href="/css/studio-web.css">
+    <link rel="stylesheet" href="/css/studio-web-dev.css">
+</head>
+<body class="cfs-body cf-site">
+<%- include('partials/site-header', { user: locals.user || null }) %>
+<main id="main-content" class="cf-main" tabindex="-1">
+<div class="cf-page sw-page">
+    <div class="cf-page-head"><div>
+        <h1 class="cf-page-title">Developer API reference</h1>
+        <p class="cf-page-sub">For your own tools and scripts. Make a key on <a href="/studio/web/developer">Studio Web, Developer API</a>. Every address below starts with <code><%= site %><%= base %></code> and needs the header <code>Authorization: Bearer cfk_…</code>. Cookies are not used and browsers on other sites cannot call it.</p>
+    </div></div>
+
+    <section class="cf-section" aria-labelledby="dd-perm"><header class="cf-section-head"><div><h2 class="cf-section-title" id="dd-perm">Permissions</h2></div></header>
+        <div class="sw-table-wrap"><table class="sw-table"><thead><tr><th scope="col">Name</th><th scope="col">Lets the key</th></tr></thead><tbody>
+        <% Object.entries(scopes).forEach(([k, label]) => { %><tr><td><code><%= k %></code></td><td><%= label %></td></tr><% }) %>
+        </tbody></table></div></section>
+
+    <section class="cf-section" aria-labelledby="dd-routes"><header class="cf-section-head"><div><h2 class="cf-section-title" id="dd-routes">Addresses</h2></div></header>
+        <div class="sw-table-wrap"><table class="sw-table"><thead><tr><th scope="col">Request</th><th scope="col">Needs</th><th scope="col">What it does</th></tr></thead><tbody>
+            <tr><td><code>GET /me</code></td><td></td><td>The key's name and permissions.</td></tr>
+            <tr><td><code>GET /events</code></td><td><code>events:read</code></td><td>A Server-Sent Events stream: one <code>data:</code> line of JSON per event (type, platform, user, amount, message, a few details). A comment line every 25 seconds keeps it open. At most 2 streams per key.</td></tr>
+            <tr><td><code>GET /events/recent?limit=20</code></td><td><code>events:read</code></td><td>The latest events (up to 50), newest first.</td></tr>
+            <tr><td><code>GET /commands</code></td><td><code>commands:read</code></td><td>Your Twitch and Kick channel commands.</td></tr>
+            <tr><td><code>GET /variables</code>, <code>GET /variables/:name</code></td><td><code>variables:read</code></td><td>Your channel values (the ones <code>{sdb:get:name}</code> reads).</td></tr>
+            <tr><td><code>PUT /variables/:name</code> <code>{"value":"12"}</code></td><td><code>variables:write</code></td><td>Change a channel value (500 characters at most).</td></tr>
+            <tr><td><code>POST /automations/:id/run</code> <code>{"args":{"name":"value"}}</code></td><td><code>automations:run</code></td><td>Run one of your switched-on automations; the args fill <code>{args.name}</code>.</td></tr>
+            <tr><td><code>POST /chat</code> <code>{"platform":"twitch","text":"hi"}</code></td><td><code>chat:send</code></td><td>Send a line to your Twitch or Kick chat. YouTube is not offered: each line there uses your YouTube quota.</td></tr>
+        </tbody></table></div></section>
+
+    <section class="cf-section" aria-labelledby="dd-errors"><header class="cf-section-head"><div><h2 class="cf-section-title" id="dd-errors">Answers</h2>
+        <p class="cf-section-desc">JSON with <code>ok</code>. 401: the key is missing, wrong or revoked. 403 <code>missing_scope</code>: the key may not do that. 429: too many requests (120 reads and 30 changes a minute per key). Every change a key makes is listed in your activity log.</p></div></header></section>
+</div>
+</main>
+<%- include('partials/site-footer') %>
+</body>
+</html>

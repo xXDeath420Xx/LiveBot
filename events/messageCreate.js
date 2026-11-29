@@ -40,6 +40,7 @@ import { handleModmailDM, handleModmailStaffMessage } from '../core/modmail-mana
 import { noteTicketMessage } from '../core/ticket-activity.js';
 import { foldConfusables } from '../utils/text-fold.js';
 import { checkEveryone } from '../core/message-threats.js';
+import { isIgnoredChannel } from '../core/protection-exempt.js';
 import { handleCountdownUrlInMessage } from '../core/holiday-auto-reply.js';
 import { recordNetworkMessage } from '../core/network-intel.js';
 import { scanMessage as scanSecrets } from '../core/secret-scanner.js';
@@ -191,6 +192,8 @@ export default {
 
       // Ignore bot messages for all other processing
       if (message.author.bot) return;
+      // Wave H chat relay: a message in the Discord channel a streamer picked for the relay (core/stream-bot/relay). Never awaits, never throws.
+      if (message.guild) import('../core/stream-bot/relay/index.js').then((m) => m.onDiscordMessage?.(message)).catch(() => {});
 
       // Only the default bot should ignore guilds with custom bots
       if (message.client.isDefaultBot && await shouldIgnoreGuild(message.guild.id)) return;
@@ -621,7 +624,8 @@ export default {
             } catch { return true; }
           });
 
-          if (isLivePromotion && livePromoFilterOn) {
+          // Not in channels / categories on the protection ignore list (core/protection-exempt.js).
+          if (isLivePromotion && livePromoFilterOn && !(await isIgnoredChannel(message.channel))) {
             // Check if this is a designated self-promo channel (by name)
             // Normalize Unicode (small caps, bold math, etc.) so fancy channel names still match
             const channelName = normalizeUnicode(message.channel.name || '');

@@ -117,12 +117,14 @@ test('promote checks migrations before it takes the lock; train and prod-migrate
     assert.doesNotMatch(fn('ship'), /staging_deploy "\$sha"/);
     assert.match(fn('main'), /train\) train ;;/);
     assert.match(fn('main'), /prod-migrate\) prod_migrate "\$@" ;;/);
-    assert.match(fn('main'), /staging\) staging_locked "\$@" ;;/);
+    assert.match(fn('main'), /staging\) require_clean_tree staging; staging_locked "\$@" ;;/);
     const train = fn('train');
     assert.match(train, /flock -n "\$fd"/);
-    assert.match(train, /promote "\$head"/);
-    assert.match(train, /wait_ci "\$head"/);
-    assert.match(train, /staging_locked "\$head"/);
+    assert.match(train, /train_run train/);
+    const rounds = fn('train_run');   // the rounds, shared by train and land (2026-11-23)
+    assert.match(rounds, /promote "\$head"/);
+    assert.match(rounds, /train_wait_ci "\$head"/);
+    assert.match(rounds, /staging_locked "\$head"/);
     assert.match(fn('check_prod_migrations'), /CF_DEPLOY_ALLOW_PENDING_MIGRATIONS/);
     assert.doesNotMatch(fn('take_prod_lock'), /\[ -e "\$f" \]/, 'no check-then-write');
 });

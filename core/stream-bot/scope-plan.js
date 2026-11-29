@@ -13,7 +13,9 @@
  *   PLAN_LABELS[scope]                             what the scope turns on, in plain words
  *   missingFrom(granted, wanted)                   wanted scopes a stored grant lacks ([] when the grant is unknown)
  *   reconnectPrompt(platform, feature, scope, granted)   'Reconnect Twitch to enable <feature>.' or null when granted
- *   permissionsBanner({ twitch, kick })            { show, title, text, items: [{ platform, label, href, enables[] }] }
+ *   permissionsBanner({ twitch, kick, server })    { show, title, text, items: [{ platform, label, href, enables[] }] }
+ *   serverItems(rows, guildId)                     the main dashboard's per-server items: the analytics and write grants of
+ *                                                  that Discord server (twitch_role_sync_config rows) that lack 2026-11-23 scopes
  *
  * Tested in tests/scope-plan.test.js.
  */
@@ -117,7 +119,7 @@ export function reconnectPrompt(platform, feature, scope, granted) {
  * @param {{ scopes: string[]|string, wanted: string[], labels?: object }|null} [p.kick]   the Kick channel bot sign-in
  * @returns {{ show: boolean, title: string, text: string, items: Array<{ platform, label, href, enables: string[] }> }}
  */
-export function permissionsBanner({ twitch = null, kick = null } = {}) {
+export function permissionsBanner({ twitch = null, kick = null, server = [] } = {}) {
     const items = [];
     for (const [platform, g] of [['twitch', twitch], ['kick', kick]]) {
         if (!g) continue;
@@ -127,13 +129,40 @@ export function permissionsBanner({ twitch = null, kick = null } = {}) {
         if (!enables.length) enables = ['New features'];
         items.push({ platform, label: `Reconnect ${PLATFORM_LABEL[platform]}`, href: RECONNECT[platform], enables: enables.slice(0, 8), more: Math.max(0, enables.length - 8) });
     }
-    const names = items.map((i) => PLATFORM_LABEL[i.platform]).join(' and ');
+    items.push(...(server || []));
+    const names = [...new Set(items.map((i) => PLATFORM_LABEL[i.platform]))].join(' and ');
     return {
         show: items.length > 0,
         title: 'CertiFried needs updated permissions for new features',
         text: items.length ? `Reconnect ${names} to turn them on. Everything you use today keeps working until then.` : '',
         items,
     };
+}
+
+/**
+ * The main dashboard's per-server items for one Discord server.
+ * @param {Array<{ token_scopes, tier_b_scopes, has_tier_b, broadcaster_token_status, tier_b_token_status, broadcaster_twitch_username }>} rows
+ * @param {string} guildId  a Discord snowflake (the caller has checked the user manages it)
+ * A grant that already needs a reconnect (status needs_reauth) is left out: the Twitch Analytics page already says so.
+ */
+export function serverItems(rows, guildId) {
+    if (!/^\d{17,20}$/.test(String(guildId || ''))) return [];
+    const items = [];
+    const seen = new Set();
+    for (const r of rows || []) {
+        const who = r.broadcaster_twitch_username ? ` (${String(r.broadcaster_twitch_username).slice(0, 40)})` : '';
+        const read = r.broadcaster_token_status === 'needs_reauth' ? [] : missingFrom(r.token_scopes, TWITCH_ADDED.analytics);
+        if (read.length && !seen.has('an')) {
+            seen.add('an');
+            items.push({ platform: 'twitch', label: `Reconnect Twitch analytics${who}`, href: `/auth/twitch/broadcaster/${guildId}`, enables: labelsOf(read), more: 0 });
+        }
+        const write = !Number(r.has_tier_b) || r.tier_b_token_status === 'needs_reauth' ? [] : missingFrom(r.tier_b_scopes, TWITCH_ADDED.write);
+        if (write.length && !seen.has('wr')) {
+            seen.add('wr');
+            items.push({ platform: 'twitch', label: `Reconnect Twitch write access${who}`, href: `/auth/twitch/broadcaster-write/${guildId}`, enables: labelsOf(write), more: 0 });
+        }
+    }
+    return items;
 }
 
 /*
@@ -143,4 +172,5 @@ export function permissionsBanner({ twitch = null, kick = null } = {}) {
 
 export default {
     PLAN_DATE, TWITCH_ADDED, KICK_ADDED, kickAddedEnabled, PLAN_LABELS, PLAN_WORDS, missingFrom, reconnectPrompt, permissionsBanner,
+    serverItems,
 };

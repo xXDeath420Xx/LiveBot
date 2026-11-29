@@ -6,6 +6,7 @@ import { themeColor } from './guild-theme.js';
 import { logFeatureEvent, userLabel } from './feature-log.js';
 import { protectionHold } from './protection-exempt.js';
 import { sendModerationDm } from './moderation-manager.js';
+import { insertInfraction, caseTitle } from './infraction-cases.js';
 
 /**
  * The infractions an escalation rule counts: warnings, timeouts, kicks and bans (H-658). Not reversals
@@ -193,20 +194,16 @@ async function applyAction(guild, member, user, rule) {
       ? new Date(Date.now() + durationMinutes * 60000)
       : null;
 
-    const [result] = await pool.execute(
-      'INSERT INTO infractions (guild_id, user_id, moderator_id, type, reason, duration_minutes, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
-      [
-        guild.id,
-        user.id,
-        botUser.id,
-        infractionType,
-        reason,
-        durationMinutes,
-        expiresAt
-      ]
-    );
-
-    const infractionId = result.insertId;
+    // The server's next case number comes with the record (core/infraction-cases.js).
+    const { caseNumber } = await insertInfraction({
+      guildId: guild.id,
+      userId: user.id,
+      moderatorId: botUser.id,
+      type: infractionType,
+      reason,
+      durationMinutes,
+      expiresAt
+    });
 
     // DM the member through the Moderation page's messages: its on/off switch and wording for this
     // action (H-658 — this used to send its own DM whatever the switches said). Before a kick or ban,
@@ -261,7 +258,7 @@ async function applyAction(guild, member, user, rule) {
         ['Action', rule.action.toUpperCase()],
         ['Duration', durationMinutes ? `${durationMinutes} minutes` : null],
         ['Rule', `${rule.infraction_count} infractions in ${rule.time_period_hours} hours`],
-        ['Case', `#${infractionId}`],
+        ['Case', String(caseNumber)],
         ['Moderator', userLabel(botUser)],
         ['Reason', reason, false],
       ],
@@ -275,14 +272,14 @@ async function applyAction(guild, member, user, rule) {
 
     const logChannel = await guild.channels.fetch(config.mod_log_channel_id).catch(() => null);
     if (!logChannel || !logChannel.isTextBased()) {
-      logger.warn('[EscalationManager] Mod log channel not found or not text-based');
+      logger.debug('[EscalationManager] Mod log channel not found or not text-based');
       return;
     }
 
     const logEmbed = new EmbedBuilder()
       .setColor(themeColor(member.guild?.id, 'danger'))
-      .setAuthor({ name: 'Automated Moderation' })
-      .setTitle('Escalation Rule Triggered')
+      .setAuthor({ name: 'Automated Moderation · Escalation rule triggered' })
+      .setTitle(caseTitle(caseNumber, infractionType, user.tag || user.username))
       .addFields(
         { name: 'User', value: `${user.tag} (${user.id})` },
         {
@@ -293,7 +290,7 @@ async function applyAction(guild, member, user, rule) {
           name: 'Trigger',
           value: `Reached ${rule.infraction_count} infractions in ${rule.time_period_hours} hours.`
         },
-        { name: 'Case ID', value: `#${infractionId}` }
+        { name: 'Case', value: String(caseNumber) }
       )
       .setTimestamp();
 

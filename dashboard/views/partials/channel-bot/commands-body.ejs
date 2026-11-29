@@ -139,13 +139,13 @@
     <header class="cf-section-head">
       <div>
         <h2 class="cf-section-title">Auto-responders <span class="muted" id="ar-count"></span></h2>
-        <p class="cf-section-desc">When a chat message matches a trigger, the bot replies.</p>
+        <p class="cf-section-desc">When a chat message matches a trigger, the bot replies. A phrase group fires on several phrases at once, and any responder can skip messages that contain a phrase you list under "Must not contain".</p>
       </div>
     </header>
     <div class="cf-rows">
       <div class="cf-row cf-row--stack">
         <div class="cf-fields">
-          <div class="cf-field"><label for="ar-trigger">Trigger</label><input id="ar-trigger" maxlength="100" placeholder="discord"></div>
+          <div class="cf-field"><label for="ar-trigger">Trigger <span class="muted" id="ar-trigger-note"></span></label><input id="ar-trigger" maxlength="100" placeholder="discord"></div>
           <div class="cf-field">
             <label for="ar-match">Match</label>
             <select id="ar-match">
@@ -153,9 +153,19 @@
               <option value="exact">Exact message</option>
               <option value="starts">Starts with</option>
               <option value="word">Whole word</option>
+              <option value="groups">Phrase group (all of / any of)</option>
             </select>
           </div>
           <div class="cf-field"><label for="ar-cd">Cooldown (seconds)</label><input id="ar-cd" type="number" min="0" max="3600" value="10"></div>
+        </div>
+        <div class="cf-fields" id="ar-group-fields" hidden>
+          <div class="cf-field"><label for="ar-all">All of these</label><input id="ar-all" maxlength="1500" placeholder="discord, link"><span class="cf-field-hint">Every phrase must be in the message.</span></div>
+          <div class="cf-field"><label for="ar-any">Any of these</label><input id="ar-any" maxlength="1500" placeholder="where, what, @questions"><span class="cf-field-hint">At least one. <code>@name</code> uses a phrase list below.</span></div>
+        </div>
+        <div class="cf-field">
+          <label for="ar-none">Must not contain</label>
+          <input id="ar-none" maxlength="1500" placeholder="unsubscribe, @spoilers">
+          <span class="cf-field-hint">Optional, for every match type: the bot stays quiet when the message has one of these.</span>
         </div>
         <div class="cf-field">
           <label for="ar-resp">Reply</label>
@@ -168,6 +178,17 @@
         <button type="button" id="ar-add" class="btn btn-primary btn-sm">Add auto-responder</button>
       </div>
       <div class="cf-list" id="ar-list"><div class="cf-list-item"><span class="muted">Loading…</span></div></div>
+      <div class="cf-row cf-row--stack">
+        <div class="cf-field">
+          <label for="ar-lists">Phrase lists</label>
+          <textarea id="ar-lists" rows="3" maxlength="12000" placeholder="questions: where, how do i, what is&#10;greetings: hi, hello, hey there"></textarea>
+          <span class="cf-field-hint">One list per line, <code>name: phrase, phrase</code>. Use a list in any phrase box as <code>@name</code>.</span>
+        </div>
+      </div>
+      <div class="cf-section-foot">
+        <span id="ar-lists-msg" class="kick-status cf-foot-note" role="status" aria-live="polite"></span>
+        <button type="button" id="ar-lists-save" class="btn btn-primary btn-sm">Save phrase lists</button>
+      </div>
     </div>
   </section>
 
@@ -310,7 +331,24 @@
       return row;
     }
     function emptyRow(text) { var r = K.el('div', 'cf-list-item'); r.appendChild(K.el('span', 'muted', text)); return r; }
-    var MATCH = { contains: 'Contains', exact: 'Exact message', starts: 'Starts with', word: 'Whole word' };
+    var MATCH = { contains: 'Contains', exact: 'Exact message', starts: 'Starts with', word: 'Whole word', groups: 'Phrase group' };
+    function phrases(v) { return String(v || '').split(',').map(function (s) { return s.trim(); }).filter(Boolean); }
+    function ruleFromForm() { return { all: phrases($('ar-all').value), any: phrases($('ar-any').value), none: phrases($('ar-none').value) }; }
+    function syncMatch() {
+      var groups = $('ar-match').value === 'groups';
+      $('ar-group-fields').hidden = !groups;
+      $('ar-trigger-note').textContent = groups ? '(a name for this group)' : '';
+    }
+    $('ar-match').addEventListener('change', syncMatch);
+    syncMatch();
+    function ruleText(rule) {
+      if (!rule) return '';
+      var parts = [];
+      if (rule.all && rule.all.length) parts.push('all of: ' + rule.all.join(', '));
+      if (rule.any && rule.any.length) parts.push('any of: ' + rule.any.join(', '));
+      if (rule.none && rule.none.length) parts.push('not: ' + rule.none.join(', '));
+      return parts.join(' · ');
+    }
 
     // Auto-responders.
     async function loadResponders() {
@@ -318,6 +356,9 @@
       try {
         var j = await K.get(base + '/responders');
         var rows = j.responders || [];
+        if (j.phraseLists && document.activeElement !== $('ar-lists')) {
+          $('ar-lists').value = Object.keys(j.phraseLists).map(function (n) { return n + ': ' + j.phraseLists[n].join(', '); }).join('\n');
+        }
         $('ar-count').textContent = '(' + rows.length + ')';
         list.replaceChildren();
         if (!rows.length) { list.appendChild(emptyRow('No auto-responders yet. Add one above.')); return; }
@@ -325,10 +366,12 @@
           var head = K.el('div');
           head.append(K.el('strong', null, r.trigger_text), ' ', K.el('span', 'pill off', MATCH[r.match_type] || r.match_type));
           var resp = String(r.response || '');
-          var nodes = [head, K.el('div', 'muted', resp.length > 120 ? resp.slice(0, 120) + '…' : resp),
-            K.el('div', 'muted', 'Used ' + (r.use_count || 0) + ' times · ' + (r.cooldown || 0) + 's cooldown')];
+          var nodes = [head];
+          if (r.rule) nodes.push(K.el('div', 'muted', ruleText(r.rule)));
+          nodes.push(K.el('div', 'muted', resp.length > 120 ? resp.slice(0, 120) + '…' : resp),
+            K.el('div', 'muted', 'Used ' + (r.use_count || 0) + ' times · ' + (r.cooldown || 0) + 's cooldown' + (r.last_match ? ' · last fired on ' + r.last_match : '')));
           list.appendChild(listRow(nodes, r.is_enabled !== 0, function (on) {
-            return K.put(base + '/responders/' + r.id, { trigger_text: r.trigger_text, match_type: r.match_type, response: r.response, cooldown: r.cooldown, is_enabled: on });
+            return K.put(base + '/responders/' + r.id, { trigger_text: r.trigger_text, match_type: r.match_type, response: r.response, cooldown: r.cooldown, is_enabled: on, rule: r.rule || {} });
           }, async function () { await K.del(base + '/responders/' + r.id, {}); await loadResponders(); }, 'Turn the "' + r.trigger_text + '" auto-responder on or off'));
         });
       } catch (e) { list.replaceChildren(emptyRow(e.message || 'Failed to load auto-responders.')); }
@@ -337,11 +380,19 @@
       var btn = e.currentTarget, out = $('ar-msg');
       btn.disabled = true; K.status(out, 'Adding…');
       try {
-        await K.post(base + '/responders', { trigger_text: $('ar-trigger').value, match_type: $('ar-match').value, response: $('ar-resp').value, cooldown: $('ar-cd').value });
-        $('ar-trigger').value = ''; $('ar-resp').value = ''; $('ar-cd').value = '10';
+        await K.post(base + '/responders', { trigger_text: $('ar-trigger').value, match_type: $('ar-match').value, response: $('ar-resp').value, cooldown: $('ar-cd').value, rule: ruleFromForm() });
+        $('ar-trigger').value = ''; $('ar-resp').value = ''; $('ar-cd').value = '10'; $('ar-all').value = ''; $('ar-any').value = ''; $('ar-none').value = '';
         K.status(out, 'Added.', 'ok');
         await loadResponders();
       } catch (err) { K.status(out, err.message || 'Add failed.', 'bad'); }
+      finally { btn.disabled = false; }
+    });
+
+    $('ar-lists-save').addEventListener('click', async function (e) {
+      var btn = e.currentTarget, out = $('ar-lists-msg');
+      btn.disabled = true; K.status(out, 'Saving…');
+      try { await K.put(base + '/phrase-lists', { lists: $('ar-lists').value }); K.status(out, 'Saved. The bot uses them within a minute.', 'ok'); }
+      catch (err) { K.status(out, err.message || 'Save failed.', 'bad'); }
       finally { btn.disabled = false; }
     });
 

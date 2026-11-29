@@ -1,0 +1,69 @@
+<%#
+  GET /studio/web/editors (dashboard/routes/studio-web-wave-h.js), signed in. Wave H, gap #54: the activity log (who changed which
+  command, filter, reward, automation or setting), the editors the streamer lets into parts of Studio Web, and the channels the
+  signed-in account edits for someone else. /js/studio-web/editors.js reads /stream/bot/api/activity and /stream/bot/api/editors*.
+%>
+<!DOCTYPE html>
+<html data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>" lang="en">
+<head>
+<%- include('partials/site-head', { title: 'Editors and activity · Studio Web · CertiFried', description: 'Who changed what on your channel, and who may help you edit it.', noindex: true }) %>
+    <link rel="stylesheet" href="/css/cf-settings.css">
+    <link rel="stylesheet" href="/css/studio-web.css">
+    <link rel="stylesheet" href="/css/studio-web-wave-h.css">
+</head>
+<%- include('partials/studio-web-page-open', { current: 'editors', swTitle: 'Editors and activity',
+    swSub: 'Every change to your commands, filters, rewards, automations and settings, with who made it. Let a moderator or a friend help by giving them a part of Studio Web.' }) %>
+
+    <section class="cf-section" aria-labelledby="swe-editing-title" id="swe-editing" hidden>
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="swe-editing-title">Channels you edit</h2>
+            <p class="cf-section-desc">Pick one to work on its pages. Only the parts the streamer gave you open as theirs; everything else stays yours.</p></div></header>
+        <div class="cf-rows" id="swe-editing-rows"></div>
+        <div class="cf-section-foot"><span class="cf-status-line" id="swe-editing-status" role="status" aria-live="polite"></span></div>
+    </section>
+
+    <section class="cf-section" aria-labelledby="swe-ed-title">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="swe-ed-title">Your editors</h2>
+            <p class="cf-section-desc">An editor signs in with their own CertiFried account and can change only the parts you tick. Their changes are in the log below with their name. You can change or remove access at any time.</p></div></header>
+        <div class="cf-rows" id="swe-editors"></div>
+        <div class="cf-rows">
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="swe-label">Name</label><p class="cf-row-desc">So you know who the invite is for.</p></div>
+                <div class="cf-row-control"><input type="text" id="swe-label" maxlength="60" placeholder="Mod team: Rowan"></div></div>
+            <div class="cf-row"><div class="cf-row-text"><p class="cf-row-label">May change</p><p class="cf-row-desc">Connections, devices, imports, packs, the developer API and this page stay yours alone.</p></div>
+                <div class="cf-row-control swe-areas" id="swe-areas">
+                    <% areas.forEach(function (a) { %><label class="cf-inline"><input type="checkbox" name="swe-area" value="<%= a.key %>"> <%= a.label %></label><% }) %>
+                </div></div>
+        </div>
+        <div class="cf-section-foot">
+            <span class="cf-status-line" id="swe-status" role="status" aria-live="polite"></span>
+            <button type="button" class="btn btn-primary" id="swe-invite">Make an invite link</button>
+        </div>
+        <div class="cf-rows" id="swe-link-row" hidden>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="swe-link">Invite link</label><p class="cf-row-desc">Works once, for <%= inviteDays %> days. It is not shown again.</p></div>
+                <div class="cf-row-control sw-inline-tools"><input type="text" id="swe-link" readonly><button type="button" class="btn btn-secondary btn-sm" data-copy="swe-link">Copy</button></div></div>
+        </div>
+    </section>
+
+    <section class="cf-section" aria-labelledby="swe-tw-title">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="swe-tw-title">Your Twitch editors</h2>
+            <p class="cf-section-desc">People you made editors on Twitch, as suggestions. Twitch names are not CertiFried accounts, so send them an invite link.</p></div></header>
+        <div class="cf-rows" id="swe-twitch"></div>
+    </section>
+
+    <section class="cf-section" aria-labelledby="swe-log-title">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="swe-log-title">Activity</h2>
+            <p class="cf-section-desc">Kept for 180 days. Secrets such as tokens and prize keys are never written here.</p></div>
+            <div class="cf-section-actions sw-inline-tools">
+                <select id="swe-f-area" aria-label="Area"><option value="">Everything</option><% logAreas.forEach(function (a) { %><option value="<%= a.key %>"><%= a.label %></option><% }) %></select>
+                <select id="swe-f-kind" aria-label="Who"><option value="">Anyone</option><% kinds.forEach(function (k) { %><option value="<%= k.key %>"><%= k.label %></option><% }) %></select>
+            </div></header>
+        <div class="sw-table-wrap">
+            <table class="sw-table">
+                <thead><tr><th scope="col">When</th><th scope="col">Who</th><th scope="col">What</th><th scope="col">Change</th></tr></thead>
+                <tbody id="swe-log"></tbody>
+            </table>
+        </div>
+        <div id="swe-log-state"></div>
+        <div class="cf-section-foot"><button type="button" class="btn btn-secondary btn-sm" id="swe-more" hidden>Show older</button></div>
+    </section>
+
+<%- include('partials/studio-web-page-close', { swScript: 'editors.js' }) %>

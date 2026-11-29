@@ -5,6 +5,7 @@ import { themeColor } from './guild-theme.js';
 import { logFeatureEvent, userLabel } from './feature-log.js';
 import { getOrCreateUserEconomy, getEconomyConfig, logTransaction, formatMoney, economyStatus, ECONOMY_DISABLED_MESSAGE } from './economy-manager.js';
 import { pickWinner, settleBets as settleBetMath, betError, HOUSE_RAKE } from './poll-bet-math.js';
+import { toEndDate } from './poll-end-time.js';
 
 const ENDS_FIELD = '⏰ Ends';
 // Betting polls carry one field with the limits and the live pot. Older polls used the second name.
@@ -545,8 +546,8 @@ class PollsManager {
    * hold no votes and no bets. Votes and bets are keyed by option index, so every stored
    * index (write-ins sit after the standard options) is remapped to its new position.
    *
-   * `endsAt`: undefined leaves the end time alone, null removes the time limit, a Date
-   * moves it (must be in the future — use endPoll to close a poll now). The minute
+   * `endsAt`: undefined leaves the end time alone, null removes the time limit, a Date (or the ISO
+   * string the bot bridge delivers) moves it (must be in the future — use endPoll to close a poll now). The minute
    * scheduler reads ends_at from the DB, so there is no timer to reschedule.
    *
    * `actor`: who edited it (User/GuildMember/id) for the server log; null = 'Automatic'.
@@ -572,7 +573,8 @@ class PollsManager {
     if (newOptions.some(t => t.length > 80)) throw new Error('Options must be 80 characters or fewer (Discord button limit)');
 
     if (endsAt !== undefined && endsAt !== null) {
-      if (!(endsAt instanceof Date) || isNaN(endsAt)) throw new Error('Invalid end time');
+      endsAt = toEndDate(endsAt); // over the bot bridge a Date arrives as its ISO string
+      if (isNaN(endsAt)) throw new Error('Invalid end time');
       if (endsAt.getTime() < Date.now() + 60 * 1000) throw new Error('End time must be at least a minute from now — use End to close the poll now');
     }
     const newEndsAt = endsAt === undefined ? poll.ends_at : endsAt;

@@ -4,13 +4,15 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { simulate } from '../../../services/cfx/sim/economy.js';
-import { SOLD_DECORATIONS, replantBonus } from '../../../services/cfx/domain/meta.js';
+import { SOLD_DECORATIONS } from '../../../services/cfx/domain/meta.js';
 import { SEASON_TIERS } from '../../../services/cfx/config/catalog.js';
-import { REPLANT, SEASON } from '../../../services/cfx/config/game.js';
+import { SEASON } from '../../../services/cfx/config/game.js';
 
 // simulate() is deterministic and these tests read the summary without changing it, so identical runs are
 // computed once. The file is CPU bound (half a year of simulated play per call); without this it took long
-// enough to hit the runner's per-file timeout when CI or other test files shared the cores.
+// enough to hit the runner's per-file timeout when CI or other test files shared the cores. The Replant tests
+// live in economy-replant-cycles.test.js for the same reason: together they took 59.6 s of the 60 s per-file
+// budget in CI (2026-11-29), and each file gets its own.
 const memo = new Map();
 const run = (profile, days, opts = {}) => {
     const key = JSON.stringify([profile, days, opts]);
@@ -40,39 +42,6 @@ describe('phase 4 options leave the phase 2 economy alone', () => {
             }
         }
         assert.equal(run('idle', 30, META).totalIncome, run('idle', 30).totalIncome, 'an idle player finishes no quests');
-    });
-});
-
-describe('Replant', () => {
-    test('a heavy player who replants when the tree is done replants every month or so, each cycle no slower', () => {
-        const s = run('heavy', 180, { ...META, replant: { atLevel: REPLANT.MIN_LEVEL, whenTreeDone: true } });
-        assert.ok(s.prestige >= 3, `replants: ${s.prestige}`);
-        const days = s.replants.map(r => r.day);
-        const cycles = days.map((d, i) => d - (i ? days[i - 1] : 0));
-        for (let i = 1; i < cycles.length; i++) assert.ok(cycles[i] <= cycles[0] + 0.5, `cycle ${i + 1} (${cycles[i].toFixed(1)} d) is not slower than the first (${cycles[0].toFixed(1)} d)`);
-        for (const r of s.replants) assert.ok(r.level >= REPLANT.MIN_LEVEL);
-    });
-
-    test('replanting resets the economy: no inflation over half a year, but not a ruin either', () => {
-        const base = run('heavy', 180, META).totalIncome;
-        const rp = run('heavy', 180, { ...META, replant: { atLevel: REPLANT.MIN_LEVEL, whenTreeDone: true } }).totalIncome;
-        assert.ok(rp < base, 'a replanting player earns less cash than one who keeps the tree');
-        assert.ok(rp > base * 0.5, `but keeps most of it: ${(rp / base).toFixed(2)}`);
-        const reg = run('regular', 180, META).totalIncome;
-        const regRp = run('regular', 180, { ...META, replant: { atLevel: REPLANT.MIN_LEVEL, whenTreeDone: true } }).totalIncome;
-        assert.ok(regRp > reg * 0.75 && regRp <= reg, `regular: ${(regRp / reg).toFixed(2)}`);
-    });
-
-    test('the bonus makes later cycles faster when replanting at the minimum level', () => {
-        const s = run('heavy', 90, { ...META, replant: { atLevel: REPLANT.MIN_LEVEL } });
-        assert.ok(s.prestige >= 3);
-        const d = s.replants.map(r => r.day);
-        assert.ok(d[2] - d[1] < d[0], 'the third climb to level 25 is faster than the first');
-        assert.deepEqual(replantBonus(s.prestige), replantBonus(Math.min(s.prestige, REPLANT.MAX_COUNTED)));
-    });
-
-    test('casual and regular players do not reach Replant in their first month', () => {
-        for (const p of ['casual', 'regular']) assert.equal(run(p, 30, { ...META, replant: { atLevel: REPLANT.MIN_LEVEL } }).prestige, 0, p);
     });
 });
 

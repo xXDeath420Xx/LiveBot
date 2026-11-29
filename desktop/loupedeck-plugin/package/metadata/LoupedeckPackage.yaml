@@ -1,0 +1,14 @@
+type: plugin4
+name: CertiFried
+version: 0.2.23
+displayName: CertiFried
+description: Control the CertiFried text to speech queue from Loupedeck and MX Creative Console through CertiFried Studio on this PC.
+author: CertiFried
+homePageUrl: https://certifriedmultitool.com/downloads/studio
+minimumLoupedeckVersion: 6.2.4
+
+pluginType: remote
+pluginRuntime: nodejs
+entryPoint: index.mjs
+
+pluginCapabilities:

@@ -177,6 +177,9 @@ const NEG_WEIGHT = 2;
 const CAL_MARGIN = 0.05;
 const CAL_FLOOR = 0.6;
 const CAL_MAX = 0.95;
+// 0.2.27: takes that were all heard perfectly put "lowest - margin" at 0.95, so training made a command HARDER to say
+// than an untrained one (0.8). Only clearing ordinary speech that scores high (the "raised" case) may go above this.
+const CAL_CEIL = 0.8;
 
 const textOf = (x) => (typeof x === 'string' ? x : x?.text);
 function sameText(a, b) { const x = normalise(a); return !!x && x === normalise(b); }
@@ -241,7 +244,7 @@ function calibrate({ cmd, takes, negatives = [] }) {
     });
     if (!perTake.length) return { threshold: null, lowest: null, perTake, negMax: 0, overlaps: [], raised: false };
     const lowest = Math.min(...perTake.map((p) => p.score));
-    let threshold = Math.min(CAL_MAX, Math.max(CAL_FLOOR, floor2(lowest - CAL_MARGIN)));
+    let threshold = Math.min(CAL_CEIL, Math.max(CAL_FLOOR, floor2(lowest - CAL_MARGIN)));
     const withTakes = { text: cmd?.text, aliases: [...known, ...list], negatives: cmd?.negatives };
     const scored = (Array.isArray(negatives) ? negatives : []).map(textOf)
         .filter((t, i, all) => t && normalise(t) && !list.some((x) => sameText(x, t)) && !known.some((x) => sameText(x, t)) && all.findIndex((y) => sameText(y, t)) === i)
@@ -257,4 +260,4 @@ function calibrate({ cmd, takes, negatives = [] }) {
 }
 
 module.exports = { normalise, similarity, editDistance, scorePhrase, scoreWhole, scoreCommand, matchCommands, stripWake, biasPrompt, calibrate, sameText, WAKE_DEFAULT,
-    NEG_MIN, NEG_MARGIN, NEG_WEIGHT, CAL_MARGIN, CAL_FLOOR, CAL_MAX, PROMPT_MAX };
+    NEG_MIN, NEG_MARGIN, NEG_WEIGHT, CAL_MARGIN, CAL_FLOOR, CAL_MAX, CAL_CEIL, PROMPT_MAX };

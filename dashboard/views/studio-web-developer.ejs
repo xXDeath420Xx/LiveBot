@@ -1,0 +1,59 @@
+<%#
+  GET /studio/web/developer (dashboard/routes/studio-web-developer.js), signed in. Wave H gap #26: keys for the developer event API.
+  A key is shown once; only its fingerprint is kept. /js/studio-web/developer.js reads and writes /stream/bot/api/developer*.
+%>
+<!DOCTYPE html>
+<html data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>" lang="en">
+<head>
+<%- include('partials/site-head', { title: 'Developer API · Studio Web · CertiFried', description: 'Keys that let your own tools read your stream events and run your automations.', noindex: true }) %>
+    <link rel="stylesheet" href="/css/cf-settings.css">
+    <link rel="stylesheet" href="/css/studio-web.css">
+    <link rel="stylesheet" href="/css/studio-web-dev.css">
+</head>
+<%- include('partials/studio-web-page-open', { current: 'developer', swTitle: 'Developer API',
+    swSub: 'Keys for your own tools and scripts: read your stream events as they happen, read and change channel values, run an automation or send a chat line. Each key does only what you tick, and you can revoke it at any time.' }) %>
+
+    <p class="swb-links"><a href="/studio/web/developer/docs">API reference</a> · <a href="/stream/bot/automations">Automations</a> · <a href="/studio/web/activity">Activity log</a></p>
+
+    <section class="cf-section" aria-labelledby="dv-new-title">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="dv-new-title">Make a key</h2>
+            <p class="cf-section-desc">You see the key once, right after you make it. Keep it like a password: anyone with it can do what you ticked. Up to <%= maxKeys %> keys.</p></div></header>
+        <form id="dv-form" novalidate>
+        <div class="cf-rows">
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="dv-name">Name</label><p class="cf-row-desc">Such as the tool that will use it.</p></div>
+                <div class="cf-row-control"><input type="text" id="dv-name" maxlength="60" autocomplete="off"></div></div>
+            <div class="cf-row"><div class="cf-row-text"><p class="cf-row-label" id="dv-scopes-label">It may</p>
+                <p class="cf-row-desc"><button type="button" class="btn btn-secondary btn-sm" id="dv-readonly">Read only</button></p></div>
+                <div class="cf-row-control" role="group" aria-labelledby="dv-scopes-label" id="dv-scopes">
+                    <% Object.entries(scopes).forEach(([k, label]) => { %><label class="cf-inline"><input type="checkbox" name="dv-scope" value="<%= k %>"> <%= label %></label><br><% }) %>
+                </div></div>
+        </div>
+        <div class="cf-section-foot">
+            <span class="cf-status-line" id="dv-status" role="status" aria-live="polite"></span>
+            <button type="submit" class="btn btn-primary btn-sm">Make the key</button>
+        </div>
+        </form>
+        <div class="cf-notice is-warn" id="dv-once" hidden><div class="cf-notice-body">
+            <p class="cf-notice-title">Your new key. Copy it now: it is not shown again.</p>
+            <p class="sw-inline-tools"><input type="text" id="dv-key" class="swd-key" readonly aria-label="Your new key"> <button type="button" class="btn btn-secondary btn-sm" data-copy="dv-key">Copy</button></p>
+        </div></div>
+    </section>
+
+    <section class="cf-section" aria-labelledby="dv-keys-title">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="dv-keys-title">Your keys</h2>
+            <p class="cf-section-desc">A revoked key stops working at once.</p></div></header>
+        <div class="sw-table-wrap" id="dv-wrap" hidden><table class="sw-table"><thead><tr><th scope="col">Name</th><th scope="col">Key</th><th scope="col">It may</th><th scope="col">Last used</th><th scope="col"><span class="visually-hidden">Revoke</span></th></tr></thead><tbody id="dv-rows"></tbody></table></div>
+        <div id="dv-state"></div>
+    </section>
+
+    <section class="cf-section" aria-labelledby="dv-how-title">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="dv-how-title">How to use it</h2>
+            <p class="cf-section-desc">Send the key in the Authorization header. Every address starts with <code><%= site %><%= base %></code>.</p></div></header>
+        <div class="cf-rows">
+            <div class="cf-row"><div class="cf-row-text"><p class="cf-row-label">Watch your events</p></div><div class="cf-row-control"><pre class="swd-code">curl -N -H "Authorization: Bearer cfk_YOUR_KEY" <%= site %><%= base %>/events</pre></div></div>
+            <div class="cf-row"><div class="cf-row-text"><p class="cf-row-label">Run an automation</p></div><div class="cf-row-control"><pre class="swd-code">curl -X POST -H "Authorization: Bearer cfk_YOUR_KEY" -H "Content-Type: application/json" -d '{"args":{"level":"3"}}' <%= site %><%= base %>/automations/42/run</pre></div></div>
+            <div class="cf-row"><div class="cf-row-text"><p class="cf-row-label">Change a channel value</p></div><div class="cf-row-control"><pre class="swd-code">curl -X PUT -H "Authorization: Bearer cfk_YOUR_KEY" -H "Content-Type: application/json" -d '{"value":"12"}' <%= site %><%= base %>/variables/deaths</pre></div></div>
+        </div>
+    </section>
+
+<%- include('partials/studio-web-page-close', { swScript: 'developer.js' }) %>

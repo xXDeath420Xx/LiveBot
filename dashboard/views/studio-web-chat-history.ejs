@@ -1,0 +1,45 @@
+<%#
+  GET /studio/web/chat-history (dashboard/routes/studio-web-moderation.js), signed in. Wave B: search the chat history (when it is
+  switched on, kept 14 days), jump to the moment around a line, time out or remove from a line, and read the moderation log
+  (sweeps with Undo, lockdowns, AutoMod decisions, shared bans, unban requests, trusted-viewer timeouts, pings).
+  /js/studio-web/chat-history.js.
+%>
+<!DOCTYPE html>
+<html data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>" lang="en">
+<head>
+<%- include('partials/site-head', { title: 'Chat history · Studio Web · CertiFried', description: 'Search your chat and see what moderation did.', noindex: true }) %>
+    <link rel="stylesheet" href="/css/cf-settings.css">
+    <link rel="stylesheet" href="/css/studio-web.css">
+</head>
+<%- include('partials/studio-web-page-open', { current: 'chathistory', swTitle: 'Chat history and log',
+
+    swSub: 'Find what someone said and when, and see everything CertiFried\'s moderation did on your channels.' }) %>
+
+    <p class="swb-links"><a href="/studio/web/moderation">Moderation</a> · <a href="/studio/web/mod-settings">Moderation settings</a></p>
+
+    <section class="cf-section" aria-labelledby="swh-title">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="swh-title">Chat</h2>
+            <p class="cf-section-desc" id="swh-desc">Loading…</p></div>
+            <div class="cf-section-actions"><button type="button" class="btn btn-secondary btn-sm" id="swh-clear" hidden>Clear the history</button></div></header>
+        <div class="cf-rows">
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="swh-q">Search</label></div>
+                <div class="cf-row-control sw-inline-tools">
+                    <input type="text" id="swh-q" maxlength="100" placeholder="words in the message">
+                    <input type="text" id="swh-user" maxlength="40" placeholder="user name" aria-label="User name">
+                    <select id="swh-plat" aria-label="Platform"><option value="">All platforms</option><option value="twitch">Twitch</option><option value="kick">Kick</option><option value="youtube">YouTube</option></select>
+                    <input type="datetime-local" id="swh-from" aria-label="From">
+                    <button type="button" class="btn btn-primary btn-sm" id="swh-go">Search</button></div></div>
+        </div>
+        <div class="cf-rows" id="swh-lines"></div>
+        <div class="cf-section-foot"><button type="button" class="btn btn-secondary btn-sm" id="swh-more" hidden>Older</button></div>
+    </section>
+
+    <section class="cf-section" aria-labelledby="swl-title">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="swl-title">Moderation log</h2>
+            <p class="cf-section-desc">Kept 90 days. Every Twitch moderator action is listed once your Twitch grant allows it (Reconnect Twitch on Connections if "Twitch moderators" stays empty); bans and timeouts are also in the <a href="/stream/bot/events">event log</a>.</p></div>
+            <div class="cf-section-actions"><select id="swl-kind" aria-label="Show"><option value="">Everything</option><option value="twitch">Twitch moderators</option><option value="sweep">Sweeps</option><option value="lockdown">Lockdowns</option><option value="automod">AutoMod queue</option><option value="shared_ban">Shared ban list</option><option value="unban_request">Unban requests</option><option value="trusted">Trusted viewers</option><option value="ping">Pings</option><option value="ai_guard">AI chat guard</option></select></div></header>
+        <div class="cf-rows" id="swl-rows"></div>
+        <div class="cf-section-foot"><button type="button" class="btn btn-secondary btn-sm" id="swl-more" hidden>Older</button></div>
+    </section>
+
+<%- include('partials/studio-web-page-close', { swScript: 'chat-history.js' }) %>

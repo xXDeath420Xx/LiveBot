@@ -8,12 +8,19 @@ import { fitCustomBotCommands, MAX_SLASH_COMMANDS } from '../core/custom-bot-com
 import { buildShortcutJson, shortcutNamesByGuild } from '../core/guild-shortcuts.js';
 import { buildDeployJson } from '../core/command-mounts.js';
 import { jellyfinGuildCommandData } from '../cf-jellyfin/cf-jellyfin-commands.js';
+import { seedGuild as seedInviteCache, isSeeded as isInviteCacheSeeded } from '../core/invite-cache.js';
 
 export default {
   name: Events.GuildCreate,
   async execute(guild) {
     const botTag = guild.client.botName || guild.client.user?.username || 'bot';
     logger.info(`[GuildCreate] ${botTag} joined guild: ${guild.name} (${guild.id}) — ${guild.memberCount} members`);
+
+    // A server added while running gets its invite-use snapshot now (core/invite-cache.js); the startup fill
+    // is covered by events/ready.js.
+    if (guild.client.isReady?.() && !isInviteCacheSeeded(guild.id)) {
+      seedInviteCache(guild).catch(err => logger.debug(`[InviteCache] seed on guildCreate failed: ${err.message}`));
+    }
 
     // Classify this GuildCreate: Discord sends one per guild during the client
     // READY handshake, so the vast majority are "startup fill" of guilds we were

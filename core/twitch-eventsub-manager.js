@@ -54,6 +54,7 @@ import {
     ingestRoleChange,
 } from './twitch-analytics-ingest.js';
 import * as extra from './twitch-extra-capture.js';
+import { MODERATE_V2_SCOPES, handleModerate } from './twitch-moderate.js';
 import { pruneStaleLedger, syncKeptLedger } from './eventsub-ledger-prune.js';
 
 const HELIX_EVENTSUB = 'https://api.twitch.tv/helix/eventsub/subscriptions';
@@ -331,8 +332,15 @@ const SUB_TYPES = [
 
     // ─── Wave 383: everything else the existing grants allow ─────────────────
     // A read scope is also satisfied by the matching manage scope (scopeSatisfied).
-    // channel.moderate is deliberately absent: Twitch requires moderator:read:moderators and
-    // moderator:read:vips, which broadcasters haven't granted (403 on create).
+    // channel.moderate v2 (Wave B, 2026-11-23): every moderator action. The 2026-11-23 scope plan added
+    // moderator:read:moderators and moderator:read:vips to the Stream bot and analytics grants, so it is created only for a
+    // broadcaster whose grants hold ALL of MODERATE_V2_SCOPES (an older grant gets nothing and Twitch is never asked). It
+    // feeds twitch_mod_actions (core/twitch-moderate.js; actions channel.ban / unban / chat.clear already record are
+    // skipped) and, through onTwitch, the stream bot's moderation log (core/stream-bot/moderation).
+    { name: 'channel.moderate', version: '2',
+      condition: (b) => ({ broadcaster_user_id: String(b.id), moderator_user_id: String(b.id) }),
+      scope: [...MODERATE_V2_SCOPES],
+      handler: (e) => handleModerate(e) },
     { name: 'channel.raid', key: 'channel.raid:out', version: '1', bidField: 'from_broadcaster_user_id',
       condition: (b) => ({ from_broadcaster_user_id: String(b.id) }),
       handler: extra.handleRaidOut },

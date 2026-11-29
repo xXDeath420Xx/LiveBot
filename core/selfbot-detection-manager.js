@@ -1,9 +1,10 @@
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
+import { insertInfraction } from './infraction-cases.js';
 import { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle, PermissionFlagsBits } from 'discord.js';
 import { isProtectedFromBanCommands } from '../utils/owner-protection.js';
 import { themeColor } from './guild-theme.js';
-import { protectionHold } from './protection-exempt.js';
+import { protectionHold, isIgnoredChannel } from './protection-exempt.js';
 import { whyCannot, reportManualAction } from './manual-action.js';
 
 /**
@@ -73,6 +74,10 @@ class SelfbotDetectionManager {
             const isOwner = member.id === guild.ownerId;
             if (isAdmin || isOwner) return false;
         }
+
+        // The server's protection ignore list (channels and categories, core/protection-exempt.js): nothing is
+        // tracked or scored for a message there.
+        if (await isIgnoredChannel(channel)) return false;
 
         try {
             // Get config
@@ -386,18 +391,15 @@ class SelfbotDetectionManager {
         try {
             const expiresAt = durationMinutes ? new Date(Date.now() + durationMinutes * 60000) : null;
 
-            await pool.execute(
-                `INSERT INTO infractions (guild_id, user_id, moderator_id, type, reason, duration_minutes, expires_at)
-                 VALUES (?, ?, ?, 'SelfbotDetection', ?, ?, ?)`,
-                [
-                    guild.id,
-                    user.id,
-                    this.client.user.id,
-                    `Automatic self-bot detection: ${actionType}`,
-                    durationMinutes,
-                    expiresAt
-                ]
-            );
+            await insertInfraction({
+                guildId: guild.id,
+                userId: user.id,
+                moderatorId: this.client.user.id,
+                type: 'SelfbotDetection',
+                reason: `Automatic self-bot detection: ${actionType}`,
+                durationMinutes,
+                expiresAt
+            });
 
             // Trigger escalation check
             const { checkEscalations } = await import('./escalation-manager.js');

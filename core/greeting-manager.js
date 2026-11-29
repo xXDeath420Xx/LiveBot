@@ -261,7 +261,7 @@ export async function handleGuildMemberAdd(member) {
     }
     const channel = member.guild.channels.cache.get(config.channel_id);
     if (!channel) {
-      logger.warn(`[GreetingManager] Welcome channel ${config.channel_id} not found in guild ${guildId}`);
+      logger.debug(`[GreetingManager] Welcome channel ${config.channel_id} not found in guild ${guildId}`);
       return;
     }
 

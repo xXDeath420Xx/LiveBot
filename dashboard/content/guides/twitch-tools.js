@@ -1,6 +1,7 @@
 // Checked against: dashboard/views/partials/manage/streaming.ejs (auto-track, live channel routing, teams and role-sync tabs),
 // dashboard/views/manage-tailwind.ejs (pageMap: auto-track, teams, role-sync), dashboard/views/partials/add-team-modal.ejs,
 // events/presenceUpdate.js (Streaming status with a twitch.tv link, role match, already-tracked skip), dashboard/routes/features/auto-track.js,
+// core/auto-track-rules.js + core/auto-track-platforms.js (Streamer role option, YouTube status, linked Kick sweep: save, startup, 6 hours),
 // commands/admin/systems.js (autotrack, Administrator), commands/admin/admin.js (teamsync, Manage Server), jobs/team-sync-scheduler.js (hourly),
 // jobs/twitch-role-sync-scheduler.js (every 15 minutes, member links, role removal, auto-off), dashboard/views/partials/manage/twitch-clips.ejs,
 // jobs/twitch-clip-checker.js (every 10 minutes, 5 per check, clipEmbed), commands/admin/alerts.js (clips group),
@@ -25,6 +26,7 @@ export default {
             text: [
                 'On **Auto-track**, under **Auto-track mappings**, choose a **Role** (or **Any member**), the **Announcement channel**, a **Live role**, **When the stream ends** and, if you like, a **Minimum level** members must reach first, then **Add mapping**. When a member with that role starts streaming on Twitch and Discord shows it in their status (Streaming, with a twitch.tv link), they are added as a streamer with those settings.',
                 'Members already announced through self-promo, a team or a streamer you added are skipped, so nobody is announced twice.',
+                'The first time a member is auto-tracked they also get your server\'s role whose name contains "Streamer". Untick **Give the "Streamer" role** on the mapping when that role is one members pick for themselves. Tick **Also YouTube** to announce members whose Discord status shows them streaming on YouTube, and **Also linked Kick channels** to announce members who linked a Kick channel (through stream signup, self-promo or a streamer you added with their Discord account); Kick is checked when you save the mapping and every six hours.',
                 '**Live channel routing** above it sends some streamers somewhere else, for example subscribers to #subs-live. Give a rule a **Name**, a **Priority**, a **Live channel** and **Roles**; the highest priority rule that matches wins. Roles are checked again right before each post, so a lapsed subscriber falls back to the normal channel. A rule with no roles picks up your Twitch subscriber roles (tiers 1 to 3).',
             ],
             command: '/systems autotrack setup channel:#stream-alerts role:@Regulars',
@@ -66,7 +68,7 @@ export default {
         },
     ],
     notes: [
-        'Auto-track only sees Twitch, and only while Discord shows the member as Streaming. For Kick, YouTube and the rest, add the streamer on the Streamers page.',
+        'Auto-track sees Twitch and YouTube only while Discord shows the member as Streaming, and Kick only for members who linked a Kick channel. For TikTok, Rumble and the rest, add the streamer on the Streamers page.',
         '`/admin teamsync exclude` stops team sync from adding a streamer again in this server, and `/admin teamsync include` lets it.',
         'If Twitch stops accepting the broadcaster\'s connection, role sync turns itself off and says so in the server log. Choose **Reconnect** on the Twitch role sync page to turn it back on.',
         'Clip posts show the title, the game, the length and the views, and say who made the clip.',

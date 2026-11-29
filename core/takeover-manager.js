@@ -260,6 +260,9 @@ export async function profileFor(guildId) {
       description: pan.description ?? null,
       fields: pan.fields ?? [],
       color: pan.color ?? null,
+      // Its author, title link and footer (column-named; see originalEmbedExtras). Older stored
+      // profiles have none, which posts the panel exactly as before.
+      embedExtras: pan.embedExtras ?? {},
       roles: pan.options
         .filter(o => o.roleId)
         .map(o => [o.emoji ?? '', o.roleId, o.label]),
@@ -2234,6 +2237,62 @@ async function runStep(guild, step) {
 }
 
 /**
+ * True when the original panel's own text (description and fields) names every one of its roles —
+ * by role mention, label or emoji. A rebuilt panel carrying that text must not grow a second list
+ * ("Available Roles") the original never had.
+ */
+export function originalListsRoles(panel) {
+  const text = [panel?.description, ...(panel?.fields ?? []).flatMap(f => [f?.name, f?.value])]
+    .filter(Boolean).join('\n');
+  if (!text || !panel?.roles?.length) return false;
+  return panel.roles.every(([emoji, roleId, label]) =>
+    (roleId && text.includes(`<@&${roleId}>`))
+    || (emoji && text.includes(emoji))
+    || (label && mentionsWord(text, label)));
+}
+
+/**
+ * `label` appears in `text` as a whole word or phrase (case-insensitive): "He" matches "He/Him" and
+ * "— he" but not "the"; "Europe" matches "Europe!" but not "Europeans". Letters, digits and _ of
+ * any script count as word characters.
+ */
+export function mentionsWord(text, label) {
+  const l = String(label ?? '').trim();
+  if (!l) return false;
+  const escaped = l.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`(?<![\\p{L}\\p{N}_])${escaped}(?![\\p{L}\\p{N}_])`, 'iu').test(String(text ?? ''));
+}
+
+/**
+ * The embed a rebuilt panel is posted with, from the takeover profile's record of the original
+ * message: its words, fields and colour, and (migration 515) its author, title link and footer,
+ * under reaction_role_panels' column names so createReactionPanel stores them and every later
+ * refresh keeps them. Pure, so the mapping is testable without Discord.
+ */
+export function rebuiltPanelEmbedData(panel) {
+  const mode = panel.mode ?? 'multiple';
+  // The original's own words first. The how-to-use line is appended, not substituted — losing a
+  // server's rules to a template is the single most destructive thing this tool has ever done.
+  const howTo = mode === 'unique'
+    ? 'Pick one. Picking another swaps it; click the one you have to remove it.'
+    : 'Pick as many as you like. Click again to remove.';
+  const body = panel.description
+    ? `${panel.description}\n\n*${howTo}*`
+    : howTo;
+  const extras = panel.embedExtras ?? {};
+  const pick = (col) => (typeof extras[col] === 'string' && extras[col].trim() ? { [col]: extras[col] } : {});
+  return {
+    title: panel.name,
+    description: body.slice(0, 4000),
+    ...(panel.fields?.length ? { fields: panel.fields.slice(0, 25) } : {}),
+    ...(panel.color ? { color: panel.color } : {}),
+    ...pick('author_name'), ...pick('author_icon_url'), ...pick('title_url'),
+    ...pick('footer_text'), ...pick('footer_icon_url'),
+    ...(originalListsRoles(panel) ? { show_role_list: 0 } : {}),
+  };
+}
+
+/**
  * Rebuild Carl-bot's self-assign panels as our own. This POSTS MESSAGES and then DELETES Carl-bot's
  * originals, which is why it is not a case in `apply()` and can never be swept up by an "apply
  * everything" click — it is its own deliberate action, and the only place the takeover writes to a
@@ -2321,29 +2380,19 @@ export async function postPanels(guild) {
 
       const mode = panel.mode ?? 'multiple';
 
-      // The original's own words first. The how-to-use line is appended, not substituted — losing a
-      // server's rules to a template is the single most destructive thing this tool has ever done.
-      const howTo = mode === 'unique'
-        ? 'Pick one. Picking another swaps it; click the one you have to remove it.'
-        : 'Pick as many as you like. Click again to remove.';
-      const body = panel.description
-        ? `${panel.description}\n\n*${howTo}*`
-        : howTo;
-
       const made = await manager.createReactionPanel(
-        guild.id, target.id, panel.name, mode, 'button', roles,
-        {
-          title: panel.name,
-          description: body.slice(0, 4000),
-          ...(panel.fields?.length ? { fields: panel.fields.slice(0, 25) } : {}),
-          ...(panel.color ? { color: panel.color } : {}),
-        });
+        guild.id, target.id, panel.name, mode, 'button', roles, rebuiltPanelEmbedData(panel));
 
       if (!made) throw new Error('panel creation failed');
       replaced.add(panel.name);
       posted.set(panel.name, target);
+      // The takeover report is what the owner reads: say what the rebuilt panel could not keep.
+      const notes = [
+        ...(dropped.length ? [`emoji not found, posted plain: ${dropped.join(', ')}`] : []),
+        ...(made.unsupported?.length ? [`not kept (database needs migration 515): ${made.unsupported.join(', ')}`] : []),
+      ];
       results.push({ panel: panel.name, outcome: 'posted', channel: target.name, messageId: made.messageId,
-        ...(dropped.length ? { note: `emoji not found, posted plain: ${dropped.join(', ')}` } : {}) });
+        ...(notes.length ? { note: notes.join('; ') } : {}) });
     } catch (e) {
       results.push({ panel: panel.name, outcome: `failed: ${e.message}` });
     }

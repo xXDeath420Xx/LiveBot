@@ -1,0 +1,26 @@
+/*
+ * Studio Web Wave C pages (views/studio-web-{effects,rewards,votes,game-bridge}.ejs) and the public Effect board
+ * (views/stream-bot-public-effects.ejs). Theme tokens only (Dark, Light and Sand come from cf-settings.css).
+ */
+.swb-links { margin: 0 0 var(--cf-4); font-size: var(--cf-text-sm); color: var(--cf-text-2); }
+.fx-controls { flex-wrap: wrap; gap: var(--cf-2); }
+.fx-form { border-top: 1px solid var(--cf-border); padding-top: var(--cf-3); }
+.fx-form[hidden] { display: none; }
+.fx-form-title { margin: 0 var(--cf-4) var(--cf-2); font-size: var(--cf-text-md, 1rem); color: var(--cf-text-1, var(--cf-text)); }
+.fx-form textarea, .fx-rule-row textarea { width: 100%; min-height: 4.5em; resize: vertical; }
+.fx-muted { color: var(--cf-text-3); font-size: var(--cf-text-xs); }
+.fx-grid { display: grid; gap: var(--cf-2); grid-template-columns: repeat(auto-fill, minmax(min(100%, 15rem), 1fr)); padding: 0 var(--cf-4) var(--cf-4); }
+.fx-card { border: 1px solid var(--cf-border); border-radius: var(--cf-radius, 8px); padding: var(--cf-3); background: var(--cf-surface); }
+.fx-card h3 { margin: 0 0 var(--cf-1, 4px); font-size: var(--cf-text-md, 1rem); }
+.fx-card p { margin: 0 0 var(--cf-1, 4px); font-size: var(--cf-text-sm); color: var(--cf-text-2); }
+.fx-card code { font-size: var(--cf-text-sm); }
+.fx-card.is-off { opacity: .6; }
+.fx-price { font-weight: 600; color: var(--cf-text-1, var(--cf-text)); }
+.fx-bar { height: 6px; border-radius: 3px; background: var(--cf-surface-2, var(--cf-border)); overflow: hidden; margin-top: 4px; }
+.fx-bar > span { display: block; height: 100%; background: var(--cf-accent); }
+.fx-rule-row { flex-wrap: wrap; }
+.fx-code-list { margin: 0 var(--cf-4) var(--cf-3); padding-left: 1.2em; font-size: var(--cf-text-sm); color: var(--cf-text-2); }
+.fx-code-list li { margin-bottom: 4px; }
+@media (max-width: 640px) {
+    .fx-controls .btn { flex: 1 1 100%; }
+}

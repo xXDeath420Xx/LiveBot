@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { PermissionFlagsBits } from 'discord.js';
 import {
     actorAuthority, canManageRole, keyPermissions, validateRoleEdit, mergePermissionEdit,
-    rolesAtLastLeave, roleIdsOf, auditReason,
+    rolesAtLastLeave, roleIdsOf, auditReason, planRoleOrder, simulateRolePositions,
 } from '../core/role-manager-logic.js';
 import { resolveColor, resolvePermissions } from '../core/bulk-role-creator.js';
 
@@ -96,4 +96,138 @@ test('audit reasons are ASCII-only and bounded', () => {
     assert.equal(auditReason('Role edited by bübba — via dashboard 🎉'), 'Role edited by bbba  via dashboard ');
     assert.equal(auditReason('x'.repeat(500)).length, 400);
     assert.equal(auditReason('🎉'), 'Role Manager (dashboard)');
+});
+
+// discord.js 14: role.rawPosition is Discord's stored value (ties are common); role.position is a computed rank
+// (raw desc, ties: lower id higher, @everyone 0). ranked() derives the rank the same way.
+const rr = (n, raw, extra = {}) => ({ id: r(n), name: `R${n}`, rawPosition: raw, managed: false, ...extra });
+const everyone = () => ({ id: G, name: '@everyone', rawPosition: 0, managed: false });
+const ranked = (list) => {
+    const sorted = [...list].sort((a, b) => b.rawPosition - a.rawPosition || (BigInt(a.id) < BigInt(b.id) ? -1 : 1));
+    return list.map(x => ({ ...x, position: sorted.length - 1 - sorted.indexOf(x) }));
+};
+const live = () => ranked([
+    rr(5, 5, { name: 'Bot' }), rr(4, 4, { name: 'Mods' }), rr(3, 3, { name: 'VIP' }),
+    rr(2, 2, { name: 'Twitch Sub', managed: true }), rr(1, 1, { name: 'Member' }), everyone(),
+]);
+const owner = { guildId: G, botTop: 5, actor: actorAuthority({ isOwner: true }) };
+// The page sends the order it loaded as `base`; by default that is the live order.
+const planIt = (l, order, ctx, base = simulateRolePositions(l, [])) => planRoleOrder(l, order, ctx, base);
+
+test('order: unchanged order sends nothing', () => {
+    assert.deepEqual(planIt(live(), [r(5), r(4), r(3), r(2), r(1), G], owner), { ok: true, moves: [] });
+});
+
+test('order: swapping two movable roles sends both', () => {
+    assert.deepEqual(planIt(live(), [r(5), r(4), r(1), r(2), r(3), G], owner).moves,
+        [{ id: r(1), position: 3 }, { id: r(3), position: 1 }]);
+});
+
+test('order: bad body is 400', () => {
+    for (const bad of [null, 'x', [1, 2], [r(5), r(5), r(4), r(3), r(2), r(1), G]]) assert.equal(planIt(live(), bad, owner).status, 400);
+});
+
+test('order: set mismatch is 409', () => {
+    assert.equal(planIt(live(), [r(5), r(4), r(3), r(2), G], owner).status, 409);
+    assert.equal(planIt(live(), [r(5), r(4), r(3), r(2), r(1), r(9), G], owner).status, 409);
+    assert.match(planIt(live(), [r(5), r(4), r(3), r(2), G], owner).error, /Roles changed in Discord/);
+});
+
+test('order: @everyone may be sent anywhere; it never moves', () => {
+    assert.deepEqual(planIt(live(), [r(5), r(4), r(3), r(2), G, r(1)], owner), { ok: true, moves: [] });
+    assert.equal(planIt(live(), [r(5), r(4), r(3), r(2), r(1)], owner).status, 409, '@everyone must be in the list');
+});
+
+test('order: locked roles cannot move', () => {
+    assert.match(planIt(live(), [r(4), r(5), r(3), r(2), r(1), G], owner).error, /"Bot" can't be moved: At or above the bot's highest role/);
+    assert.match(planIt(live(), [r(5), r(4), r(2), r(3), r(1), G], owner).error, /"Twitch Sub" can't be moved: Managed/);
+    assert.equal(planIt(live(), [r(4), r(5), r(3), r(2), r(1), G], owner).status, 403);
+});
+
+test('order: actor top and above stay locked for a non-owner', () => {
+    const mod = { guildId: G, botTop: 5, actor: actorAuthority({ topPosition: 4 }) };
+    assert.match(planIt(live(), [r(5), r(3), r(4), r(2), r(1), G], mod).error, /"Mods" can't be moved: At or above your own highest role/);
+    assert.equal(planIt(live(), [r(5), r(4), r(1), r(2), r(3), G], mod).ok, true);
+});
+
+// Review 2026-11-27: raw @everyone 0, A 1, B 1, C 1, Mod 2, Bot 10 -> ranks C1 B2 A3 Mod4 Bot5. Sending computed
+// ranks for the moved roles only (C=3, A=2, B=1) left Mod at raw 2, so C landed ABOVE the actor's own top role.
+test('order: tied raw positions cannot lift a role above the actor (escalation case)', () => {
+    const tied = ranked([rr(1, 1, { name: 'A' }), rr(2, 1, { name: 'B' }), rr(3, 1, { name: 'C' }), rr(4, 2, { name: 'Mod' }), rr(5, 10, { name: 'Bot' }), everyone()]);
+    assert.deepEqual(tied.map(x => [x.name, x.position]), [['A', 3], ['B', 2], ['C', 1], ['Mod', 4], ['Bot', 5], ['@everyone', 0]]);
+    const mod = { guildId: G, botTop: 5, actor: actorAuthority({ topPosition: 4 }) };
+    const wanted = [r(5), r(4), r(3), r(1), r(2), G];   // C dragged to just under Mod
+    const plan = planIt(tied, wanted, mod);
+    assert.equal(plan.ok, true, plan.error);
+    assert.deepEqual(plan.moves, [{ id: r(4), position: 4 }, { id: r(3), position: 3 }, { id: r(1), position: 2 }], 'Mod is renumbered in place');
+    assert.deepEqual(simulateRolePositions(tied, plan.moves), wanted, 'Discord ends up with exactly the requested order');
+    const oldBug = simulateRolePositions(tied, [{ id: r(3), position: 3 }, { id: r(1), position: 2 }, { id: r(2), position: 1 }]);
+    assert.ok(oldBug.indexOf(r(3)) < oldBug.indexOf(r(4)), 'the old body put C above Mod; the simulation sees it');
+});
+
+test('order: a save among tied roles renumbers them and succeeds', () => {
+    const tied = ranked([rr(1, 1, { name: 'A' }), rr(2, 1, { name: 'B' }), rr(3, 1, { name: 'C' }), rr(5, 10, { name: 'Bot' }), everyone()]);
+    const ctx = { guildId: G, botTop: 4, actor: actorAuthority({ isOwner: true }) };
+    const wanted = [r(5), r(3), r(1), r(2), G];
+    const plan = planIt(tied, wanted, ctx);
+    assert.deepEqual(plan, { ok: true, moves: [{ id: r(3), position: 3 }, { id: r(1), position: 2 }] });
+    assert.deepEqual(simulateRolePositions(tied, plan.moves), wanted);
+});
+
+test('order: managed roles below the bot are renumbered but keep their place', () => {
+    const tied = ranked([rr(1, 1, { name: 'A' }), rr(2, 1, { name: 'Sub', managed: true }), rr(3, 1, { name: 'C' }), rr(5, 10, { name: 'Bot' }), everyone()]);
+    const ctx = { guildId: G, botTop: 4, actor: actorAuthority({ isOwner: true }) };
+    // live: Bot, A, Sub, C. Swap A and C around the managed Sub.
+    const plan = planIt(tied, [r(5), r(3), r(2), r(1), G], ctx);
+    assert.deepEqual(plan.moves, [{ id: r(3), position: 3 }, { id: r(2), position: 2 }]);
+    assert.ok(!plan.moves.some(m => m.id === r(5) || m.id === G), 'never the bot role or @everyone');
+});
+
+test('order: no room under the bot raw position is refused', () => {
+    const tied = ranked([rr(1, 1, { name: 'A' }), rr(2, 1, { name: 'B' }), rr(3, 1, { name: 'C' }), rr(5, 2, { name: 'Bot' }), everyone()]);
+    const ctx = { guildId: G, botTop: 4, actor: actorAuthority({ isOwner: true }) };
+    const res = planIt(tied, [r(5), r(2), r(1), r(3), G], ctx);
+    assert.equal(res.status, 422);
+    assert.match(res.error, /no room under the bot's role/);
+});
+
+test('order: simulation follows Discord (raw desc, ties lower id first)', () => {
+    const l = [rr(1, 1), rr(2, 1), rr(3, 2), everyone()];
+    assert.deepEqual(simulateRolePositions(l, []), [r(3), r(1), r(2), G]);
+    assert.deepEqual(simulateRolePositions(l, [{ id: r(2), position: 5 }]), [r(2), r(3), r(1), G]);
+});
+
+test('order: base must equal the live order (409, same copy)', () => {
+    const wanted = [r(5), r(4), r(1), r(2), r(3), G];
+    const stale = [r(5), r(3), r(4), r(2), r(1), G];   // same ids, but Discord's order changed since the page loaded
+    for (const base of [stale, undefined, null, 'x', [r(5)]]) {
+        const res = planRoleOrder(live(), wanted, owner, base);
+        assert.equal(res.status, 409, String(base));
+        assert.match(res.error, /Roles changed in Discord — reload the page and try again\./);
+    }
+    assert.equal(planRoleOrder(live(), wanted, owner, [r(5), r(4), r(3), r(2), r(1), G]).ok, true);
+});
+
+// Re-review 2026-11-27: roles at raw 0 besides @everyone rank BELOW it (ties: lower id first, and the guild id is
+// the oldest), so @everyone is not last in Discord's order. Moving @everyone to the bottom in a crafted body freed a
+// slot and the index-based lock check was fooled: R0 ended above the actor's top role R3.
+const rawZeroGuild = () => ranked([
+    rr(1, 11, { name: 'R1' }), rr(2, 8, { name: 'R2' }), everyone(), rr(3, 0, { name: 'R3' }), rr(4, 0, { name: 'R0' }),
+]);
+test('order: moving @everyone cannot fool the lock check (raw-0 roles)', () => {
+    const l = rawZeroGuild();
+    assert.deepEqual(simulateRolePositions(l, []), [r(1), r(2), G, r(3), r(4)], 'Discord order: @everyone above the raw-0 roles');
+    const actor = { guildId: G, botTop: 4, actor: actorAuthority({ topPosition: l.find(x => x.name === 'R3').position }) };
+    const res = planIt(l, [r(1), r(2), r(4), r(3), G], actor);
+    assert.equal(res.status, 403, JSON.stringify(res));
+    assert.match(res.error, /"R3" can't be moved: At or above your own highest role/);
+});
+
+test('order: a normal drag saves in a guild with raw-0 roles', () => {
+    const l = ranked([rr(5, 11, { name: 'Bot' }), rr(1, 8, { name: 'A' }), everyone(), rr(2, 0, { name: 'B' }), rr(3, 0, { name: 'C' })]);
+    const ctx = { guildId: G, botTop: 4, actor: actorAuthority({ isOwner: true }) };
+    const wanted = [r(5), r(1), G, r(3), r(2)];   // the page keeps @everyone where Discord has it; C dragged above B
+    const plan = planIt(l, wanted, ctx);
+    assert.deepEqual(plan, { ok: true, moves: [{ id: r(1), position: 3 }, { id: r(3), position: 2 }, { id: r(2), position: 1 }] });
+    assert.deepEqual(simulateRolePositions(l, plan.moves), [r(5), r(1), r(3), r(2), G], 'same order, @everyone back at the bottom');
 });

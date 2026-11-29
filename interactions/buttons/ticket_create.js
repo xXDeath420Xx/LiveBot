@@ -3,16 +3,96 @@ import {
     ActionRowBuilder,
     ButtonBuilder,
     ButtonStyle,
-    PermissionsBitField
+    PermissionsBitField,
+    OverwriteType
 } from 'discord.js';
 import pool from '../../utils/db.js';
 import { nextTicketNumber } from '../../core/ticket-number.js';
 import { rememberTicketChannel } from '../../core/ticket-activity.js';
-import { buildTicketChannelName } from '../../utils/ticket-channel-name.js';
+import { markTicketChannelGone } from '../../core/ticket-manager.js';
+import {
+    flagOn, maxOpenFor, openTicketBlock, panelStaffRoleIds, splitExistingRoles, ticketButtonId, ticketChannelNameFor,
+} from '../../core/ticket-rules.js';
 import logger from '../../utils/logger.js';
 import { themeColor } from '../../core/guild-theme.js';
 import { buildFormModal, MODAL_FIELD_LIMIT } from '../../core/form-questions.js';
 import { logFeatureEvent, userLabel } from '../../core/feature-log.js';
+
+const UNKNOWN_CHANNEL = 10003;
+
+/** Is this ticket channel gone from the server? Only Discord's "Unknown Channel" counts; any other error does not. */
+async function ticketChannelGone(guild, channelId) {
+    if (!guild?.channels) return false;
+    if (guild.channels.cache?.has?.(channelId)) return false;
+    try {
+        return !(await guild.channels.fetch(channelId));
+    } catch (err) {
+        return err?.code === UNKNOWN_CHANNEL;
+    }
+}
+
+/**
+ * Why this member may not open another ticket (their open tickets are at the panel's max_open_per_user;
+ * no panel = one, as always), or null. Counts open tickets from every panel of the server, as before.
+ * A counted ticket whose channel no longer exists (deleted while the bot was offline, say) is closed and
+ * not counted: channelDelete normally does that, this is the fallback so nobody is locked out.
+ * @param {Guild} guild
+ * @param {object|null} config  the ticket_panels row (active panel) or null / the ticket_config row
+ * @param {{ db?: { execute: Function }, isGone?: (guild, channelId) => Promise<boolean>, markGone?: Function }} [deps]
+ */
+export async function openTicketLimitMessage(guild, userId, config, { db = pool, isGone = ticketChannelGone, markGone = markTicketChannelGone } = {}) {
+    const limit = maxOpenFor(config);
+    if (limit === null) return null;
+    const [existingTickets] = await db.execute(
+        "SELECT channel_id FROM tickets WHERE guild_id = ? AND user_id = ? AND status != 'closed' ORDER BY id",
+        [guild.id, userId]
+    );
+    if (!openTicketBlock(limit, existingTickets)) return null;
+    const live = [];
+    for (const t of existingTickets) {
+        if (await isGone(guild, t.channel_id)) {
+            logger.info(`[ticket] open ticket in a deleted channel ${t.channel_id} closed while checking the limit`, { guildId: guild.id, category: 'tickets' });
+            await markGone(t.channel_id, db);
+        } else {
+            live.push(t);
+        }
+    }
+    return openTicketBlock(limit, live);
+}
+
+/**
+ * Overwrites for a new ticket channel. Every id gets an explicit type, so discord.js never has to find it in
+ * its cache (it throws for an id it cannot resolve). Roles the server no longer has are left out and logged:
+ * one deleted role must not stop the whole panel from opening tickets.
+ */
+export async function ticketChannelOverwrites(guild, { openerId, staffRoleIds, extraViewerId }) {
+    const OPEN = [
+        PermissionsBitField.Flags.ViewChannel,
+        PermissionsBitField.Flags.SendMessages,
+        PermissionsBitField.Flags.ReadMessageHistory
+    ];
+    const overwrites = [
+        { id: guild.id, type: OverwriteType.Role, deny: [PermissionsBitField.Flags.ViewChannel] },
+        { id: openerId, type: OverwriteType.Member, allow: OPEN },
+    ];
+    const { kept, dropped } = splitExistingRoles(staffRoleIds, guild);
+    if (dropped.length) {
+        logger.warn(`[ticket] support role(s) no longer in the server, left out of the ticket: ${dropped.join(', ')}`, { guildId: guild.id, category: 'tickets' });
+    }
+    for (const id of kept) overwrites.push({ id, type: OverwriteType.Role, allow: OPEN });
+    if (extraViewerId) {
+        // Usually a member (the server owner on application panels); a role id works too.
+        if (guild.roles?.cache?.has?.(extraViewerId)) {
+            overwrites.push({ id: extraViewerId, type: OverwriteType.Role, allow: OPEN });
+        } else {
+            const member = guild.members?.cache?.get?.(extraViewerId)
+                || await guild.members?.fetch?.(extraViewerId).catch(() => null);
+            if (member) overwrites.push({ id: extraViewerId, type: OverwriteType.Member, allow: OPEN });
+            else logger.warn(`[ticket] extra viewer ${extraViewerId} is not in the server, left out of the ticket`, { guildId: guild.id, category: 'tickets' });
+        }
+    }
+    return { overwrites, staffRoleIds: kept };
+}
 
 /**
  * Handle ticket creation button clicks
@@ -23,34 +103,35 @@ export async function handleTicketCreate(interaction) {
         const guildId = interaction.guild.id;
         const userId = interaction.user.id;
 
-        // Check if user already has an open ticket
-        const [existingTickets] = await pool.execute(
-            "SELECT * FROM tickets WHERE guild_id = ? AND user_id = ? AND status != 'closed'",
-            [guildId, userId]
-        );
+        // Extract panel_id from custom ID (format: ticket_create_panel_{panel_id})
+        const customId = interaction.customId;
+        let panelId = null;
+        let panel = null;
+        if (customId.startsWith('ticket_create_panel_')) {
+            panelId = customId.split('_')[3];
+            const [prows] = await pool.execute(
+                "SELECT * FROM ticket_panels WHERE panel_id = ? AND guild_id = ?",
+                [panelId, guildId]
+            );
+            panel = prows[0] || null;
+        }
 
-        if (existingTickets.length > 0) {
+        // Check if user already has an open ticket (or as many as the panel allows). An inactive panel
+        // opens tickets with the one-panel setup, so its limit does not apply.
+        const blocked = await openTicketLimitMessage(interaction.guild, userId, panel && Number(panel.is_active) === 1 ? panel : null);
+        if (blocked) {
             await interaction.reply({
-                content: `You already have an open ticket: <#${existingTickets[0].channel_id}>`,
+                content: blocked,
                 ephemeral: true
             });
             return;
         }
 
-        // Extract panel_id from custom ID (format: ticket_create_panel_{panel_id})
-        const customId = interaction.customId;
-        let panelId = null;
-
-        if (customId.startsWith('ticket_create_panel_')) {
-            panelId = customId.split('_')[3];
+        if (panel) {
             // If this panel has an attached form, open it as a modal — and thread the
             // panelId into the modal customId so the ticket uses THIS panel's config
             // (category, support role, extra viewer), not the guild-wide fallback.
-            const [prows] = await pool.execute(
-                "SELECT form_id FROM ticket_panels WHERE panel_id = ? AND guild_id = ?",
-                [panelId, guildId]
-            );
-            const panelFormId = prows[0]?.form_id;
+            const panelFormId = panel.form_id;
             if (panelFormId) {
                 const [questions] = await pool.execute(
                     `SELECT * FROM ticket_form_questions WHERE form_id = ?
@@ -139,6 +220,17 @@ export async function createTicket(interaction, formResponses = null, formId = n
             config = configs[0];
         }
 
+        // A form's modal opens before the ticket does: check the open-ticket limit again on submit.
+        if (formResponses) {
+            const blocked = await openTicketLimitMessage(interaction.guild, userId, config.panel_id ? config : null);
+            if (blocked) {
+                const payload = { content: blocked, ephemeral: true };
+                if (interaction.deferred || interaction.replied) await interaction.editReply(payload);
+                else await interaction.reply(payload);
+                return;
+            }
+        }
+
         // Defer reply if not already deferred
         if (!interaction.deferred && !interaction.replied) {
             await interaction.deferReply({ ephemeral: true });
@@ -148,53 +240,23 @@ export async function createTicket(interaction, formResponses = null, formId = n
         // never reused. It used to be the server's ticket count + 1, which repeats after deletions (H-661).
         const ticketNumber = await nextTicketNumber(guildId);
 
-        // Generate channel name using format from panel (or default)
-        const channelName = buildTicketChannelName(config.ticket_name_format, {
+        // Generate channel name using format from panel (or default), {number} padded to number_padding
+        const channelName = ticketChannelNameFor(config, {
+            state: 'open',
             username: interaction.user.username,
             userId,
             number: ticketNumber,
         });
 
-        // Create ticket channel
-        const permissionOverwrites = [
-            {
-                id: interaction.guild.id,
-                deny: [PermissionsBitField.Flags.ViewChannel]
-            },
-            {
-                id: userId,
-                allow: [
-                    PermissionsBitField.Flags.ViewChannel,
-                    PermissionsBitField.Flags.SendMessages,
-                    PermissionsBitField.Flags.ReadMessageHistory
-                ]
-            }
-        ];
-
-        // Only add support role permissions if a support role is configured
-        if (config.support_role_id) {
-            permissionOverwrites.push({
-                id: config.support_role_id,
-                allow: [
-                    PermissionsBitField.Flags.ViewChannel,
-                    PermissionsBitField.Flags.SendMessages,
-                    PermissionsBitField.Flags.ReadMessageHistory
-                ]
-            });
-        }
-
-        // Extra viewer (e.g. the server owner for application-style panels). With
-        // support_role_id NULL, this makes the ticket opener + this-user-only.
-        if (config.extra_viewer_id) {
-            permissionOverwrites.push({
-                id: config.extra_viewer_id,
-                allow: [
-                    PermissionsBitField.Flags.ViewChannel,
-                    PermissionsBitField.Flags.SendMessages,
-                    PermissionsBitField.Flags.ReadMessageHistory
-                ]
-            });
-        }
+        // Create ticket channel: @everyone denied, the opener, every support role of the panel
+        // (support_role_id plus support_role_ids, migration 514; none configured = no role overwrite, as
+        // before; roles since deleted left out), and the extra viewer (e.g. the server owner for
+        // application-style panels; with support_role_id NULL the ticket is opener + this-user-only).
+        const { overwrites: permissionOverwrites, staffRoleIds } = await ticketChannelOverwrites(interaction.guild, {
+            openerId: userId,
+            staffRoleIds: panelStaffRoleIds(config),
+            extraViewerId: config.extra_viewer_id || null,
+        });
 
         const channel = await interaction.guild.channels.create({
             name: channelName,
@@ -230,7 +292,7 @@ export async function createTicket(interaction, formResponses = null, formId = n
             embed.addFields({ name: 'Form Responses', value: responseText });
         }
 
-        // Create close button
+        // Create close button (and Claim, when the panel has claim_button on)
         const row = new ActionRowBuilder()
             .addComponents(
                 new ButtonBuilder()
@@ -239,11 +301,20 @@ export async function createTicket(interaction, formResponses = null, formId = n
                     .setStyle(ButtonStyle.Danger)
                     .setEmoji('🔒')
             );
+        if (flagOn(config.claim_button)) {
+            row.addComponents(
+                new ButtonBuilder()
+                    .setCustomId(ticketButtonId('claim', ticketId))
+                    .setLabel('Claim')
+                    .setStyle(ButtonStyle.Success)
+                    .setEmoji('🙋')
+            );
+        }
 
         // Build content with optional support role / extra-viewer ping
         let messageContent = `${interaction.user}`;
-        if (config.support_role_id) {
-            messageContent += ` - <@&${config.support_role_id}>`;
+        if (staffRoleIds.length) {
+            messageContent += ` - ${staffRoleIds.map((id) => `<@&${id}>`).join(' ')}`;
         } else if (config.extra_viewer_id) {
             messageContent += ` - <@${config.extra_viewer_id}>`;
         }

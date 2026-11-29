@@ -14,6 +14,9 @@
  * reported in one "[NewError] ... more new signature(s) suppressed" line when the window closes. The Loki rule has no
  * per-signature grouping, so a burst of new errors (a bad deploy) is one alert.
  * The [NewError] lines themselves are never counted as signatures (here or in the digest).
+ * Lines that already have their own Loki rule (DEDICATED_ALERT_PREFIXES) are not re-logged either: NewErrorType on top
+ * of that rule only alerted twice (2026-11-29: "[GoLiveSpeed] p95 over threshold" fired GoLiveSlow and NewErrorType,
+ * and its numbers make nearly every such line a new signature after a deploy).
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -26,6 +29,27 @@ export const AFTER_DEPLOY_MS = 2 * 3600_000;
 export const WINDOW_MS = 10 * 60_000;
 export const MAX_LINES = 3;
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+
+/**
+ * Starts of messages that a dedicated rule in ops/logging/rules/fake/log-alerts.yaml already alerts on (rule in
+ * brackets). Keep in step with that file (tests/golive-catchup.test.js checks each prefix is matched by a rule there).
+ * Anything else from the same modules ("[GoLiveSpeed] check failed", "[FeedHealth] Self-heal failed") still counts.
+ */
+export const DEDICATED_ALERT_PREFIXES = Object.freeze([
+    '[GoLiveSpeed] p95 over threshold',          // GoLiveSlow
+    '[FeedHealth] Source down',                  // FeedSourceDown
+    '[StorageWatch] Message store over limit',   // MessageStoreLarge
+    '[RestoreDrill] FAILED',                     // RestoreDrillFailed
+    '[DepAudit] High or critical vulnerabilities', // DependencyAuditHigh
+    '[DepAudit] Dependency check failed',        // DependencyAuditHigh
+    '[GeminiBudget] cap reached',                // GeminiPaidCapReached
+]);
+
+/** Pure: true when the message already has its own alert rule. */
+export function hasDedicatedAlert(message) {
+    const text = String(message ?? '').replace(/\x1b\[[0-9;]*m/g, '').trimStart();
+    return DEDICATED_ALERT_PREFIXES.some((p) => text.startsWith(p));
+}
 const PROD_TAG = /^prod-(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})/;
 
 /** Pure: the newest deploy { at (ms), tag } from a list of tag names, or null. */
@@ -74,6 +98,7 @@ export function createDetector({ known = new Set(), deploy = () => null, now = (
         if (level !== 'warn' && level !== 'error') return null;
         const text = String(message ?? '');
         if (text.startsWith(TAG)) return null;
+        if (hasDedicatedAlert(text)) return null;
         const sig = signatureOf(text);
         if (!sig) return null;
         const key = `${level}\t${sig}`;

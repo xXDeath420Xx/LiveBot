@@ -28,6 +28,13 @@ export const SCOPE_WORDS = Object.freeze({
     'moderator:manage:shoutouts': 'send Twitch shoutouts',
     'channel:manage:vips': 'add and remove VIPs',
     'channel:bot': 'let your own bot account post with the bot badge',
+    // Wave B (core/stream-bot/moderation)
+    'moderator:manage:chat_settings': 'switch chat modes in a lockdown',
+    'moderator:manage:shield_mode': 'turn Shield Mode on in a lockdown',
+    'moderator:manage:automod': 'allow and deny messages AutoMod held',
+    'moderator:read:unban_requests': 'read unban requests',
+    'moderator:manage:blocked_terms': 'add a blocked term after a sweep',
+    'moderator:manage:chat_messages': 'remove chat messages',
 });
 
 export async function grantFor({ store, broadcasterId, scope }) {

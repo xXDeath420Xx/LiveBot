@@ -3,7 +3,9 @@
  *
  *   readUpload({ name, buffer, wantViewers }) → { bundle, skipped: [{ path, reason }], kind }   throws ImportError
  *       Accepts: a Firebot setup (.firebotsetup JSON), a zipped Firebot profile folder, a Streamer.bot import string
- *       or .sb file (text), a Streamer.bot export JSON, a zipped Streamer.bot data folder. Programs and scripts are
+ *       or .sb file (text), a Streamer.bot export JSON, a zipped Streamer.bot data folder; Wave H (gap #24): the JSON that
+ *       Nightbot's and StreamElements' own APIs return (nightbot.js, streamelements.js; several files of one source are
+ *       combined in the preview, mergeBundles) and a loyalty CSV (username, points, watch minutes). Programs and scripts are
  *       refused or skipped unread; credentials are stripped by the parsers and once more here, and a bundle that
  *       still scans as holding one is refused.
  *   createImportService({ store, importStore, db, logger }) → { preview, clear, getPreview, run, … } for the route
@@ -23,6 +25,10 @@ import { parseStreamerbot, decodeImportString } from './streamerbot.js';
 import { buildPlan } from './mapper.js';
 import { reportOf } from './report.js';
 import { applyPlan } from './apply.js';
+import { isNightbot, parseNightbot } from './nightbot.js';
+import { isStreamElements, parseStreamElements, parseLoyaltyCsv } from './streamelements.js';
+import { looksLikeLoyaltyCsv, mergeLoyalty } from './bot-common.js';
+import { recordActivity, currentActor } from '../activity/log.js';
 
 export { ImportError };
 export const UPLOAD_MAX_BYTES = 20 * 1024 * 1024;
@@ -86,10 +92,23 @@ export async function readUpload({ name = '', buffer, wantViewers = false } = {}
     } else {
         const s = text(buffer).trim();
         let obj = null;
-        if (s.startsWith('{')) {
+        if (s.startsWith('{') || s.startsWith('[')) {
             try { obj = JSON.parse(s); } catch { throw new ImportError('bad_json', 'That file is not valid JSON.'); }
         }
-        if (obj && (obj.components || /\.firebotsetup$/i.test(name))) {
+        if (!obj && looksLikeLoyaltyCsv(s)) {
+            // Wave H (gap #24): a loyalty CSV (username, points, watch minutes), as StreamElements' leaderboard or a sheet.
+            kind = 'loyalty-csv';
+            bundle = parseLoyaltyCsv(s);
+            if (!bundle.viewers) throw new ImportError('empty_csv', 'That CSV has no rows with a viewer name and points or watch time.');
+        } else if (obj && isNightbot(obj) && !(obj.streamelements && typeof obj.streamelements === 'object')) {
+            kind = 'nightbot-json';
+            bundle = parseNightbot(obj);
+        } else if (obj && isStreamElements(obj)) {
+            kind = 'streamelements-json';
+            bundle = parseStreamElements(obj);
+        } else if (Array.isArray(obj)) {
+            throw new ImportError('unknown_json', 'That JSON list is not a StreamElements commands, timers or quotes list.');
+        } else if (obj && (obj.components || /\.firebotsetup$/i.test(name))) {
             kind = 'firebot-setup';
             bundle = parseFirebot({ setup: obj, wantViewers });
         } else if (obj && (obj.data?.actions || obj.actions || obj.meta)) {
@@ -99,7 +118,7 @@ export async function readUpload({ name = '', buffer, wantViewers = false } = {}
             kind = 'streamerbot-export';
             bundle = parseStreamerbot({ exported: decodeImportString(s), wantViewers });
         } else {
-            throw new ImportError('unknown_json', 'That JSON is neither a Firebot setup nor a Streamer.bot export.');
+            throw new ImportError('unknown_json', 'That JSON is not a Firebot setup, a Streamer.bot export, or a Nightbot or StreamElements export.');
         }
     }
     // Defence in depth: strip once more over the whole bundle, then refuse anything that still looks like a credential.
@@ -109,6 +128,26 @@ export async function readUpload({ name = '', buffer, wantViewers = false } = {}
     const leaks = scanForSecrets(clean);
     if (leaks.length) throw new ImportError('secrets', `The file still holds ${leaks.length} values that look like passwords or tokens after cleaning, so it was not read. Export it again without them.`);
     return { bundle: clean, kind, skipped };
+}
+
+/** Sources whose exports come as several files (commands, timers, points …): a second upload adds to the first. */
+export const MERGEABLE = new Set(['nightbot', 'streamelements']);
+export const SOURCES = Object.freeze(['firebot', 'streamerbot', 'nightbot', 'streamelements']);
+
+/** Two bundles of the same source as one: a later item with the same source id wins; loyalty rows merge by name. */
+export function mergeBundles(a, b) {
+    const out = { ...a, stripped: { fields: (a.stripped?.fields || 0) + (b.stripped?.fields || 0), values: (a.stripped?.values || 0) + (b.stripped?.values || 0) } };
+    for (const k of ['commands', 'automations', 'timers', 'counters', 'quotes', 'rewards', 'hotkeys', 'integrations', 'media', 'dropped', 'regulars']) {
+        const seen = new Map();
+        for (const x of [...(a[k] || []), ...(b[k] || [])]) seen.set(x?.sourceId != null ? `id:${x.sourceId}` : x?.login ? `login:${x.platform}:${x.login}` : `n:${seen.size}`, x);
+        out[k] = [...seen.values()];
+    }
+    if (a.viewers || b.viewers) {
+        const rows = mergeLoyalty([...(a.viewers?.rows || []), ...(b.viewers?.rows || [])]);
+        const fields = [...new Set([...(a.viewers?.fields || []), ...(b.viewers?.fields || [])])].sort();
+        out.viewers = { count: rows.length, fields, rows, settings: null, byLogin: true, notes: [...new Set([...(a.viewers?.notes || []), ...(b.viewers?.notes || [])])] };
+    }
+    return out;
 }
 
 /** Per-profile pending previews (one bundle per source), kept in memory for 30 minutes. */
@@ -123,7 +162,7 @@ export function createPreviewCache({ ttlMs = PREVIEW_TTL_MS, now = () => Date.no
         add(profileId, { bundle, fileName, kind, skipped }) {
             sweep();
             const cur = map.get(profileId) || { id: crypto.randomBytes(6).toString('hex'), bundles: {}, files: {}, at: now() };
-            cur.bundles[bundle.source] = bundle;
+            cur.bundles[bundle.source] = MERGEABLE.has(bundle.source) && cur.bundles[bundle.source] ? mergeBundles(cur.bundles[bundle.source], bundle) : bundle;
             cur.files[bundle.source] = { name: String(fileName || '').slice(0, 120), kind, skipped: (skipped || []).slice(0, 200) };
             cur.at = now();
             map.set(profileId, cur);
@@ -148,13 +187,13 @@ export async function channelBuiltins(db) {
     return out;
 }
 
-export function createImportService({ store, importStore, db, cache = createPreviewCache() } = {}) {
+export function createImportService({ store, importStore, db, cache = createPreviewCache(), resolveLogins = null, activity = recordActivity } = {}) {
     async function context(profileId, { wantViewers = false } = {}) {
         const channels = (await store.listChannels(profileId)).map((c) => ({ platform: c.platform, platformUserId: c.platform_user_id, login: c.login }));
         const channelBots = await importStore.channelBotsFor(channels);
         return { channels, channelBots, builtins: await channelBuiltins(db), wantViewers };
     }
-    const order = (p) => ['firebot', 'streamerbot'].map((s) => p.bundles[s]).filter(Boolean);
+    const order = (p) => SOURCES.map((s) => p.bundles[s]).filter(Boolean);
     return {
         cache,
         context,
@@ -180,11 +219,14 @@ export function createImportService({ store, importStore, db, cache = createPrev
             const plan = buildPlan(order(p), await context(profileId, { wantViewers }));
             const sources = order(p).map((b) => b.source).join(',');
             const fileNames = Object.values(p.files).map((f) => f.name).filter(Boolean).join(', ');
-            const out = await applyPlan({ store, importStore, profileId, plan, categories, meta: { sources, fileNames }, channelPageHref });
+            const out = await applyPlan({ store, importStore, profileId, plan, categories, meta: { sources, fileNames }, channelPageHref, resolveLogins });
             cache.clear(profileId);
+            // Wave H activity log (#54): one entry per run; the signed-in actor when there is one, otherwise "Import".
+            await activity({ profileId, actor: currentActor() ? null : { kind: 'import', name: sources }, area: 'import', action: 'import',
+                target: (fileNames || sources).slice(0, 120), after: { sources, categories, counts: out.counts } });
             return out;
         },
     };
 }
 
-export default { readUpload, createImportService, createPreviewCache, channelBuiltins, ImportError, UPLOAD_MAX_BYTES };
+export default { readUpload, createImportService, createPreviewCache, channelBuiltins, mergeBundles, ImportError, UPLOAD_MAX_BYTES };

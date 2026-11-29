@@ -79,3 +79,11 @@
 .sbo-code-status { margin: 0 var(--cf-5); min-height: 1.2em; }
 .sbo-code-stage[hidden] { display: none; }
 @media (max-width: 640px) { .sbo-code-status { margin-left: var(--cf-4); margin-right: var(--cf-4); } }
+
+/* Wave D: social handles and goal tiers as rows of small controls (views/stream-bot/_wave-d-overlay-settings.ejs) */
+.sbm-social-rows, .sbm-tier-rows { display: grid; gap: var(--cf-2); }
+.sbm-social-row { display: grid; grid-template-columns: minmax(7rem, 10rem) minmax(0, 1fr); gap: var(--cf-2); }
+.sbm-tier-row { display: grid; grid-template-columns: minmax(5rem, 7rem) minmax(0, 1fr) minmax(8rem, 14rem); gap: var(--cf-2); }
+#sbm-w-pick { margin-top: var(--cf-2); width: 100%; }
+#sbm-w-pick[hidden] { display: none; }
+@media (max-width: 640px) { .sbm-tier-row { grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); } .sbm-tier-row select { grid-column: 1 / -1; } }

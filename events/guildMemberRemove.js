@@ -12,6 +12,7 @@ import { saveOnLeave as saveStickyRoles } from '../core/sticky-roles-manager.js'
 import { waitForEntry } from '../utils/audit-log-correlator.js';
 import { AuditLogEvent } from 'discord.js';
 import { recordNetworkLeave } from '../core/network-intel.js';
+import { closeTicketsOnLeave } from '../core/ticket-manager.js';
 
 export default {
   name: Events.GuildMemberRemove,
@@ -27,6 +28,12 @@ export default {
     // Network Intel (core/network-intel.js): decrement the "currently in" counter. A ban also
     // fires guildBanAdd which bumps guilds_banned_from separately — we don't double-classify here.
     recordNetworkLeave(member.id).catch(() => {});
+
+    // Tickets: close this member's open tickets from panels with close_on_member_leave on (migration 514).
+    // Not awaited: a transcript can take a while and the rest of the leave handling should not wait.
+    closeTicketsOnLeave(member).catch((error) => {
+      logger.warn(`[GuildMemberRemove] ticket close on leave failed for ${member.id}: ${error.message}`);
+    });
 
     // Erase their traces, if this server has asked for that.
     //

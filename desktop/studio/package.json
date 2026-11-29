@@ -1,8 +1,8 @@
 {
   "name": "certifried-studio",
   "productName": "CertiFried Studio",
-  "version": "0.2.21",
-  "description": "CertiFried Studio: carries out CertiFried stream bot actions on your PC (OBS, sounds, hotkeys, lights, Voicemeeter, MIDI, files, VTube Studio and other apps, Stream Deck).",
+  "version": "0.2.27",
+  "description": "CertiFried Studio: carries out CertiFried stream bot actions on your PC (OBS, sounds, hotkeys, lights, Voicemeeter, MIDI, files, VTube Studio and other apps, Stream Deck and Loupedeck, game servers, emulators and game mods, receipt printers, captions and chat translation, and AI tools for agents on your PC).",
   "author": "CertiFried",
   "license": "AGPL-3.0-or-later",
   "private": true,
@@ -58,12 +58,17 @@
       "src/voice/**/*",
       "src/ble/**/*",
       "src/input/**/*",
-      "node_modules/onnxruntime-node/bin/**/*"
+      "node_modules/onnxruntime-node/bin/**/*",
+      "assets/bizhawk/**/*"
     ],
     "extraResources": [
       {
         "from": "../streamdeck-plugin/dist/com.certifried.studio.streamDeckPlugin",
         "to": "streamdeck/com.certifried.studio.streamDeckPlugin"
+      },
+      {
+        "from": "../loupedeck-plugin/CertiFried.lplug4",
+        "to": "loupedeck/CertiFried.lplug4"
       }
     ],
     "protocols": [

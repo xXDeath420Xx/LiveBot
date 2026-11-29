@@ -5,10 +5,43 @@ import { BIRTHDAY_ROLE_HOURS } from '../core/birthday-helpers.js';
 
 /**
  * Birthday Scheduler
- * Runs daily at midnight to check for birthdays and send announcements
+ * Every 15 minutes: announce the birthdays that have reached midnight in their own server's time zone
+ * (guild_settings.timezone, else New York), open birthday cards 14 days ahead, take back birthday roles
+ * after 24 hours, and deliver scheduled cards.
  */
 
 let birthdayCheckTask = null;
+let passRunning = false;
+
+/**
+ * One birthday pass for every bot: announcements, then cards opening. Never two at once (a slow pass
+ * and the next tick, or the startup pass and the first tick), so nobody is announced twice.
+ */
+export async function runBirthdayPass(birthdayManager, { botManager = global.botManager, log = logger, now = new Date() } = {}) {
+  if (passRunning) return false;
+  passRunning = true;
+  try {
+    const clients = [];
+    const defaultClient = botManager?.getDefaultClient?.();
+    if (defaultClient) clients.push(['default', defaultClient]);
+    if (botManager?.clients) {
+      for (const [botId, botClient] of botManager.allClientEntries()) {
+        if (botId !== 'default') clients.push([botId, botClient]);
+      }
+    }
+    for (const [botId, botClient] of clients) {
+      try {
+        await birthdayManager.checkBirthdays(botClient, now);
+        await birthdayManager.createUpcomingCards(botClient, now);
+      } catch (error) {
+        log.error(`[BirthdayScheduler] Error during birthday pass (bot ${botId})`, { error: error.message, stack: error.stack, botId });
+      }
+    }
+    return true;
+  } finally {
+    passRunning = false;
+  }
+}
 
 /**
  * Members whose birthday role is due back: given BIRTHDAY_ROLE_HOURS ago or more
@@ -90,84 +123,20 @@ export function startBirthdayScheduler(birthdayManager) {
     await deliverScheduledCards().catch(err => logger.error('[BirthdayScheduler] Scheduled card delivery failed: ' + err.message));
   });
 
-  // Schedule birthday checks daily at midnight EST (America/New_York)
-  birthdayCheckTask = cron.schedule('0 0 * * *', async () => {
-    logger.info('[BirthdayScheduler] Running daily birthday check for all bots');
+  // Birthdays and cards, every 15 minutes: each server's own midnight falls on one of these ticks
+  // (whole-hour zones at :00, the half- and quarter-hour ones at :30 and :45). The server clock is UTC.
+  birthdayCheckTask = cron.schedule('*/15 * * * *', () => runBirthdayPass(birthdayManager));
 
-    // Check for default bot
-    const defaultClient = global.botManager?.getDefaultClient();
-    if (defaultClient) {
-      try {
-        await birthdayManager.checkBirthdays(defaultClient);
-        await birthdayManager.createUpcomingCards(defaultClient);
-      } catch (error) {
-        logger.error('[BirthdayScheduler] Error during birthday check (default bot)', {
-          error: error.message,
-          stack: error.stack
-        });
-      }
-    }
+  logger.info('[BirthdayScheduler] Birthday scheduler started (every 15 minutes, each server at its own midnight, multi-bot support enabled)');
 
-    // Check for all custom bots
-    if (global.botManager?.clients) {
-      for (const [botId, botClient] of global.botManager.allClientEntries()) {
-        if (botId === 'default') continue;
-
-        try {
-          logger.info(`[BirthdayScheduler] Checking birthdays for custom bot ${botId}`);
-          await birthdayManager.checkBirthdays(botClient);
-          await birthdayManager.createUpcomingCards(botClient);
-        } catch (error) {
-          logger.error(`[BirthdayScheduler] Error during birthday check (bot ${botId})`, {
-            error: error.message,
-            stack: error.stack,
-            botId
-          });
-        }
-      }
-    }
-  }, {
-    timezone: 'America/New_York'
-  });
-
-  logger.info('[BirthdayScheduler] Birthday scheduler started (runs daily at 00:00 EST, multi-bot support enabled)');
-
-  // Run an initial check on startup
+  // Run an initial pass on startup
   setTimeout(async () => {
     // Clean up any expired birthday roles first (survives restarts)
     await cleanupExpiredBirthdayRoles();
-
-    logger.info('[BirthdayScheduler] Running initial birthday check for all bots');
-
-    const defaultClient = global.botManager?.getDefaultClient();
-    if (defaultClient) {
-      try {
-        await birthdayManager.checkBirthdays(defaultClient);
-      } catch (error) {
-        logger.error('[BirthdayScheduler] Error during initial birthday check (default bot)', {
-          error: error.message,
-          stack: error.stack
-        });
-      }
-    }
-
-    if (global.botManager?.clients) {
-      for (const [botId, botClient] of global.botManager.allClientEntries()) {
-        if (botId === 'default') continue;
-        try {
-          await birthdayManager.checkBirthdays(botClient);
-        } catch (error) {
-          logger.error(`[BirthdayScheduler] Error during initial birthday check (bot ${botId})`, {
-            error: error.message,
-            stack: error.stack,
-            botId
-          });
-        }
-      }
-    }
+    logger.info('[BirthdayScheduler] Running initial birthday pass for all bots');
+    await runBirthdayPass(birthdayManager);
     // Cards whose delivery date has passed (the 15-minute job above checks too).
     await deliverScheduledCards().catch(err => logger.error('[BirthdayScheduler] Scheduled card delivery failed: ' + err.message));
-
   }, 5000); // Wait 5 seconds after startup
 
   return birthdayCheckTask;

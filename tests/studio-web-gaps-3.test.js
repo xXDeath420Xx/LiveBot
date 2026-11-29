@@ -18,6 +18,9 @@ import { codePreviewDocument, previewMetaCsp, codedAlertView } from '../core/str
 import { CONTROL_EVENT_TYPES, describeControl } from '../core/stream-bot/control/events.js';
 import { INTERNAL_TYPES } from '../core/stream-bot/control/index.js';
 import { createStudioToolsRouter } from '../dashboard/routes/studio-web-tools.js';
+// Wave G giveaway modes (services/certifried-bot/giveaway.js): the new rule fields at their defaults.
+const WG = Object.freeze({ mode: 'keyword', activeMinutes: 10, dropInactive: false, numberMax: 100, claimSeconds: 0, vipLuck: 1, regularLuck: 1, regularHours: 10 });
+
 
 /*
  * Studio Web gaps part 3 (2026-11-22, studio-web-gaps-2-report.md). No database, no chat, no Twitch or Kick: fakes only.
@@ -74,7 +77,7 @@ test('punish: a save keeps only timeout and escalate rules, inside the limits; K
     assert.equal(cleanPunish('x').errors.length, 0);
     assert.equal(usesTimeouts(v.value), true);
     assert.equal(usesTimeouts({}), false);
-    assert.deepEqual(PUNISH_RULES, ['words', 'links', 'caps', 'symbols', 'repeats', 'max_len', 'emotes']);
+    assert.deepEqual(PUNISH_RULES, ['words', 'links', 'caps', 'symbols', 'repeats', 'max_len', 'emotes', 'zalgo', 'emote_cap', 'numbers', 'me', 'fake_removal', 'stylised']);   // Wave B add-ons joined the list
     // through the filter save
     const a = cleanAutomodSettings({ caps: true, punish: { caps: { action: 'timeout', seconds: 60 } } });
     assert.equal(a.ok, true);
@@ -231,7 +234,7 @@ test('followers: decision and the chat lines', () => {
     assert.equal(followDecision({ followersOnly: true }, '2026-11-21T23:00:00Z', now), 'ok');
     assert.equal(followDecision({ followersOnly: true, minFollowDays: 7 }, '2026-11-20T00:00:00Z', now), 'too_new');
     assert.equal(followDecision({ followersOnly: true, minFollowDays: 7 }, '2026-11-01T00:00:00Z', now), 'ok');
-    assert.deepEqual(cleanGiveawayRules({ followersOnly: 'true', minFollowDays: 999 }), { eligible: 'everyone', subLuck: 1, skipWinnersDays: 0, followersOnly: true, minFollowDays: 365 });
+    assert.deepEqual(cleanGiveawayRules({ followersOnly: 'true', minFollowDays: 999, ...WG }), { eligible: 'everyone', subLuck: 1, skipWinnersDays: 0, followersOnly: true, minFollowDays: 365, ...WG });
     assert.match(refusalLine('not_follower', {}, 'wren'), /^@wren this giveaway is for followers/);
     assert.match(refusalLine('too_new', { followersOnly: true, minFollowDays: 3 }, 'wren'), /at least 3 days/);
     assert.match(refusalLine('follow_check_failed', {}, 'wren'), /not entered yet/);
@@ -377,7 +380,7 @@ test('giveaways page: followers only is refused without the scope, opened with i
     assert.equal((await req(yes.a, 'GET', '/stream/bot/api/giveaways')).body.followGate.ok, true);
     const ok = await req(yes.a, 'POST', `/stream/bot/api/giveaways/${BID}/open`, { title: 'Prize', keyword: 'join', rules: { followersOnly: true, minFollowDays: 30 } });
     assert.equal(ok.status, 200, JSON.stringify(ok.body));
-    assert.deepEqual(yes.opens[0].rules, { eligible: 'everyone', subLuck: 1, skipWinnersDays: 0, followersOnly: true, minFollowDays: 30 });
+    assert.deepEqual(yes.opens[0].rules, { eligible: 'everyone', subLuck: 1, skipWinnersDays: 0, followersOnly: true, minFollowDays: 30, ...WG });
 });
 
 // ── preview of custom alert code ──

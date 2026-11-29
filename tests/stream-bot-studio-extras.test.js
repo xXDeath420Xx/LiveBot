@@ -57,6 +57,7 @@ test('good steps pass and keep only their own fields', () => {
         { type: 'lumia.color', color: '#14640a', brightness: 50 },
         { type: 'tits.throw', item: 'Tomato', count: 500 },
         { type: 'obsbot.preset', preset: '2', series: 'tail' },
+        { type: 'obsbot.tracking', mode: 'closeup', series: 'meet' },
     ]);
     assert.deepEqual(r.errors, []);
     assert.equal(r.value[2].evil, undefined);
@@ -64,6 +65,7 @@ test('good steps pass and keep only their own fields', () => {
     assert.equal(r.value[3].color, '#ff0000');
     assert.equal(r.value[13].count, 100, 'counts are capped');
     assert.equal(r.value[14].preset, 2);
+    assert.deepEqual([r.value[15].mode, r.value[15].series], ['closeup', 'meet'], '0.2.26: Meet cameras are a tracking choice');
     for (const v of r.value) assert.equal(typeof v.queueSeconds, 'number', `${v.type}: Studio actions queue like the others`);
 });
 

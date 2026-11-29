@@ -21,7 +21,7 @@ import { EmbedBuilder, PermissionFlagsBits } from 'discord.js';
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
 import { themeColor } from './guild-theme.js';
-import { protectionHold } from './protection-exempt.js';
+import { protectionHold, isIgnoredChannel } from './protection-exempt.js';
 import { ActionRowBuilder, ButtonBuilder, ButtonStyle } from 'discord.js';
 import {
   PHRASE_GROUPS, DEFAULT_PHRASES, PATTERN_RULES, SOFT_SELL_SIGNALS,
@@ -237,6 +237,10 @@ export async function checkMessage(message) {
     || perms.has(PermissionFlagsBits.ModerateMembers)
     || perms.has(PermissionFlagsBits.ManageGuild)
     || message.member.id === message.guild.ownerId) return false;
+
+  // Channels and categories on the message protections' ignore list (core/protection-exempt.js): a scam-report
+  // channel quoting an ad as evidence is left alone.
+  if (await isIgnoredChannel(message.channel)) return false;
 
   // Optional channel scope. Empty / null = every channel.
   if (cfg.channel_ids) {

@@ -1,0 +1,9 @@
+/* CertiFried text to speech bar in the Twitch panel (src/tts-panel.js), only in the --with-tts build. Theme tokens only. */
+.tts-bar { position: sticky; bottom: 0; z-index: 5; background: var(--cf-surface, var(--cf-bg)); border-top: 1px solid var(--cf-border); padding: 6px 10px; }
+.tts-bar[hidden], .tts-body[hidden] { display: none; }
+.tts-toggle { width: 100%; text-align: left; background: none; border: 0; color: var(--cf-text-1, var(--cf-text)); font: inherit; font-weight: 600; padding: 4px 0; cursor: pointer; }
+.tts-body { display: flex; flex-direction: column; gap: 6px; padding-bottom: 4px; }
+.tts-voice, .tts-text { width: 100%; font: inherit; }
+.tts-text { resize: vertical; min-height: 3em; }
+.tts-price, .tts-status { margin: 0; font-size: 12px; color: var(--cf-text-2); }
+.tts-actions { display: flex; gap: 6px; justify-content: flex-end; flex-wrap: wrap; }

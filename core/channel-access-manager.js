@@ -312,7 +312,7 @@ export async function convertSingleGrant({ channel, userId, allow, deny }) {
 
     const role = channel.guild.roles.cache.get(watch.role_id);
     if (!role) {
-        logger.warn(`[ChannelAccess] Watch on #${channel.name} points at deleted role ${watch.role_id} — disabling`);
+        logger.info(`[ChannelAccess] Watch on #${channel.name} points at deleted role ${watch.role_id} — disabling`);
         await pool.execute('UPDATE channel_access_watch SET enabled = 0 WHERE guild_id = ? AND channel_id = ?',
             [channel.guild.id, channel.id]);
         void logFeatureEvent(() => (channel.guild), 'system.featureDisabled', () => ({

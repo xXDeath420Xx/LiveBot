@@ -27,6 +27,8 @@
     <button class="nav-item" data-tab="heart">Heart rate</button>
     <button class="nav-item" data-tab="audio">Audio</button>
     <button class="nav-item" data-tab="apps">Apps</button>
+    <button class="nav-item" data-tab="games">Games</button>
+    <button class="nav-item" data-tab="tools">Tools</button>
     <button class="nav-item" data-tab="setup">Set up OBS</button>
     <button class="nav-item" data-tab="settings">Settings</button>
     <div class="side-foot">
@@ -224,7 +226,7 @@
     <!-- Triggers (0.2.15): MIDI, controllers, mouse buttons, files, programs -->
     <section class="tab" id="tab-triggers" hidden>
       <h1>Triggers</h1>
-      <p class="muted">Like hotkeys, but started by a MIDI controller, a game controller, a mouse button, a file, or a program starting or stopping. A trigger runs an automation, or one of Studio's own actions. Nothing here is sent to CertiFried except, when a trigger runs an automation, which automation to run.</p>
+      <p class="muted">Like hotkeys, but started by a MIDI controller, a game controller, a mouse button, a file, a program starting or stopping, or the level of an OBS audio source. A trigger runs an automation, or one of Studio's own actions. Nothing here is sent to CertiFried except, when a trigger runs an automation, which automation to run.</p>
       <div class="card">
         <table class="table" id="tr-table"><thead><tr><th>Starts it</th><th>Does</th><th>On</th><th></th></tr></thead><tbody></tbody></table>
         <p class="empty" id="tr-empty">No triggers yet.</p>
@@ -240,6 +242,7 @@
                 <option value="mouse">Mouse button</option>
                 <option value="file">A file changes, or gets a new line</option>
                 <option value="process">A program starts or stops</option>
+                <option value="audio">An OBS audio source gets loud or quiet</option>
               </select>
             </label>
             <label class="field"><span>Name (optional)</span><input id="tr-label" maxlength="80"></label>
@@ -263,7 +266,7 @@
             <label class="field"><span>Wait before it can run again (seconds)</span><input id="tr-cooldown" type="number" min="0" max="3600" step="0.1" value="1"></label>
           </div>
           <div class="form-grid" id="tr-fields"></div>
-          <label class="check" id="tr-send-row"><input type="checkbox" id="tr-send"> Send what it saw to the automation (the note, button, file line or program name, as <code>{args.note}</code>, <code>{args.line}</code> …). Off: CertiFried gets only which automation to run.</label>
+          <label class="check" id="tr-send-row"><input type="checkbox" id="tr-send"> Send what it saw to the automation (the note, button, file line, program name or sound level, as <code>{args.note}</code>, <code>{args.line}</code> …). Off: CertiFried gets only which automation to run.</label>
           <p class="msg" id="tr-msg" role="status"></p>
           <div class="actions"><button class="btn primary" type="submit">Save trigger</button><button class="btn ghost" type="button" id="tr-cancel" hidden>Cancel</button></div>
         </form>
@@ -311,6 +314,165 @@
       <p class="muted">Your automations can control these apps on this PC. Each is off until you turn it on. Studio talks to them only on this PC (127.0.0.1), with your own keys, which stay in Windows' secure storage. Studio never starts or closes them.</p>
       <div id="apps-list"></div>
       <p class="muted">Elgato Camera Hub is not here: Elgato has not published a way for other apps to control it.</p>
+    </section>
+
+    <!-- Games (0.2.22): game servers, emulators and the game connector -->
+    <section class="tab" id="tab-games" hidden>
+      <h1>Games</h1>
+      <p class="muted">Automations and Effect board effects can send commands to your game server, control an emulator and start effects in game mods. Everything here is off until you set it up. Passwords stay in Windows' secure storage on this PC and are sent only to your own server; CertiFried never sees them.</p>
+      <div class="card">
+        <div class="card-head"><h2>Game servers</h2><span class="pill" id="gs-pill">None</span></div>
+        <p class="muted">Step: "Game server: send a command", with the server's name below. Minecraft, Project Zomboid, Factorio, ARK and Palworld use RCON; Rust uses WebRCON; 7 Days to Die uses telnet. The server can be on this PC, your network or a rented host.</p>
+        <table class="table" id="gs-table"><thead><tr><th>Name</th><th>Game</th><th>Address</th><th>Password</th><th></th></tr></thead><tbody></tbody></table>
+        <p class="empty" id="gs-empty">No game servers yet.</p>
+        <form id="gs-form" class="row-form">
+          <label class="field"><span>Name automations use</span><input id="gs-name" maxlength="40" spellcheck="false" placeholder="My Minecraft"></label>
+          <label class="field"><span>Game</span><select id="gs-game"></select></label>
+          <label class="field grow"><span>Address</span><input id="gs-host" maxlength="253" spellcheck="false" placeholder="127.0.0.1"></label>
+          <label class="field"><span>Port</span><input id="gs-port" type="number" min="1" max="65535"></label>
+          <label class="field"><span>Password</span><input id="gs-password" type="password" maxlength="200" autocomplete="off" placeholder="unchanged"></label>
+          <button class="btn primary" type="submit">Save</button>
+        </form>
+        <form id="gs-test" class="row-form">
+          <label class="field"><span>Server</span><select id="gs-test-server"></select></label>
+          <label class="field grow"><span>Try a command</span><input id="gs-test-command" maxlength="200" spellcheck="false" placeholder="list"></label>
+          <button class="btn" type="submit">Send</button>
+        </form>
+        <p class="msg" id="gs-msg" role="status"></p>
+      </div>
+      <div class="card">
+        <div class="card-head"><h2>RetroArch</h2><span class="pill" id="ra-pill">Off</span></div>
+        <p class="muted">In RetroArch: Settings, Network, turn on Network Commands. Studio sends commands to it on this PC only (UDP, port 55355 unless you changed it). Step: "Emulator", RetroArch.</p>
+        <label class="check"><input type="checkbox" id="ra-enabled"> Let automations control RetroArch</label>
+        <label class="field"><span>Port</span><input id="ra-port" type="number" min="1024" max="65535"></label>
+        <p class="msg" id="ra-msg" role="status"></p>
+      </div>
+      <div class="card">
+        <div class="card-head"><h2>BizHawk</h2><span class="pill" id="bh-pill">Off</span></div>
+        <p class="muted">Turn this on, then in BizHawk open Tools, Lua Console, and load the CertiFried script. It talks only to Studio on this PC. Step: "Emulator", BizHawk.</p>
+        <label class="check"><input type="checkbox" id="bh-enabled"> Let automations control BizHawk</label>
+        <label class="field"><span>Port</span><input id="bh-port" type="number" min="1024" max="65535"></label>
+        <div class="actions tight"><button class="btn" type="button" id="bh-script">Show the script</button></div>
+        <p class="msg" id="bh-msg" role="status"></p>
+      </div>
+      <div class="card">
+        <div class="card-head"><h2>Game connector</h2><span class="pill" id="gc-pill">Off</span></div>
+        <p class="muted">Game mods made for the open SimpleTCP message format can connect here (on this PC only). A mod's answers decide refunds on the Effect board, it can hide or lock effects, and its events can start automations ("A game on your PC reported something"). Step: "Game mod: start an effect".</p>
+        <label class="check"><input type="checkbox" id="gc-enabled"> Turn on the game connector</label>
+        <div class="row-form">
+          <label class="field"><span>How</span><select id="gc-mode"><option value="listen">Mods connect to Studio</option><option value="connect">Studio connects to the mod</option></select></label>
+          <label class="field"><span>Port</span><input id="gc-port" type="number" min="1024" max="65535"></label>
+          <label class="field"><span>Login (if the mod asks)</span><input id="gc-login" maxlength="80" spellcheck="false"></label>
+          <label class="field"><span>Password (if the mod asks)</span><input id="gc-password" type="password" maxlength="200" autocomplete="off" placeholder="unchanged"></label>
+          <button class="btn" type="button" id="gc-save">Save</button>
+        </div>
+        <dl class="kv wide"><dt>Connected</dt><dd id="gc-mods">-</dd><dt>Lately</dt><dd id="gc-recent">-</dd></dl>
+        <p class="msg" id="gc-msg" role="status"></p>
+      </div>
+    </section>
+
+    <!-- Tools (0.2.23, Wave F): questions, app control, printers and serial devices, reading text, captions, translation, Loupedeck -->
+    <section class="tab" id="tab-tools" hidden>
+      <h1>Tools</h1>
+      <p class="muted">Extra steps for your automations, and live captions and chat translation that stay on this PC. Each part is off until you turn it on. "OBS: move, scale, fade or animate" needs nothing here: it works whenever OBS is connected.</p>
+      <div class="card">
+        <div class="card-head"><h2>Questions from automations</h2><span class="pill" id="tl-prompt-pill">Off</span></div>
+        <p class="muted">Step: "Ask me on my PC". The automation waits while a small window asks you yes or no, a choice, or for some text; your answer goes into the automation's next steps. If you do not answer in time, the step's fallback answer is used.</p>
+        <label class="check"><input type="checkbox" id="tl-prompts"> Let automations ask me questions</label>
+        <div class="actions tight"><button class="btn" type="button" id="tl-prompt-test">Show a test question</button></div>
+        <p class="msg" id="tl-prompt-msg" role="status"></p>
+      </div>
+      <div class="card">
+        <div class="card-head"><h2>Apps on this PC</h2><span class="pill" id="tl-apps-pill">Off</span></div>
+        <p class="muted">Steps: "App: focus, minimise or close a window" and "App: volume or mute". The step names a program file (such as spotify.exe). Closing asks the program to close, the same as clicking its X, so it can still ask to save. Windows itself, Studio and OBS are never closed. Per-app volume is the same setting as Windows' Volume mixer. Starting programs stays under Settings, Programs it may run.</p>
+        <label class="check"><input type="checkbox" id="tl-apps"> Let automations control app windows and app volume</label>
+        <p class="msg" id="tl-apps-msg" role="status"></p>
+      </div>
+      <div class="card">
+        <div class="card-head"><h2>Receipt printers and serial devices</h2><span class="pill" id="tl-pr-pill">Off</span></div>
+        <p class="muted">Steps: "Print on a receipt printer" (ESC/POS printers on your network or a COM port) and "Send to a serial device" (an Arduino, an LED sign, a relay board). Automations name the device; its address or COM port stays here.</p>
+        <label class="check"><input type="checkbox" id="tl-pr-enabled"> Let automations use these devices</label>
+        <table class="table" id="tl-pr-table"><thead><tr><th>Name</th><th>Kind</th><th>Where</th><th></th></tr></thead><tbody></tbody></table>
+        <p class="empty" id="tl-pr-empty">No devices yet.</p>
+        <form id="tl-pr-form" class="row-form">
+          <label class="field"><span>Name automations use</span><input id="tl-pr-name" maxlength="40" spellcheck="false" placeholder="Receipt printer"></label>
+          <label class="field"><span>Kind</span><select id="tl-pr-kind"><option value="escpos_tcp">Receipt printer, network</option><option value="escpos_serial">Receipt printer, COM port</option><option value="serial">Serial device, COM port</option></select></label>
+          <label class="field grow" id="tl-pr-host-f"><span>Address</span><input id="tl-pr-host" maxlength="253" spellcheck="false" placeholder="192.168.1.50"></label>
+          <label class="field" id="tl-pr-port-f"><span>Port</span><input id="tl-pr-port" type="number" min="1" max="65535" placeholder="9100"></label>
+          <label class="field" id="tl-pr-com-f" hidden><span>COM port</span><input id="tl-pr-com" maxlength="6" spellcheck="false" placeholder="COM3"></label>
+          <label class="field" id="tl-pr-baud-f" hidden><span>Speed</span><select id="tl-pr-baud"><option>1200</option><option>2400</option><option>4800</option><option selected>9600</option><option>19200</option><option>38400</option><option>57600</option><option>115200</option></select></label>
+          <label class="field" id="tl-pr-width-f"><span>Paper</span><select id="tl-pr-width"><option value="32">58 mm (32 characters)</option><option value="42">80 mm (42 characters)</option><option value="48">80 mm (48 characters)</option></select></label>
+          <button class="btn primary" type="submit">Save</button>
+        </form>
+        <p class="msg" id="tl-pr-msg" role="status"></p>
+      </div>
+      <div class="card">
+        <div class="card-head"><h2>Read text from OBS sources</h2><span class="pill" id="tl-ocr-pill">Off</span></div>
+        <p class="muted">Step: "OBS: read the text in a source". Studio takes a picture of the source in OBS and reads it with Windows' own text recognition, on this PC. The picture is never sent anywhere; only the text is passed to the automation that asked for it.</p>
+        <label class="check"><input type="checkbox" id="tl-ocr"> Let automations read text from OBS sources</label>
+        <p class="msg" id="tl-ocr-msg" role="status"></p>
+      </div>
+      <div class="card">
+        <div class="card-head"><h2>Live captions</h2><span class="pill" id="tl-cap-pill">Off</span></div>
+        <p class="muted">Your microphone (the one on the Voice tab) is written down by Whisper on this PC and shown on a page only this PC can open. Add it to OBS as a browser source. The audio and the words never leave this PC. English only for now.</p>
+        <label class="check"><input type="checkbox" id="tl-cap"> Show live captions</label>
+        <div class="row-form">
+          <label class="field"><span>Text size</span><input id="tl-cap-size" type="number" min="12" max="96"></label>
+          <label class="field"><span>Text colour</span><input id="tl-cap-color" type="color"></label>
+          <label class="field"><span>Background (0 to 1)</span><input id="tl-cap-bg" type="number" min="0" max="1" step="0.05"></label>
+          <label class="field"><span>Line up</span><select id="tl-cap-align"><option value="left">Left</option><option value="center">Centre</option><option value="right">Right</option></select></label>
+        </div>
+        <dl class="kv wide"><dt>Browser source</dt><dd id="tl-cap-url">-</dd><dt>Lately</dt><dd id="tl-cap-recent">-</dd></dl>
+        <div class="actions tight"><button class="btn" type="button" id="tl-cap-copy">Copy the address</button></div>
+        <p class="msg" id="tl-cap-msg" role="status"></p>
+      </div>
+      <div class="card">
+        <div class="card-head"><h2>Chat translation</h2><span class="pill" id="tl-tr-pill">Off</span></div>
+        <p class="muted">Chat from your channels is translated by Ollama on this PC (free, from ollama.com) and shown here and on a page for OBS. Lines already in your language are left alone. Nothing is sent back to CertiFried or anywhere else.</p>
+        <label class="check"><input type="checkbox" id="tl-tr"> Translate chat</label>
+        <div class="row-form">
+          <label class="field"><span>Model</span><select id="tl-tr-model"><option value="">Check Ollama first</option></select></label>
+          <label class="field"><span>Into</span><input id="tl-tr-target" maxlength="40" placeholder="English"></label>
+          <label class="field"><span>Ollama port</span><input id="tl-tr-port" type="number" min="1024" max="65535" placeholder="11434"></label>
+          <button class="btn" type="button" id="tl-tr-check">Check Ollama</button>
+        </div>
+        <dl class="kv wide"><dt>Browser source</dt><dd id="tl-tr-url">-</dd></dl>
+        <table class="table" id="tl-tr-table"><thead><tr><th>Who</th><th>Said</th><th>Means</th></tr></thead><tbody></tbody></table>
+        <p class="msg" id="tl-tr-msg" role="status"></p>
+      </div>
+      <div class="card">
+        <div class="card-head"><h2>Local pages</h2><span class="pill" id="tl-pages-pill">Off</span></div>
+        <p class="muted">Captions and translated chat are served by Studio itself, at 127.0.0.1 on this port, only while one of them is on. Nothing outside this PC can open them.</p>
+        <label class="field"><span>Port</span><input id="tl-port" type="number" min="1024" max="65535"></label>
+        <p class="msg" id="tl-pages-msg" role="status"></p>
+      </div>
+      <div class="card">
+        <div class="card-head"><h2>Loupedeck and Logitech consoles</h2><span class="pill" id="tl-ld-pill">Off</span></div>
+        <p class="muted">The CertiFried plugin for the Logi Plugin Service (Loupedeck CT, Live, Live S and MX Creative Console) has buttons for the text to speech queue and a dial for its volume, using the same connection as the Stream Deck plugin (Settings, Stream Deck: turn that on first). Turning this on writes that connection's port and token to a file only your Windows account can read, where the plugin looks for it.</p>
+        <label class="check"><input type="checkbox" id="tl-ld"> Let the Loupedeck plugin connect</label>
+        <dl class="kv wide"><dt>Key file</dt><dd id="tl-ld-file">-</dd></dl>
+        <div class="actions tight"><button class="btn" type="button" id="tl-ld-install">Install the plugin</button></div>
+        <p class="msg" id="tl-ld-msg" role="status"></p>
+      </div>
+      <div class="card" id="mcp-card">
+        <div class="card-head"><h2>AI tools (MCP)</h2><span class="pill" id="mcp-pill">Off</span></div>
+        <p class="muted">Lets AI agents on this PC (for example Claude Code or Claude Desktop) use a few CertiFried tools through a local MCP server. It listens on 127.0.0.1 only, so nothing outside this PC can reach it, and every request needs the token below. Each tool has its own switch: tools that only read start on, tools that change something start off. CertiFried also has to allow them for your channel (Studio Web, AI tools on my PC).</p>
+        <label class="check"><input type="checkbox" id="mcp-enabled"> Let AI agents on this PC use CertiFried tools</label>
+        <div class="row-form">
+          <label class="field"><span>Port</span><input id="mcp-port" type="number" min="1024" max="65535"></label>
+          <label class="field grow"><span>Token</span><input id="mcp-token" type="password" readonly spellcheck="false" autocomplete="off" value=""></label>
+        </div>
+        <dl class="kv wide"><dt>Address</dt><dd id="mcp-url">-</dd><dt>CertiFried allows</dt><dd id="mcp-server">-</dd><dt>Calls since Studio started</dt><dd id="mcp-calls">0</dd></dl>
+        <div class="actions tight">
+          <button class="btn" type="button" id="mcp-show">Show token</button>
+          <button class="btn" type="button" id="mcp-copy-cmd">Copy the Claude Code command</button>
+          <button class="btn" type="button" id="mcp-copy-json">Copy the JSON settings</button>
+          <button class="btn" type="button" id="mcp-regen">New token</button>
+          <button class="btn" type="button" id="mcp-check">Ask CertiFried again</button>
+        </div>
+        <p class="msg" id="mcp-msg" role="status"></p>
+        <table class="table" id="mcp-tools"><thead><tr><th>Tool</th><th>What it does</th><th>Changes things</th><th>On in Studio</th></tr></thead><tbody></tbody></table>
+      </div>
     </section>
 
     <!-- Audio: Voicemeeter (Phase 5) -->
@@ -689,5 +851,8 @@
 <script src="voice-log-view.js"></script>
 <script src="app.js"></script>
 <script src="extras.js"></script>
+<script src="games.js"></script>
+<script src="tools.js"></script>
+<script src="mcp.js"></script>
 </body>
 </html>

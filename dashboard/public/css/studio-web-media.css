@@ -1,0 +1,37 @@
+/*
+ * Studio Web Wave D pages: Clips, GIFs and word votes, Widget API (views/studio-web-clips|media|widget-api.ejs). Kit classes and
+ * --cf-* tokens only, so Dark, Light and Sand all render.
+ */
+.mw-links { margin: 0 0 var(--cf-4); font-size: var(--cf-text-sm); color: var(--cf-text-2); }
+.mw-filters { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--cf-3); padding: 0 var(--cf-5) var(--cf-4); }
+.mw-field { display: grid; gap: var(--cf-1); font-size: var(--cf-text-sm); color: var(--cf-text-2); }
+.mw-field input, .mw-field select { width: auto; min-width: 9rem; }
+.mw-check { display: inline-flex; align-items: center; gap: var(--cf-2); font-size: var(--cf-text-sm); color: var(--cf-text); }
+.mw-checks { display: flex; flex-wrap: wrap; gap: var(--cf-4); }
+.mw-preview { display: grid; justify-items: start; gap: var(--cf-2); padding: 0 var(--cf-5) var(--cf-4); }
+.mw-preview[hidden] { display: none; }
+.mw-preview-frame { width: min(100%, 640px); aspect-ratio: 16 / 9; height: auto; border: 1px solid var(--cf-border); border-radius: var(--cf-radius-lg); background: var(--cf-surface-2, var(--cf-surface)); }
+.mw-clip-title { display: block; font-weight: 600; color: var(--cf-text); overflow-wrap: anywhere; }
+.mw-clip-sub { display: block; font-size: var(--cf-text-xs); color: var(--cf-text-3); }
+.mw-num { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.mw-actions { white-space: nowrap; }
+.mw-actions .btn + .btn { margin-left: var(--cf-1); }
+.mw-bar { height: 6px; margin-top: var(--cf-2); border-radius: 999px; background: var(--cf-border); overflow: hidden; }
+.mw-bar > span { display: block; height: 100%; border-radius: inherit; background: var(--cf-accent); }
+.mw-doc { padding: 0 var(--cf-5) var(--cf-4); color: var(--cf-text-2); font-size: var(--cf-text-sm); line-height: 1.55; }
+.mw-doc p { margin: 0 0 var(--cf-3); }
+.mw-doc p:last-child { margin-bottom: 0; }
+.mw-api { margin: 0; padding: 0 var(--cf-5) var(--cf-4); display: grid; gap: var(--cf-3); }
+.mw-api > div { padding-top: var(--cf-3); border-top: 1px solid var(--cf-border); }
+.mw-api > div:first-child { padding-top: 0; border-top: 0; }
+.mw-api dt { margin: 0 0 var(--cf-1); color: var(--cf-text); }
+.mw-api dd { margin: 0; color: var(--cf-text-2); font-size: var(--cf-text-sm); }
+.mw-api code, .mw-doc code { overflow-wrap: anywhere; }
+.mw-code { display: block; box-sizing: border-box; width: calc(100% - 2 * var(--cf-5)); margin: 0 var(--cf-5) var(--cf-4); font-family: "Cascadia Mono", Consolas, monospace;
+    font-size: var(--cf-text-xs); line-height: 1.5; resize: vertical; }
+@media (max-width: 640px) {
+    .mw-filters, .mw-preview, .mw-doc, .mw-api { padding-left: var(--cf-4); padding-right: var(--cf-4); }
+    .mw-code { width: calc(100% - 2 * var(--cf-4)); margin-left: var(--cf-4); margin-right: var(--cf-4); }
+    .mw-actions { white-space: normal; }
+    .mw-actions .btn { margin: 0 var(--cf-1) var(--cf-1) 0; }
+}

@@ -1,0 +1,121 @@
+<%#
+  Settings rows for the Wave D overlay types (core/stream-bot/overlays/types-wave-d.js) and a goal's tiers, included by
+  overlay-edit.ejs inside its Settings section. Locals: t, c, _e, _opts, _on, form (overlay-edit's helpers), waveD (the route's
+  WAVE_D_FORM lists), automationChoices (goal only). Every control carries data-cfg like the rest of the page, so
+  /js/stream-bot-overlays.js saves them; list rows use numbered paths (items.0.platform), which the server reads back as a list.
+%>
+<%
+  const _W = waveD || {};
+  const _L = _W.limits || {};
+  const _num = (id, path, v, lo, hi, step) => `<input type="number" id="${id}" data-cfg="${path}" min="${lo}" max="${hi}" step="${step || 1}" value="${_e(v)}">`;
+  const _sw = (id, path, label, v, desc) => `<div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="${id}">${_e(label)}</label>${desc ? `<p class="cf-row-desc">${_e(desc)}</p>` : ''}</div><div class="cf-row-control"><input type="checkbox" id="${id}" data-cfg="${path}"${_on(v)}></div></div>`;
+  const _row = (id, label, control, desc) => `<div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="${id}">${_e(label)}</label>${desc ? `<p class="cf-row-desc">${_e(desc)}</p>` : ''}</div><div class="cf-row-control">${control}</div></div>`;
+  const _placed = ['clips', 'vods', 'gif', 'weather', 'steam', 'topwords', 'socials'].includes(t);
+%>
+<% if (t === 'clips') { %>
+<%- _sw('sbm-c-so', 'shoutouts', 'Play shoutout clips', c.shoutouts, 'When a mod types !so name on Twitch, a clip of that channel plays here. Which clip: Studio Web, Clips.') %>
+<%- _sw('sbm-c-re', 'replays', 'Play replays', c.replays, 'Clips CertiFried makes when chat floods with your emotes, and clips of your channel pasted in chat (Studio Web, Clips).') %>
+<%- _sw('sbm-c-rot', 'rotation', 'Rotate my own clips', c.rotation, 'Between other clips, your own Twitch clips play in turn: good for a starting soon or be right back scene.') %>
+<%- _row('sbm-c-src', 'Rotation order', `<select id="sbm-c-src" data-cfg="rotationSource">${_opts(_W.clipSources || [], c.rotationSource)}</select>`) %>
+<%- _row('sbm-c-days', 'Clips from the last (days)', _num('sbm-c-days', 'rotationDays', c.rotationDays, 0, 3650), '0 uses every clip.') %>
+<%- _row('sbm-c-count', 'How many clips rotate', _num('sbm-c-count', 'rotationCount', c.rotationCount, 5, 100)) %>
+<%- _row('sbm-c-max', 'Longest a clip plays (seconds)', _num('sbm-c-max', 'maxSec', c.maxSec, 5, 60), 'Longer clips stop here.') %>
+<%- _row('sbm-c-gap', 'Pause between rotated clips (seconds)', _num('sbm-c-gap', 'gapSec', c.gapSec, 0, 600)) %>
+<%- _sw('sbm-c-muted', 'muted', 'Play without sound', c.muted) %>
+<%- _sw('sbm-c-name', 'showName', 'Show the channel name', c.showName) %>
+<%- _sw('sbm-c-title', 'showTitle', 'Show the clip title', c.showTitle) %>
+<%- _row('sbm-c-line', 'Line under a shoutout clip', `<input type="text" id="sbm-c-line" data-cfg="shoutoutLine" maxlength="80" value="${_e(c.shoutoutLine)}">`, '{name} is the channel. Empty shows none.') %>
+<%- _row('sbm-c-width', 'Width (px)', _num('sbm-c-width', 'width', c.width, 400, 1920)) %>
+<% } %>
+<% if (t === 'vods') { %>
+<%- _row('sbm-v-src', 'Play', `<select id="sbm-v-src" data-cfg="source">${_opts(_W.vodSources || [], c.source)}</select>`, 'From your own Twitch channel. Past broadcasts are kept by Twitch for 7 to 60 days.') %>
+<%- _row('sbm-v-order', 'Order', `<select id="sbm-v-order" data-cfg="order">${_opts(_W.vodOrders || [], c.order)}</select>`) %>
+<%- _row('sbm-v-count', 'How many videos', _num('sbm-v-count', 'count', c.count, 1, 50)) %>
+<%- _row('sbm-v-max', 'Each plays for at most (minutes)', _num('sbm-v-max', 'maxMinutes', c.maxMinutes, 1, 240)) %>
+<%- _sw('sbm-v-muted', 'muted', 'Play without sound', c.muted) %>
+<%- _sw('sbm-v-title', 'showTitle', 'Show the video title', c.showTitle) %>
+<%- _row('sbm-v-width', 'Width (px)', _num('sbm-v-width', 'width', c.width, 400, 1920), '1920 fills the screen.') %>
+<% } %>
+<% if (t === 'emoterain') { %>
+<%- _row('sbm-e-mode', 'Emotes from chat', `<select id="sbm-e-mode" data-cfg="mode">${_opts(_W.rainModes || [], c.mode)}</select>`) %>
+<%- _sw('sbm-e-chat', 'fromChat', 'Every emote in chat', c.fromChat, 'Off: only explosions.') %>
+<%- _row('sbm-e-per', 'Most emotes from one message', _num('sbm-e-per', 'perMessage', c.perMessage, 1, 20)) %>
+<%- _row('sbm-e-combo', 'Explode when one emote is sent', _num('sbm-e-combo', 'comboCount', c.comboCount, 0, 50), 'This many times within the seconds below. 0 turns it off.') %>
+<%- _row('sbm-e-combos', 'Within (seconds)', _num('sbm-e-combos', 'comboSec', c.comboSec, 2, 60)) %>
+<%- _row('sbm-e-burst', 'Emotes in an explosion', _num('sbm-e-burst', 'burstCount', c.burstCount, 5, 120)) %>
+<fieldset class="cf-row cf-row--stack"><div class="cf-row-text"><legend class="cf-row-label">Explode on</legend><p class="cf-row-desc">With the emotes chat used lately. The Emote explosion step does it from any automation.</p></div>
+    <div class="cf-row-control sb-checks"><% (_W.burstEvents || []).forEach((o) => { %><label class="sb-check"><input type="checkbox" data-cfg="burstOn" data-multi value="<%= o.value %>"<%= _on((c.burstOn || []).includes(o.value)) %>> <%= o.label %></label><% }) %></div></fieldset>
+<%- _row('sbm-e-size', 'Emote size (px)', _num('sbm-e-size', 'size', c.size, 24, 256)) %>
+<%- _row('sbm-e-max', 'Most on screen at once', _num('sbm-e-max', 'max', c.max, 5, 200)) %>
+<%- _row('sbm-e-fall', 'Seconds to cross the screen', _num('sbm-e-fall', 'fallSec', c.fallSec, 2, 30)) %>
+<fieldset class="cf-row"><div class="cf-row-text"><legend class="cf-row-label">Chat from</legend></div>
+    <div class="cf-row-control sb-checks"><% [['twitch', 'Twitch'], ['kick', 'Kick'], ['youtube', 'YouTube']].forEach(([v, l]) => { %><label class="sb-check"><input type="checkbox" data-cfg="platforms" data-multi value="<%= v %>"<%= _on((c.platforms || []).includes(v)) %>> <%= l %></label><% }) %></div></fieldset>
+<%- _sw('sbm-e-3p', 'thirdParty', '7TV, BTTV and FFZ emotes', c.thirdParty) %>
+<% } %>
+<% if (t === 'gif') { %>
+<%- _row('sbm-g-h', 'GIF height (px)', _num('sbm-g-h', 'height', c.height, 120, 720)) %>
+<%- _row('sbm-g-sec', 'Each shows for (seconds)', _num('sbm-g-sec', 'durationSec', c.durationSec, 3, 30), 'Who may use !gif, cooldowns and blocked words: Studio Web, GIFs and word votes.') %>
+<%- _sw('sbm-g-name', 'showName', 'Show who asked', c.showName) %>
+<%- _sw('sbm-g-words', 'showWords', 'Show what they searched for', c.showWords) %>
+<% } %>
+<% if (t === 'weather') { %>
+<div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sbm-w-find">Place</label><p class="cf-row-desc">Type a town or city and press Find, then pick it from the list. Weather from Open-Meteo, refreshed every 10 minutes.</p></div>
+    <div class="cf-row-control"><input type="text" id="sbm-w-find" maxlength="80" value="<%= c.place %>" autocomplete="off"> <button type="button" class="btn btn-secondary btn-sm" id="sbm-w-go">Find</button>
+        <select id="sbm-w-pick" hidden aria-label="Places found"></select>
+        <input type="hidden" id="sbm-w-place" data-cfg="place" value="<%= c.place %>"><input type="hidden" id="sbm-w-lat" data-cfg="lat" value="<%= c.lat %>"><input type="hidden" id="sbm-w-lon" data-cfg="lon" value="<%= c.lon %>"><input type="hidden" id="sbm-w-tz" data-cfg="timeZone" value="<%= c.timeZone %>">
+        <span class="cf-status-line" id="sbm-w-status" role="status" aria-live="polite"><%= c.place ? '' : 'No place picked yet.' %></span></div></div>
+<%- _row('sbm-w-units', 'Units', `<select id="sbm-w-units" data-cfg="units">${_opts([{ value: 'metric', label: '°C and km/h' }, { value: 'imperial', label: '°F and mph' }], c.units)}</select>`) %>
+<%- _row('sbm-w-label', 'Name shown', `<input type="text" id="sbm-w-label" data-cfg="label" maxlength="40" value="${_e(c.label)}">`, 'Empty shows the place.') %>
+<%- _sw('sbm-w-time', 'showTime', 'Show the local time there', c.showTime) %>
+<%- _sw('sbm-w-12', 'hour12', '12-hour clock', c.hour12) %>
+<%- _sw('sbm-w-feels', 'showFeels', 'Feels like', c.showFeels) %>
+<%- _sw('sbm-w-wind', 'showWind', 'Wind', c.showWind) %>
+<%- _sw('sbm-w-hum', 'showHumidity', 'Humidity', c.showHumidity) %>
+<% } %>
+<% if (t === 'steam') { %>
+<%- _row('sbm-s-id', 'Your Steam ID', `<input type="text" id="sbm-s-id" data-cfg="steamId" maxlength="120" spellcheck="false" value="${_e(c.steamId)}">`, 'The 17-digit number, or the name in your profile address (steamcommunity.com/id/<name>). Your profile and game details must be public in Steam.') %>
+<%- _row('sbm-s-app', 'Game', `<input type="text" id="sbm-s-app" data-cfg="appId" maxlength="10" inputmode="numeric" value="${_e(c.appId)}">`, 'Empty follows the game you are playing on Steam. Or the number in its store address (store.steampowered.com/app/<number>).') %>
+<%- _row('sbm-s-recent', 'Latest unlocks shown', _num('sbm-s-recent', 'recent', c.recent, 0, 10)) %>
+<%- _sw('sbm-s-prog', 'showProgress', 'Progress bar', c.showProgress) %>
+<%- _sw('sbm-s-pop', 'popup', 'Pop up each new achievement', c.popup, 'Checked once a minute while the overlay is open.') %>
+<%- _row('sbm-s-popsec', 'Pop-up shows for (seconds)', _num('sbm-s-popsec', 'popupSec', c.popupSec, 3, 30)) %>
+<%- _row('sbm-s-bar', 'Bar colour', `<input type="color" id="sbm-s-bar" data-cfg="barColor" value="${_e(c.barColor)}">`) %>
+<%- _row('sbm-s-width', 'Width (px)', _num('sbm-s-width', 'width', c.width, 240, 1200)) %>
+<% } %>
+<% if (t === 'topwords') { %>
+<%- _row('sbm-t-title', 'Title', `<input type="text" id="sbm-t-title" data-cfg="title" maxlength="60" value="${_e(c.title)}">`, 'Start and stop the vote on Studio Web (GIFs and word votes), with the Word vote step, or a mod types !words start in chat.') %>
+<%- _row('sbm-t-count', 'How many words', _num('sbm-t-count', 'count', c.count, 3, 10)) %>
+<%- _sw('sbm-t-counts', 'showCounts', 'Show the counts', c.showCounts) %>
+<%- _sw('sbm-t-idle', 'hideWhenIdle', 'Hide when no vote is running', c.hideWhenIdle) %>
+<%- _row('sbm-t-bar', 'Bar colour', `<input type="color" id="sbm-t-bar" data-cfg="barColor" value="${_e(c.barColor)}">`) %>
+<%- _row('sbm-t-width', 'Width (px)', _num('sbm-t-width', 'width', c.width, 200, 1200)) %>
+<% } %>
+<% if (t === 'socials') { const _items = Array.isArray(c.items) ? c.items : []; %>
+<fieldset class="cf-row cf-row--stack"><div class="cf-row-text"><legend class="cf-row-label">Your handles</legend><p class="cf-row-desc">Up to 12, in this order. Empty rows are left out. Facebook, Instagram, Threads and WhatsApp are not offered.</p></div>
+    <div class="cf-row-control sbm-social-rows">
+    <% for (let i = 0; i < 12; i++) { const it = _items[i] || {}; %>
+        <div class="sbm-social-row"><select data-cfg="items.<%= i %>.platform" aria-label="Platform <%= i + 1 %>"><option value="">None</option><%- _opts(_W.socialPlatforms || [], it.platform || '') %></select>
+            <input type="text" data-cfg="items.<%= i %>.handle" maxlength="80" spellcheck="false" aria-label="Handle <%= i + 1 %>" placeholder="@yourname" value="<%= it.handle || '' %>"></div>
+    <% } %>
+    </div></fieldset>
+<%- _row('sbm-so-mode', 'Show', `<select id="sbm-so-mode" data-cfg="mode">${_opts(_W.socialModes || [], c.mode)}</select>`) %>
+<%- _row('sbm-so-rot', 'One at a time: each for (seconds)', _num('sbm-so-rot', 'rotateSec', c.rotateSec, 2, 60)) %>
+<%- _row('sbm-so-icon', 'Icon size (px)', _num('sbm-so-icon', 'iconSize', c.iconSize, 16, 96)) %>
+<%- _row('sbm-so-ic', 'Icon colour', `<select id="sbm-so-ic" data-cfg="iconColor">${_opts([{ value: 'brand', label: "Each platform's own colour" }, { value: 'text', label: 'The text colour' }], c.iconColor)}</select>`) %>
+<%- _row('sbm-so-shadow', 'Shadow colour', `<input type="color" id="sbm-so-shadow" data-cfg="shadowColor" value="${_e(c.shadowColor)}">`) %>
+<%- _row('sbm-so-gap', 'Space between them (px)', _num('sbm-so-gap', 'gap', c.gap, 0, 120)) %>
+<% } %>
+<% if (_placed) { %>
+<%- _row('sbm-pos', 'Where on screen', `<select id="sbm-pos" data-cfg="position">${_opts(form.positions, c.position)}</select>`) %>
+<%- _row('sbm-margin', 'Distance from the edge (px)', _num('sbm-margin', 'margin', c.margin, 0, 400)) %>
+<% } %>
+<% if (t === 'goal') { const _tiers = Array.isArray(c.tiers) ? c.tiers : []; %>
+<fieldset class="cf-row cf-row--stack"><div class="cf-row-text"><legend class="cf-row-label">Tiers</legend><p class="cf-row-desc">Marks on the bar, up to 10. When the goal reaches one, its automation runs once and "A goal reached a tier" fires. Empty rows are left out.</p></div>
+    <div class="cf-row-control sbm-tier-rows">
+    <% for (let i = 0; i < 10; i++) { const tr = _tiers[i] || {}; %>
+        <div class="sbm-tier-row"><input type="number" data-cfg="tiers.<%= i %>.at" min="0" step="any" aria-label="Tier <%= i + 1 %> amount" placeholder="Amount" value="<%= tr.at ?? '' %>">
+            <input type="text" data-cfg="tiers.<%= i %>.label" maxlength="40" aria-label="Tier <%= i + 1 %> label" placeholder="Label" value="<%= tr.label || '' %>">
+            <select data-cfg="tiers.<%= i %>.automationId" aria-label="Tier <%= i + 1 %> automation"><option value="">No automation</option><%- _opts(automationChoices, tr.automationId ?? '') %></select></div>
+    <% } %>
+    </div></fieldset>
+<% } %>

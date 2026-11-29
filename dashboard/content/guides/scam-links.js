@@ -46,7 +46,7 @@ export default {
             title: 'Catch disguised links and QR codes',
             text: [
                 '**Message threats** has extra checks, each off until you switch it on. **Obfuscated-URL "fake support" scam** catches a Discord link disguised so filters cannot read it, sent with support, ticket or appeal wording; its default action bans the member and deletes their last hour of messages. **QR codes in images** decodes QR codes in posted pictures and checks their links against the phishing list. **Image-text rules** act on your own words or patterns found in pictures.',
-                '**Ignored channels and categories** on the same page switches off every check on the page in the channels you pick, and the phishing, link, invite and scam-image checks too. **Check a link** shows whether the bot would block a link, and why.',
+                '**Ignored channels and categories** on the same page switches off every automatic message protection in the channels you pick: the checks on the page, phishing, link, invite, scam-image and NSFW image checks, filtered words, the commission filter, AutoMod, adaptive spam, self-bot detection and AI moderation. Messages there never count towards a member\'s spam history, so a channel or category where members report scams with screenshots and links is safe to use. A category covers every channel in it (and every post and reply chain inside them), including channels made later. Leaked bot tokens are still removed there. **Check a link** shows whether the bot would block a link, and why.',
             ],
         },
         {

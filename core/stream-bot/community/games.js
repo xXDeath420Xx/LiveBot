@@ -10,8 +10,10 @@
  *     heistStatus(profileId)
  *
  * Points move only through the viewer service's changePoints() (core/stream-bot/viewers), so rank-ups and the history work
- * as for every other change. Bets are checked when made and settled when the game ends: a heist, duel or raffle cut off by
- * a restart charges nobody. Points are a free channel tally; nothing here involves money.
+ * as for every other change. Wave G (gap #56): once the escrow table exists (migration 510, economy/hooks.js), a heist stake,
+ * a duel stake and raffle tickets are HELD when the bet is made (taken, so the same points cannot back two bets) and kept or
+ * given back when the game ends; a restart gives back whatever was still held. Before that table exists, bets are checked
+ * when made and settled when the game ends, as before. Points are a free channel tally; nothing here involves money.
  *
  * The line-up (who plays with the streamer next) is kept in the profile settings under `viewerQueue`, so it survives a
  * restart. Duels, heists and raffles are short and live in memory.
@@ -21,6 +23,7 @@ import { gamesWithDefaults, spin, slotsResult, slotsNet, heistOutcome, drawRaffl
 import { formatPoints } from '../viewers/settings.js';
 import { replyInEventChat } from '../music/register.js';
 import { POINTS_PLATFORMS, noRewards, YT_POINTS_REPLY } from '../youtube/policy.js';
+import { economyHooks, liveEscrow } from '../economy/hooks.js';
 
 export const GAME_COMMANDS = Object.freeze([
     { key: 'slots', label: 'Slots (!slots 100)' },
@@ -111,7 +114,20 @@ export function createGames({ store, viewersRef, io = null, logger = null, now =
     }
 
     // ── duels ──
-    function sweepDuels() { for (const [k, d] of duels) if (d.until <= now()) duels.delete(k); }
+    function sweepDuels() {
+        for (const [k, d] of duels) {
+            if (d.until > now()) continue;
+            duels.delete(k);
+            if (d.holdId) economyHooks.escrow?.release(Number(k.split(':')[0]), d.holdId, 'Duel not answered').catch?.(() => {});
+        }
+    }
+    /** Hold a stake when the escrow is there: { ok, holdId } (holdId null without it), or { ok: false, balance }. */
+    async function holdStake(pid, row, amount, kind, note, login) {
+        const esc = await liveEscrow();
+        if (!esc) return { ok: true, holdId: null };
+        const h = await esc.hold(pid, row, amount, { kind, ref: `${kind}:${pid}`, note, actor: `chat:${login || ''}` });
+        return h.ok ? { ok: true, holdId: h.holdId } : { ok: false, balance: h.balance ?? 0 };
+    }
     async function duel(pid, s, ev, args, cur) {
         if (!s.duel.enabled) return { reply: 'Duels are turned off on this channel.' };
         sweepDuels();
@@ -128,7 +144,9 @@ export function createGames({ store, viewersRef, io = null, logger = null, now =
         if (bet > bal) return { reply: `${nameOf(row, ev)}, you have ${formatPoints(bal)} ${cur}.` };
         const key = `${pid}:${ev.platform}:${target.platformUserId}`;
         if (duels.has(key)) return { reply: `${target.name} already has a duel waiting.` };
-        duels.set(key, { from: row, fromName: nameOf(row, ev), fromUserId: String(ev.user.id), to: target, bet, until: now() + s.duel.expirySec * 1000 });
+        const h = await holdStake(pid, row, bet, 'duel', `Duel with ${target.name}: stake held`, ev.user.login);
+        if (!h.ok) return { reply: `${nameOf(row, ev)}, you have ${formatPoints(h.balance)} ${cur}.` };
+        duels.set(key, { from: row, fromName: nameOf(row, ev), fromUserId: String(ev.user.id), to: target, bet, until: now() + s.duel.expirySec * 1000, holdId: h.holdId });
         return { reply: `${target.name}, ${nameOf(row, ev)} challenges you to a duel for ${formatPoints(bet)} ${cur}. Type !accept within ${s.duel.expirySec} seconds, or !decline.` };
     }
     async function answerDuel(pid, s, ev, accept, cur) {
@@ -139,8 +157,20 @@ export function createGames({ store, viewersRef, io = null, logger = null, now =
         if (!d) return { reply: null, detail: 'no duel waiting' };
         duels.delete(key);
         const who = ev.user.name || d.to.name;
-        if (!accept) return { reply: `${who} declined the duel with ${d.fromName}.` };
-        if (!s.duel.enabled) return { reply: 'Duels are turned off on this channel.' };
+        const back = (why) => (d.holdId ? economyHooks.escrow?.release(pid, d.holdId, why) : null);
+        if (!accept) { await back('Duel declined'); return { reply: `${who} declined the duel with ${d.fromName}.` }; }
+        if (!s.duel.enabled) { await back('Duels turned off'); return { reply: 'Duels are turned off on this channel.' }; }
+        if (d.holdId) {
+            // Held stakes (Wave G): the challenger's is already held; hold the answer's, then the winner gets both.
+            const h = await holdStake(pid, d.to, d.bet, 'duel', `Duel with ${d.fromName}: stake held`, ev.user.login);
+            if (!h.ok || !h.holdId) { await back('Duel not accepted'); return { reply: `${who}, you need ${formatPoints(d.bet)} ${cur} to accept.` }; }
+            const fromWins = rng() < 0.5;
+            const [winner, wHold, lHold, wName, lName] = fromWins ? [d.from, d.holdId, h.holdId, d.fromName, who] : [d.to, h.holdId, d.holdId, who, d.fromName];
+            await economyHooks.escrow.commit(pid, lHold);
+            await economyHooks.escrow.release(pid, wHold, 'Duel won: stake back');
+            await change(pid, winner, d.bet, 'duel', `Won a duel against ${lName}`, 'duel');
+            return { reply: `${wName} won the duel against ${lName} and takes ${formatPoints(d.bet)} ${cur}.` };
+        }
         const [a, b] = [await balance(pid, d.from), await balance(pid, d.to)];
         if (a < d.bet) return { reply: `${d.fromName} no longer has ${formatPoints(d.bet)} ${cur}, so the duel is off.` };
         if (b < d.bet) return { reply: `${who}, you need ${formatPoints(d.bet)} ${cur} to accept.` };
@@ -166,7 +196,13 @@ export function createGames({ store, viewersRef, io = null, logger = null, now =
         const got = []; const caught = [];
         for (const r of out.results) {
             const e = h.entries.get(r.key);
-            const c = await change(pid, e.row, r.net, 'heist', `Heist on the ${out.target}: ${r.escaped ? 'escaped' : 'caught'} (${r.net >= 0 ? '+' : ''}${r.net})`, 'heist').catch(() => null);
+            const note = `Heist on the ${out.target}: ${r.escaped ? 'escaped' : 'caught'} (${r.net >= 0 ? '+' : ''}${r.net})`;
+            let c;
+            if (e.holdId) {
+                // Held stake (Wave G): the stake stays taken; an escape pays the stake back plus the winnings.
+                await economyHooks.escrow?.commit(pid, e.holdId);
+                c = e.bet + r.net > 0 ? await change(pid, e.row, e.bet + r.net, 'heist', note, 'heist').catch(() => null) : { ok: true };
+            } else c = await change(pid, e.row, r.net, 'heist', note, 'heist').catch(() => null);
             if (!c?.ok) continue;
             (r.escaped ? got : caught).push(`${e.name} (${r.net >= 0 ? '+' : ''}${formatPoints(r.net)})`);
         }
@@ -190,15 +226,22 @@ export function createGames({ store, viewersRef, io = null, logger = null, now =
         if (!h) {
             const until = cooldowns.get(pid) || 0;
             if (until > now()) return { reply: `The crew is lying low. The next heist can start in ${Math.ceil((until - now()) / 60_000)} min.` };
+            const held = await holdStake(pid, row, bet, 'heist', 'Heist: stake held', ev.user.login);
+            if (!held.ok) return { reply: `${nameOf(row, ev)}, you have ${formatPoints(held.balance)} ${cur}.` };
+            h = heists.get(pid);
+            if (h) { if (held.holdId) await economyHooks.escrow?.release(pid, held.holdId, 'Heist: joined twice at once'); return { reply: `${nameOf(row, ev)}, a heist just started: type !heist <amount> again to join it.` }; }
             h = { entries: new Map(), platforms: new Set(), endsAt: now() + s.heist.joinSec * 1000, target: s.heist.target, timer: null };
             heists.set(pid, h);
             if (timers) { h.timer = setTimeout(() => { finishHeist(pid).catch((err) => log('warn', 'heist failed', { error: err?.message })); }, s.heist.joinSec * 1000); h.timer.unref?.(); }
-            h.entries.set(key, { key, row, name: nameOf(row, ev), bet });
+            h.entries.set(key, { key, row, name: nameOf(row, ev), bet, holdId: held.holdId });
             h.platforms.add(ev.platform);
             return { reply: `${nameOf(row, ev)} is planning a heist on the ${HEIST_LABEL[h.target]}. Join with !heist <amount> in the next ${s.heist.joinSec} seconds.` };
         }
         if (h.entries.has(key)) return { reply: `${nameOf(row, ev)}, you are already in this heist.` };
-        h.entries.set(key, { key, row, name: nameOf(row, ev), bet });
+        const held = await holdStake(pid, row, bet, 'heist', 'Heist: stake held', ev.user.login);
+        if (!held.ok) return { reply: `${nameOf(row, ev)}, you have ${formatPoints(held.balance)} ${cur}.` };
+        if (heists.get(pid) !== h || h.entries.has(key)) { if (held.holdId) await economyHooks.escrow?.release(pid, held.holdId, 'Heist: already over'); return { reply: `${nameOf(row, ev)}, that heist is already over.` }; }
+        h.entries.set(key, { key, row, name: nameOf(row, ev), bet, holdId: held.holdId });
         h.platforms.add(ev.platform);
         return { reply: `${nameOf(row, ev)} joined the heist with ${formatPoints(bet)} ${cur} (${h.entries.size} in the crew).` };
     }
@@ -291,7 +334,10 @@ export function createGames({ store, viewersRef, io = null, logger = null, now =
         const paid = [];
         for (const e of r.entries.values()) {
             const cost = r.cost * e.tickets;
-            if (cost) {
+            if (e.holds?.length) {
+                // Held when the tickets were bought (Wave G): keep them now.
+                for (const id of e.holds) await economyHooks.escrow?.commit(pid, id);
+            } else if (cost) {
                 const c = await change(pid, e.row, -cost, 'raffle', `${e.tickets} raffle ticket${e.tickets === 1 ? '' : 's'}`, `raffle (${by})`, true).catch(() => null);
                 if (!c?.ok) continue;
             }
@@ -309,6 +355,7 @@ export function createGames({ store, viewersRef, io = null, logger = null, now =
         if (!r) return { ok: false, error: 'No raffle is open.' };
         raffles.delete(profile.id);
         clearTimeout(r.timer);
+        for (const e of r.entries.values()) for (const id of e.holds || []) await economyHooks.escrow?.release(profile.id, id, 'Raffle cancelled');
         return { ok: true, text: 'The raffle was cancelled. Nobody paid for their tickets.' };
     }
     function raffleStatus(profileId) {
@@ -329,11 +376,20 @@ export function createGames({ store, viewersRef, io = null, logger = null, now =
         const total = Math.min(r.maxTickets, e.tickets + want);
         if (total === e.tickets) return { reply: `${e.name}, you have the most tickets allowed (${r.maxTickets}).` };
         const bal = await balance(pid, row);
-        if (r.cost * total > bal) return { reply: `${e.name}, ${total} ticket${total === 1 ? '' : 's'} cost ${formatPoints(r.cost * total)} ${cur} and you have ${formatPoints(bal)}.` };
+        const extra = r.cost * (total - e.tickets);
+        const owed = e.holds?.length ? extra : r.cost * total;
+        if (owed > bal) return { reply: `${e.name}, ${total} ticket${total === 1 ? '' : 's'} cost ${formatPoints(r.cost * total)} ${cur} and you have ${formatPoints(bal + (e.holds?.length ? r.cost * e.tickets : 0))}.` };
+        let held = false;
+        if (extra > 0 && (e.holds?.length || !e.tickets)) {
+            // Wave G: with the escrow table, the tickets are paid (held) now and given back if the raffle is cancelled.
+            const h = await holdStake(pid, row, extra, 'raffle', `${total - e.tickets} raffle ticket${total - e.tickets === 1 ? '' : 's'}`, ev.user.login);
+            if (!h.ok) return { reply: `${e.name}, you have ${formatPoints(h.balance)} ${cur}.` };
+            if (h.holdId) { if (raffles.get(pid) !== r) { await economyHooks.escrow?.release(pid, h.holdId, 'Raffle already drawn'); return { reply: 'That raffle just closed. Your points went back.' }; } e.holds = [...(e.holds || []), h.holdId]; held = true; }
+        }
         e.tickets = total;
         r.entries.set(key, e);
         r.platforms.add(ev.platform);
-        return { reply: `${e.name} has ${total} ticket${total === 1 ? '' : 's'}${r.cost ? ` (${formatPoints(r.cost * total)} ${cur}, paid at the draw)` : ''}.` };
+        return { reply: `${e.name} has ${total} ticket${total === 1 ? '' : 's'}${r.cost ? ` (${formatPoints(r.cost * total)} ${cur}, ${held || e.holds?.length ? 'held until the draw' : 'paid at the draw'})` : ''}.` };
     }
     async function raffleCmd(pid, profile, ev, args, cur) {
         const sub = String(args[0] || '').toLowerCase();

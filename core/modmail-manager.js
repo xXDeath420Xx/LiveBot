@@ -255,7 +255,7 @@ async function postToLogChannel(guild, cfg, payload) {
     try {
         const channel = await guild.channels.fetch(cfg.log_channel_id).catch(() => null);
         if (!channel?.isTextBased()) {
-            logger.warn('[Modmail] Log channel missing or not text-based', { guildId: guild.id, channelId: cfg.log_channel_id });
+            logger.debug('[Modmail] Log channel missing or not text-based', { guildId: guild.id, channelId: cfg.log_channel_id });
             return;
         }
         await channel.send({ allowedMentions: { parse: [] }, ...payload });

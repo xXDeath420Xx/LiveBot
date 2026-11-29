@@ -41,7 +41,7 @@ export default {
         },
     ],
     notes: [
-        'Birthdays are announced at midnight New York time (America/New_York) for every server. The birthday role is taken back 24 hours after the announcement.',
+        'Birthdays are announced at midnight in the server\'s own time zone (Core settings), or New York time (America/New_York) if none is set. Birthday cards open 14 days before. The birthday role is taken back 24 hours after the announcement.',
         'A 29 February birthday is announced on 28 February in years without a 29th.',
         '`/engage birthday setup` only changes what you give it: leaving out `role:` or `message:` keeps the role and message already saved.',
         'Starboard posts from age-restricted channels only go to boards in age-restricted channels.',

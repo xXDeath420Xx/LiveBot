@@ -1,0 +1,54 @@
+<%#
+  GET /stream/bot/page/:key/effects (dashboard/routes/studio-web-effects.js), public, no sign-in: a streamer's Effect board (Wave C).
+  Read-only; no viewer data, no tokens. Shown only while the public channel page and the board's public listing are on. YouTube
+  viewers can look but cannot spend points (the page says so when a YouTube channel is linked).
+  Locals: view { name, pageUrl, open, paused, on, when, command, surprise, effects[], queued, youtubeLinked, youtubeNote }.
+%>
+<!DOCTYPE html>
+<html data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>" lang="en">
+<head>
+<%- include('partials/site-head', { title: view.name + ' · Effect board · CertiFried', description: 'The effects viewers can set off on ' + view.name + '\'s stream.', noindex: true }) %>
+    <link rel="stylesheet" href="/css/cf-settings.css">
+    <link rel="stylesheet" href="/css/studio-web.css">
+    <link rel="stylesheet" href="/css/studio-web-effects.css">
+</head>
+<body class="cfs-body cf-site">
+<%- include('partials/site-header', { user: locals.user || null }) %>
+<main id="main-content" class="cf-main" tabindex="-1">
+<div class="cf-page sw-page">
+    <div class="cf-page-head">
+        <div>
+            <h1 class="cf-page-title"><%= view.name %>: Effect board</h1>
+            <p class="cf-page-sub"><% if (!view.on) { %>The board is closed right now.<% } else if (view.paused) { %>The board is paused for a moment.<% } else { %>Open<%= view.when === 'live' ? ' while the stream is live' : '' %>.<% } %>
+                Type <code>!<%= view.command %> word</code> in chat<% if (view.effects.some((e) => e.reward)) { %>, or redeem the effect's channel point reward<% } %>.<% if (view.queued) { %> <%= view.queued %> waiting.<% } %></p>
+            <p class="swb-links"><a href="<%= view.pageUrl %>">Chat commands and stream info</a></p>
+        </div>
+    </div>
+
+    <% if (view.youtubeLinked) { %><p class="sw-pun-note"><%= view.youtubeNote %></p><% } %>
+
+    <section class="cf-section" aria-labelledby="pb-title">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="pb-title">Effects</h2>
+            <p class="cf-section-desc">Prices are loyalty points, earned by watching and chatting on Twitch and Kick. Nothing here costs money.<% if (view.surprise != null) { %> <code>!<%= view.command %> random</code> picks one for <%= view.surprise.toLocaleString('en-US') %> points.<% } %></p></div></header>
+        <% if (!view.effects.length) { %>
+        <div class="cf-state cf-state--compact"><p class="cf-state-title">No effects yet.</p></div>
+        <% } else { %>
+        <div class="fx-grid">
+            <% view.effects.forEach((e) => { %>
+            <article class="fx-card<%= e.available ? '' : ' is-off' %>">
+                <h3><%= e.name %></h3>
+                <p><code>!<%= view.command %> <%= e.key %><%= e.options.length ? ' choice' : '' %><%= e.maxQuantity > 1 ? ' [number]' : '' %></code></p>
+                <% if (e.description) { %><p><%= e.description %></p><% } %>
+                <% if (e.options.length) { %><p>Choices: <%= e.options.join(', ') %></p><% } %>
+                <p><% if (e.price != null) { %><span class="fx-price"><%= e.price.toLocaleString('en-US') %> points</span><% } %><% if (e.price != null && e.reward) { %> · <% } %><% if (e.reward) { %>channel point reward<% } %><% if (e.maxQuantity > 1) { %> · up to <%= e.maxQuantity %> at once<% } %></p>
+                <% if (!e.available) { %><p class="fx-muted">Not available right now.</p><% } else if (e.cooldownLeft) { %><p class="fx-muted">Cooling down, <%= e.cooldownLeft %> s.</p><% } %>
+            </article>
+            <% }) %>
+        </div>
+        <% } %>
+    </section>
+</div>
+</main>
+<%- include('partials/site-footer') %>
+</body>
+</html>

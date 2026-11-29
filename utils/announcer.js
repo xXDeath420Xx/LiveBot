@@ -313,7 +313,7 @@ async function clearDeadAnnouncementChannel(subContext, targetChannelId, guildDe
                 [subContext.guild_id, subContext.streamer_id, targetChannelId]
             );
             if (result.affectedRows > 0) {
-                logger.warn(`[Announcer] Cleared deleted announcement channel ${targetChannelId} from subscription (the server default takes over)`, {
+                logger.info(`[Announcer] Cleared deleted announcement channel ${targetChannelId} from subscription (the server default takes over)`, {
                     guildId: subContext.guild_id, streamerId: subContext.streamer_id, category: 'announcer'
                 });
             }
@@ -343,7 +343,9 @@ function logDeadChannelOnce(guildId, channelId) {
     const key = `${guildId}:${channelId}`;
     if (deadChannelsLogged.has(key)) return;
     deadChannelsLogged.add(key);
-    logger.warn(`[Announcer] Announcement channel ${channelId} was deleted in ${guildId} (Unknown Channel). Go-lives for it are skipped until an admin picks another channel; the server's dashboard shows a setup warning.`, {
+    // DEBUG, not WARN (2026-11-23): a deleted channel is the server's own setup and its dashboard shows the warning. As a
+    // WARN it raised a [NewError] line per such server after every deploy.
+    logger.debug(`[Announcer] Announcement channel ${channelId} was deleted in ${guildId} (Unknown Channel). Go-lives for it are skipped until an admin picks another channel; the server's dashboard shows a setup warning.`, {
         guildId, channelId, category: 'announcer'
     });
 }

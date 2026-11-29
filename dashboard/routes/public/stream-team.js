@@ -13,6 +13,7 @@ import logger from '../../../utils/logger.js';
 import { resolveStreamerIdentity } from '../../../utils/platforms/resolve-identity.js';
 import { parseOptions } from '../../../core/form-questions.js';
 import { logFeatureEvent, userLabel } from '../../../core/feature-log.js';
+import { panelStaffRoleIds, splitExistingRoles } from '../../../core/ticket-rules.js';
 import { requireTurnstile } from '../../../utils/turnstile.js';
 
 /**
@@ -227,10 +228,14 @@ router.post('/apply', applyLimiter, requireTurnstile, async (req, res) => {
                 ]
             });
         }
-        // support_role_id is '' (empty) for this panel → skipped.
-        if (panel.support_role_id) {
+        // Every staff role of the panel (support_role_id + support_role_ids, migration 514) that the server
+        // still has; support_role_id is '' (empty) for this panel, so usually none.
+        const { kept: staffRoleIds, dropped } = splitExistingRoles(panelStaffRoleIds(panel), guild);
+        if (dropped.length) logger.warn(`[stream-team] support role(s) no longer in the server, skipped: ${dropped.join(', ')}`, { guildId, category: 'tickets' });
+        for (const roleId of staffRoleIds) {
             permissionOverwrites.push({
-                id: panel.support_role_id,
+                id: roleId,
+                type: 0, // role
                 allow: [
                     PermissionsBitField.Flags.ViewChannel,
                     PermissionsBitField.Flags.SendMessages,

@@ -1,0 +1,4 @@
+[
+ {"_id":"61a000000000000000000001","name":"tips","enabled":true,"chatLines":3,"messages":["Tips keep the lights on: example.com/tip","Want a song? Use !sr"],"interval":{"online":20,"offline":60},"onlineEnabled":true,"offlineEnabled":false},
+ {"_id":"61a000000000000000000002","name":"discord","enabled":false,"chatLines":0,"messages":["Discord: example.com/discord"],"interval":{"online":30,"offline":30},"onlineEnabled":true,"offlineEnabled":true}
+]

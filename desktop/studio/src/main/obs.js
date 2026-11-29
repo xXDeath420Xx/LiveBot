@@ -15,6 +15,9 @@
  * obs.stream_stopped, obs.recording_started, obs.recording_stopped, obs.recording_paused, obs.recording_resumed,
  * obs.replay_saved, obs.virtualcam_started, obs.virtualcam_stopped.
  *
+ * 0.2.23 (Wave F, gap #38): obs.setMeters(on) asks OBS for its audio level meters (InputVolumeMeters, a high-volume event
+ * OBS sends only when asked) while an audio trigger needs them, and stops them again; 'meters' ([{ input, db }]) carries them.
+ *
  * Unreachable OBS (not running yet) is retried every 2 to 30 seconds. A wrong password is not retried until the
  * settings change, so OBS's own log is not filled with failed logins.
  */
@@ -36,6 +39,7 @@ const OUTPUT_EVENTS = {
     VirtualcamStateChanged: { OBS_WEBSOCKET_OUTPUT_STARTED: 'obs.virtualcam_started', OBS_WEBSOCKET_OUTPUT_STOPPED: 'obs.virtualcam_stopped' },
 };
 
+const { metersToLevels } = require('./audio-levels');
 const clip = (s) => String(s ?? '').slice(0, CAPS.name);
 
 function createObs({ OBSWebSocket, EventSubscription, logger = null, getPassword = () => null, retry = { min: 2000, max: 30000 } } = {}) {
@@ -50,6 +54,8 @@ function createObs({ OBSWebSocket, EventSubscription, logger = null, getPassword
     let refreshTimer = null;
     let generation = 0;
     let snap = emptySnap();
+    let wantMeters = false;
+    const subscriptions = () => (EventSubscription?.All || 0) | (wantMeters ? (EventSubscription?.InputVolumeMeters || 65536) : 0);
     const log = (lvl, m, meta) => { try { logger?.[lvl]?.(`[obs] ${m}`, meta); } catch { /* ignore */ } };
 
     function emptySnap() {
@@ -103,7 +109,7 @@ function createObs({ OBSWebSocket, EventSubscription, logger = null, getPassword
         wireEvents(c, gen);
         try {
             const password = getPassword() || undefined;
-            await c.connect(`ws://${cfg.host}:${cfg.port}`, password, { rpcVersion: 1, eventSubscriptions: EventSubscription?.All });
+            await c.connect(`ws://${cfg.host}:${cfg.port}`, password, { rpcVersion: 1, eventSubscriptions: subscriptions() });
         } catch (e) {
             if (gen !== generation) return;
             const code = Number(e?.code);
@@ -150,6 +156,7 @@ function createObs({ OBSWebSocket, EventSubscription, logger = null, getPassword
             if (gen !== generation) return;
             em.emit('event', { type: 'obs.replay_saved', metadata: { file: d?.savedReplayPath ? path.basename(String(d.savedReplayPath)).slice(0, 200) : null } });
         });
+        c.on('InputVolumeMeters', (d) => { if (gen === generation && wantMeters) em.emit('meters', metersToLevels(d)); });
         c.on('StudioModeStateChanged', (d) => { if (gen === generation) snap.studioMode = !!d?.studioModeEnabled; });
         for (const evName of REFRESH_ON) {
             if (evName === 'CurrentProgramSceneChanged') continue;
@@ -220,6 +227,15 @@ function createObs({ OBSWebSocket, EventSubscription, logger = null, getPassword
             if (changed || status === 'auth_failed' || status === 'off') { attempt = 0; connect(); }
         },
         reconnect() { attempt = 0; connect(); },
+        /** 0.2.23: level meters on or off (only re-identifies when it changes). */
+        setMeters(on) {
+            const next = !!on;
+            if (next === wantMeters) return false;
+            wantMeters = next;
+            if (client && status === 'connected') client.reidentify({ eventSubscriptions: subscriptions() }).catch((e) => log('debug', 'reidentify failed', { error: e?.message }));
+            return true;
+        },
+        get meters() { return wantMeters; },
         stop() { cfg = { ...cfg, enabled: false }; teardown(); setStatus('off'); },
         async call(type, data) {
             if (!client || status !== 'connected') { const e = new Error('OBS is not connected'); e.code = 'obs_not_connected'; throw e; }

@@ -76,6 +76,8 @@ export const FEATURES = Object.freeze({
   events:          { label: 'Events & schedules',     replacement: '/schedule',               kind: 'manual' },
   forms:           { label: 'Applications & forms',   replacement: '/support forms',          kind: 'manual' },
   temp_voice:      { label: 'Temporary voice rooms',  replacement: '/voice',                  kind: 'manual' },
+  auto_publish:    { label: 'Auto-publish announcements', replacement: '/alerts autopublish',   kind: 'config' },
+  role_lists:      { label: 'Role member lists',      replacement: '/server role members',    kind: 'standing' },
 });
 
 /** The single source of truth. Order is irrelevant; lookup is by index built below. */
@@ -151,6 +153,12 @@ const CATALOG = [
   { name: 'Pingcord', ids: ['282286160494067712'], aliases: [/^pingcord/i], features: ['streams'], coverage: 'full' },
   { name: 'Nova', aliases: [/^nova\b/i], features: ['streams'], coverage: 'full' },
   {
+    name: 'Lurker.tv', ids: ['377796671113003008'], aliases: [/^lurker\b/i],
+    features: ['streams'], coverage: 'partial',
+    why: 'the live role and the go-live announcements come across through auto-track. Lurker\'s lurk '
+      + 'points and levels do not, on purpose: they are its own reward system and are not carried over.',
+  },
+  {
     name: 'StreamElements', aliases: [/^streamelements/i], features: ['streams'], coverage: 'partial',
     why: 'the Discord live alert comes across. Everything StreamElements does on the TWITCH side — '
       + 'overlays, alerts, loyalty points — is not a Discord feature and stays where it is.',
@@ -160,10 +168,16 @@ const CATALOG = [
   {
     name: 'Ticket Tool', ids: ['557628352828014614'], aliases: [/^ticket ?tool/i],
     features: ['tickets'], coverage: 'full',
-    why: 'panels, categories, transcripts and staff roles all come across. Existing OPEN tickets do '
+    why: 'panels, numbering, several staff roles, claiming, a per-member open-ticket limit and '
+      + 'transcripts (also sent to the opener by DM) all come across, and a closed ticket can be renamed and '
+      + 'moved to a closed category with Transcript, Reopen and Delete buttons. Existing OPEN tickets do '
       + 'not migrate — close them, or leave the old bot until they are closed.',
   },
   { name: 'Tickety', aliases: [/^tickety/i], features: ['tickets'], coverage: 'full' },
+  {
+    name: 'Tickets', ids: ['508391840525975553'], aliases: [/^tickets$/i], features: ['tickets'], coverage: 'full',
+    why: 'Tickets shut down in March 2025, so it has not opened a ticket since. /support panel does what it did.',
+  },
   { name: 'Sesh', ids: ['616754792965865495'], aliases: [/^sesh\b/i], features: ['events'], coverage: 'partial',
     why: 'we schedule and announce events. sesh\'s RSVP polling and calendar sync do not come across.' },
 
@@ -176,6 +190,11 @@ const CATALOG = [
   { name: 'OwO', ids: ['408785106942164992'], aliases: [/^owo$/i], features: ['owo'], coverage: 'full' },
   { name: 'CannaFriend', ids: ['1071983600729346208'], aliases: [/^cannafriend/i], features: ['cannabis'], coverage: 'full' },
   { name: 'Sx Bot', ids: ['696870234262339614'], aliases: [/^sx ?bot/i], features: ['emoji'], coverage: 'full' },
+  { name: 'Auto Publisher', ids: ['739823232651100180'], aliases: [/^auto ?publisher/i], features: ['auto_publish'], coverage: 'full',
+    why: '/alerts autopublish publishes new posts in every announcement channel, or only the ones you pick.' },
+  { name: 'MemberList', ids: ['674885857458651161'], aliases: [/^member ?list/i], features: ['role_lists'], coverage: 'full',
+    why: '/server role info shows a role, and /server role members lists everyone with any of up to five roles, '
+      + 'paged with buttons.' },
   { name: 'Nightbot', ids: ['83010416610906112'], aliases: [/^nightbot/i], features: ['custom_commands'], coverage: 'full' },
   { name: 'Throne Integration', ids: ['1437489496680828968'], aliases: [/^throne/i], features: ['throne'], coverage: 'full' },
   { name: 'FreeStuff', ids: ['672822334641537041'], aliases: [/^freestuff/i], features: ['free_games'], coverage: 'full' },

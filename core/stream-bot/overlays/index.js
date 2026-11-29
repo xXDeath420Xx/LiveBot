@@ -137,7 +137,7 @@ export async function attachOverlays(box, { onRequest = null } = {}) {
     if (onRequest) {
         hub.use({ onRequest: (conn, method, params) => (String(method).startsWith('overlays.') ? service.onStudioRequest(conn, method, params) : onRequest(conn, method, params)) });
     }
-    return { service, ostore, media, images };
+    return { service, ostore, media, images, emotes };   // emotes: Wave D's emote rain reads the same 7TV / BTTV / FFZ lists
 }
 
 export default { attachOverlays, piperSynthesizer };

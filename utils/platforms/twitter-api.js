@@ -1,6 +1,7 @@
 import axios from 'axios';
 import { XMLParser } from 'fast-xml-parser';
 import logger from '../logger.js';
+import { fetchViaXFallback } from '../../core/feeds/x-fallback.js';
 
 // Tweets come from FxTwitter's profile timeline (fetchViaFxTimeline). The public Nitter mirrors this used to fall back
 // to are all gone (2026-11-22 audit: every one failed on every try, adding 5 timed-out requests to each FxTwitter
@@ -326,11 +327,20 @@ async function getUserTweets(username, count = 10) {
 }
 
 /**
- * Tweets plus whether the fetch worked: { tweets, ok, source, error }. `maxAgeMs` caps how old a cached answer
- * may be (the adaptive X poller asks for fresher data than the 2-minute default when an account is hot).
+ * Tweets plus whether the fetch worked: { tweets, ok, source, error, fallback }. `maxAgeMs` caps how old a cached
+ * answer may be (the adaptive X poller asks for fresher data than the 2-minute default when an account is hot).
+ *
+ * The chain (2026-11-23, x-fallback-research.md §4): cache -> FxTwitter (its retries) -> the X cookie fallback
+ * (core/feeds/x-fallback.js: only when FxTwitter FAILED, switched on, configured and within its rate budget) ->
+ * TWITTER_RSS_MIRRORS (normally empty) -> skip. `source` says which one served: cache | fxtwitter | x-web | rss | none;
+ * on a skip, `fallback` is the fallback's reason (fallback_disabled, fallback_rate_budget, fallback_session_invalid...).
+ * `chain` replaces the three sources (tests).
  */
-async function getUserTweetsDetailed(username, count = 10, { maxAgeMs = CACHE_DURATION } = {}) {
+async function getUserTweetsDetailed(username, count = 10, { maxAgeMs = CACHE_DURATION, chain = null } = {}) {
     username = username.replace(/^@/, '').toLowerCase();
+    const fxFetch = chain?.fx || fetchFxTimelineDetailed;
+    const fallbackFetch = chain?.fallback || fetchViaXFallback;
+    const rssFetch = chain?.rss || (RSS_SOURCES.length ? fetchViaRSS : null);
 
     // Check cache
     const cached = userCache.get(`tweets:${username}`);
@@ -338,20 +348,32 @@ async function getUserTweetsDetailed(username, count = 10, { maxAgeMs = CACHE_DU
         logger.debug(`[Twitter API] Using cached tweets for ${username}`);
         return { tweets: cached.data, ok: true, source: 'cache' };
     }
-
-    // FxTwitter first; RSS mirrors only when TWITTER_RSS_MIRRORS names some
-    const fx = await fetchFxTimelineDetailed(username, count);
-    let tweets = fx.tweets;
-    let source = 'fxtwitter';
-    if (!tweets.length && RSS_SOURCES.length) { tweets = await fetchViaRSS(username, count); source = 'rss'; }
-    if (tweets && tweets.length > 0) {
-        userCache.set(`tweets:${username}`, { data: tweets, timestamp: Date.now() });
+    const served = (tweets, source) => {
+        if (tweets.length) userCache.set(`tweets:${username}`, { data: tweets, timestamp: Date.now() });
         return { tweets, ok: true, source };
+    };
+
+    const fx = await fxFetch(username, count);
+    if (fx.tweets.length) return served(fx.tweets, 'fxtwitter');
+
+    // FxTwitter failed: the cookie fallback (it decides itself whether it may send anything)
+    let fb = null;
+    if (!fx.ok) {
+        try { fb = await fallbackFetch(username, count); } catch { fb = { ok: false, tweets: [], reason: 'fallback_upstream_error' }; }
+        if (fb?.ok) return served(fb.tweets || [], 'x-web');
+    }
+
+    // RSS mirrors only when TWITTER_RSS_MIRRORS names some (also for an empty FxTwitter answer, as before)
+    if (rssFetch) {
+        const rss = await rssFetch(username, count);
+        if (rss && rss.length > 0) return served(rss, 'rss');
     }
 
     // An account with no posts at all answers 200 with an empty list: that is not a failure.
-    if (!fx.ok && fx.status !== 404) logger.warn(`[Twitter API] Could not fetch tweets for ${username}`);
-    return { tweets: [], ok: fx.ok, source, status: fx.status, soft: fx.status === 404, error: fx.ok ? null : `FxTwitter ${fx.status}` };
+    if (fx.ok) return { tweets: [], ok: true, source: 'fxtwitter' };
+    if (fx.status !== 404) logger.warn(`[Twitter API] Could not fetch tweets for ${username}`);
+    const why = fb?.reason || 'fallback_not_tried';
+    return { tweets: [], ok: false, source: 'none', status: fx.status, soft: fx.status === 404, fallback: why, error: `FxTwitter ${fx.status}; ${why}` };
 }
 
 /**

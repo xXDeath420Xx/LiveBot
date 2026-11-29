@@ -1,0 +1,66 @@
+<%#
+  GET /studio/web/rewards (dashboard/routes/studio-web-effects.js), signed in. Wave C (gap #9): channel point rewards on Twitch and
+  Kick: create, change and delete the ones CertiFried made (the others are listed read-only), and rules that switch rewards on and off
+  (live, offline, category, title word, or a group from chat). /js/studio-web/rewards.js uses /stream/bot/api/rewards*.
+%>
+<!DOCTYPE html>
+<html data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>" lang="en">
+<head>
+<%- include('partials/site-head', { title: 'Channel point rewards · Studio Web · CertiFried', description: 'Create, change and delete channel point rewards on Twitch and Kick.', noindex: true }) %>
+    <link rel="stylesheet" href="/css/cf-settings.css">
+    <link rel="stylesheet" href="/css/studio-web.css">
+    <link rel="stylesheet" href="/css/studio-web-effects.css">
+</head>
+<%- include('partials/studio-web-page-open', { current: 'rewards', swTitle: 'Channel point rewards',
+    swSub: 'Make and manage your Twitch and Kick rewards here. Twitch and Kick only let the app that made a reward change it, so rewards made elsewhere are listed but locked.' }) %>
+
+    <p class="swb-links"><a href="/studio/web/effects">Effect board</a> · <a href="/studio/web/live">Redemptions (Activity and chat)</a> · <a href="/stream/bot/automations">Automations</a></p>
+
+    <section class="cf-section" aria-labelledby="rw-tw-title">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="rw-tw-title">Twitch</h2>
+            <p class="cf-section-desc">Up to 50 rewards. A name is up to 45 characters.</p></div>
+            <div class="cf-section-actions"><button type="button" class="btn btn-primary btn-sm" id="rw-tw-add" disabled>New reward</button></div></header>
+        <p class="cf-status-line sw-pun-note" id="rw-tw-note" role="status" hidden><span id="rw-tw-note-text"></span> <a href="/stream/bot/connections">Open Connections</a></p>
+        <div class="cf-rows" id="rw-tw"><div class="cf-state cf-state--compact"><p class="cf-state-title">Loading…</p></div></div>
+    </section>
+
+    <section class="cf-section" aria-labelledby="rw-kick-title">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="rw-kick-title">Kick</h2>
+            <p class="cf-section-desc">Up to 50 rewards. A name is up to 50 characters. Kick rewards have no cooldowns or limits per stream.</p></div>
+            <div class="cf-section-actions"><button type="button" class="btn btn-primary btn-sm" id="rw-kick-add" disabled>New reward</button></div></header>
+        <p class="cf-status-line sw-pun-note" id="rw-kick-note" role="status" hidden><span id="rw-kick-note-text"></span> <a href="/stream/bot/connections">Open Connections</a></p>
+        <div class="cf-rows" id="rw-kick"><div class="cf-state cf-state--compact"><p class="cf-state-title">Loading…</p></div></div>
+    </section>
+
+    <section class="cf-section" aria-labelledby="rw-form-title" id="rw-form-box" hidden>
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="rw-form-title">New reward</h2></div></header>
+        <form id="rw-form" novalidate>
+            <div class="cf-rows">
+                <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="rw-title">Name</label></div><div class="cf-row-control"><input id="rw-title" maxlength="50" required></div></div>
+                <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="rw-cost">Cost</label></div><div class="cf-row-control"><div class="cf-input-unit"><input id="rw-cost" type="number" min="1" value="100"><span class="cf-unit">channel points</span></div></div></div>
+                <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="rw-prompt">Description</label></div><div class="cf-row-control"><input id="rw-prompt" maxlength="200"></div></div>
+                <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="rw-input">Viewer types a message</label></div><div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="rw-input"></div></div>
+                <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="rw-skip">Skip the request queue</label><p class="cf-row-desc">Leave off for rewards linked to an effect, so a failed effect gives the points back.</p></div><div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="rw-skip"></div></div>
+                <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="rw-color">Colour</label></div><div class="cf-row-control"><input id="rw-color" type="color" value="#9146ff"></div></div>
+                <div class="cf-row rw-tw-only"><div class="cf-row-text"><label class="cf-row-label" for="rw-cooldown">Cooldown</label><p class="cf-row-desc">0 for none.</p></div><div class="cf-row-control"><div class="cf-input-unit"><input id="rw-cooldown" type="number" min="0" max="604800" value="0"><span class="cf-unit">s</span></div></div></div>
+                <div class="cf-row rw-tw-only"><div class="cf-row-text"><label class="cf-row-label" for="rw-max">Most per stream</label><p class="cf-row-desc">In all, then per viewer. 0 for no limit.</p></div>
+                    <div class="cf-row-control sw-inline-tools"><input id="rw-max" type="number" min="0" value="0" aria-label="Most per stream"><input id="rw-maxuser" type="number" min="0" value="0" aria-label="Most per viewer per stream"></div></div>
+                <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="rw-enabled">On</label></div><div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="rw-enabled" checked></div></div>
+            </div>
+            <div class="cf-section-foot"><span class="cf-status-line" id="rw-form-status" role="status" aria-live="polite"></span>
+                <button type="button" class="btn btn-secondary" id="rw-cancel">Cancel</button><button type="submit" class="btn btn-primary">Save the reward</button></div>
+        </form>
+    </section>
+
+    <section class="cf-section" aria-labelledby="rw-rules-title">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="rw-rules-title">Switch rewards on and off by themselves</h2>
+            <p class="cf-section-desc">Only rewards CertiFried made. Checked when you go live, end the stream, or change the title or category. A group is switched from chat by a moderator with <code>!rewards on name</code> and <code>!rewards off name</code>, or by an automation.</p></div></header>
+        <div class="cf-rows" id="rw-rules"></div>
+        <div class="cf-rows">
+            <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="rw-chat">Moderators may switch groups from chat</label></div><div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="rw-chat"></div></div>
+        </div>
+        <div class="cf-rows" id="rw-groups"></div>
+        <div class="cf-section-foot"><span class="cf-status-line" id="rw-rules-status" role="status" aria-live="polite"></span><button type="button" class="btn btn-primary" id="rw-rules-save">Save the rules</button></div>
+    </section>
+
+<%- include('partials/studio-web-page-close', { swScript: 'rewards.js' }) %>

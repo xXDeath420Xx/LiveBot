@@ -12,6 +12,7 @@
  */
 import logger from '../utils/logger.js';
 import { displayNameFor } from '../utils/display-name.js';
+import { isIgnoredChannel } from '../core/protection-exempt.js';
 
 // Guilds where the rickroll filter is active.
 const RICKROLL_GUILDS = new Set([
@@ -57,6 +58,8 @@ export default {
 
     const id = findRickrollId(content);
     if (!id) return;
+    // Channels and categories on the protection ignore list (core/protection-exempt.js).
+    if (await isIgnoredChannel(message.channel)) return;
 
     try {
       await message.delete();

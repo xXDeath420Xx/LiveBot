@@ -47,14 +47,14 @@ const modRoleColor = (r) => (r && r.hexColor && r.hexColor !== '#000000') ? r.he
         <header class="cf-section-head">
             <div>
                 <h2 class="cf-section-title" id="mod-config-title">Log and mute role</h2>
-                <p class="cf-section-desc">Where moderation actions are recorded, and the role the bot uses when it mutes someone.</p>
+                <p class="cf-section-desc">Where moderation actions are recorded and announced, and the role the bot uses when it mutes someone.</p>
             </div>
         </header>
         <form class="cf-rows" action="/manage/<%= guild.id %>/update-moderation" method="POST">
             <div class="cf-row">
                 <div class="cf-row-text">
                     <label class="cf-row-label" for="f-moderation-mod_log_channel_id">Moderation log channel</label>
-                    <p class="cf-row-desc" id="f-moderation-mod_log_channel_id-desc">Every warning, timeout, kick and ban is posted here.</p>
+                    <p class="cf-row-desc" id="f-moderation-mod_log_channel_id-desc">Every warning, timeout, kick and ban is posted here with this server's case number, as "Case 12 | Ban | name".</p>
                 </div>
                 <div class="cf-row-control">
                     <select id="f-moderation-mod_log_channel_id" class="form-select" name="mod_log_channel_id" aria-describedby="f-moderation-mod_log_channel_id-desc">
@@ -73,6 +73,15 @@ const modRoleColor = (r) => (r && r.hexColor && r.hexColor !== '#000000') ? r.he
                         <% (roles || []).forEach(r => { const sel = settings && String(settings.muted_role_id) === String(r.id); const above = typeof r.position === 'number' && r.position >= modBotTop; %><option value="<%= r.id %>" data-kind="role" data-color="<%= modRoleColor(r) %>"<%= sel ? ' selected' : '' %><%= above && !sel ? ' disabled' : '' %>><%= r.name %><%= above ? ' (above the bot)' : '' %></option>
                         <% }) %>
                     </select>
+                </div>
+            </div>
+            <div class="cf-row">
+                <div class="cf-row-text">
+                    <label class="cf-row-label" for="f-moderation-public_action_reply">Announce actions in the channel</label>
+                    <p class="cf-row-desc" id="f-moderation-public_action_reply-desc">Ban, kick, unban, timeout and warn commands also post a short line where they were used, such as "<b>name</b> was banned. Spamming". The moderator still gets the private confirmation.</p>
+                </div>
+                <div class="cf-row-control">
+                    <input class="cf-switch" type="checkbox" role="switch" id="f-moderation-public_action_reply" name="public_action_reply" aria-describedby="f-moderation-public_action_reply-desc" <%= settings && Number(settings.public_action_reply || 0) ? 'checked' : '' %>>
                 </div>
             </div>
             <div class="cf-section-foot">
@@ -481,11 +490,12 @@ const modRoleColor = (r) => (r && r.hexColor && r.hexColor !== '#000000') ? r.he
             <div class="cf-table-wrap">
                 <table class="cf-table cf-table--stack">
                     <thead>
-                        <tr><th scope="col">Member</th><th scope="col">Moderator</th><th scope="col">Action</th><th scope="col">Reason</th><th scope="col">Date</th></tr>
+                        <tr><th scope="col">Case</th><th scope="col">Member</th><th scope="col">Moderator</th><th scope="col">Action</th><th scope="col">Reason</th><th scope="col">Date</th></tr>
                     </thead>
                     <tbody>
                         <% infractions.forEach(infraction => { const t = String(infraction.type || '').toLowerCase(); %>
                         <tr>
+                            <td data-label="Case"><span class="mod-date"><%= infraction.case_number ? infraction.case_number : '' %></span></td>
                             <td data-label="Member">
                                 <div class="mod-user-info">
                                     <%- include('_user-cell', { cfUser: infraction.user || null, cfUserId: infraction.user_id, cfUserName: infraction.user_tag || null }) %>

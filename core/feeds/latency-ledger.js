@@ -216,8 +216,71 @@ export async function knownIds(platform, channelId, sourceIds, { db } = {}) {
 /**
  * A go-live post (stream-manager makes it and dedupes it itself; this only records it).
  * sourceId is `<streamer_id>:<started_at seconds>` so each broadcast is one row per channel.
+ * note 'cooldown': the post was held back by stream-manager's re-announcement cooldown (core/feeds/reannounce-cooldown.js);
+ * its total_ms is the cooldown, not pipeline latency, so the GoLiveSlow p95 (jobs/go-live-speed-watch.js) leaves it out
+ * and its log line carries delay="cooldown" for the Grafana go-live panels.
+ * note 'catchup' (CATCHUP_NOTE, 2026-11-29): the stream was already live before we could have announced it (see
+ * goLiveCatchUp); its total_ms is how long it had been live, not pipeline latency. Left out the same way, log line
+ * delay="catchup" plus catchup="subscription" | "restart".
  */
-export async function recordGoLive({ platform, streamerId, startedAt, channelId, guildId, messageId, detectedAt, path }, { db } = {}) {
+export const COOLDOWN_NOTE = 'cooldown';
+export const CATCHUP_NOTE = 'catchup';
+
+/** When this process started: a stream that went live before it could not have been announced by it any sooner. */
+export const PROCESS_START_MS = Date.now();
+/**
+ * A restart catch-up needs the stream to have started at least this long before the process: a stream that began
+ * just before a restart (or a crash, or each start of a crash loop) is still timed, so a slow pipeline around
+ * restarts keeps showing in the p95 instead of hiding behind them.
+ */
+export const RESTART_GRACE_MS = 5 * 60_000;
+
+/**
+ * Pure: why a NEW go-live post is a catch-up rather than a timed go-live, or null when it is a real one.
+ *   'subscription'  the subscription (this server + channel) was created after the stream started: a streamer added
+ *                   while live (dashboard, team roster sync, auto-track). Incident 2026-11-29 02:50 UTC: seven Twitch
+ *                   streamers live for hours were added in one server; their first posts made the GoLiveSlow p95 332 min.
+ *   'restart'       the stream started more than RESTART_GRACE_MS before this process did (deploy, crash, restart):
+ *                   our downtime, not latency. Inside the grace it counts as a normal go-live.
+ * (stream-manager adds a third, 'filter': the subscription's category / title filter held the broadcast back until it
+ * matched; that needs its in-process memory of the held broadcast, so it is not decided here.)
+ * subscriptionCreatedAt: ms / Date / ISO, or null when unknown (rows older than migration 520, or before it ran).
+ */
+export function catchUpReason({ startedAt, subscriptionCreatedAt = null, processStartMs = PROCESS_START_MS, restartGraceMs = RESTART_GRACE_MS }) {
+    const started = toMs(startedAt);
+    if (!started) return null;
+    const created = toMs(subscriptionCreatedAt);
+    if (created && created > started) return 'subscription';
+    if (Number.isFinite(processStartMs) && started < processStartMs - restartGraceMs) return 'restart';
+    return null;
+}
+
+/**
+ * subscriptions.created_at (migration 520) as ms, or null: no id, column not there yet, no value (rows from before the
+ * migration) or a database error. UNIX_TIMESTAMP of the TIMESTAMP column is exact whatever the session time zone.
+ */
+export async function subscriptionCreatedMs(subscriptionId, { db } = {}) {
+    if (subscriptionId == null || subscriptionId === '') return null;
+    try {
+        const conn = db || await defaultDb();
+        const [rows] = await conn.execute(
+            'SELECT UNIX_TIMESTAMP(created_at) * 1000 AS created_ms FROM subscriptions WHERE subscription_id = ?', [String(subscriptionId)]);
+        const v = Array.isArray(rows) && rows[0] ? Number(rows[0].created_ms) : NaN;
+        return Number.isFinite(v) && v > 0 ? Math.round(v) : null;
+    } catch (err) {
+        if (err?.code !== 'ER_BAD_FIELD_ERROR') failOpen(err, 'subscriptionCreatedMs');
+        return null;
+    }
+}
+
+/** catchUpReason for a go-live post of this subscription (one indexed read, only for a NEW post). Never throws. */
+export async function goLiveCatchUp({ startedAt, subscriptionId }, { db, processStartMs = PROCESS_START_MS, restartGraceMs = RESTART_GRACE_MS } = {}) {
+    if (!toMs(startedAt)) return null;
+    const created = await subscriptionCreatedMs(subscriptionId, { db });
+    return catchUpReason({ startedAt, subscriptionCreatedAt: created, processStartMs, restartGraceMs });
+}
+
+export async function recordGoLive({ platform, streamerId, startedAt, channelId, guildId, messageId, detectedAt, path, note = null, catchUp = null }, { db } = {}) {
     const publishedMs = toMs(startedAt);
     // A sighting from before this broadcast started belongs to an earlier one: count it as seen now.
     if (publishedMs && toMs(detectedAt) && toMs(detectedAt) < publishedMs - 60_000) detectedAt = null;
@@ -230,11 +293,12 @@ export async function recordGoLive({ platform, streamerId, startedAt, channelId,
         const conn = db || await defaultDb();
         await conn.execute(
             `INSERT IGNORE INTO feed_latency_ledger
-               (platform, kind, source_id, channel_id, guild_id, path, status, published_ms, detected_ms, claimed_ms)
-             VALUES (?, 'live', ?, ?, ?, ?, 'claimed', ?, ?, ?)`,
-            [ref.platform, ref.sourceId, ref.channelId, ref.guildId, ref.path, ref.publishedMs, ref.detectedMs, Date.now()]);
+               (platform, kind, source_id, channel_id, guild_id, path, status, published_ms, detected_ms, claimed_ms, note)
+             VALUES (?, 'live', ?, ?, ?, ?, 'claimed', ?, ?, ?, ?)`,
+            [ref.platform, ref.sourceId, ref.channelId, ref.guildId, ref.path, ref.publishedMs, ref.detectedMs, Date.now(), clip(note, 120)]);
     } catch (err) { failOpen(err, 'goLive'); }
-    return markSent(ref, { messageId, db });
+    const extra = note ? { delay: note, ...(note === CATCHUP_NOTE && catchUp ? { catchup: catchUp } : {}) } : null;
+    return markSent(ref, { messageId, db, extra });
 }
 
 /**

@@ -3,6 +3,7 @@ import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
 import botManager from './bot-manager.js';
 import { themeColor } from './guild-theme.js';
+import { applyPanelEmbedExtras } from './reaction-role-embed.js';
 
 const LOG_TAG = '[ServerTransfer]';
 const SEND_DELAY = 500; // ms between message sends to avoid rate limits
@@ -327,6 +328,8 @@ async function transferReactionPanels(guildId, guild, customClient, progress) {
             if (panel.description) embed.setDescription(panel.description);
             if (panel.thumbnail_url) embed.setThumbnail(panel.thumbnail_url);
             if (panel.image_url) embed.setImage(panel.image_url);
+            // Author, title link and footer (migration 515), so a moved panel keeps its whole embed.
+            applyPanelEmbedExtras(embed, panel);
 
             // Build components based on interaction_type
             const components = [];

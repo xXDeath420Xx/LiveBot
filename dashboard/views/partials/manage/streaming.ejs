@@ -668,7 +668,7 @@ const stCanGive = Object.fromEntries(stRoles.map(r => [r.id, r.assignable]));
             <header class="cf-section-head">
                 <div>
                     <h2 class="cf-section-title" id="st-at-title">Auto-track mappings</h2>
-                    <p class="cf-section-desc">A fallback: when a member starts streaming on Twitch (seen through their Discord status), a streamer subscription is created for them. Members already covered by self-promo, a team or a manual subscription are skipped, so nobody is announced twice.</p>
+                    <p class="cf-section-desc">A fallback: when a member starts streaming on Twitch (seen through their Discord status), a streamer subscription is created for them. Members already covered by self-promo, a team or a manual subscription are skipped, so nobody is announced twice. A mapping can also cover YouTube (a Discord status pointing at YouTube) and Kick (members who linked a Kick channel through stream signup or self-promo; checked when you save and every few hours).</p>
                 </div>
             </header>
             <div class="cf-rows">
@@ -736,6 +736,12 @@ const stCanGive = Object.fromEntries(stRoles.map(r => [r.id, r.assignable]));
                                 <input type="number" id="at-minlevel-<%= config.auto_id %>" class="form-control" min="0" max="500" value="<%= Number(config.min_level) || 0 %>">
                             </div>
                         </div>
+                        <%# grant_streamer_role / track_youtube / track_kick (migration 517); absent columns read as today's behaviour. %>
+                        <div class="cf-check-grid" role="group" aria-label="Mapping <%= index + 1 %> options">
+                            <label class="cf-choice"><input type="checkbox" id="at-streamerrole-<%= config.auto_id %>"<%= (config.grant_streamer_role === undefined || config.grant_streamer_role === null || Number(config.grant_streamer_role)) ? ' checked' : '' %>><span>Give the "Streamer" role</span></label>
+                            <label class="cf-choice"><input type="checkbox" id="at-youtube-<%= config.auto_id %>"<%= Number(config.track_youtube) ? ' checked' : '' %>><span>Also YouTube</span></label>
+                            <label class="cf-choice"><input type="checkbox" id="at-kick-<%= config.auto_id %>"<%= Number(config.track_kick) ? ' checked' : '' %>><span>Also linked Kick channels</span></label>
+                        </div>
                     </div>
                     <% }); %>
                 <% } %>
@@ -786,6 +792,12 @@ const stCanGive = Object.fromEntries(stRoles.map(r => [r.id, r.assignable]));
                                 <span class="cf-field-hint">Members are only tracked once they reach this level. 0 tracks everyone.</span>
                             </div>
                         </div>
+                        <div class="cf-check-grid" role="group" aria-label="New mapping options">
+                            <label class="cf-choice"><input type="checkbox" name="grant_streamer_role" checked><span>Give the "Streamer" role</span></label>
+                            <label class="cf-choice"><input type="checkbox" name="track_youtube"><span>Also YouTube</span></label>
+                            <label class="cf-choice"><input type="checkbox" name="track_kick"><span>Also linked Kick channels</span></label>
+                        </div>
+                        <span class="cf-field-hint">"Streamer" role: the first time a member is tracked they get the server's role whose name contains "Streamer". Turn it off when that role is one members pick themselves.</span>
                     </div>
                     <div class="cf-section-foot">
                         <button type="submit" class="btn btn-primary">Add mapping</button>
@@ -2825,7 +2837,10 @@ document.getElementById('at-add-form')?.addEventListener('submit', async (e) => 
         live_role_id: e.target.live_role_id.value || null,
         delete_on_end: streamEnd.delete_on_end,
         edit_on_end: streamEnd.edit_on_end,
-        min_level: Number(e.target.min_level.value) || 0
+        min_level: Number(e.target.min_level.value) || 0,
+        grant_streamer_role: e.target.grant_streamer_role.checked,
+        track_youtube: e.target.track_youtube.checked,
+        track_kick: e.target.track_kick.checked
     };
     if (!body.announcement_channel_id) {
         atShowStatus('Please select a channel.', 'error');
@@ -2865,6 +2880,11 @@ async function atEdit(autoId) {
             edit_on_end: streamEnd.edit_on_end,
             min_level: Number(document.getElementById(`at-minlevel-${autoId}`)?.value) || 0
         };
+        // Sent only when the page has the switches, so nothing is reset by an older copy of this page.
+        for (const [key, id] of [['grant_streamer_role', 'at-streamerrole'], ['track_youtube', 'at-youtube'], ['track_kick', 'at-kick']]) {
+            const box = document.getElementById(`${id}-${autoId}`);
+            if (box) body[key] = box.checked;
+        }
         const res = await fetch(`/api/guilds/${atGuildId}/auto-track/configs/${autoId}`, {
             method: 'PATCH',
             headers: { 'Content-Type': 'application/json' },

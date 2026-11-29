@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <title>Overlay</title>
+    <link rel="stylesheet" href="pi.css">
+</head>
+<body>
+    <form id="settings">
+    <div class="row"><label for="overlay">Overlay</label><select id="overlay" data-setting="overlay" data-list="overlays" data-label-setting="overlayName" data-placeholder="Choose an overlay"></select></div>
+    <p class="hint" id="overlay-hint"></p>
+    <div class="row"><label for="action">On press</label><select id="action" data-setting="action" data-default="toggle"><option value="toggle">Hide or show</option><option value="hide">Hide</option><option value="show">Show</option><option value="reload">Reload</option></select></div>
+    <p class="hint">Works on the overlay in OBS and anywhere else it is open. Needs CertiFried Studio 0.2.23 or later.</p>
+    </form>
+    <div id="connection"></div>
+    <script src="pi.js"></script>
+</body>
+</html>

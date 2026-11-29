@@ -1,0 +1,29 @@
+<%#
+  GET /studio/web/editors/accept/:code (dashboard/routes/studio-web-wave-h.js), signed in. Wave H, gap #54: accept an editor invite.
+  /js/studio-web/editor-accept.js posts the code to /stream/bot/api/editors/accept. code is null when the invite is used or expired.
+%>
+<!DOCTYPE html>
+<html data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>" lang="en">
+<head>
+<%- include('partials/site-head', { title: 'Editor invite · Studio Web · CertiFried', description: 'Accept an invite to help edit a streamer\'s channel.', noindex: true }) %>
+    <link rel="stylesheet" href="/css/cf-settings.css">
+    <link rel="stylesheet" href="/css/studio-web.css">
+</head>
+<%- include('partials/studio-web-page-open', { current: 'editors', swTitle: 'Editor invite', swSub: 'Help a streamer with parts of their Studio Web.' }) %>
+
+    <section class="cf-section" aria-labelledby="swa-title">
+        <% if (code) { %>
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="swa-title"><%= ownerName %> invited you</h2>
+            <p class="cf-section-desc">You will be able to change: <%= areas.join(', ') %>. Your changes are logged with your name, and the streamer can remove your access at any time.</p></div></header>
+        <div class="cf-section-foot">
+            <span class="cf-status-line" id="swa-status" role="status" aria-live="polite"></span>
+            <button type="button" class="btn btn-primary" id="swa-accept" data-code="<%= code %>">Accept</button>
+            <a class="btn btn-secondary" href="/studio/web/editors" id="swa-go" hidden>Open Editors</a>
+        </div>
+        <% } else { %>
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="swa-title">This invite cannot be used</h2>
+            <p class="cf-section-desc">It was used already, it expired, or the streamer withdrew it. Ask them for a new link.</p></div></header>
+        <% } %>
+    </section>
+
+<%- include('partials/studio-web-page-close', { swScript: 'editor-accept.js' }) %>

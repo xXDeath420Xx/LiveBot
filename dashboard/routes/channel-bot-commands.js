@@ -16,13 +16,22 @@
 import pool from '../../utils/db.js';
 import logger from '../../utils/logger.js';
 import { invalidateChannelCache } from '../../services/certifried-bot/command-registry.js';
-import { clearAutoResponderCache } from '../../services/certifried-bot/auto-responder.js';
+import { clearAutoResponderCache, cleanRule, cleanPhraseLists } from '../../services/certifried-bot/auto-responder.js';
 import {
     validateCommandName, validateCommandResponse, validateCooldown,
     validateAliases, validateBoolean
 } from '../../utils/input-validation.js';
 
-const AR_MATCH_TYPES = ['contains', 'exact', 'starts', 'word'];
+const AR_MATCH_TYPES = ['contains', 'exact', 'starts', 'word', 'groups'];
+
+/** Wave B phrase groups: the rule a responder save carries (null when it has none). 'groups' needs an all-of or any-of phrase. */
+export function responderRule(body, matchType) {
+    const v = cleanRule(body?.rule);
+    if (v.errors.length) return { error: v.errors[0] };
+    const empty = !v.value.all.length && !v.value.any.length && !v.value.none.length;
+    if (matchType === 'groups' && !v.value.all.length && !v.value.any.length) return { error: 'A phrase group needs at least one phrase under "All of these" or "Any of these".' };
+    return { value: empty ? null : JSON.stringify(v.value) };
+}
 
 /** Built-in commands offered on the page. */
 export const BUILTIN_COMMANDS_SQL =
@@ -163,9 +172,12 @@ export function mountChannelCommandRoutes(router, { base, guard, resolve, create
         try {
             const o = await owned(req, res); if (!o) return;
             const [rows] = await pool.execute(
-                `SELECT id, trigger_text, match_type, response, cooldown, is_enabled, use_count
+                `SELECT id, trigger_text, match_type, response, cooldown, is_enabled, use_count, rule_json, last_match, last_fired_at
                  FROM tokes_auto_responders WHERE channel_id = ? ORDER BY id DESC`, [o.id]);
-            res.json({ responders: rows });
+            const [[ch]] = await pool.execute('SELECT features_enabled FROM tokes_channels WHERE id = ?', [o.id]);
+            let f = {};
+            try { f = ch?.features_enabled ? (typeof ch.features_enabled === 'string' ? JSON.parse(ch.features_enabled) : ch.features_enabled) : {}; } catch { f = {}; }
+            res.json({ responders: rows.map((r) => ({ ...r, rule: r.rule_json ? (typeof r.rule_json === 'string' ? JSON.parse(r.rule_json) : r.rule_json) : null })), phraseLists: f?.phrase_lists || {} });
         } catch (error) { fail(res, 'load auto-responders', error); }
     });
 
@@ -179,10 +191,12 @@ export function mountChannelCommandRoutes(router, { base, guard, resolve, create
             if (!respV.valid) return res.status(400).json({ error: respV.error });
             const cdV = validateCooldown(req.body.cooldown);
             if (!cdV.valid) return res.status(400).json({ error: cdV.error });
+            const rule = responderRule(req.body, matchType);
+            if (rule.error) return res.status(400).json({ error: rule.error });
             const [result] = await pool.execute(
-                `INSERT INTO tokes_auto_responders (channel_id, trigger_text, match_type, response, cooldown, created_by)
-                 VALUES (?, ?, ?, ?, ?, ?)`,
-                [o.id, trigger, matchType, respV.value, cdV.value, createdBy(req)]
+                `INSERT INTO tokes_auto_responders (channel_id, trigger_text, match_type, response, cooldown, created_by, rule_json)
+                 VALUES (?, ?, ?, ?, ?, ?, ?)`,
+                [o.id, trigger, matchType, respV.value, cdV.value, createdBy(req), rule.value]
             );
             clearAutoResponderCache(o.id);
             res.json({ success: true, id: result.insertId });
@@ -202,14 +216,29 @@ export function mountChannelCommandRoutes(router, { base, guard, resolve, create
             const cdV = validateCooldown(req.body.cooldown);
             if (!cdV.valid) return res.status(400).json({ error: cdV.error });
             const enV = validateBoolean(req.body.is_enabled, true);
+            const rule = responderRule(req.body, matchType);
+            if (rule.error) return res.status(400).json({ error: rule.error });
             await pool.execute(
-                `UPDATE tokes_auto_responders SET trigger_text = ?, match_type = ?, response = ?, cooldown = ?, is_enabled = ?
+                `UPDATE tokes_auto_responders SET trigger_text = ?, match_type = ?, response = ?, cooldown = ?, is_enabled = ?, rule_json = ?
                  WHERE id = ?`,
-                [trigger, matchType, respV.value, cdV.value, enV.value ? 1 : 0, req.params.id]
+                [trigger, matchType, respV.value, cdV.value, enV.value ? 1 : 0, rule.value, req.params.id]
             );
             clearAutoResponderCache(o.id);
             res.json({ success: true });
         } catch (error) { fail(res, 'update auto-responder', error); }
+    });
+
+    // Wave B: the channel's named phrase lists (@name in a phrase group).
+    router.put(`${base}/:channelId/phrase-lists`, guard, async (req, res) => {
+        try {
+            const o = await owned(req, res); if (!o) return;
+            const v = cleanPhraseLists(req.body?.lists ?? {});
+            if (v.errors.length) return res.status(400).json({ error: v.errors[0] });
+            await pool.execute(`UPDATE tokes_channels SET features_enabled = JSON_SET(COALESCE(features_enabled, '{}'), '$.phrase_lists', JSON_EXTRACT(?, '$')) WHERE id = ?`,
+                [JSON.stringify(v.value), o.id]);
+            clearAutoResponderCache(o.id);
+            res.json({ success: true, lists: v.value });
+        } catch (error) { fail(res, 'save phrase lists', error); }
     });
 
     router.delete(`${base}/:channelId/responders/:id`, guard, async (req, res) => {

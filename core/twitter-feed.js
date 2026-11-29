@@ -62,8 +62,10 @@ async function pollTwitterAccount(username, feeds, { path = 'poll', maxAgeMs } =
     // 20 posts, not 10: FxTwitter answers 404 in runs, and an account that posts a lot could roll more than 10 new
     // posts past last_tweet_id during one run (selectNewTweets would then fall back to the snowflake comparison).
     const r = await getUserTweetsDetailed(user, 20, { maxAgeMs });
-    if (r.ok) reportOk(`twitter:${user}`, { platform: 'twitter', label: `X @${user}` });
-    else reportFail(`twitter:${user}`, r.error || 'fetch failed', { platform: 'twitter', label: `X @${user}` });
+    // servedBy: which source answered (fxtwitter / x-web / rss / none), shown on /super-admin/x-feeds; a cache hit keeps the last one
+    const servedBy = r.source && r.source !== 'cache' ? r.source : undefined;
+    if (r.ok) reportOk(`twitter:${user}`, { platform: 'twitter', label: `X @${user}`, servedBy });
+    else reportFail(`twitter:${user}`, r.error || 'fetch failed', { platform: 'twitter', label: `X @${user}`, servedBy: servedBy || 'none' });
     if (!r.ok) {
         const err = new Error(r.error || 'fetch failed');
         if (r.soft) err.soft = true;    // FxTwitter's 404 runs: the poller backs off without an error log

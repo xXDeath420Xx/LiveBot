@@ -1,0 +1,193 @@
+<%#
+  GET /studio/web/mod-settings (dashboard/routes/studio-web-moderation.js), signed in. Wave B settings: Lockdown, Sweep defaults,
+  AutoMod auto-deny, the participation gate, trusted viewers, feature bans, mod pings, the chat history and the shared ban list.
+  /js/studio-web/mod-settings.js binds every data-k="path.in.settings" control (data-num: a select whose value is a number).
+%>
+<!DOCTYPE html>
+<html data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>" lang="en">
+<head>
+<%- include('partials/site-head', { title: 'Moderation settings · Studio Web · CertiFried', description: 'Lockdown, sweep, AutoMod, participation gate, trusted viewers, feature bans and the shared ban list.', noindex: true }) %>
+    <link rel="stylesheet" href="/css/cf-settings.css">
+    <link rel="stylesheet" href="/css/studio-web.css">
+</head>
+<%- include('partials/studio-web-page-open', { current: 'modsettings', swTitle: 'Moderation settings',
+
+    swSub: 'How Lockdown, Sweep and the AutoMod queue behave, who may take part in chat commands, who you trust with mod commands, and whether your channel joins the shared ban list.' }) %>
+
+    <p class="swb-links"><a href="/studio/web/moderation">Moderation</a> · <a href="/studio/web/chat-history">Chat history and log</a> · <a href="/studio/web/tester">Message tester</a></p>
+    <div id="sms-empty" class="cf-rows"><div class="cf-state cf-state--compact"><p class="cf-state-title">Loading…</p></div></div>
+
+    <form id="sms-form" novalidate hidden>
+    <section class="cf-section" aria-labelledby="sms-lock-t">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="sms-lock-t">Lockdown: when</h2><p class="cf-section-desc">Each trigger counts within its own window. Off until you switch on "Start by itself".</p></div></header>
+        <div class="cf-rows">
+            <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="sms-lockdown-auto">Start by itself</label><p class="cf-row-desc">Off: only you or a moderator start it (<code>!lockdown</code>, or the Moderation page).</p></div>
+                <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="sms-lockdown-auto" data-k="lockdown.auto"></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sms-t-firstChatters">First-time chatters</label><p class="cf-row-desc">Many people chatting for the first time at once, typical of a bot raid.</p></div>
+                <div class="cf-row-control sw-inline-tools"><input type="checkbox" role="switch" class="cf-switch" id="sms-t-firstChatters" data-k="lockdown.triggers.firstChatters.on" aria-label="First-time chatters: on">
+                    <span class="cf-input-unit"><input type="number" min="2" max="500" data-k="lockdown.triggers.firstChatters.count" aria-label="First-time chatters: how many"><span class="cf-unit">chatters in</span></span>
+                    <span class="cf-input-unit"><input type="number" min="5" max="300" data-k="lockdown.triggers.firstChatters.seconds" aria-label="First-time chatters: within seconds"><span class="cf-unit">s</span></span></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sms-t-actions">Timeouts and bans</label><p class="cf-row-desc">Moderators and filters removing people quickly.</p></div>
+                <div class="cf-row-control sw-inline-tools"><input type="checkbox" role="switch" class="cf-switch" id="sms-t-actions" data-k="lockdown.triggers.actions.on" aria-label="Timeouts and bans: on">
+                    <span class="cf-input-unit"><input type="number" min="2" max="500" data-k="lockdown.triggers.actions.count" aria-label="Timeouts and bans: how many"><span class="cf-unit">actions in</span></span>
+                    <span class="cf-input-unit"><input type="number" min="5" max="300" data-k="lockdown.triggers.actions.seconds" aria-label="Timeouts and bans: within seconds"><span class="cf-unit">s</span></span></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sms-t-follows">Follows</label><p class="cf-row-desc">A flood of follows (Twitch and Kick).</p></div>
+                <div class="cf-row-control sw-inline-tools"><input type="checkbox" role="switch" class="cf-switch" id="sms-t-follows" data-k="lockdown.triggers.follows.on" aria-label="Follows: on">
+                    <span class="cf-input-unit"><input type="number" min="2" max="500" data-k="lockdown.triggers.follows.count" aria-label="Follows: how many"><span class="cf-unit">follows in</span></span>
+                    <span class="cf-input-unit"><input type="number" min="5" max="300" data-k="lockdown.triggers.follows.seconds" aria-label="Follows: within seconds"><span class="cf-unit">s</span></span></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sms-t-suspicious">Suspicious accounts</label><p class="cf-row-desc">Twitch flags several suspicious or ban-evading accounts chatting.</p></div>
+                <div class="cf-row-control sw-inline-tools"><input type="checkbox" role="switch" class="cf-switch" id="sms-t-suspicious" data-k="lockdown.triggers.suspicious.on" aria-label="Suspicious accounts: on">
+                    <span class="cf-input-unit"><input type="number" min="2" max="500" data-k="lockdown.triggers.suspicious.count" aria-label="Suspicious accounts: how many"><span class="cf-unit">accounts in</span></span>
+                    <span class="cf-input-unit"><input type="number" min="5" max="300" data-k="lockdown.triggers.suspicious.seconds" aria-label="Suspicious accounts: within seconds"><span class="cf-unit">s</span></span></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sms-t-rate">Very fast chat</label><p class="cf-row-desc">More messages a minute than this.</p></div>
+                <div class="cf-row-control sw-inline-tools"><input type="checkbox" role="switch" class="cf-switch" id="sms-t-rate" data-k="lockdown.triggers.rate.on" aria-label="Very fast chat: on">
+                    <span class="cf-input-unit"><input type="number" min="20" max="5000" data-k="lockdown.triggers.rate.perMinute" aria-label="Messages a minute"><span class="cf-unit">a minute</span></span></div></div>
+        </div>
+        <div class="cf-section-foot"><span class="cf-status-line" data-status role="status" aria-live="polite"></span><button type="submit" class="btn btn-primary">Save</button></div>
+    </section>
+
+    <section class="cf-section" aria-labelledby="sms-lock-w">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="sms-lock-w">Lockdown: what</h2><p class="cf-section-desc">Twitch changes are made with your own Twitch account and put back exactly as they were. Kick and YouTube cannot change chat modes through their public APIs.</p></div></header>
+        <div class="cf-rows">
+            <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="sms-lockdown-do-followers">Followers-only</label><p class="cf-row-desc">Twitch.</p></div>
+                <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="sms-lockdown-do-followers" data-k="lockdown.do.followers"></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sms-lockdown-do-followersMinutes">Followed for at least</label></div>
+                <div class="cf-row-control"><div class="cf-input-unit"><input id="sms-lockdown-do-followersMinutes" type="number" min="0" max="129600" data-k="lockdown.do.followersMinutes"><span class="cf-unit">minutes</span></div></div></div>
+            <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="sms-lockdown-do-slow">Slow mode</label><p class="cf-row-desc">Twitch.</p></div>
+                <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="sms-lockdown-do-slow" data-k="lockdown.do.slow"></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sms-lockdown-do-slowSeconds">Seconds between messages</label></div>
+                <div class="cf-row-control"><div class="cf-input-unit"><input id="sms-lockdown-do-slowSeconds" type="number" min="3" max="120" data-k="lockdown.do.slowSeconds"><span class="cf-unit">seconds</span></div></div></div>
+            <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="sms-lockdown-do-shield">Shield Mode</label><p class="cf-row-desc">Twitch. Uses the Shield Mode settings you keep on Twitch.</p></div>
+                <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="sms-lockdown-do-shield" data-k="lockdown.do.shield"></div></div>
+            <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="sms-lockdown-do-emoteOnly">Emote-only</label><p class="cf-row-desc">Twitch.</p></div>
+                <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="sms-lockdown-do-emoteOnly" data-k="lockdown.do.emoteOnly"></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sms-automod">Raise AutoMod to</label><p class="cf-row-desc">Twitch. Put back to your level afterwards.</p></div>
+                <div class="cf-row-control"><select id="sms-automod" data-k="lockdown.do.automodLevel" data-num="1"><option value="0">Leave it as it is</option><option value="1">Level 1</option><option value="2">Level 2</option><option value="3">Level 3</option><option value="4">Level 4 (strictest)</option></select></div></div>
+            <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="sms-lockdown-do-holdNew">Hold back first-time chatters on Kick and YouTube</label><p class="cf-row-desc">Their public APIs have no chat modes, so CertiFried removes lines from people it has not seen before the lockdown started.</p></div>
+                <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="sms-lockdown-do-holdNew" data-k="lockdown.do.holdNew"></div></div>
+            <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="sms-lockdown-do-notice">Tell chat</label><p class="cf-row-desc">Twitch and Kick. YouTube is skipped to save its daily allowance.</p></div>
+                <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="sms-lockdown-do-notice" data-k="lockdown.do.notice"></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sms-notice">Notice</label></div>
+                <div class="cf-row-control"><textarea id="sms-notice" rows="2" maxlength="300" data-k="lockdown.do.noticeText"></textarea></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sms-lockdown-quietMinutes">End once chat is quiet for</label></div>
+                <div class="cf-row-control"><div class="cf-input-unit"><input id="sms-lockdown-quietMinutes" type="number" min="1" max="120" data-k="lockdown.quietMinutes"><span class="cf-unit">minutes</span></div></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sms-lockdown-maxMinutes">End after at most</label></div>
+                <div class="cf-row-control"><div class="cf-input-unit"><input id="sms-lockdown-maxMinutes" type="number" min="5" max="720" data-k="lockdown.maxMinutes"><span class="cf-unit">minutes</span></div></div></div>
+            <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="sms-lockdown-announceEnd">Say when it is over</label></div>
+                <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="sms-lockdown-announceEnd" data-k="lockdown.announceEnd"></div></div>
+        </div>
+        <div class="cf-section-foot"><span class="cf-status-line" data-status role="status" aria-live="polite"></span><button type="submit" class="btn btn-primary">Save</button></div>
+    </section>
+
+    <section class="cf-section" aria-labelledby="sms-sweep">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="sms-sweep">Sweep defaults</h2><p class="cf-section-desc">Used by <code>!sweep</code> in chat and filled in on the Moderation page. You and your moderators are never swept.</p></div></header>
+        <div class="cf-rows">
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sms-sweep-lookbackSeconds">Look back</label></div>
+                <div class="cf-row-control"><div class="cf-input-unit"><input id="sms-sweep-lookbackSeconds" type="number" min="5" max="600" data-k="sweep.lookbackSeconds"><span class="cf-unit">seconds</span></div></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sms-sw-action">Do</label></div>
+                <div class="cf-row-control"><select id="sms-sw-action" data-k="sweep.action"><option value="delete">Remove the messages</option><option value="timeout">Time the viewers out</option></select></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sms-sweep-seconds">Timeout length</label></div>
+                <div class="cf-row-control"><div class="cf-input-unit"><input id="sms-sweep-seconds" type="number" min="1" max="1209600" data-k="sweep.seconds"><span class="cf-unit">seconds</span></div></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sms-sweep-keepSeconds">Keep sweeping new messages for</label></div>
+                <div class="cf-row-control"><div class="cf-input-unit"><input id="sms-sweep-keepSeconds" type="number" min="0" max="600" data-k="sweep.keepSeconds"><span class="cf-unit">seconds</span></div></div></div>
+            <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="sms-sweep-exclude-vip">Leave VIPs alone</label></div>
+                <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="sms-sweep-exclude-vip" data-k="sweep.exclude.vip"></div></div>
+            <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="sms-sweep-exclude-sub">Leave subscribers and members alone</label></div>
+                <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="sms-sweep-exclude-sub" data-k="sweep.exclude.sub"></div></div>
+            <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="sms-sweep-exclude-trusted">Leave trusted viewers alone</label></div>
+                <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="sms-sweep-exclude-trusted" data-k="sweep.exclude.trusted"></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sms-sweep-exclude-watchMinutes">Leave regulars alone: watched at least</label><p class="cf-row-desc">0 sweeps regulars too.</p></div>
+                <div class="cf-row-control"><div class="cf-input-unit"><input id="sms-sweep-exclude-watchMinutes" type="number" min="0" max="100000" data-k="sweep.exclude.watchMinutes"><span class="cf-unit">minutes</span></div></div></div>
+            <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="sms-sweep-blockTerm">Also add the phrase to Twitch blocked terms</label></div>
+                <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="sms-sweep-blockTerm" data-k="sweep.blockTerm"></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sms-sweep-blockMinutes">Remove the blocked term after</label></div>
+                <div class="cf-row-control"><div class="cf-input-unit"><input id="sms-sweep-blockMinutes" type="number" min="5" max="10080" data-k="sweep.blockMinutes"><span class="cf-unit">minutes</span></div></div></div>
+        </div>
+        <div class="cf-section-foot"><span class="cf-status-line" data-status role="status" aria-live="polite"></span><button type="submit" class="btn btn-primary">Save</button></div>
+    </section>
+
+    <section class="cf-section" aria-labelledby="sms-am">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="sms-am">AutoMod queue</h2><p class="cf-section-desc">Messages Twitch&#39;s AutoMod held back appear on the Moderation page with Allow and Deny.</p></div></header>
+        <div class="cf-rows">
+            <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="sms-automod-autoDeny">Deny what your own filters would remove</label><p class="cf-row-desc">Twitch only. A held message that your Chat filters would remove anyway is denied at once instead of waiting in the queue.</p></div>
+                <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="sms-automod-autoDeny" data-k="automod.autoDeny"></div></div>
+        </div>
+        <div class="cf-section-foot"><span class="cf-status-line" data-status role="status" aria-live="polite"></span><button type="submit" class="btn btn-primary">Save</button></div>
+    </section>
+
+    <section class="cf-section" aria-labelledby="sms-gate">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="sms-gate">Participation gate</h2><p class="cf-section-desc">Keeps brand-new or drive-by accounts from using chat commands, and if you like from chatting at all.</p></div></header>
+        <div class="cf-rows">
+            <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="sms-gate-on">Participation gate on</label><p class="cf-row-desc">Commands from accounts below these limits are ignored. Moderators and you always pass.</p></div>
+                <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="sms-gate-on" data-k="gate.on"></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sms-gate-minAccountDays">Account at least</label><p class="cf-row-desc">Twitch only: Kick and YouTube do not share an account&#39;s age. 0 is off.</p></div>
+                <div class="cf-row-control"><div class="cf-input-unit"><input id="sms-gate-minAccountDays" type="number" min="0" max="3650" data-k="gate.minAccountDays"><span class="cf-unit">days old</span></div></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sms-gate-minWatchMinutes">Watched here at least</label><p class="cf-row-desc">From CertiFried&#39;s watch time (Loyalty and viewers). 0 is off.</p></div>
+                <div class="cf-row-control"><div class="cf-input-unit"><input id="sms-gate-minWatchMinutes" type="number" min="0" max="100000" data-k="gate.minWatchMinutes"><span class="cf-unit">minutes</span></div></div></div>
+            <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="sms-gate-deleteMessages">Also remove their chat messages</label><p class="cf-row-desc">Not only commands: every line from a viewer below the limits is removed.</p></div>
+                <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="sms-gate-deleteMessages" data-k="gate.deleteMessages"></div></div>
+            <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="sms-gate-exempt-sub">Subscribers and members pass</label></div>
+                <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="sms-gate-exempt-sub" data-k="gate.exempt.sub"></div></div>
+            <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="sms-gate-exempt-vip">VIPs pass</label></div>
+                <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="sms-gate-exempt-vip" data-k="gate.exempt.vip"></div></div>
+            <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="sms-gate-exempt-trusted">Trusted viewers pass</label></div>
+                <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="sms-gate-exempt-trusted" data-k="gate.exempt.trusted"></div></div>
+            <div class="cf-row"><div class="cf-row-text"><p class="cf-row-label">On</p></div>
+                <div class="cf-row-control swb-checks" id="sms-gate-platforms"><label><input type="checkbox" value="twitch" data-plat> Twitch</label> <label><input type="checkbox" value="kick" data-plat> Kick</label> <label><input type="checkbox" value="youtube" data-plat> YouTube</label></div></div>
+        </div>
+        <div class="cf-section-foot"><span class="cf-status-line" data-status role="status" aria-live="polite"></span><button type="submit" class="btn btn-primary">Save</button></div>
+    </section>
+
+
+    <section class="cf-section" aria-labelledby="sms-trust">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="sms-trust">Trusted viewers</h2><p class="cf-section-desc">People who are not Twitch or Kick moderators but may run the CertiFried commands you tick. Live-only entries count only while you are live.</p></div>
+            <div class="cf-section-actions"><button type="button" class="btn btn-secondary btn-sm" id="sms-trust-add">Add a person</button></div></header>
+        <div class="cf-rows" id="sms-trusted"></div>
+        <div class="cf-section-foot"><span class="cf-status-line" data-status role="status" aria-live="polite"></span><button type="submit" class="btn btn-primary">Save</button></div>
+    </section>
+
+    <section class="cf-section" aria-labelledby="sms-bans">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="sms-bans">Feature bans</h2><p class="cf-section-desc">Keep one viewer out of a feature (text to speech, song requests, games …) without banning them from chat. Their commands for it are ignored.</p></div>
+            <div class="cf-section-actions"><button type="button" class="btn btn-secondary btn-sm" id="sms-ban-add">Add a person</button></div></header>
+        <div class="cf-rows" id="sms-banlist"></div>
+        <div class="cf-section-foot"><span class="cf-status-line" data-status role="status" aria-live="polite"></span><button type="submit" class="btn btn-primary">Save</button></div>
+    </section>
+
+    <section class="cf-section" aria-labelledby="sms-ping">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="sms-ping">Pings from moderators</h2><p class="cf-section-desc">An urgent tap on the shoulder that only you see.</p></div></header>
+        <div class="cf-rows">
+            <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="sms-ping-mods">Moderators can ping you</label><p class="cf-row-desc">They type <code>!ping message</code>. It shows on the Moderation page, the Activity dock and your devices, never on stream.</p></div>
+                <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="sms-ping-mods" data-k="ping.mods"></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sms-ping-cooldownSeconds">At most one ping every</label></div>
+                <div class="cf-row-control"><div class="cf-input-unit"><input id="sms-ping-cooldownSeconds" type="number" min="0" max="600" data-k="ping.cooldownSeconds"><span class="cf-unit">seconds</span></div></div></div>
+            <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="sms-ping-push">Also send it to your devices</label><p class="cf-row-desc">Web Push to the devices you allowed on CertiFried.</p></div>
+                <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="sms-ping-push" data-k="ping.push"></div></div>
+        </div>
+        <div class="cf-section-foot"><span class="cf-status-line" data-status role="status" aria-live="polite"></span><button type="submit" class="btn btn-primary">Save</button></div>
+    </section>
+
+    <section class="cf-section" aria-labelledby="sms-hist">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="sms-hist">Chat history</h2><p class="cf-section-desc">Search it on <a href="/studio/web/chat-history">Chat history and log</a>. Sweeps work without it: they read the last 10 minutes kept in memory.</p></div></header>
+        <div class="cf-rows">
+            <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="sms-history-on">Keep a searchable chat history</label><p class="cf-row-desc">Your chat on Twitch, Kick and YouTube, kept 14 days and then deleted. Viewers can export or delete their own lines on the privacy page.</p></div>
+                <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="sms-history-on" data-k="history.on"></div></div>
+        </div>
+        <div class="cf-section-foot"><span class="cf-status-line" data-status role="status" aria-live="polite"></span><button type="submit" class="btn btn-primary">Save</button></div>
+    </section>
+
+    </form>
+
+    <section class="cf-section" aria-labelledby="sms-shared">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="sms-shared">Shared ban list</h2>
+            <p class="cf-section-desc">Streamers who opt in pool their bans. Your channel chooses on its own what happens when a listed viewer chats here, and nothing is banned automatically unless you agree to it below. Twitch and Kick.</p></div></header>
+        <div class="cf-rows" id="sms-shared-rows"><div class="cf-state cf-state--compact"><p class="cf-state-title">Loading…</p></div></div>
+        <div class="cf-rows" id="sms-shared-mine"></div>
+        <div class="cf-rows">
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sms-sh-login">Add someone to the list</label><p class="cf-row-desc">Your bans are added by themselves while sharing is on; this adds one by hand.</p></div>
+                <div class="cf-row-control sw-inline-tools"><select id="sms-sh-plat" aria-label="Platform"><option value="twitch">Twitch</option><option value="kick">Kick</option></select>
+                    <input type="text" id="sms-sh-login" maxlength="40" placeholder="user name"><input type="text" id="sms-sh-reason" maxlength="300" placeholder="Reason (shown to the others)" aria-label="Reason">
+                    <button type="button" class="btn btn-secondary btn-sm" id="sms-sh-add">Add</button></div></div>
+        </div>
+    </section>
+
+<%- include('partials/studio-web-page-close', { swScript: 'mod-settings.js' }) %>

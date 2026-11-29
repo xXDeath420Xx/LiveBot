@@ -1,5 +1,6 @@
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
+import { insertInfraction } from './infraction-cases.js';
 import crypto from 'crypto';
 import { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle, PermissionFlagsBits } from 'discord.js';
 import configCache from '../utils/configCache.js';
@@ -8,7 +9,7 @@ import { isProtectedFromBanCommands } from '../utils/owner-protection.js';
 import { themeColor } from './guild-theme.js';
 import { CrossChannelTracker, attachmentKey } from './spam-similarity.js';
 import { isTicketChannel } from './ticket-channels.js';
-import { protectionHold } from './protection-exempt.js';
+import { protectionHold, isIgnoredChannel } from './protection-exempt.js';
 import { whyCannot, whyFailed, reportManualAction } from './manual-action.js';
 
 /**
@@ -97,6 +98,10 @@ class AdaptiveSpamManager {
             const isOwner = member.id === guild.ownerId;
             if (isAdmin || isOwner) return false;
         }
+        // The server's protection ignore list (channels and categories, core/protection-exempt.js). Before any
+        // tracking: a message there adds nothing to the member's recent messages, cross-channel clusters or spam
+        // score, so someone posting many reports there is not flagged when they then talk elsewhere.
+        if (await isIgnoredChannel(channel)) return false;
         if (await isWhitelisted(guild.id, author.id)) return false;
 
         try {
@@ -556,11 +561,10 @@ class AdaptiveSpamManager {
      */
     async logInfractionForSpam(guild, user, actionType) {
         try {
-            await pool.execute(
-                `INSERT INTO infractions (guild_id, user_id, moderator_id, type, reason)
-                 VALUES (?, ?, ?, 'AdaptiveSpam', ?)`,
-                [guild.id, user.id, this.client.user.id, `Automatic spam detection: ${actionType}`]
-            );
+            await insertInfraction({
+                guildId: guild.id, userId: user.id, moderatorId: this.client.user.id,
+                type: 'AdaptiveSpam', reason: `Automatic spam detection: ${actionType}`,
+            });
 
             // Trigger escalation check
             const { checkEscalations } = await import('./escalation-manager.js');

@@ -3,6 +3,7 @@ import pool from '../../../utils/db.js';
 import { ensureAuth, ensureGuildPerms } from '../api.js';
 import logger from '../../../utils/logger.js';
 import { invalidateAutoTrackConfig, scanGuildForActiveStreamers } from '../../../events/presenceUpdate.js';
+import { autoTrackOptionUpdates } from '../../../core/auto-track-rules.js';
 
 const router = express.Router();
 
@@ -35,6 +36,9 @@ router.post('/:guildId/auto-track/configs', ensureAuth, ensureGuildPerms, async 
         const liveRoleId = live_role_id || null;
         const deleteOnEnd = delete_on_end !== undefined ? (delete_on_end ? 1 : 0) : 1;
         const editOnEnd = edit_on_end !== undefined ? (edit_on_end ? 1 : 0) : 0;
+        // grant_streamer_role / track_youtube / track_kick (migration 517): only the ones the page sent are written;
+        // a new row without them gets the column defaults (Streamer role on, Twitch only), today's behaviour.
+        const opts = autoTrackOptionUpdates(req.body);
 
         // Application-layer enforcement: only one NULL-role row per guild
         if (!roleId) {
@@ -44,21 +48,25 @@ router.post('/:guildId/auto-track/configs', ensureAuth, ensureGuildPerms, async 
             );
             if (existing.length > 0) {
                 await pool.execute(
-                    'UPDATE guild_streamer_auto_track SET announcement_channel_id = ?, live_role_id = ?, delete_on_end = ?, edit_on_end = ?, min_level = ?, enabled = 1 WHERE guild_id = ? AND role_id IS NULL',
-                    [announcement_channel_id, liveRoleId, deleteOnEnd, editOnEnd, minLevel, req.guildId]
+                    `UPDATE guild_streamer_auto_track SET announcement_channel_id = ?, live_role_id = ?, delete_on_end = ?, edit_on_end = ?, min_level = ?, ${opts.columns.map(c => `${c}, `).join('')}enabled = 1 WHERE guild_id = ? AND role_id IS NULL`,
+                    [announcement_channel_id, liveRoleId, deleteOnEnd, editOnEnd, minLevel, ...opts.values, req.guildId]
                 );
                 invalidateAutoTrackConfig(req.guildId);
+                const client = global.botManager?.getClientForGuild(req.guildId);
+                if (client) scanGuildForActiveStreamers(client, req.guildId).catch(() => {});
                 return res.json({ success: true, message: 'Updated existing "any member" mapping' });
             }
         }
 
+        const optNames = opts.columns.map(c => c.replace(' = ?', ''));
         await pool.execute(`
-            INSERT INTO guild_streamer_auto_track (guild_id, role_id, announcement_channel_id, live_role_id, delete_on_end, edit_on_end, min_level, enabled)
-            VALUES (?, ?, ?, ?, ?, ?, ?, 1)
+            INSERT INTO guild_streamer_auto_track (guild_id, role_id, announcement_channel_id, live_role_id, delete_on_end, edit_on_end, min_level, ${optNames.map(n => `${n}, `).join('')}enabled)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ${optNames.map(() => '?, ').join('')}1)
             ON DUPLICATE KEY UPDATE
                 announcement_channel_id = VALUES(announcement_channel_id), live_role_id = VALUES(live_role_id),
-                delete_on_end = VALUES(delete_on_end), edit_on_end = VALUES(edit_on_end), min_level = VALUES(min_level), enabled = 1
-        `, [req.guildId, roleId, announcement_channel_id, liveRoleId, deleteOnEnd, editOnEnd, minLevel]);
+                delete_on_end = VALUES(delete_on_end), edit_on_end = VALUES(edit_on_end), min_level = VALUES(min_level),
+                ${optNames.map(n => `${n} = VALUES(${n}), `).join('')}enabled = 1
+        `, [req.guildId, roleId, announcement_channel_id, liveRoleId, deleteOnEnd, editOnEnd, minLevel, ...opts.values]);
 
         invalidateAutoTrackConfig(req.guildId);
 
@@ -108,6 +116,9 @@ router.patch('/:guildId/auto-track/configs/:autoId', ensureAuth, ensureGuildPerm
             updates.push('min_level = ?');
             params.push(Math.min(Math.max(Number.parseInt(req.body.min_level, 10) || 0, 0), 500));
         }
+        const opts = autoTrackOptionUpdates(req.body);
+        updates.push(...opts.columns);
+        params.push(...opts.values);
 
         if (updates.length === 0) {
             return res.status(400).json({ error: 'No fields to update' });
@@ -124,6 +135,11 @@ router.patch('/:guildId/auto-track/configs/:autoId', ensureAuth, ensureGuildPerm
         }
 
         invalidateAutoTrackConfig(req.guildId);
+        // Turning YouTube or Kick on picks up members who are streaming / have linked Kick right now.
+        if (opts.columns.length) {
+            const client = global.botManager?.getClientForGuild(req.guildId);
+            if (client) scanGuildForActiveStreamers(client, req.guildId).catch(() => {});
+        }
         res.json({ success: true, message: 'Auto-track mapping updated' });
     } catch (error) {
         logger.error('[API AutoTrack PATCH Edit] Error:', { error: error.message });

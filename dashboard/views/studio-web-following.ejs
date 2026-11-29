@@ -1,0 +1,73 @@
+<%#
+  GET /studio/web/following (dashboard/routes/studio-web-following.js), signed in. Gaps #73 and #74: the Twitch channels the
+  streamer follows (search, sort by followed date, live now, CSV) and the follow-back check (follow you / you follow / mutual).
+  Gap #71 (Wave H): the Followers tab, everyone who follows the streamer with the date and how long, and its CSV.
+  Read live from Twitch; kept in memory for three minutes at most, never stored. /js/studio-web/following.js.
+%>
+<!DOCTYPE html>
+<html data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>" lang="en">
+<head>
+<%- include('partials/site-head', { title: 'Following · Studio Web · CertiFried', description: 'Your Twitch followers, the channels you follow, and who follows you back.', noindex: true }) %>
+    <link rel="stylesheet" href="/css/cf-settings.css">
+    <link rel="stylesheet" href="/css/studio-web.css">
+</head>
+<%- include('partials/studio-web-page-open', { current: 'following', swTitle: 'Followers and following',
+    swSub: 'Who follows you on Twitch and for how long, the channels you follow, and which of them follow you back. Read from Twitch when you open this page.' }) %>
+
+    <div class="cf-notice is-warn" id="swf-reconnect" hidden>
+        <div class="cf-notice-body">
+            <p class="cf-notice-title" id="swf-reconnect-title">Twitch permission needed</p>
+            <p id="swf-reconnect-text"></p>
+            <p><a class="btn btn-primary btn-sm" id="swf-reconnect-link" href="/auth/twitch/streambot">Reconnect Twitch</a></p>
+        </div>
+    </div>
+
+    <dl class="sw-kpis sw-kpis--4" id="swf-kpis" hidden>
+        <div class="sw-kpi"><dt>You follow</dt><dd id="swf-k-following">0</dd></div>
+        <div class="sw-kpi"><dt>Live now</dt><dd id="swf-k-live">0</dd></div>
+        <div class="sw-kpi"><dt>Follow you</dt><dd id="swf-k-followers">0</dd></div>
+        <div class="sw-kpi"><dt>Mutual</dt><dd id="swf-k-mutual">0</dd></div>
+    </dl>
+
+    <section class="cf-section" aria-labelledby="swf-title" id="swf-section">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="swf-title">Channels</h2>
+            <p class="cf-section-desc" id="swf-desc">Loading from Twitch…</p></div>
+            <div class="cf-section-actions">
+                <a class="btn btn-secondary btn-sm" id="swf-csv" href="/stream/bot/api/following.csv?list=following" download hidden>Download CSV</a>
+                <button type="button" class="btn btn-secondary btn-sm" id="swf-refresh" hidden>Refresh from Twitch</button>
+            </div></header>
+        <div class="cf-rows">
+            <div class="cf-tabs" role="tablist" aria-label="Lists" id="swf-tabs">
+                <button type="button" class="cf-tab" role="tab" id="swf-tab-following" data-list="following" aria-selected="true" aria-controls="swf-panel">You follow <span class="cf-tab-count" id="swf-c-following"></span></button>
+                <button type="button" class="cf-tab" role="tab" id="swf-tab-followers" data-list="followers" aria-selected="false" aria-controls="swf-panel">Followers <span class="cf-tab-count" id="swf-c-followers"></span></button>
+                <button type="button" class="cf-tab" role="tab" id="swf-tab-followYouOnly" data-list="followYouOnly" aria-selected="false" aria-controls="swf-panel">Follow you, you don't follow back <span class="cf-tab-count" id="swf-c-followYouOnly"></span></button>
+                <button type="button" class="cf-tab" role="tab" id="swf-tab-youFollowOnly" data-list="youFollowOnly" aria-selected="false" aria-controls="swf-panel">You follow, they don't follow you <span class="cf-tab-count" id="swf-c-youFollowOnly"></span></button>
+                <button type="button" class="cf-tab" role="tab" id="swf-tab-mutual" data-list="mutual" aria-selected="false" aria-controls="swf-panel">Mutual <span class="cf-tab-count" id="swf-c-mutual"></span></button>
+            </div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="swf-q">Find</label></div>
+                <div class="cf-row-control sw-inline-tools">
+                    <input type="search" id="swf-q" maxlength="40" placeholder="channel name" autocomplete="off">
+                    <select id="swf-sort" aria-label="Sort">
+                        <option value="new">Followed most recently</option>
+                        <option value="old">Followed longest ago</option>
+                        <option value="name">Name, A to Z</option>
+                    </select>
+                    <label class="cf-inline"><input type="checkbox" id="swf-live"> Live now only</label>
+                </div></div>
+        </div>
+        <div id="swf-panel" role="tabpanel" aria-labelledby="swf-tab-following">
+            <p class="cf-section-desc" id="swf-note" hidden></p>
+            <div class="sw-table-wrap" id="swf-wrap" hidden>
+                <table class="sw-table">
+                    <thead><tr><th scope="col">Channel</th><th scope="col" id="swf-h-date">You followed</th><th scope="col" id="swf-h-date2" hidden>They followed</th><th scope="col">Now</th></tr></thead>
+                    <tbody id="swf-rows"></tbody>
+                </table>
+            </div>
+            <div id="swf-state"></div>
+        </div>
+        <div class="cf-section-foot"><button type="button" class="btn btn-secondary btn-sm" id="swf-more" hidden>Show more</button></div>
+    </section>
+
+    <p class="sw-muted">CertiFried reads these lists from Twitch only while this page is open and does not save them. Twitch does not let apps follow or unfollow channels, so make any change on Twitch itself.</p>
+
+<%- include('partials/studio-web-page-close', { swScript: 'following.js' }) %>

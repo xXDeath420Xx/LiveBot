@@ -127,7 +127,7 @@
                 <div class="cf-row cf-row--switch">
                     <div class="cf-row-text">
                         <label class="cf-row-label" for="birthdayEnabled">Birthday announcements</label>
-                        <p class="cf-row-desc" id="birthdayEnabled-desc">On a member's birthday the bot posts a message in the channel below, at midnight US Eastern time (New York). A 29 February birthday is celebrated on 28 February in other years.</p>
+                        <p class="cf-row-desc" id="birthdayEnabled-desc">On a member's birthday the bot posts a message in the channel below, at midnight in this server's time zone (Core settings; US Eastern, New York, if none is set). A 29 February birthday is celebrated on 28 February in other years.</p>
                     </div>
                     <div class="cf-row-control">
                         <input type="checkbox" class="cf-switch" role="switch" id="birthdayEnabled" name="enabled" data-feature-switch aria-describedby="birthdayEnabled-desc" <%= (birthdayConfig && birthdayConfig.enabled) ? 'checked' : '' %>>

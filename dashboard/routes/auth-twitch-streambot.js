@@ -9,8 +9,9 @@
  *                                           It comes back to the same callback (no new redirect URL on the Twitch app); the session
  *                                           flag streamBotOwnBotState tells the two apart (core/stream-bot/channel-basics/bot-accounts.js).
  *
- * Owner rule: never request user:read:follows or any revenue scope (core/stream-bot/scopes.js FORBIDDEN_SCOPES;
- * the callback refuses a token that carries one). Unlike the server analytics and write grants this one is not
+ * Owner rule (2026-11-19, the follows part lifted 2026-11-23): this grant asks for user:read:follows and the Bits and
+ * subscription scopes; the callback still refuses a token that carries a FORBIDDEN_SCOPES one (core/stream-bot/scopes.js:
+ * analytics, user subscriptions, e-mail). Unlike the server analytics and write grants this one is not
  * bound to a Discord server. Redirect URL registered on the Twitch app:
  *   https://certifriedmultitool.com/auth/twitch/streambot/callback
  */

@@ -5,9 +5,10 @@ import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
 import { logInfraction, sendModerationDm } from './moderation-manager.js';
 import { logAutomodAction } from './log-manager.js';
+import { insertInfraction } from './infraction-cases.js';
 import { safeJsonArray, safeJsonObject, safeJsonParse } from '../utils/safeJson.js';
 import { isProtectedFromBanCommands } from '../utils/owner-protection.js';
-import { protectionHold } from './protection-exempt.js';
+import { protectionHold, isIgnoredChannel } from './protection-exempt.js';
 import { actOrReport } from './manual-action.js';
 import { foldConfusables } from '../utils/text-fold.js';
 import { effectiveContent } from '../utils/message-effective-content.js';
@@ -308,6 +309,11 @@ export async function processMessage(message) {
     // they typed them. Which is what happened: a member replying in their open ticket with a note
     // about a DLL and Steam had it removed and was muted.
     if (await isTicketChannel(message.channel)) return;
+
+    // The server's protection ignore list (channels and categories, core/protection-exempt.js), on top of each
+    // rule's own ignored channels below. Before the filtered-user branch and the spam tracking for the same
+    // reason as tickets: a member posting scam reports there is neither deleted nor counted towards spam.
+    if (await isIgnoredChannel(message.channel)) return;
 
     const guildId = message.guild.id;
     const userKey = `${guildId}:${message.author.id}`;
@@ -690,13 +696,11 @@ async function releaseFilteredUser(userKey, client) {
         if (member && await protectionHold(member, 'timeout', 'Automod spam filter')) return;
 
         // Log infraction to database
-        await pool.execute(
-            `INSERT INTO infractions (guild_id, user_id, moderator_id, type, reason, duration_minutes)
-             VALUES (?, ?, ?, 'AntiSpam', ?, ?)`,
-            [guildId, userId, client.user.id,
-             `Spam filter triggered: ${messagesDeleted} messages deleted. Violation #${violationCount + 1} in 24h.`,
-             timeoutMinutes]
-        );
+        await insertInfraction({
+            guildId, userId, moderatorId: client.user.id, type: 'AntiSpam',
+            reason: `Spam filter triggered: ${messagesDeleted} messages deleted. Violation #${violationCount + 1} in 24h.`,
+            durationMinutes: timeoutMinutes,
+        });
 
         // Apply timeout (when the bot cannot, "Manual action needed" says why and nothing claims it happened)
         if (guild) {

@@ -47,12 +47,36 @@ export const DEFAULT_COMMANDS = Object.freeze([
         reply: '{{username}} is lurking. Enjoy the stream, and thanks for being here.' },
     { key: 'commands', aliases: ['cmds'], category: 'utility', cooldown: 15, modOnly: false, description: 'The commands this channel answers',
         reply: 'Commands: {{list}}', withPage: 'Commands: {{list}} · All of them: {{page_url}}' },
+    // Wave G fun defaults pack (gap #63; rows from migration 510). Off until switched on, like the ones above.
+    { key: '8ball', aliases: ['eightball', 'ask8'], category: 'fun', cooldown: 10, modOnly: false, description: 'Ask the magic 8-ball a yes or no question',
+        reply: '{{username}}, the 8-ball says: {{answer}}', ask: 'Ask it a yes or no question, like this: !8ball Will it rain tomorrow?' },
+    { key: 'lovemeter', aliases: ['love'], category: 'fun', cooldown: 10, modOnly: false, description: 'How much two people love each other (just for fun)',
+        reply: '{{username}} and {{target}}: {{percent}}% love.' },
+    { key: 'vanish', aliases: ['selftimeout'], category: 'fun', cooldown: 30, modOnly: false, description: 'Time yourself out for a moment to clear your messages (Twitch)',
+        reply: '{{username}} vanished in a puff of smoke.' },
+    { key: 'winner', aliases: ['randomchatter'], category: 'fun', cooldown: 10, modOnly: true, description: 'Pick a random viewer who chatted recently (mods)',
+        reply: 'And the winner is… {{winner}}!', none: 'Nobody else has chatted in the last 15 minutes.' },
+    { key: 'emotes', aliases: [], category: 'fun', cooldown: 30, modOnly: false, description: 'This channel\'s own emotes (Twitch)',
+        reply: '{{channel_name}}\'s emotes: {{list}}', none: '{{channel_name}} has no channel emotes yet.' },
 ]);
+/** The 8-ball's own answers (a channel can replace them: its reply text with answers separated by |). Original wording. */
+export const EIGHT_BALL_ANSWERS = Object.freeze([
+    'Yes, without a doubt.', 'It looks that way.', 'Signs point to yes.', 'Count on it.', 'Most likely.', 'Yes.',
+    'Ask again after a snack.', 'The fog is too thick to tell.', 'Better not say yet.', 'Concentrate and ask again.',
+    'Do not count on it.', 'The stars say no.', 'Very doubtful.', 'No.', 'Not in this timeline.',
+]);
+/** The love meter: the same pair gets the same answer all day (UTC), so asking twice does not change it. Just for fun. */
+export function lovePercent(a, b, day) {
+    const pair = [String(a || '').toLowerCase(), String(b || '').toLowerCase()].sort().join('|');
+    let h = 2166136261;
+    for (const ch of `${pair}#${day}`) { h ^= ch.codePointAt(0); h = Math.imul(h, 16777619) >>> 0; }
+    return h % 101;
+}
 export const DEFAULT_KEYS = new Set(DEFAULT_COMMANDS.map((c) => c.key));
 export const defaultByKey = (k) => DEFAULT_COMMANDS.find((c) => c.key === k) || null;
 
 /** The {{variables}} a default reply may use (besides the channel bot's own {{username}}, {{channel_name}} …). */
-export const REPLY_VARS = Object.freeze(['username', 'channel_name', 'target', 'uptime', 'game', 'title', 'followage', 'accountage', 'list', 'page_url', 'args']);
+export const REPLY_VARS = Object.freeze(['username', 'channel_name', 'target', 'uptime', 'game', 'title', 'followage', 'accountage', 'list', 'page_url', 'args', 'answer', 'percent', 'winner']);
 
 export function renderReply(template, vars) {
     return String(template ?? '').replace(/\{\{(\w+)\}\}/g, (m, name) => {
@@ -83,10 +107,14 @@ const LOGIN = /^@?[a-zA-Z0-9_]{1,25}$/;
  *   twitchUser(loginOrId)                            → { id, login, display_name, created_at } | null   (app token)
  *   listCommands(channelRowId, prefix)               → ['!uptime', '!lurk', …]
  *   pageUrl(platform, channelId)                     → the public page address when it is on | null
- *   now()
+ *   timeoutUser({ platform, channelId, profileId, userId, seconds, reason })   → { ok, error }   (!vanish; Twitch)
+ *   recentChatters(channelRowId, minutes)            → [{ id, name }] who chatted recently (!winner)
+ *   channelEmotes(platform, channelId)               → ['emoteName', …] (!emotes; Twitch, app token)
+ *   now(), rng()
  */
 export function makeDefaultHandlers(deps) {
     const now = deps.now || (() => Date.now());
+    const rng = deps.rng || Math.random;
     const def = (key) => defaultByKey(key);
     const tmpl = (ctx, key, field = 'reply') => (field === 'reply' && ctx.commandConfig?.response) || def(key)[field] || def(key).reply;
     const base = (ctx) => ({ username: ctx.username, channel_name: ctx.channelName || ctx.channel?.channel_name || '', target: ctx.username, args: (ctx.args || []).join(' ') });
@@ -168,6 +196,48 @@ export function makeDefaultHandlers(deps) {
         async lurk(ctx) {
             return say(ctx, renderReply(tmpl(ctx, 'lurk'), base(ctx)));
         },
+        // ── Wave G fun defaults pack ──
+        async '8ball'(ctx) {
+            if (!(ctx.args || []).join(' ').trim()) return say(ctx, def('8ball').ask);
+            // A channel's own reply text with answers separated by | replaces the built-in answers; any other text is the template.
+            const own = String(ctx.commandConfig?.response || '');
+            const answers = own.includes('|') ? own.split('|').map((x) => x.trim()).filter(Boolean).slice(0, 50) : EIGHT_BALL_ANSWERS;
+            const answer = answers[Math.min(answers.length - 1, Math.floor(rng() * answers.length))];
+            return say(ctx, renderReply(own && !own.includes('|') ? own : def('8ball').reply, { ...base(ctx), answer }));
+        },
+        async lovemeter(ctx) {
+            const a = String(ctx.args?.[0] || '').trim().replace(/^@/, '');
+            const target = a && LOGIN.test(a) ? a : (ctx.channelName || ctx.channel?.channel_name || 'the stream');
+            const percent = lovePercent(ctx.username, target, new Date(now()).toISOString().slice(0, 10));
+            return say(ctx, renderReply(tmpl(ctx, 'lovemeter'), { ...base(ctx), target, percent }));
+        },
+        async vanish(ctx) {
+            if (ctx.platform !== 'twitch') return say(ctx, 'On Kick a timeout lasts at least a minute, so !vanish only works on Twitch.');
+            if (ctx.isBroadcaster || ctx.isMod) return say(ctx, `${ctx.username}, Twitch does not let bots time out moderators or the streamer.`);
+            if (typeof deps.timeoutUser !== 'function') return say(ctx, '!vanish is not available right now.');
+            const profileId = await deps.profileFor('twitch', String(ctx.channelId)).catch(() => null);
+            if (!profileId) return say(ctx, grantWords({ code: 'no_profile' }, '!vanish'));
+            const r = await deps.timeoutUser({ platform: 'twitch', channelId: String(ctx.channelId), profileId, userId: String(ctx.userId), seconds: 1, reason: 'Asked to vanish (!vanish)' }).catch((err) => ({ ok: false, error: err }));
+            if (!r?.ok) return say(ctx, grantWords(r?.error && typeof r.error === 'object' ? r.error : { message: r?.error }, '!vanish'));
+            return say(ctx, renderReply(tmpl(ctx, 'vanish'), base(ctx)));
+        },
+        async winner(ctx) {
+            let seen = [];
+            try { seen = (await deps.recentChatters?.(ctx.channel?.id, 15)) || []; } catch { seen = []; }
+            const list = seen.filter((u) => u && String(u.id) !== String(ctx.channelId) && String(u.id) !== String(ctx.userId));
+            if (!list.length) return say(ctx, def('winner').none);
+            const w = list[Math.min(list.length - 1, Math.floor(rng() * list.length))];
+            return say(ctx, renderReply(tmpl(ctx, 'winner'), { ...base(ctx), winner: `@${w.name}` }));
+        },
+        async emotes(ctx) {
+            if (ctx.platform !== 'twitch') return say(ctx, 'Kick does not list channel emotes for bots, so !emotes only works on Twitch.');
+            const names = await (deps.channelEmotes?.('twitch', String(ctx.channelId)) || Promise.resolve(null)).catch(() => null);
+            if (names == null) return say(ctx, 'CertiFried could not read the emotes just now. Try again in a minute.');
+            if (!names.length) return say(ctx, renderReply(def('emotes').none, base(ctx)));
+            let shown = names.slice(0, 60).join(' ');
+            while (shown.length > 420 && shown.includes(' ')) shown = shown.slice(0, shown.lastIndexOf(' '));
+            return say(ctx, renderReply(tmpl(ctx, 'emotes'), { ...base(ctx), list: `${shown}${shown.split(' ').length < names.length ? ' …' : ''}` }));
+        },
         async commands(ctx) {
             const prefix = ctx.channel?.command_prefix || '!';
             const list = await deps.listCommands(ctx.channel?.id, prefix).catch(() => []);
@@ -184,4 +254,4 @@ export function makeDefaultHandlers(deps) {
     };
 }
 
-export default { DEFAULT_COMMANDS, DEFAULT_KEYS, REPLY_VARS, renderReply, formatAge, makeDefaultHandlers, defaultByKey };
+export default { DEFAULT_COMMANDS, DEFAULT_KEYS, REPLY_VARS, renderReply, formatAge, makeDefaultHandlers, defaultByKey, EIGHT_BALL_ANSWERS, lovePercent };

@@ -1,7 +1,7 @@
 <%#
   GET /stream/bot/page/:key (dashboard/routes/studio-web-basics.js), public, no sign-in: a streamer's channel page (wave A,
   core/stream-bot/channel-basics/public-page.js buildPublicView). Read-only; holds no viewer data, tokens or keys.
-  Locals: view { name, about, channels[], commandSets[], schedule[], tipsUrl, points, youtubeLinked }.
+  Locals: view { name, about, channels[], commandSets[], schedule[], tipsUrl, points, economy (Wave H: the point games that are on), youtubeLinked }.
 %>
 <!DOCTYPE html>
 <html data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>" lang="en">
@@ -22,6 +22,8 @@
             <% if (view.channels.length) { %>
             <p class="swb-chan-links"><% view.channels.forEach((c, i) => { %><% if (i) { %> · <% } %><% if (c.url) { %><a href="<%= c.url %>" rel="noopener noreferrer" target="_blank"><%= c.name %> on <%= c.platform === 'kick' ? 'Kick' : 'Twitch' %></a><% } else { %><span><%= c.name %> on <%= c.platform === 'youtube' ? 'YouTube' : c.platform %></span><% } %><% }) %></p>
             <% } %>
+            <% if (locals.effectsUrl) { %><p class="swb-chan-links"><a href="<%= locals.effectsUrl %>">Effect board: set off effects on stream with your points</a></p><% } %>
+            <% if (locals.ttsUrl) { %><p class="swb-chan-links"><a href="<%= locals.ttsUrl %>">Text to speech: voices, sound bites and how to send a message</a></p><% } %>
         </div>
     </div>
 
@@ -64,6 +66,19 @@
             <% if (view.points.raid) { %><li><%= view.points.raid %> for raiding</li><% } %>
         </ul>
         <p class="swb-note"><%= view.points.currency %> are just for fun: they cannot be bought or cashed out.<% if (view.youtubeLinked) { %> Watching or chatting on YouTube does not earn any.<% } %></p>
+    </section>
+    <% } %>
+
+    <% if (view.points && view.economy) { %>
+    <section class="cf-section" aria-labelledby="pp-games">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="pp-games">Games with <%= view.points.currency %></h2>
+            <p class="cf-section-desc">Played in chat on Twitch and Kick.</p></div></header>
+        <ul class="sw-list">
+            <% view.economy.games.forEach((g) => { %><li><code><%= g.word %></code> <%= g.label %></li><% }) %>
+            <% if (view.economy.drops) { %><li>Point drops: now and then while live, the first <%= view.economy.drops.claimers %> to type the word in chat get <%= view.points.currency %></li><% } %>
+            <% if (view.economy.pass) { %><li><%= view.economy.pass.name %>: a free pass that fills up as you watch and chat</li><% } %>
+        </ul>
+        <% if (view.youtubeLinked) { %><p class="swb-note">Games on YouTube chat never pay or cost <%= view.points.currency %>.</p><% } %>
     </section>
     <% } %>
 

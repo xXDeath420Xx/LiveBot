@@ -1,0 +1,46 @@
+<%#
+  GET /studio/web/mcp (dashboard/routes/studio-web-mcp.js), signed in. Wave H, gap #61: the server-side switches for the AI tools
+  CertiFried Studio 0.2.24 offers to AI agents on the streamer's own PC (its local MCP server, 127.0.0.1 only). Everything is off
+  until switched on here AND in Studio's Tools tab. /js/studio-web/mcp.js reads and saves /stream/bot/api/mcp.
+%>
+<!DOCTYPE html>
+<html data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>" lang="en">
+<head>
+<%- include('partials/site-head', { title: 'AI tools on my PC · Studio Web · CertiFried', description: 'Let AI agents on your own PC use CertiFried through CertiFried Studio.', noindex: true }) %>
+    <link rel="stylesheet" href="/css/cf-settings.css">
+    <link rel="stylesheet" href="/css/studio-web.css">
+</head>
+<%- include('partials/studio-web-page-open', { current: 'mcp', swTitle: 'AI tools on my PC',
+    swSub: 'CertiFried Studio 0.2.24 can offer a few CertiFried tools to AI agents running on your own PC (for example Claude Code or Claude Desktop), through a local MCP server. It listens on 127.0.0.1 only and needs its own token. Two locks guard every tool: a switch in Studio\'s Tools tab, and the switches on this page.' }) %>
+
+    <form id="mcp-form" novalidate>
+    <section class="cf-section" aria-labelledby="mcp-main-title">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="mcp-main-title">For your channel</h2>
+            <p class="cf-section-desc" id="mcp-desc">Loading…</p></div></header>
+        <div class="cf-rows">
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="mcp-on">Let AI tools on my PC use CertiFried through Studio</label>
+                <p class="cf-row-desc">Off: Studio's tools answer that they are switched off for your channel. Reading tools (commands, viewers, points, counters, quotes) work as soon as this is on and Studio allows them.</p></div>
+                <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="mcp-on"></div></div>
+        </div>
+    </section>
+
+    <section class="cf-section" aria-labelledby="mcp-write-title">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="mcp-write-title">Tools that change things</h2>
+            <p class="cf-section-desc">Each one is off until you allow it here and in Studio. Changes they make show in the activity log as "Studio AI tools". Points never go to YouTube viewers, and chat goes only to Twitch and Kick.</p></div></header>
+        <div class="cf-rows" id="mcp-write"></div>
+    </section>
+
+    <section class="cf-section" aria-labelledby="mcp-read-title">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="mcp-read-title">Tools that only read</h2>
+            <p class="cf-section-desc">Allowed while the switch above is on; Studio can still turn each one off on your PC.</p></div></header>
+        <ul class="sw-muted" id="mcp-read"></ul>
+    </section>
+    <div class="cf-section-foot">
+        <button type="submit" class="btn btn-primary btn-sm" id="mcp-save">Save</button>
+        <span class="cf-status-line" id="mcp-status" role="status" aria-live="polite"></span>
+    </div>
+    </form>
+
+    <p class="sw-muted">Set up the agent in CertiFried Studio: Tools, AI tools (MCP). Studio shows the address, the token and a line to paste into your AI app. The token stays on your PC; CertiFried never sees it.</p>
+
+<%- include('partials/studio-web-page-close', { swScript: 'mcp.js' }) %>

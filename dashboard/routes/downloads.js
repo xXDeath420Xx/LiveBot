@@ -8,7 +8,8 @@
  * Files live outside git in STUDIO_DOWNLOADS_DIR (default /home/death/certifried-downloads/studio). Only names on
  * the whitelist below are served: latest.yml, SHA256SUMS.txt, CertiFried-Studio-Setup-<semver>.exe (+ .blockmap)
  * CertiFried-Studio-Portable-<semver>.exe and the Stream Deck plugin CertiFried-StreamDeck-<semver>.streamDeckPlugin (Phase 5;
- * shown on the page when one with Studio's version is there), and (Studio 0.2.12) CertiFried-Studio-Voice-CUDA-<tag>.zip: the
+ * shown on the page when one with Studio's version is there), the Loupedeck plugin CertiFried-Loupedeck-<semver>.lplug4 (Studio
+ * 0.2.23; shown the same way), and (Studio 0.2.12) CertiFried-Studio-Voice-CUDA-<tag>.zip: the
  * graphics card part of Studio's Whisper voice recognition (ggml-cuda.dll, 88 MB, too big for the installer), which Studio
  * downloads on first use and checks against the SHA-256 built into it. Not listed on the page. Nothing from the request reaches
  * the file system except a name that matched the whitelist.
@@ -38,6 +39,7 @@ const FILES = [
     { re: new RegExp(`^CertiFried-Studio-Setup-${SEMVER}\\.exe\\.blockmap$`), type: 'application/octet-stream' },
     { re: new RegExp(`^CertiFried-Studio-Portable-${SEMVER}\\.exe$`), type: 'application/vnd.microsoft.portable-executable', download: true },
     { re: new RegExp(`^CertiFried-StreamDeck-${SEMVER}\\.streamDeckPlugin$`), type: 'application/octet-stream', download: true },
+    { re: new RegExp(`^CertiFried-Loupedeck-${SEMVER}\\.lplug4$`), type: 'application/octet-stream', download: true },
     { re: /^CertiFried-Studio-Voice-CUDA-\d{1,4}\.\d{1,4}\.\d{1,6}-[0-9A-Za-z.]{1,30}-b\d{1,4}\.zip$/, type: 'application/zip' },
 ];
 
@@ -113,7 +115,17 @@ export async function release(dir = downloadsDir()) {
             if (st.isFile()) streamdeck = { file: name, size: st.size, sha256: sums.get(name) || await sha256Of(file, st).catch(() => null) };
         } catch { /* not published with this version */ }
     }
-    return { version: latest.version, releaseDate: latest.releaseDate ? new Date(latest.releaseDate).toISOString() : null, builds, sums: hasSums, streamdeck };
+    // The Loupedeck plugin (Studio 0.2.23) that goes with this Studio version, when it was published.
+    let loupedeck = null;
+    {
+        const name = `CertiFried-Loupedeck-${latest.version}.lplug4`;
+        const file = path.join(dir, name);
+        try {
+            const st = await fsp.stat(file);
+            if (st.isFile()) loupedeck = { file: name, size: st.size, sha256: sums.get(name) || await sha256Of(file, st).catch(() => null) };
+        } catch { /* not published with this version */ }
+    }
+    return { version: latest.version, releaseDate: latest.releaseDate ? new Date(latest.releaseDate).toISOString() : null, builds, sums: hasSums, streamdeck, loupedeck };
 }
 
 router.get('/downloads/studio', async (req, res) => {

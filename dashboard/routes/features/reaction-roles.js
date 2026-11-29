@@ -2,6 +2,8 @@ import express from 'express';
 import pool from '../../../utils/db.js';
 import { ensureAuth, ensureGuildPerms } from '../api.js';
 import logger from '../../../utils/logger.js';
+import { preparePanelSave, isPanelColumnsUnknown } from '../../../core/reaction-role-embed.js';
+import { postStoredPanel } from '../../../core/reaction-role-manager.js';
 
 const router = express.Router();
 
@@ -70,11 +72,17 @@ router.post('/:guildId/reaction-roles', ensureAuth, ensureGuildPerms, async (req
       }
     }
 
+    // Links are http(s) only (anything else is saved empty). Author, title link, footer, "list the
+    // roles" (migration 515): written only when set, and only into columns this database has.
+    const { images, embed: embedExtras, ignored, unsupported } = await preparePanelSave(pool, req.body, { create: true });
+    if (unsupported.length) logger.warn(`[ReactionRoles] Migration 515 not applied; not saved: ${unsupported.join(', ')}`, { guildId: req.guildId });
+    const extraCols = Object.keys(embedExtras);
+
     // Insert new panel
     const [result] = await pool.execute(
       `INSERT INTO reaction_role_panels (
-        guild_id, channel_id, message_id, panel_name, description, embed_color, thumbnail_url, image_url, panel_mode, interaction_type, max_selections, placeholder_text
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        guild_id, channel_id, message_id, panel_name, description, embed_color, thumbnail_url, image_url, panel_mode, interaction_type, max_selections, placeholder_text${extraCols.map(c => `, ${c}`).join('')}
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?${extraCols.map(() => ', ?').join('')})`,
       [
         req.guildId,
         channel_id,
@@ -82,12 +90,13 @@ router.post('/:guildId/reaction-roles', ensureAuth, ensureGuildPerms, async (req
         panel_name,
         description || null,
         embed_color || '#a78bfa',
-        thumbnail_url || null,
-        image_url || null,
+        images.thumbnail_url ?? null,
+        images.image_url ?? null,
         mode,
         type,
         max_selections || 1,
-        placeholder_text || 'Choose your roles'
+        placeholder_text || 'Choose your roles',
+        ...extraCols.map(c => embedExtras[c])
       ]
     );
 
@@ -123,9 +132,11 @@ router.post('/:guildId/reaction-roles', ensureAuth, ensureGuildPerms, async (req
       panel: {
         ...created[0],
         roles: createdRoles
-      }
+      },
+      ...(ignored.length ? { ignored, unsupported } : {})
     });
   } catch (error) {
+    if (isPanelColumnsUnknown(error)) return res.status(503).json({ error: error.message, retryable: true });
     logger.error('[ReactionRoles] Create reaction role panel error', { error: error.message });
     res.status(500).json({ error: 'Failed to create reaction role panel' });
   }
@@ -176,13 +187,16 @@ router.patch('/:guildId/reaction-roles/:panelId', ensureAuth, ensureGuildPerms, 
       updates.push('embed_color = ?');
       values.push(embed_color);
     }
+    // Links are http(s) only; anything else is saved empty and reported in `ignored`.
+    const { images, embed: embedWritable, ignored, unsupported } = await preparePanelSave(pool, req.body);
+    if (unsupported.length) logger.warn(`[ReactionRoles] Migration 515 not applied; not saved: ${unsupported.join(', ')}`, { guildId: req.guildId, panelId });
     if (thumbnail_url !== undefined) {
       updates.push('thumbnail_url = ?');
-      values.push(thumbnail_url);
+      values.push(images.thumbnail_url);
     }
     if (image_url !== undefined) {
       updates.push('image_url = ?');
-      values.push(image_url);
+      values.push(images.image_url);
     }
     if (panel_mode !== undefined) {
       const validModes = ['normal', 'unique'];
@@ -211,6 +225,12 @@ router.patch('/:guildId/reaction-roles/:panelId', ensureAuth, ensureGuildPerms, 
     if (message_id !== undefined) {
       updates.push('message_id = ?');
       values.push(message_id);
+    }
+    // Author, title link, footer, "list the roles" (migration 515): only the keys sent, checked the
+    // same way as the dashboard's own save, and only into columns this database has.
+    for (const [col, val] of Object.entries(embedWritable)) {
+      updates.push(`${col} = ?`);
+      values.push(val);
     }
 
     if (updates.length > 0) {
@@ -262,40 +282,24 @@ router.patch('/:guildId/reaction-roles/:panelId', ensureAuth, ensureGuildPerms, 
       panel: {
         ...updated[0],
         roles: updatedRoles
-      }
+      },
+      ...(ignored.length ? { ignored, unsupported } : {})
     });
   } catch (error) {
+    if (isPanelColumnsUnknown(error)) return res.status(503).json({ error: error.message, retryable: true });
     logger.error('[ReactionRoles] Update reaction role panel error', { error: error.message });
     res.status(500).json({ error: 'Failed to update reaction role panel' });
   }
 });
 
 // POST /api/guilds/:guildId/reaction-roles/:panelId/post - Post panel to Discord
+//
+// Posts the EXISTING row (postStoredPanel → postPanelMessage). It used to call createReactionPanel,
+// which inserted a duplicate row holding the message id; the UPDATE of this row then hit the UNIQUE
+// message_id and failed with a 500, leaving the live message tied to the duplicate.
 router.post('/:guildId/reaction-roles/:panelId/post', ensureAuth, ensureGuildPerms, async (req, res) => {
   try {
     const { panelId } = req.params;
-
-    // Verify panel exists and belongs to guild
-    const [panels] = await pool.execute(
-      'SELECT * FROM reaction_role_panels WHERE id = ? AND guild_id = ?',
-      [panelId, req.guildId]
-    );
-
-    if (panels.length === 0) {
-      return res.status(404).json({ error: 'Reaction role panel not found' });
-    }
-
-    const panel = panels[0];
-
-    // Get role mappings
-    const [roles] = await pool.execute(
-      'SELECT * FROM reaction_role_mappings WHERE panel_id = ?',
-      [panelId]
-    );
-
-    if (roles.length === 0) {
-      return res.status(400).json({ error: 'Cannot post panel without roles' });
-    }
 
     // Get bot client for this guild
     if (!global.botManager) {
@@ -307,63 +311,17 @@ router.post('/:guildId/reaction-roles/:panelId/post', ensureAuth, ensureGuildPer
       return res.status(503).json({ error: 'Bot client not available for this guild' });
     }
 
-    // Get reaction role manager
-    const reactionRoleManager = botClient.reactionRoleManager;
-    if (!reactionRoleManager) {
-      return res.status(503).json({ error: 'Reaction role manager not initialized' });
-    }
-
-    // Format roles for the manager
-    const formattedRoles = roles.map(role => ({
-      roleId: role.role_id,
-      emoji: role.emoji_id,
-      label: role.description || 'Role',
-      description: role.description
-    }));
-
-    // Create the panel in Discord with custom embed data
-    const embedData = {
-      title: panel.panel_name,
-      description: panel.description || 'Select your roles below!',
-      color: panel.embed_color || '#a78bfa',
-      thumbnail: panel.thumbnail_url || null,
-      image: panel.image_url || null
-    };
-
-    const result = await reactionRoleManager.createReactionPanel(
-      req.guildId,
-      panel.channel_id,
-      panel.panel_name,
-      panel.panel_mode || 'normal',
-      panel.interaction_type || 'button',
-      formattedRoles,
-      embedData
-    );
-
-    if (!result || !result.messageId) {
-      return res.status(500).json({ error: 'Failed to post panel to Discord' });
-    }
-
-    // Update database with actual message ID
-    await pool.execute(
-      'UPDATE reaction_role_panels SET message_id = ? WHERE id = ?',
-      [result.messageId, panelId]
-    );
-
-    // Fetch updated panel
-    const [updated] = await pool.execute(
-      'SELECT * FROM reaction_role_panels WHERE id = ?',
-      [panelId]
-    );
+    const result = await postStoredPanel({ guildId: req.guildId, panelId, botClient });
+    if (!result.ok) return res.status(result.status).json({ error: result.error });
 
     res.json({
       success: true,
       message: 'Reaction role panel posted to Discord',
       panel: {
-        ...updated[0],
-        roles
+        ...result.panel,
+        roles: result.mappings
       },
-      messageId: result.messageId
+      messageId: result.message.id
     });
   } catch (error) {
     logger.error('[ReactionRoles] Post reaction role panel error', { error: error.message });

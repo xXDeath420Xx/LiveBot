@@ -945,7 +945,9 @@
                         var fillOverlays = function () {
                             clear(ov);
                             var list = (OVL.overlays || []).filter(function (x) { return !wantTypes.length || wantTypes.indexOf(x.type) >= 0; });
-                            var auto = wantTypes.indexOf('goal') >= 0 ? (list.length ? 'Pick a goal overlay' : 'No goal overlays yet') : 'Your Text and media overlay, else the alert box';
+                            var auto = wantTypes.indexOf('goal') >= 0 ? (list.length ? 'Pick a goal overlay' : 'No goal overlays yet')
+                                : (!wantTypes.length || wantTypes.indexOf('canvas') >= 0) ? 'Your Text and media overlay, else the alert box'
+                                : f.optional ? 'Every open one' : (list.length ? 'Pick one' : 'None yet: make one on the Overlays tab');   // Wave D: clip player, emote rain, custom widget
                             ov.appendChild(el('option', { text: OVL.overlays ? auto : 'Loading overlays', attrs: { value: '' } }));
                             options(ov, list.map(function (x) { return { value: x.id, label: x.name + ' (' + x.typeLabel + ')' }; }), step[f.name]);
                             if (step[f.name] && !list.some(function (x) { return String(x.id) === String(step[f.name]); })) {

@@ -23,11 +23,14 @@
  */
 import { isExempt } from './kick-automod.js';
 
-export const PUNISH_RULES = Object.freeze(['words', 'links', 'caps', 'symbols', 'repeats', 'max_len', 'emotes']);
+export const PUNISH_RULES = Object.freeze(['words', 'links', 'caps', 'symbols', 'repeats', 'max_len', 'emotes',
+    // Wave B add-ons (filter-addons.js, kick-automod.js)
+    'zalgo', 'emote_cap', 'numbers', 'me', 'fake_removal', 'stylised']);
 export const PUNISH_ACTIONS = Object.freeze(['delete', 'timeout', 'escalate']);
 export const PUNISH_LIMITS = Object.freeze({ twitch: Object.freeze([1, 1_209_600]), kick: Object.freeze([60, 604_800]), windowMin: Object.freeze([1, 1440]) });
 export const PUNISH_DEFAULT = Object.freeze({ action: 'delete', seconds: 600, windowMin: 10 });
-export const RULE_LABELS = Object.freeze({ words: 'Banned words', links: 'Links', caps: 'Capital letters', symbols: 'Symbols', repeats: 'Repeats', max_len: 'Longest message', emotes: 'Emote-only messages' });
+export const RULE_LABELS = Object.freeze({ words: 'Banned words', links: 'Links', caps: 'Capital letters', symbols: 'Symbols', repeats: 'Repeats', max_len: 'Longest message', emotes: 'Emote-only messages',
+    zalgo: 'Stacked (zalgo) characters', emote_cap: 'Too many emotes', numbers: 'Number spam', me: '/me messages', fake_removal: 'Pretend moderator messages', stylised: 'Fancy lettering' });
 
 const int = (v, [lo, hi], d) => { const n = Math.round(Number(v)); return v === '' || v == null || !Number.isFinite(n) ? d : Math.min(hi, Math.max(lo, n)); };
 

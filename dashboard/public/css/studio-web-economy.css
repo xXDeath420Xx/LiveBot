@@ -1,0 +1,24 @@
+/*
+ * Studio Web Wave G page (views/studio-web-economy.ejs): point games and the economy. Builds on studio-web-effects.css (fx-grid,
+ * fx-card). Theme tokens only, so Dark, Light and Sand come from cf-settings.css.
+ */
+.eco-note { margin: 0 0 var(--cf-3); color: var(--cf-text-2); }
+.eco-pad { padding: 0 var(--cf-4) var(--cf-3); margin: 0; }
+.eco-wrap { flex-wrap: wrap; gap: var(--cf-2); }
+.eco-save { position: sticky; bottom: 0; z-index: 2; background: var(--cf-surface); border: 1px solid var(--cf-border); border-radius: var(--cf-radius, 8px); margin: 0 0 var(--cf-4); }
+.eco-games .fx-card { display: flex; flex-direction: column; gap: var(--cf-2); }
+.eco-games .fx-card.is-off { opacity: 1; }
+.eco-game-head { display: flex; align-items: center; justify-content: space-between; gap: var(--cf-2); }
+.eco-game-head h3 { margin: 0; }
+.eco-field { display: flex; flex-direction: column; gap: 2px; font-size: var(--cf-text-sm); color: var(--cf-text-2); }
+.eco-field input, .eco-field textarea { width: 100%; }
+.eco-field textarea { min-height: 5em; resize: vertical; }
+.eco-help { margin: 0; font-size: var(--cf-text-xs); color: var(--cf-text-3); }
+.eco-list-row { flex-wrap: wrap; gap: var(--cf-2); }
+.eco-list-row .cf-row-control { flex-wrap: wrap; gap: var(--cf-2); }
+.eco-danger { border-color: var(--cf-danger, var(--cf-border)); }
+.eco-pill-off { opacity: .7; }
+@media (max-width: 640px) {
+    .eco-list-row .cf-row-control > * { flex: 1 1 100%; }
+    .eco-save .btn { flex: 1 1 100%; }
+}

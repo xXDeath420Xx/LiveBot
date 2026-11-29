@@ -6,6 +6,18 @@
 %>
 <%
 const apOn = !!(autoPublisherConfig && autoPublisherConfig.is_enabled);
+// The loader could not read the settings (dashboard/server.js sets read_failed): no form, so nothing is overwritten.
+const apReadFailed = !!(autoPublisherConfig && autoPublisherConfig.read_failed);
+// Chosen channels (auto_publisher_config.channel_ids, migration 516). Nothing saved = every announcement channel;
+// a saved list = only those (one that cannot be read publishes nothing). The scope is an explicit choice, so a
+// list is never widened to every channel by accident. Chosen channels that were deleted stay listed (and
+// selected) as "deleted channel" until they are deselected (core/auto-publisher-rules.js dashboardChannelChoice).
+const apRaw = autoPublisherConfig ? autoPublisherConfig.channel_ids : null;
+const apOnly = !(apRaw === null || apRaw === undefined || apRaw === '');
+const apIds = (function (v) { let a = v; if (typeof v === 'string') { try { a = JSON.parse(v); } catch (e) { a = []; } } return Array.isArray(a) ? [...new Set(a.map(String).filter(x => /^\d{17,20}$/.test(x)))] : []; })(apRaw);
+const apChannels = (typeof channels !== 'undefined' && Array.isArray(channels) ? channels : []).filter(c => c && c.type === 5);   // 5 = announcement
+const apGoneIds = apIds.filter(id => !apChannels.some(c => String(c.id) === id));
+const apWhere = apOnly ? 'the chosen announcement channels' : 'announcement channels';
 const arOn = !!(autorolesConfig && autorolesConfig.is_enabled);
 // roles_to_assign is an array, or a JSON string of one from older rows; the original matched either.
 const arRaw = (autorolesConfig && autorolesConfig.roles_to_assign) || [];
@@ -44,20 +56,53 @@ const tcOn = !!(tc && tc.creator_channel_id);
                 </div>
             </header>
             <div class="cf-rows">
+                <% if (apReadFailed) { %>
+                <div class="cf-notice is-warn" role="status"><span class="cf-notice-body">The auto-publish settings could not be loaded, so they cannot be changed right now. Reload the page to try again.</span></div>
+                <% } else { %>
                 <form action="/manage/<%= guild.id %>/update-autopublisher" method="POST">
                 <div class="cf-row cf-row--switch">
                     <div class="cf-row-text">
                         <label class="cf-row-label" for="autoPublisherEnabled">Publish announcements automatically</label>
-                        <p class="cf-row-desc" id="autoPublisherEnabled-desc"><%= apOn ? 'On: members\' new posts in announcement channels are published. Bot posts, system messages and polls are not.' : 'Off. When on, members\' new posts in announcement channels are published (not bot posts, system messages or polls).' %></p>
+                        <p class="cf-row-desc" id="autoPublisherEnabled-desc"><%= apOn ? 'On: members\' new posts in ' + apWhere + ' are published. Bot posts, system messages and polls are not.' : 'Off. When on, members\' new posts in ' + apWhere + ' are published (not bot posts, system messages or polls).' %></p>
                     </div>
                     <div class="cf-row-control">
                         <input class="cf-switch" type="checkbox" role="switch" id="autoPublisherEnabled" name="is_enabled" aria-describedby="autoPublisherEnabled-desc" <%= apOn ? 'checked' : '' %>>
+                    </div>
+                </div>
+                <div class="cf-row cf-row--sub">
+                    <div class="cf-row-text">
+                        <span class="cf-row-label" id="autoPublisherScope-title">Channels</span>
+                        <p class="cf-row-desc" id="autoPublisherScope-desc">Which announcement channels are published. With <strong>Only these channels</strong>, posts in the other announcement channels are left alone.</p>
+                    </div>
+                    <div class="cf-row-control">
+                        <div class="cf-choices" role="radiogroup" aria-labelledby="autoPublisherScope-title" aria-describedby="autoPublisherScope-desc">
+                            <label class="cf-choice"><input type="radio" name="channel_scope" value="all" <%= apOnly ? '' : 'checked' %>><span>Every announcement channel</span></label>
+                            <label class="cf-choice"><input type="radio" name="channel_scope" value="only" <%= apOnly ? 'checked' : '' %>><span>Only these channels</span></label>
+                        </div>
+                    </div>
+                </div>
+                <div class="cf-row cf-row--sub">
+                    <div class="cf-row-text">
+                        <label class="cf-row-label" for="autoPublisherChannels">Only these channels</label>
+                        <p class="cf-row-desc" id="autoPublisherChannels-desc">Used when <strong>Only these channels</strong> is picked; choose at least one.<% if (apOnly && !apIds.length) { %> The saved list could not be read, so nothing is published until you choose channels and save.<% } %><% if (apGoneIds.length) { %> <%= apGoneIds.length === 1 ? 'One chosen channel was deleted or is no longer an announcement channel. It stays chosen until you deselect it.' : apGoneIds.length + ' chosen channels were deleted or are no longer announcement channels. They stay chosen until you deselect them.' %><% } %></p>
+                    </div>
+                    <div class="cf-row-control">
+                        <% if (apChannels.length || apGoneIds.length) { %>
+                        <select class="form-select" id="autoPublisherChannels" name="channel_ids" multiple size="5" aria-describedby="autoPublisherChannels-desc">
+                            <%- include('../kit/_options', { items: apChannels, selected: apIds, prefix: '#', kind: 'text' }) %>
+                            <% apGoneIds.forEach(function (id) { %><option value="<%= id %>" selected>deleted channel (<%= id %>)</option>
+                            <% }); %>
+                        </select>
+                        <% } else { %>
+                        <p class="cf-row-desc">This server has no announcement channels yet.</p>
+                        <% } %>
                     </div>
                 </div>
                 <div class="cf-section-foot">
                     <button type="submit" class="btn btn-primary">Save</button>
                 </div>
                 </form>
+                <% } %>
             </div>
         </section>
 

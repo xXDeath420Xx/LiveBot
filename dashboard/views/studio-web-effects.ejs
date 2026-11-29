@@ -1,0 +1,90 @@
+<%#
+  GET /studio/web/effects (dashboard/routes/studio-web-effects.js), signed in. Wave C: the Effect board. Viewers ask for an effect
+  in chat (!fx word) or with its channel point reward; each effect runs one of the streamer's automations. Prices are loyalty points
+  or channel points, never Bits or money. /js/studio-web/effects.js reads and saves through /stream/bot/api/effects*.
+%>
+<!DOCTYPE html>
+<html data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>" lang="en">
+<head>
+<%- include('partials/site-head', { title: 'Effect board · Studio Web · CertiFried', description: 'Let viewers spend points on effects in your stream and games.', noindex: true }) %>
+    <link rel="stylesheet" href="/css/cf-settings.css">
+    <link rel="stylesheet" href="/css/studio-web.css">
+    <link rel="stylesheet" href="/css/studio-web-effects.css">
+</head>
+<%- include('partials/studio-web-page-open', { current: 'effects', swTitle: 'Effect board',
+    swSub: 'Viewers spend loyalty points or channel points to set off something on your stream or in your game. Each effect runs one of your automations, one at a time, and anything that fails gives the points back.' }) %>
+
+    <p class="swb-links"><a href="/studio/web/rewards">Channel point rewards</a> · <a href="/studio/web/game-bridge">Game servers, emulators and game mods</a> · <a href="/stream/bot/automations">Automations</a> · <a href="/stream/bot/viewers">Loyalty points</a></p>
+
+    <section class="cf-section" aria-labelledby="fx-state-title">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="fx-state-title">Right now</h2>
+            <p class="cf-section-desc" id="fx-state-desc">Loading…</p></div>
+            <div class="cf-section-actions"><span class="cf-pill" id="fx-pill">…</span></div></header>
+        <div class="cf-section-foot fx-controls">
+            <span class="cf-status-line" id="fx-control-status" role="status" aria-live="polite"></span>
+            <button type="button" class="btn btn-secondary" id="fx-clear" disabled>Refund everything waiting</button>
+            <button type="button" class="btn btn-secondary" id="fx-pause" disabled>Pause</button>
+            <button type="button" class="btn btn-primary" id="fx-open" disabled>Open the board</button>
+        </div>
+        <div class="cf-rows" id="fx-queue"></div>
+        <p class="cf-status-line" id="fx-public" hidden>Viewers can see the board at <a id="fx-public-link" href="#" rel="noopener" target="_blank"></a>.</p>
+        <p class="cf-status-line sw-pun-note" id="fx-studio-note" role="status" hidden>CertiFried Studio is not connected. Effects whose automation uses Studio (keys, OBS, game servers, emulators, game mods) are refunded until it is.</p>
+    </section>
+
+    <section class="cf-section" aria-labelledby="fx-list-title">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="fx-list-title">Effects</h2>
+            <p class="cf-section-desc">Make the automation first (any trigger; the board starts it directly). It gets <code>{args.option}</code>, <code>{args.quantity}</code>, <code>{args.viewer}</code> and <code>{args.effect}</code>. A step that fails, or that CertiFried Studio or a game mod turns down, refunds the request.</p></div>
+            <div class="cf-section-actions"><button type="button" class="btn btn-primary btn-sm" id="fx-add">Add an effect</button></div></header>
+        <div class="cf-rows" id="fx-effects"><div class="cf-state cf-state--compact"><p class="cf-state-title">Loading…</p></div></div>
+        <form class="fx-form" id="fx-form" hidden novalidate>
+            <h3 class="fx-form-title" id="fx-form-title">New effect</h3>
+            <div class="cf-rows">
+                <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="fx-name">Name</label></div><div class="cf-row-control"><input id="fx-name" maxlength="60" required></div></div>
+                <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="fx-key">Chat word</label><p class="cf-row-desc">Viewers type <code>!<span class="fx-cmd">fx</span> word</code>.</p></div><div class="cf-row-control"><input id="fx-key" maxlength="20" pattern="[a-z0-9][a-z0-9_-]*" required></div></div>
+                <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="fx-desc">What it does</label><p class="cf-row-desc">Shown on the public board.</p></div><div class="cf-row-control"><input id="fx-desc" maxlength="200"></div></div>
+                <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="fx-automation">Automation</label></div><div class="cf-row-control"><select id="fx-automation"></select></div></div>
+                <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="fx-points-on">Loyalty points can buy it</label><p class="cf-row-desc">Off: only its channel point reward starts it.</p></div><div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="fx-points-on" checked></div></div>
+                <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="fx-price">Price</label><p class="cf-row-desc">In loyalty points, per one. 0 makes it free.</p></div><div class="cf-row-control"><div class="cf-input-unit"><input id="fx-price" type="number" min="0" value="100"><span class="cf-unit">points</span></div></div></div>
+                <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="fx-rise">Price goes up after each use by</label><p class="cf-row-desc">Then drifts back down. 0 keeps it fixed. It never goes above ten times the price.</p></div>
+                    <div class="cf-row-control sw-inline-tools"><span class="cf-input-unit"><input id="fx-rise" type="number" min="0" max="100" value="0"><span class="cf-unit">%</span></span>
+                        <span class="cf-input-unit"><input id="fx-decay" type="number" min="0" max="240" value="10" aria-label="Minutes to drift back one step"><span class="cf-unit">min back</span></span></div></div>
+                <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="fx-cooldown">Cooldown</label><p class="cf-row-desc">For everyone, then per viewer.</p></div>
+                    <div class="cf-row-control sw-inline-tools"><span class="cf-input-unit"><input id="fx-cooldown" type="number" min="0" max="3600" value="0"><span class="cf-unit">s</span></span>
+                        <span class="cf-input-unit"><input id="fx-ucooldown" type="number" min="0" max="3600" value="0" aria-label="Cooldown per viewer in seconds"><span class="cf-unit">s each</span></span></div></div>
+                <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="fx-session">Most per stream</label><p class="cf-row-desc">0 for no limit. Starts again when you go live.</p></div><div class="cf-row-control"><input id="fx-session" type="number" min="0" max="1000" value="0"></div></div>
+                <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="fx-options">Choices</label><p class="cf-row-desc">One per line (up to 20), such as mob names. Viewers add one after the word. Empty: none.</p></div><div class="cf-row-control"><textarea id="fx-options" rows="3"></textarea></div></div>
+                <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="fx-qty">Most at once</label><p class="cf-row-desc">Viewers add a number at the end; the price is multiplied.</p></div><div class="cf-row-control"><input id="fx-qty" type="number" min="1" max="50" value="1"></div></div>
+                <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="fx-hold">Hold the queue for</label><p class="cf-row-desc">For timed effects: the next one waits this long.</p></div><div class="cf-row-control"><div class="cf-input-unit"><input id="fx-hold" type="number" min="0" max="600" value="0"><span class="cf-unit">s</span></div></div></div>
+                <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="fx-code">Game code</label><p class="cf-row-desc">Optional: the code a connected game mod uses for it. When the mod says it is hidden or not usable, the board hides it or turns requests away.</p></div><div class="cf-row-control"><input id="fx-code" maxlength="64"></div></div>
+                <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="fx-enabled">On</label></div><div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="fx-enabled" checked></div></div>
+            </div>
+            <div class="cf-section-foot"><span class="cf-status-line" id="fx-form-status" role="status" aria-live="polite"></span>
+                <button type="button" class="btn btn-secondary" id="fx-cancel">Cancel</button><button type="submit" class="btn btn-primary" id="fx-save">Save the effect</button></div>
+        </form>
+    </section>
+
+    <section class="cf-section" aria-labelledby="fx-set-title">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="fx-set-title">Board settings</h2></div></header>
+        <div class="cf-rows">
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="fx-command">Chat command</label></div><div class="cf-row-control"><div class="cf-input-unit"><span class="cf-unit">!</span><input id="fx-command" maxlength="20"></div></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="fx-when">Takes requests</label></div><div class="cf-row-control"><select id="fx-when"><option value="live">Only while I am live</option><option value="always">Whenever it is open</option></select></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="fx-gap">Pause between effects</label></div><div class="cf-row-control"><div class="cf-input-unit"><input id="fx-gap" type="number" min="0" max="120"><span class="cf-unit">s</span></div></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="fx-uwait">Each viewer waits between requests</label></div><div class="cf-row-control"><div class="cf-input-unit"><input id="fx-uwait" type="number" min="0" max="3600"><span class="cf-unit">s</span></div></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="fx-maxq">Most requests waiting</label></div><div class="cf-row-control"><input id="fx-maxq" type="number" min="1" max="50"></div></div>
+            <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="fx-replies">Answer in chat</label><p class="cf-row-desc">A short line to the viewer who asked: queued, or why not.</p></div><div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="fx-replies"></div></div>
+            <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="fx-surprise">Surprise effect</label><p class="cf-row-desc"><code>!fx random</code> picks one of the effects without choices, at a fixed price.</p></div>
+                <div class="cf-row-control sw-inline-tools"><input type="checkbox" role="switch" class="cf-switch" id="fx-surprise"><span class="cf-input-unit"><input id="fx-surprise-price" type="number" min="0" aria-label="Surprise price"><span class="cf-unit">points</span></span></div></div>
+            <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="fx-publicboard">List it on my public channel page</label><p class="cf-row-desc">Needs the public channel page (Commands). Anyone can look, YouTube viewers too.</p></div><div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="fx-publicboard"></div></div>
+        </div>
+        <p class="cf-status-line" id="fx-yt-note"></p>
+        <div class="cf-section-foot"><span class="cf-status-line" id="fx-set-status" role="status" aria-live="polite"></span><button type="button" class="btn btn-primary" id="fx-set-save">Save settings</button></div>
+    </section>
+
+    <section class="cf-section" aria-labelledby="fx-log-title">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="fx-log-title">Last 72 hours</h2>
+            <p class="cf-section-desc">Refund gives loyalty points back. Channel points can only be returned before the effect ran. Run again repeats it for free.</p></div>
+            <div class="cf-section-actions"><button type="button" class="btn btn-secondary btn-sm" id="fx-log-refresh">Refresh</button></div></header>
+        <div class="cf-rows" id="fx-log"><div class="cf-state cf-state--compact"><p class="cf-state-title">Loading…</p></div></div>
+    </section>
+
+<%- include('partials/studio-web-page-close', { swScript: 'effects.js' }) %>

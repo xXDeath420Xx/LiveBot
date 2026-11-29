@@ -19,6 +19,10 @@
  *   counter        { counter, direction: up|down, step 1-1000 }→ counters.add { counter, amount: ±step }   title = value
  *   play-sound     { sound }                                   → sound.play { sound }
  *   light-preset   { preset }                                  → lights.apply { preset }
+ *   tts            { action: pause|resume|skip|mute|unmute|clear|replay|volume, value 0-100 }   (0.2.23, Studio 0.2.23+)
+ *                                                              → remote.control { what: 'tts', action, value? }
+ *   overlay        { overlay (id), overlayName?, action: hide|show|toggle|reload }              (0.2.23, Studio 0.2.23+)
+ *                                                              → remote.control { what: 'overlay', overlay, action }
  * Global settings: { port (default 39720), token }.
  *
  * Pushes from Studio that update keys:
@@ -30,7 +34,9 @@
  * On connecting, visible keys read their state: status (current scene), obs.muteState, obs.sourceState, counters.list.
  */
 export const PREFIX = 'com.certifried.studio.';
-export const ACTIONS = ['run-automation', 'switch-scene', 'toggle-source', 'mute-input', 'counter', 'play-sound', 'light-preset'];
+export const ACTIONS = ['run-automation', 'switch-scene', 'toggle-source', 'mute-input', 'counter', 'play-sound', 'light-preset', 'tts', 'overlay'];
+export const TTS_ACTIONS = ['pause', 'resume', 'skip', 'mute', 'unmute', 'clear', 'replay', 'volume'];
+export const OVERLAY_ACTIONS = ['hide', 'show', 'toggle', 'reload'];
 
 const str = (v, n = 200) => (typeof v === 'string' || typeof v === 'number' ? String(v).trim().slice(0, n) : '');
 const nameOf = (uuid) => (String(uuid || '').startsWith(PREFIX) ? String(uuid).slice(PREFIX.length) : '');
@@ -59,6 +65,18 @@ export function requestFor(uuid, settings = {}) {
         }
         case 'play-sound': return str(s.sound) ? { method: 'sound.play', params: { sound: str(s.sound) } } : null;
         case 'light-preset': return str(s.preset) ? { method: 'lights.apply', params: { preset: str(s.preset) } } : null;
+        case 'tts': {
+            const action = TTS_ACTIONS.includes(s.action) ? s.action : null;
+            if (!action) return null;
+            if (action !== 'volume') return { method: 'remote.control', params: { what: 'tts', action } };
+            const v = Number(s.value);
+            return s.value !== '' && s.value != null && Number.isFinite(v) && v >= 0 && v <= 100 ? { method: 'remote.control', params: { what: 'tts', action, value: Math.round(v) } } : null;
+        }
+        case 'overlay': {
+            const id = Number(str(s.overlay, 12));
+            if (!Number.isInteger(id) || id < 1) return null;
+            return { method: 'remote.control', params: { what: 'overlay', overlay: id, action: OVERLAY_ACTIONS.includes(s.action) ? s.action : 'toggle' } };
+        }
         default: return null;
     }
 }
@@ -72,6 +90,7 @@ const LISTS = {
     counters: { method: 'counters.list', key: 'counters' },
     sounds: { method: 'sounds.list', key: 'sounds' },
     presets: { method: 'lights.presets', key: 'presets' },
+    overlays: { method: 'overlays.names', key: 'overlays' },
 };
 
 /** Strings or { id?, name } objects → [{ value, label }], capped and de-duplicated. */

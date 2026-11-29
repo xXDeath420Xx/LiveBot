@@ -52,7 +52,7 @@ function clock(start = 1_000_000) {
 function fakeHelper({ devices = [{ address: 'C0FFEE123456', name: 'Galaxy Watch8 Classic (A1B2)', rssi: -58, hr: true }], connectOk = true } = {}) {
     // failCode: what a failed connect answers; scanDevices: what a scan hears (null: the devices above); session: the
     // GATT session status the real helper reports ('active' while Windows holds the link)
-    const sim = { spawned: 0, sent: [], proc: null, connectOk, failCode: 'not_found', scanDevices: null, session: 'active' };
+    const sim = { spawned: 0, sent: [], proc: null, connectOk, failCode: 'not_found', scanDevices: null, session: 'active', hold: false, held: [] };
     sim.spawn = () => {
         sim.spawned++;
         const p = new EventEmitter();
@@ -65,7 +65,12 @@ function fakeHelper({ devices = [{ address: 'C0FFEE123456', name: 'Galaxy Watch8
             setImmediate(() => {
                 const heard = sim.scanDevices || devices;
                 if (m.op === 'scan') sim.out({ id: m.id, ok: true, devices: m.all ? [...heard, { address: 'AA0000000001', name: 'Bespoke Washer', rssi: -88, hr: false }] : heard });
-                else if (m.op === 'connect') {
+                else if (m.op === 'connect' && sim.hold) {
+                    // 0.2.25: keep the answer back so a test can forget / choose while the connect is still running
+                    sim.held.push((ok = sim.connectOk) => (ok
+                        ? (sim.out({ type: 'link', address: m.address, connected: true, why: 'connect', session: sim.session }), sim.out({ id: m.id, ok: true, name: 'Galaxy Watch8 Classic', battery: 71, via: 'bond', cache: 'cached', session: sim.session }))
+                        : sim.out({ id: m.id, ok: false, error: sim.failCode, message: sim.failCode })));
+                } else if (m.op === 'connect') {
                     if (sim.connectOk) { sim.out({ type: 'link', address: m.address, connected: true, why: 'connect', session: sim.session }); sim.out({ id: m.id, ok: true, name: 'Galaxy Watch8 Classic', battery: 71, via: 'bond', cache: 'cached', session: sim.session }); }
                     else sim.out({ id: m.id, ok: false, error: sim.failCode, message: sim.failCode });
                 } else if (m.op === 'resubscribe') {
@@ -397,6 +402,69 @@ test('reader: off, forget, and a device without a valid address', async () => {
     assert.equal(c.pending().length, 0, 'no retry left behind');
     assert.ok(sim.sent.some((m) => m.op === 'disconnect'));
     assert.throws(() => hr.choose({ address: 'nope' }), /Pick a device/);
+    hr.close();
+});
+
+// 0.2.25: studio.log 2026-11-24 04:43:47-49Z: Forget was pressed while a connect to the watch's new address was running;
+// the answer then read the cleared device (TypeError, logged as "connect failed {}") and a dead retry was scheduled
+test('0.2.25: forget while a connect is running (answer ok or failed): dropped quietly, no retry, stays idle', async () => {
+    for (const ok of [true, false]) {
+        const sim = fakeHelper();
+        sim.hold = true;
+        const c = clock();
+        const { hr, settings, lines } = reader(sim, c);
+        hr.choose({ address: 'C0FFEE123456', name: 'Galaxy Watch8 Classic (6QNT)', addressType: 'random' });
+        for (let k = 0; k < 4; k++) await tick();
+        assert.equal(sim.held.length, 1, 'the connect is waiting for its answer');
+        hr.forget();
+        sim.held.shift()(ok);
+        for (let k = 0; k < 6; k++) await tick();
+        assert.equal(settings.device, null);
+        assert.equal(hr.status().state, 'idle', `still idle after a late ${ok ? 'success' : 'failure'}`);
+        assert.equal(count(lines, '[heart] connect failed'), 0, 'no empty "connect failed {}"');
+        assert.equal(count(lines, '[heart] reconnecting'), 0, 'no retry scheduled once stopped');
+        assert.equal(count(lines, '[heart] connect dropped'), 1);
+        assert.equal(c.pending().length, 0, 'no timer left behind');
+        await c.advance(60000);
+        assert.equal(sim.sent.filter((m) => m.op === 'connect').length, 1, 'nothing tried again');
+        hr.close();
+    }
+});
+
+test('0.2.25: a watch chosen while an older connect is running is connected as soon as that one ends', async () => {
+    const sim = fakeHelper();
+    sim.hold = true;
+    const c = clock();
+    const { hr, settings, lines } = reader(sim, c);
+    hr.choose({ address: 'C0FFEE123456', name: 'Galaxy Watch8 Classic (6QNT)', addressType: 'random' });
+    for (let k = 0; k < 4; k++) await tick();
+    hr.choose({ address: '6ACBEB0EB72F', name: 'Galaxy Watch8 Classic (6QNT)', addressType: 'random' });
+    for (let k = 0; k < 4; k++) await tick();
+    assert.equal(sim.sent.filter((m) => m.op === 'connect').length, 1, 'the new watch waits for the running connect');
+    sim.hold = false;
+    sim.held.shift()(false);                       // the old address fails late
+    for (let k = 0; k < 8; k++) await tick();
+    const connects = sim.sent.filter((m) => m.op === 'connect');
+    assert.equal(connects.length, 2);
+    assert.equal(connects[1].address, '6ACBEB0EB72F', 'then the new watch at once, not after a retry wait');
+    assert.equal(hr.status().state, 'waiting');
+    assert.equal(hr.status().device.address, '6ACBEB0EB72F');
+    assert.equal(settings.device.address, '6ACBEB0EB72F', 'the late failure did not move or clear the new choice');
+    assert.equal(count(lines, '[heart] connect failed'), 0);
+    hr.close();
+});
+
+test('0.2.25: the relocate scan may run every 10 s by default (was 30 s)', async () => {
+    const sim = fakeHelper();
+    sim.connectOk = false;
+    sim.scanDevices = [];
+    const c = clock();
+    const { hr } = reader(sim, c);   // no relocateMs: the default
+    hr.choose({ address: 'C0FFEE123456', name: 'Galaxy Watch8 Classic (6QNT)', addressType: 'random' });
+    for (let k = 0; k < 6; k++) await tick();
+    assert.equal(sim.sent.filter((m) => m.op === 'scan').length, 1, 'first failed connect: one scan');
+    for (let i = 0; i < 4; i++) { await c.advance(c.pending()[0]); for (let k = 0; k < 6; k++) await tick(); }   // 1+2+3+5 = 11 s
+    assert.equal(sim.sent.filter((m) => m.op === 'scan').length, 2, 'a second scan once 10 s have passed');
     hr.close();
 });
 

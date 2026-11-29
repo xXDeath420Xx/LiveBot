@@ -117,6 +117,9 @@ export class TwitchBot {
     setupEventHandlers() {
         // Connected
         this.client.on('connected', (addr, port) => {
+            // tmi.js reconnects on its own after a drop; without this the flag stayed false after the first
+            // reconnect and every say() and stream-bot reply was silently refused (2026-11-24, 21:19 UTC drop).
+            this.isConnected = true;
             logger.info(`[TwitchBot] Connected to ${addr}:${port}`);
         });
 
@@ -177,7 +180,9 @@ export class TwitchBot {
                     isMod: tags.mod || tags.badges?.moderator === '1',
                     isVip: !!(tags.badges?.vip || tags.vip),
                     isSubscriber: !!(tags.subscriber || tags.badges?.subscriber || tags.badges?.founder),
-                    reply: (text) => this.say(channel, text)
+                    messageId: tags.id || null,
+                    // Wave H (#45): a threaded reply when asked (reply-parent-msg-id), otherwise a plain line.
+                    reply: (text, opts) => (opts?.replyTo ? this.replyTo(channel, text, opts.replyTo) : this.say(channel, text))
                 });
             } catch (error) {
                 logger.error('[TwitchBot] Error handling message', { error: error.message });
@@ -188,6 +193,15 @@ export class TwitchBot {
         this.client.on('notice', (channel, msgid, message) => {
             logger.debug(`[TwitchBot] Notice in ${channel}: ${message}`);
         });
+    }
+
+    /** Wave H (#45): a threaded reply to one chat message (IRC tag reply-parent-msg-id). */
+    async replyTo(channel, message, parentId) {
+        if (!/^[A-Za-z0-9-]{1,64}$/.test(String(parentId || '')) || !this.client || !this.isConnected) return this.say(channel, message);
+        const chan = String(channel).startsWith('#') ? String(channel) : `#${channel}`;
+        const text = String(message).replace(/[\r\n]+/g, ' ').slice(0, 500);
+        try { await this.client.raw(`@reply-parent-msg-id=${parentId} PRIVMSG ${chan} :${text}`); } catch (_) { return this.say(channel, message); }
+        return undefined;
     }
 
     /**

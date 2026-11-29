@@ -1,6 +1,6 @@
 /*
  * Wave 383 — the remaining Twitch signals the broadcaster's existing grants allow
- * (channel.moderate is excluded: it needs scopes broadcasters haven't granted).
+ * (channel.moderate v2 has its own handler since Wave B, 2026-11-23: core/twitch-moderate.js).
  * EventSub handlers are registered in core/twitch-eventsub-manager.js; the Helix pulls are
  * driven from core/twitch-analytics-cron.js. Tables come from migration 383.
  */
@@ -29,9 +29,9 @@ async function safe(label, fn) {
 }
 
 // ─── Moderator actions + chat clears ─────────────────────────────────────────
-// channel.moderate would give one feed of every mod action, but it needs
-// moderator:read:moderators + moderator:read:vips, which broadcasters haven't granted.
-// Bans, timeouts and unbans already name the moderator, so they feed per-mod activity here.
+// Bans, timeouts and unbans name the moderator, so they feed per-mod activity here. Since Wave B (2026-11-23) EventSub
+// channel.moderate v2 adds every other moderator action (core/twitch-moderate.js) for grants that hold its scopes; it skips
+// the actions recorded here so nothing counts twice.
 
 export async function recordBan(event) {
     const permanent = !!event.is_permanent || !event.ends_at;

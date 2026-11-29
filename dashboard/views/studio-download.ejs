@@ -71,6 +71,15 @@
         </section>
         <% } %>
 
+        <% if (_rel && _rel.loupedeck) { %>
+        <section class="cfs-section" aria-labelledby="dl-ld-h" id="loupedeck">
+            <h2 id="dl-ld-h">Loupedeck plugin</h2>
+            <p>Buttons and a dial for the Logi Plugin Service (Loupedeck CT, Live, Live S and MX Creative Console): skip, pause, resume, mute, clear and replay text to speech, and turn its volume. It talks only to CertiFried Studio on the same PC; turn it on in Studio (Tools), which also installs it for you.</p>
+            <a class="btn btn-secondary" href="/downloads/studio/<%= encodeURIComponent(_rel.loupedeck.file) %>" download>Download the Loupedeck plugin</a>
+            <p class="dl-hash"><%= _rel.loupedeck.file %>, <%= _size(_rel.loupedeck.size) %><% if (_rel.loupedeck.sha256) { %><br>SHA-256 <code><%= _rel.loupedeck.sha256 %></code><% } %></p>
+        </section>
+        <% } %>
+
         <section class="cfs-section" aria-labelledby="dl-smart-h">
             <h2 id="dl-smart-h">Windows SmartScreen</h2>
             <p>CertiFried Studio is not code-signed. The first time you open it, Windows SmartScreen shows "Windows protected your PC", as it does for new apps without a signature. To continue, click More info, then click Run anyway. <a href="/studio/faq#smartscreen">Why Studio is unsigned</a>.</p>

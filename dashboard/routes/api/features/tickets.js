@@ -13,7 +13,8 @@
  *   POST   /:ticketId/close                 { reason } — closes through core/ticket-manager.js
  *                                           closeTicket(), the same path as the Close button and
  *                                           /ticket close (transcript, member DM, log channel,
- *                                           server log, channel deleted)
+ *                                           server log, channel deleted, or kept in the panel's
+ *                                           closed category)
  *
  * Every route checks the ticket belongs to :guildId, so one server's admin cannot read or act on
  * another server's tickets by guessing ids. Notes need migration 427 (ticket_notes); until it
@@ -24,10 +25,11 @@ import { PermissionsBitField, EmbedBuilder } from 'discord.js';
 import pool from '../../../../utils/db.js';
 import { ticketNumber, ticketLabel } from '../../../../core/ticket-number.js';
 import logger from '../../../../utils/logger.js';
-import { closeTicket, setTicketAssignee } from '../../../../core/ticket-manager.js';
+import { closeTicket, setTicketAssignee, claimArchiveClose } from '../../../../core/ticket-manager.js';
 import { loadTranscript } from '../../../../core/ticket-transcripts.js';
 import { themeColor } from '../../../../core/guild-theme.js';
 import { logFeatureEvent, userLabel } from '../../../../core/feature-log.js';
+import { staffRoleIdsFor, closePath } from '../../../../core/ticket-rules.js';
 
 const router = express.Router({ mergeParams: true });
 
@@ -91,16 +93,18 @@ async function panelFor(ticket) {
     return panel || null;
 }
 
-/** Support role for this ticket: its panel's, else the one-panel setup's (ticket_config). */
-async function supportRoleIdFor(ticket, panel) {
-    if (panel?.support_role_id) return String(panel.support_role_id);
+/**
+ * Staff roles for this ticket: its panel's support_role_id + support_role_ids (migration 514), then the
+ * one-panel setup's (ticket_config). The first is the one shown as "the" support role.
+ */
+async function supportRoleIdsFor(ticket, panel) {
     const [[cfg]] = await pool.execute('SELECT support_role_id FROM ticket_config WHERE guild_id = ?', [ticket.guild_id]).catch(() => [[null]]);
-    return cfg?.support_role_id ? String(cfg.support_role_id) : null;
+    return staffRoleIdsFor(panel, cfg || null);
 }
 
-function canHandleTickets(member, supportRoleId) {
+function canHandleTickets(member, supportRoleIds) {
     if (!member || member.user?.bot) return false;
-    if (supportRoleId && member.roles?.cache?.has(supportRoleId)) return true;
+    if ((supportRoleIds || []).some((id) => member.roles?.cache?.has(id))) return true;
     return member.permissions?.has?.(PermissionsBitField.Flags.Administrator)
         || member.permissions?.has?.(PermissionsBitField.Flags.ManageGuild) || false;
 }
@@ -204,7 +208,8 @@ router.get('/:ticketId', async (req, res) => {
         const client = clientFor(req);
         const guild = guildFor(req);
         const panel = await panelFor(ticket);
-        const supportRoleId = await supportRoleIdFor(ticket, panel);
+        const supportRoleIds = await supportRoleIdsFor(ticket, panel);
+        const supportRoleId = supportRoleIds[0] || null;
 
         let channel = null;
         if (ticket.status === 'open' && client) channel = await client.channels.fetch(ticket.channel_id).catch(() => null);
@@ -229,16 +234,21 @@ router.get('/:ticketId', async (req, res) => {
             }
         }
 
-        // Members who can take the ticket: the support role's members (no bots), plus the
+        // Members who can take the ticket: the staff roles' members (no bots), plus the
         // current assignee if they are not in it any more.
         const staff = [];
         const role = supportRoleId ? guild?.roles?.cache?.get(supportRoleId) : null;
-        if (role) {
-            for (const m of role.members.values()) {
-                if (m.user.bot || m.id === ticket.user_id) continue;
+        const seen = new Set();
+        for (const roleId of supportRoleIds) {
+            const staffRole = guild?.roles?.cache?.get(roleId);
+            if (!staffRole) continue;
+            for (const m of staffRole.members.values()) {
+                if (m.user.bot || m.id === ticket.user_id || seen.has(m.id)) continue;
+                seen.add(m.id);
                 staff.push({ id: m.id, name: m.displayName, username: m.user.username });
                 if (staff.length >= 200) break;
             }
+            if (staff.length >= 200) break;
         }
         if (ticket.claimed_by_id && !staff.some(s => s.id === ticket.claimed_by_id)) {
             const p = await person(client, guild, ticket.claimed_by_id);
@@ -327,8 +337,8 @@ router.post('/:ticketId/assign', async (req, res) => {
             staffMember = await guild.members.fetch(staffId).catch(() => null);
             if (!staffMember) return res.status(400).json({ error: 'That member is not in this server.' });
             const panel = await panelFor(ticket);
-            const supportRoleId = await supportRoleIdFor(ticket, panel);
-            if (!canHandleTickets(staffMember, supportRoleId)) {
+            const supportRoleIds = await supportRoleIdsFor(ticket, panel);
+            if (!canHandleTickets(staffMember, supportRoleIds)) {
                 return res.status(400).json({ error: 'That member does not have the support role (or Manage Server).' });
             }
         }
@@ -378,18 +388,30 @@ router.post('/:ticketId/close', async (req, res) => {
         }
 
         const panelConfig = await panelFor(ticket);
+        // Archive path: close the row before announcing, as the Close button does.
+        const archive = closePath(panelConfig) === 'archive';
+        if (archive && !(await claimArchiveClose(ticket.id, closer.id))) {
+            return res.status(409).json({ error: 'Already closed.' });
+        }
         // Same notice the Close button posts before archiving.
         await channel.send({
             embeds: [new EmbedBuilder().setColor(themeColor(guild.id, 'danger'))
                 .setDescription(`Ticket closed by ${closer} from the dashboard${reason ? `\n**Reason:** ${reason}` : ''}. Generating transcript and archiving...`)],
             allowedMentions: { parse: [] },
         }).catch(() => {});
-        const result = await closeTicket(client, guild, channel, ticket, closer, panelConfig, reason ? `${reason} (dashboard)` : 'Closed from the dashboard');
+        const result = await closeTicket(client, guild, channel, ticket, closer, panelConfig, reason ? `${reason} (dashboard)` : 'Closed from the dashboard',
+            { preClaimed: archive });
+        if (result?.alreadyClosed) return res.status(409).json({ error: 'Already closed.' });
         if (!result?.success) {
             logger.error('[API Tickets] closeTicket failed', { guildId: guild.id, ticketId: ticket.id, error: result?.error?.message });
             return res.status(500).json({ error: 'Closing failed part-way. Check the ticket channel in Discord.' });
         }
-        res.json({ success: true, transcript: panelConfig?.save_transcripts !== 0, message: 'Closed. The channel is deleted in a few seconds.' });
+        const kept = result.path === 'archive' || closePath(panelConfig) === 'archive';
+        res.json({
+            success: true, transcript: panelConfig?.save_transcripts !== 0,
+            message: result.warning ? `Closed, but: ${result.warning}`
+                : (kept ? 'Closed. The channel was moved to the closed category.' : 'Closed. The channel is deleted in a few seconds.'),
+        });
     } catch (error) {
         logger.error('[API Tickets] close failed', { guildId: req.params.guildId, ticketId: req.params.ticketId, error: error.message });
         if (!res.headersSent) res.status(500).json({ error: 'Failed to close the ticket' });

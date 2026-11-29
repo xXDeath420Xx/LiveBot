@@ -7,6 +7,8 @@
  * any the streamer hid are left out), the next streams on the Twitch schedule, the tip links page when that is public, and how
  * loyalty points are earned when loyalty is on. No viewer data, no chat, no tokens. YouTube never earns points, and the page
  * says so when a YouTube channel is linked.
+ * Wave H (the Wave G leftover): with loyalty on, the point games the streamer switched on (Studio Web, Points games and economy)
+ * are listed with their chat word, plus point drops and the free season pass when those are on (economyGames, pure).
  *
  *   profileByPageKey(db, key, prefix)             → profile row (settings parsed) | null   (only while publicPage.public)
  *   pageUrlFor(store, platform, channelId, base)  → the page address for a channel whose profile has it on | null
@@ -15,6 +17,7 @@
  * Tested in tests/wave-a-basics.test.js (no sign-in, nothing private on the page).
  */
 import { DEFAULT_KEYS, defaultByKey } from './defaults.js';
+import { GAME_SPECS, GAME_KEYS, economyOf } from '../economy/settings.js';
 
 const KEY = /^[A-Za-z0-9_-]{16}$/;
 const parse = (v) => { if (v == null) return {}; if (typeof v === 'object') return v; try { return JSON.parse(v) || {}; } catch { return {}; } };
@@ -75,6 +78,16 @@ export async function commandList(db, channelRowId, { hidden = [], showModOnly =
 
 const str = (v, n) => String(v ?? '').replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, n);
 
+/** The Wave G point games that are on, for the public page: { games: [{ label, word }], drops, pass } | null when none is on. */
+export function economyGames(settings = {}) {
+    if (!settings?.economy) return null;
+    const e = economyOf(settings.economy);
+    const games = GAME_KEYS.filter((k) => e.games[k]?.enabled).map((k) => ({ label: GAME_SPECS[k].label, word: GAME_SPECS[k].word }));
+    const drops = e.drops.enabled ? { claimers: e.drops.claimers } : null;
+    const pass = e.pass.enabled ? { name: str(e.pass.name, 40) || 'Season pass' } : null;
+    return games.length || drops || pass ? { games, drops, pass } : null;
+}
+
 export function buildPublicView({ profile, channels = [], commandSets = [], schedule = null, points = null, base = '' }) {
     const s = profile.settings || {};
     const pp = s.publicPage || {};
@@ -91,8 +104,9 @@ export function buildPublicView({ profile, channels = [], commandSets = [], sche
         schedule: pp.showSchedule !== false && schedule ? schedule.slice(0, 10) : [],
         tipsUrl: pp.showTips !== false ? tips : null,
         points: pp.showPoints !== false ? points : null,
+        economy: pp.showPoints !== false && points ? economyGames(s) : null,
         youtubeLinked: links.some((l) => l.platform === 'youtube'),
     };
 }
 
-export default { profileByPageKey, pageUrlFor, commandList, buildPublicView };
+export default { profileByPageKey, pageUrlFor, commandList, buildPublicView, economyGames };

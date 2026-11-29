@@ -1,0 +1,24 @@
+{
+  "name": "certifried-loupedeck-plugin",
+  "version": "0.2.23",
+  "private": true,
+  "description": "Logi Plugin Service (Loupedeck CT, Live, Live S, MX Creative Console) plugin for CertiFried Studio: text to speech queue buttons and a volume dial.",
+  "author": "CertiFried",
+  "license": "AGPL-3.0-or-later",
+  "type": "module",
+  "main": "./dist/index.mjs",
+  "engines": { "node": ">=22.0.0" },
+  "scripts": {
+    "test": "node --test --test-force-exit \"test/*.test.js\"",
+    "build": "node build.mjs",
+    "pack": "node build.mjs && logitoolkit pack"
+  },
+  "dependencies": {
+    "@logitech/plugin-sdk": "0.1.1",
+    "ws": "8.22.1"
+  },
+  "devDependencies": {
+    "@logitech/plugin-toolkit": "0.1.1",
+    "esbuild": "0.25.10"
+  }
+}

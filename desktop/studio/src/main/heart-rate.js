@@ -63,7 +63,11 @@
  *       does not answer AND a scan heard no heart-rate broadcast nearby. That is the watch app (Heart for Bluetooth)
  *       stopped or paused, not Windows or Studio: the status error says so in plain words and the log has one
  *       "the watch app is not broadcasting heart rate" line per outage. Studio cannot start the app; it keeps retrying.
- *   When a connect finds nothing at the saved address, a short scan (at most once every relocateMs) looks for where it moved.
+ *   When a connect finds nothing at the saved address, a short scan (at most once every relocateMs, 10 s since 0.2.25;
+ *   30 s before) looks for where it moved.
+ *   0.2.25: a connect that is still running when the device is forgotten, changed or heart rate is stopped is dropped
+ *   quietly (it used to read the cleared device and log an empty "connect failed {}"), no retry is scheduled once heart
+ *   rate is stopped, and a watch chosen while an older connect was running is connected as soon as that one ends.
  *     .reconnect()             (0.2.20, the panel's Reconnect button) keep the saved watch and try it now: no waiting
  *                              retry, the backoff steps from the start, the helper started again if it stopped, and the
  *                              relocate scan allowed at once → { ok, state }
@@ -220,7 +224,7 @@ function createHeartRate({
     helperPath = null, spawnImpl = defaultSpawn, logger = null, getSettings = () => ({ enabled: false, device: null }), saveDevice = () => {},
     onReading = () => {}, onStatus = () => {}, now = () => Date.now(), setTimer = setTimeout, clearTimer = clearTimeout,
     backoff = { steps: [1000, 2000, 3000, 5000], max: 10000 }, staleMs = 20000, resubscribeMs = staleMs, lostMs = 60000, holdMs = 60000,
-    pauseMs = 5000, smooth = 3, timeoutMs = 15000, relocateMs = 30000, relocateScanMs = 5000, probeMs = 6000, probeLimit = 8,
+    pauseMs = 5000, smooth = 3, timeoutMs = 15000, relocateMs = 10000, relocateScanMs = 5000, probeMs = 6000, probeLimit = 8,
 } = {}) {
     // 0.2.20: the watchdog gives a held link lostMs before it reconnects; never less than the re-subscribe point
     if (!(lostMs > resubscribeMs)) lostMs = resubscribeMs * 2;
@@ -250,6 +254,7 @@ function createHeartRate({
     let running = false;
     let connecting = false;
     let lastRelocate = -Infinity;
+    let gen = 0;                 // 0.2.25: bumped by halt() (stop, forget, choose): a connect from an older gen is dropped
 
     function setState(s, err = null) {
         const changed = s !== state || err !== error;
@@ -411,7 +416,7 @@ function createHeartRate({
     }
 
     function scheduleRetry() {
-        if (retryTimer) return;
+        if (retryTimer || !running || !device) return;
         const wait = nextDelay();
         log('info', 'reconnecting', { inMs: wait });
         retryTimer = setTimer(() => { retryTimer = null; connect().catch(() => {}); }, wait);
@@ -421,12 +426,16 @@ function createHeartRate({
     async function connect() {
         if (!running || !device || connecting) return;
         connecting = true;
+        const my = gen;
+        // 0.2.25: the device was forgotten, changed or heart rate stopped while this connect was waiting
+        const stale = () => my !== gen || !running || !device;
         let moved = false;
         if (state !== 'reconnecting') setState('connecting');
         try {
             const params = { address: device.address };
             if (device.addressType) params.addressType = device.addressType;
             const r = await call('connect', params, timeoutMs);
+            if (stale()) { log('info', 'connect dropped: the watch was changed or forgotten while it ran', { address: params.address }); return; }
             battery = Number.isInteger(r.battery) && r.battery >= 0 && r.battery <= 100 ? r.battery : null;
             batteryShared = typeof r.batteryService === 'boolean' ? r.batteryService : (battery != null ? true : null);
             if (r.name && !device.name) device.name = String(r.name).slice(0, 80);
@@ -441,10 +450,12 @@ function createHeartRate({
             setState(last && now() - last.at < resubscribeMs ? 'connected' : 'waiting');
             armStale();
         } catch (e) {
-            log('info', 'connect failed', { code: e.code, address: device?.address });
+            if (stale()) { log('info', 'connect dropped: the watch was changed or forgotten while it ran', { code: e.code || null }); return; }
+            log('info', 'connect failed', { code: e.code || 'error', address: device.address, ...(e.code ? {} : { message: String(e.message || e).slice(0, 160) }) });
             if (e.code === 'not_supported' || e.code === 'no_adapter') { setState('error', e.message); scheduleRetry(); return; }
             setState('reconnecting', notBroadcasting ? NOT_BROADCASTING : e.message);
-            const rel = ['not_found', 'unreachable', 'timeout', 'no_service'].includes(e.code) ? await relocate() : false;
+            const rel = ['not_found', 'unreachable', 'timeout', 'no_service'].includes(e.code) ? await relocate(my) : false;
+            if (stale()) return;
             if (rel === 'moved') moved = true;
             else {
                 // 0.2.20: the service does not answer and nobody nearby broadcasts heart rate: the watch app is not running
@@ -455,7 +466,11 @@ function createHeartRate({
                 }
                 scheduleRetry();
             }
-        } finally { connecting = false; }
+        } finally {
+            connecting = false;
+            // 0.2.25: a watch chosen (or Reconnect pressed) while this older connect ran was turned away by `connecting`: try it now
+            if (my !== gen && running && device) connect().catch(() => {});
+        }
         // found where the watch went: try the new address straight away
         if (moved) { attempt = 0; return connect(); }
     }
@@ -464,11 +479,12 @@ function createHeartRate({
      * The watch app takes a new random address each time it starts: look for it once in a while and follow it.
      * → 'moved' (follow it now), 'silent' (0.2.20: the scan worked and heard no heart-rate broadcast at all) or false.
      */
-    async function relocate() {
+    async function relocate(my = gen) {
         if (!relocateMs || !running || !device || now() - lastRelocate < relocateMs) return false;
         lastRelocate = now();
         let devices;
         try { devices = (await scanRaw(relocateScanMs)).map(normalizeDevice); } catch (e) { log('info', 'relocate scan failed', { code: e.code }); return false; }
+        if (my !== gen) return false;   // 0.2.25: never move a device chosen while this scan ran
         const hrSeen = devices.filter((d) => d.hrIn).map(logLine);
         const to = running && device ? pickRelocation(devices, device) : null;
         log('info', 'relocate scan', { saved: device?.address, heard: devices.length, hr: hrSeen, movedTo: to ? to.address : null });
@@ -499,6 +515,7 @@ function createHeartRate({
     }
 
     function halt() {
+        gen++;
         running = false;
         if (retryTimer) { clearTimer(retryTimer); retryTimer = null; }
         if (staleTimer) { clearTimer(staleTimer); staleTimer = null; }

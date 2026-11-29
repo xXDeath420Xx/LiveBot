@@ -45,6 +45,7 @@
     "f-moderation-muted_role_id-desc",
     "f-moderation-protected_role_ids",
     "f-moderation-protected_role_ids-desc",
+    "f-moderation-public_action_reply",
     "f-moderation-time_period_hours",
     "mod-add-rule-head",
     "mod-config-title",
@@ -83,6 +84,7 @@
     "mod_log_channel_id",
     "muted_role_id",
     "protected_role_ids",
+    "public_action_reply",
     "ruleId",
     "time_period_hours"
    ]

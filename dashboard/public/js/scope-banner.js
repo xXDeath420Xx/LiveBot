@@ -1,6 +1,6 @@
 /*
  * "CertiFried needs updated permissions for new features" banner on the Stream bot and Studio Web pages (2026-11-23 scope plan).
- * Reads GET /stream/bot/api/permissions (dashboard/routes/stream-bot-permissions.js) and, when a stored Twitch or Kick sign-in
+ * Also on the main dashboard (servers list and manage pages). Reads GET /stream/bot/api/permissions (dashboard/routes/stream-bot-permissions.js) and, when a stored Twitch or Kick sign-in
  * lacks scopes added since it was made, shows what reconnecting turns on with one Reconnect link per platform. "Not now" hides
  * it for this browser tab session. Built with textContent only. Not shown in OBS docks.
  */
@@ -18,7 +18,7 @@
     }
 
     function render(b) {
-        var host = document.querySelector('.sw-main') || document.querySelector('.cf-page');
+        var host = document.querySelector('.sw-main') || document.querySelector('.cf-page') || document.getElementById('main-content');
         if (!host || document.getElementById('cf-scope-banner')) return;
         var box = el('div', 'cf-notice is-warn');
         box.id = 'cf-scope-banner';
@@ -49,7 +49,11 @@
         else host.insertBefore(box, host.firstChild);
     }
 
-    fetch('/stream/bot/api/permissions', { credentials: 'same-origin', headers: { Accept: 'application/json' } })
+    // The main dashboard's manage page passes its server (data-guild) so that server's Twitch grants are checked too.
+    var me = document.currentScript;
+    var guild = me && me.getAttribute('data-guild');
+    var url = '/stream/bot/api/permissions' + (guild && /^\d{17,20}$/.test(guild) ? '?guild=' + guild : '');
+    fetch(url, { credentials: 'same-origin', headers: { Accept: 'application/json' } })
         .then(function (r) { return r.ok ? r.json() : null; })
         .then(function (j) { if (j && j.ok && j.banner && j.banner.show) render(j.banner); })
         .catch(function () { /* offline: no banner */ });

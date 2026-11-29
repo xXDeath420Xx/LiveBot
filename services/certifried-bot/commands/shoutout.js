@@ -4,12 +4,14 @@
  * channel. On Kick the target is resolved via the official API so the link
  * uses their canonical slug (and renames don't break it); on Twitch we link
  * directly. Falls back to a plain shoutout if the lookup fails.
+ * Wave D (2026-11-23): on Twitch it also asks the stream bot to play a clip of that channel on the streamer's Clip player
+ * overlay (core/stream-bot/media shoutout(); nothing happens without an open Clip player with shoutouts on).
  */
 import { resolveKickUser } from '../defender/resolve-kick-user.js';
 import logger from '../../../utils/logger.js';
 
 export async function shoutoutCommand(ctx) {
-    const { args, reply, platform } = ctx;
+    const { args, reply, platform, channelId } = ctx;
     const target = String(args[0] || '').replace(/^@/, '').trim();
     if (!target) {
         return reply('Usage: !so <username>');
@@ -35,4 +37,11 @@ export async function shoutoutCommand(ctx) {
     reply(url
         ? `📣 Big shoutout to @${name} — go show them some love at ${url} !`
         : `📣 Big shoutout to @${name}!`);
+
+    if (platform === 'twitch' && channelId) {
+        import('../../../core/stream-bot/index.js')
+            .then(({ getStreamBot }) => getStreamBot())
+            .then((sb) => sb.media?.shoutout({ platform, channelId: String(channelId), login: target.toLowerCase() }))
+            .catch((err) => logger.debug?.('[Shoutout] clip not played', { error: err?.message }));
+    }
 }

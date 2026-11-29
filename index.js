@@ -101,6 +101,7 @@ import { startTwitchAnalyticsAggregator, stopTwitchAnalyticsAggregator } from '.
 import { startServerStatsScheduler, stopServerStatsScheduler } from './jobs/server-stats-scheduler.js';
 import { startStatDisplayScheduler, stopStatDisplayScheduler } from './jobs/stat-display-scheduler.js';
 import { startFourTwentyPanelScheduler, stopFourTwentyPanelScheduler } from './jobs/fourtwenty-panel-scheduler.js';
+import { startTimezoneRolesRefresh, stopTimezoneRolesRefresh } from './jobs/timezone-roles-refresh.js';
 import { startCannabisScheduler, stopCannabisScheduler } from './jobs/cannabis-scheduler.js';
 import { startGamePatchScheduler, stopGamePatchScheduler } from './jobs/game-patch-scheduler.js';
 import GamePatchWatcherManager from './core/game-patch-watcher-manager.js';
@@ -1313,6 +1314,9 @@ async function startSchedulersAndDashboard(client) {
   // Self-updating 4:20 world clock panels (/cannabis clock post)
   startFourTwentyPanelScheduler(client);
 
+  // Time zone roles panels: current offsets and local times on the dropdown (core/timezone-roles.js)
+  startTimezoneRolesRefresh(client);
+
   // Smoke circle turn timeouts and the toke leaderboard channel (Cannabis Community page)
   startCannabisScheduler(client);
 
@@ -2070,6 +2074,7 @@ async function shutdown() {
     stopStatDisplayScheduler();
     stopGamePatchScheduler();
     stopFourTwentyPanelScheduler();
+    stopTimezoneRolesRefresh();
     stopCannabisScheduler();
     logger.info('[Scheduler] Stat display scheduler stopped');
 

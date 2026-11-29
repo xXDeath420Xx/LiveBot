@@ -15,6 +15,8 @@
  *       mouse    { button, mods }   (mouse.js validMouseMatch)
  *       file     { folder, file (name or * ? pattern), event: changed | line, contains ('' any; for lines) }
  *       process  { name (an .exe file name), event: started | stopped }
+ *       audio    0.2.23: { input (an OBS audio source), direction: above | below, db (-60..0), holdMs (0..10000) }
+ *                (audio-levels.js; Studio asks OBS for level meters only while an audio trigger is on)
  *   describeTrigger(t)           a short sentence for the list
  *   createTriggerRunner({ getList, run, now, logger })
  *     handle(source, ev)         runs every matching, enabled trigger (each at most once per cooldown; 20 runs in 10 s overall)
@@ -24,15 +26,16 @@
  *                                "Send what it saw to the automation" (sendValues) is ticked ({args.note}, {args.line} …):
  *     midi     device, kind, channel, note / number, velocity / value     gamepad  pad, control
  *     mouse    button                                                   file     folder, file, line (the new line, up to 500)
- *     process  program
+ *     process  program                                                  audio    input, level_db
  */
 const { validateAction } = require('./hotkeys');
 const { validMouseMatch } = require('./mouse');
 const { validProcessName } = require('./processes');
 const { cleanRel, matchName } = require('./files');
 const { noteName } = require('./midi');
+const { validAudioMatch, checkLevel } = require('./audio-levels');
 
-const SOURCES = Object.freeze(['midi', 'gamepad', 'mouse', 'file', 'process']);
+const SOURCES = Object.freeze(['midi', 'gamepad', 'mouse', 'file', 'process', 'audio']);
 const MAX_TRIGGERS = 200;
 const MIDI_KINDS = ['note_on', 'note_off', 'cc', 'program'];
 const intIn = (v, lo, hi, d) => { const n = Number(v); return Number.isInteger(n) && n >= lo && n <= hi ? n : d; };
@@ -68,6 +71,7 @@ function validateMatch(source, m = {}) {
             if (!name) return { ok: false, error: 'Type the program file name, such as eldenring.exe.' };
             return { ok: true, value: { name, event: m.event === 'stopped' ? 'stopped' : 'started' } };
         }
+        case 'audio': return validAudioMatch(m);
         default: return { ok: false, error: 'Pick what starts it.' };
     }
 }
@@ -101,6 +105,7 @@ function describeTrigger(t) {
         case 'mouse': return `Mouse ${[...(m.mods || []).map((x) => x[0].toUpperCase() + x.slice(1)), m.button].join('+')} button`;
         case 'file': return m.event === 'line' ? `New line in ${m.folder}\\${m.file}${m.contains ? ` containing "${m.contains}"` : ''}` : `${m.folder}\\${m.file} changed`;
         case 'process': return `${m.name} ${m.event}`;
+        case 'audio': return `${m.input} ${m.direction === 'below' ? 'quieter than' : 'louder than'} ${m.db} dB for ${m.holdMs} ms`;
         default: return t.source;
     }
 }
@@ -131,13 +136,14 @@ function matches(t, source, ev, state) {
             return ev.type === 'file.changed';
         }
         case 'process': return ev.name === m.name && ev.type === `process.${m.event}`;
+        case 'audio': return checkLevel(t.id, m, ev, state.audio);
         default: return false;
     }
 }
 
 function createTriggerRunner({ getList = () => [], run = async () => {}, now = () => Date.now(), logger = null } = {}) {
     const lastRun = new Map();
-    const state = { cc: new Map() };
+    const state = { cc: new Map(), audio: new Map() };
     let recent = [];
     return {
         handle(source, ev) {
@@ -171,6 +177,7 @@ function triggerValues(source, ev = {}) {
         case 'mouse': put('button', ev.button); break;
         case 'file': put('folder', ev.folder, 60); put('file', ev.file, 120); if (ev.type === 'file.line') put('line', ev.line, 500); break;
         case 'process': put('program', ev.name, 120); break;
+        case 'audio': put('input', ev.input, 120); put('level_db', ev.db); break;
         default: break;
     }
     return out;
@@ -178,6 +185,7 @@ function triggerValues(source, ev = {}) {
 
 const watchedNames = (list) => (list || []).filter((t) => t.enabled !== false && t.source === 'process').map((t) => t.match.name);
 const fileWatches = (list) => (list || []).filter((t) => t.enabled !== false && t.source === 'file').map((t) => ({ folder: t.match.folder, file: t.match.file, event: t.match.event }));
+const audioInputs = (list) => [...new Set((list || []).filter((t) => t.enabled !== false && t.source === 'audio').map((t) => t.match.input))];
 const uses = (list, source) => (list || []).some((t) => t.enabled !== false && t.source === source);
 
-module.exports = { SOURCES, MAX_TRIGGERS, validateTrigger, describeTrigger, createTriggerRunner, watchedNames, fileWatches, uses, triggerValues };
+module.exports = { SOURCES, MAX_TRIGGERS, validateTrigger, describeTrigger, createTriggerRunner, watchedNames, fileWatches, uses, triggerValues, audioInputs };

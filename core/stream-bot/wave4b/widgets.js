@@ -45,6 +45,14 @@ import crypto from 'node:crypto';
 import { parseWidgetFields, widgetBytes, WIDGET_CODE_LIMITS } from '../overlays/types-wave4b.js';
 
 export const FRAME_TOKEN = /^[A-Za-z0-9_-]{43}$/;
+/**
+ * The custom widget API (Wave D #59; documented on /studio/web/widget-api): what window.CertiFried offers inside the frame and
+ * the messages it can receive. tests/wave-d-widget-api.test.js holds the bootstrap and the docs page to this list.
+ */
+export const WIDGET_API = Object.freeze({
+    methods: Object.freeze(['on', 'off', 'field', 'value', 'media', 'handle', 'fields']),
+    events: Object.freeze(['ready', 'event', 'chat', 'chat_remove', 'variable', 'alert', 'alert_end', 'goal', 'call']),
+});
 export const frameToken = (keyHashHex) => crypto.createHash('sha256').update(`cf-widget-frame:v1:${String(keyHashHex)}`).digest('base64url');
 export const tokenMatches = (a, b) => { const x = Buffer.from(String(a)); const y = Buffer.from(String(b)); return x.length === y.length && crypto.timingSafeEqual(x, y); };
 
@@ -88,7 +96,7 @@ export const isFrameRequest = (headers = {}) => String(headers['sec-fetch-dest']
 
 // The script the frame starts with: window.CertiFried. It trusts messages only from its parent window and the host origin.
 const BOOTSTRAP = `(function(){'use strict';
-var H=__HOSTS__,F=__FIELDS__,B=__MEDIA__,L={},D={fields:{},values:{},media:[]},R=false;
+var H=__HOSTS__,F=__FIELDS__,B=__MEDIA__,L={},N={},D={fields:{},values:{},media:[]},R=false;
 F.forEach(function(f){D.fields[f.name]=f.value;});
 function emit(t,d){(L[t]||[]).slice().forEach(function(fn){try{fn(d);}catch(e){setTimeout(function(){throw e;});}});}
 function abs(src){src=String(src||'');return /^img\\/[a-z0-9-]{2,20}\\/[A-Za-z0-9_.\\/-]{1,300}$/.test(src)?B+src:'';}
@@ -98,6 +106,7 @@ window.CertiFried=Object.freeze({
  field:function(n){return Object.prototype.hasOwnProperty.call(D.fields,n)?D.fields[n]:'';},
  value:function(k){return Object.prototype.hasOwnProperty.call(D.values,k)?D.values[k]:'';},
  media:function(n){n=String(n||'').toLowerCase();for(var i=0;i<D.media.length;i++){if(D.media[i].name.toLowerCase()===n)return B+'media/'+D.media[i].id;}return '';},
+ handle:function(n,fn){if(typeof n==='string'&&/^[A-Za-z_][A-Za-z0-9_]{0,39}$/.test(n)){if(typeof fn==='function')N[n]=fn;else delete N[n];}return this;},
  get fields(){return Object.assign({},D.fields);}
 });
 window.addEventListener('message',function(e){
@@ -106,6 +115,7 @@ window.addEventListener('message',function(e){
  if(m.kind==='hello'){D.values=m.values||{};D.media=Array.isArray(m.media)?m.media:[];R=true;emit('ready',D);return;}
  if(m.kind==='variable'){D.values[m.key]=m.value;emit('variable',{key:m.key,value:m.value});return;}
  if(m.kind==='chat'&&m.chat&&Array.isArray(m.chat.parts)){m.chat.parts.forEach(function(p){if(p.src)p.src=abs(p.src);});}
+ if(m.kind==='call'&&m.call&&typeof m.call.name==='string'&&Object.prototype.hasOwnProperty.call(N,m.call.name)){try{N[m.call.name](m.call.value);}catch(x){setTimeout(function(){throw x;});}}
  if(m.kind==='alert'&&m.alert&&m.alert.media){var ms=String(m.alert.media.src||'');m.alert.media.src=/^media\\/[0-9a-f]{16}$/.test(ms)?B+ms:'';}
  emit(m.kind,m[m.kind]!==undefined?m[m.kind]:m);
 });
@@ -280,6 +290,13 @@ export function widgetPlugin({ moderation, store = null, media = null, describe 
                 } else if (ev.type !== 'chat' && c.events) post(e, { cf: 1, kind: 'event', event: widgetEvent(ev, describe(ev)) });
             }
         },
+        /** Wave D: a goal moved (the overlay service's onGoal hook): widgets that take events get its progress and tiers. */
+        onGoal(pid, g) {
+            if (!g) return;
+            const goal = { id: Number(g.id) || 0, title: s(g.config?.title, 80) || '', current: num(g.current) ?? 0, target: num(g.config?.target) ?? 0,
+                tiers: (Array.isArray(g.config?.tiers) ? g.config.tiers : []).slice(0, 10).map((t) => ({ at: num(t.at) ?? 0, label: s(t.label, 40) || '', reached: (num(g.current) ?? 0) >= (num(t.at) ?? 0) })) };
+            for (const e of open(pid)) if (e.overlay.config?.events) post(e, { cf: 1, kind: 'goal', goal });
+        },
         wantsChat() { return !!svc && svc.all().some((e) => e.overlay.type === 'widget' && e.clients.size && e.overlay.config?.chat); },
         onChat(pid, r) {
             const list = open(pid).filter((e) => e.overlay.config?.chat);
@@ -295,5 +312,5 @@ export function widgetPlugin({ moderation, store = null, media = null, describe 
 }
 
 export const WIDGET_LIMITS = WIDGET_CODE_LIMITS;
-export default { frameToken, tokenMatches, frameOrigin, framePath, mediaPath, frameCsp, frameDocument, BLANK_FRAME, FRAME_HEADERS, isFrameRequest, widgetEvent, widgetChat,
+export default { WIDGET_API, frameToken, tokenMatches, frameOrigin, framePath, mediaPath, frameCsp, frameDocument, BLANK_FRAME, FRAME_HEADERS, isFrameRequest, widgetEvent, widgetChat,
     createWidgetModeration, listWidgets, widgetRow, widgetPlugin, alertCodeOf, WIDGET_LIMITS };

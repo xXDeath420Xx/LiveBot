@@ -352,8 +352,9 @@ async function runClipViewDelta() {
     logger.info(`${LOG} clip view-count snapshot starting`);
     const [configs] = await pool.query(
         `SELECT broadcaster_twitch_id FROM twitch_role_sync_config WHERE enabled = 1`);
-    const axios = (await import('axios')).default;
-    // Use the app token here — clips endpoint is public, no user scope needed.
+    // Use the app token here — clips endpoint is public, no user scope needed. The one clip fetcher (core/twitch-clips.js) is
+    // shared with the stream bot's clip player and clip browser (Wave D).
+    const { fetchClips } = await import('./twitch-clips.js');
     const { getAccessToken } = await import('../utils/platforms/twitch-api.js');
     let appToken; try { appToken = await getAccessToken(); } catch { return; }
     if (!appToken) return;
@@ -369,13 +370,8 @@ async function runClipViewDelta() {
             const chunks = [];
             for (let i = 0; i < known.length; i += 100) chunks.push(known.slice(i, i + 100));
             for (const chunk of chunks) {
-                const params = new URLSearchParams();
-                for (const c of chunk) params.append('id', c.clip_id);
-                const r = await axios.get(`https://api.twitch.tv/helix/clips?${params}`, {
-                    headers: { 'Client-ID': process.env.TWITCH_CLIENT_ID, 'Authorization': `Bearer ${appToken}` },
-                    timeout: 10_000,
-                });
-                for (const c of r.data?.data || []) {
+                const r = await fetchClips({ token: appToken, ids: chunk.map((c) => c.clip_id) });
+                for (const c of r.clips) {
                     await pool.query(
                         `INSERT INTO twitch_clip_view_snapshots (clip_id, broadcaster_id, view_count, snapshot_at)
                          VALUES (?, ?, ?, ?)

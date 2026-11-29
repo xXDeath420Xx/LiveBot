@@ -1,0 +1,8 @@
+[
+ {"_id":"60c000000000000000000001","channel":"60b0","command":"socials","reply":"Find me everywhere: ${channel} on Twitch","aliases":["links"],"keywords":[],"cooldown":{"user":15,"global":5},"accessLevel":100,"enabled":true,"enabledOnline":true,"enabledOffline":true,"hidden":false,"type":"say","cost":0,"count":20},
+ {"_id":"60c000000000000000000002","command":"coin","reply":"${user} flips: ${random.pick 'heads' 'tails'}","aliases":[],"keywords":[],"cooldown":{"user":10,"global":0},"accessLevel":100,"enabled":true,"type":"say","cost":0},
+ {"_id":"60c000000000000000000003","command":"so","reply":"Go follow ${1}!","aliases":[],"keywords":[],"cooldown":{"user":0,"global":0},"accessLevel":500,"enabled":true,"type":"say","cost":0},
+ {"_id":"60c000000000000000000004","command":"lurk","reply":"${user} is lurking, see you soon","aliases":[],"keywords":["brb"],"cooldown":{"user":30,"global":0},"accessLevel":100,"enabled":false,"type":"reply","cost":0},
+ {"_id":"60c000000000000000000005","command":"hydrate","reply":"Drink water! ${count} reminders so far","aliases":[],"keywords":[],"cooldown":{"user":0,"global":60},"accessLevel":250,"enabled":true,"type":"say","cost":100,"count":7},
+ {"_id":"60c000000000000000000006","command":"points","reply":"${user} has ${user.points} ${pointsname}","aliases":[],"keywords":[],"cooldown":{"user":5,"global":0},"accessLevel":100,"enabled":true,"type":"whisper","cost":0}
+]

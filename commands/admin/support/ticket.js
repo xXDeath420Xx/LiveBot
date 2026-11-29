@@ -10,6 +10,8 @@ import { ticketLabel } from '../../../core/ticket-number.js';
 import logger from '../../../utils/logger.js';
 import { themeColor } from '../../../core/guild-theme.js';
 import { logFeatureEvent, userLabel } from '../../../core/feature-log.js';
+import { ticketStaffContext, claimTicket, syncClaimedChannel, claimArchiveClose, releaseArchiveClose } from '../../../core/ticket-manager.js';
+import { isTicketStaff, closePath } from '../../../core/ticket-rules.js';
 
 // Website Stream Team applications store user_id '0' (no Discord account behind them).
 const ticketOwnerLabel = (ticket) => (ticket.user_id && ticket.user_id !== '0' ? userLabel(ticket.user_id) : 'Website applicant');
@@ -144,13 +146,10 @@ async function handleTicketManagement(interaction, subcommand, guildId) {
             return;
         }
 
-        const [configs] = await pool.execute(
-            "SELECT support_role_id FROM ticket_config WHERE guild_id = ?",
-            [guildId]
-        );
-
-        const config = configs.length > 0 ? configs[0] : null;
-        const isSupportStaff = config && staffMember.roles.cache.has(config.support_role_id);
+        // Staff: any of the ticket's panel support roles (support_role_id + support_role_ids) or the
+        // default panel's role (ticket_config), which was the only one checked before migration 514.
+        const { panel, staffRoleIds } = await ticketStaffContext(ticket);
+        const isSupportStaff = isTicketStaff(staffMember, staffRoleIds);
 
         if (!isSupportStaff) {
             await interaction.editReply("You do not have the required support role to manage tickets.");
@@ -167,10 +166,12 @@ async function handleTicketManagement(interaction, subcommand, guildId) {
 
             // Only claimed_by_id changes: tickets.status is enum('open','closed'), and setting it to
             // 'claimed' was rejected by strict SQL mode, so claiming always failed (H-118).
-            await pool.execute(
-                "UPDATE tickets SET claimed_by_id = ? WHERE id = ?",
-                [staffMember.id, ticket.id]
-            );
+            // claimTicket also renames to the panel's claimed name and applies its claim lock.
+            const claimed = await claimTicket({ client: interaction.client, channel: interaction.channel, ticket, panel, staffMember });
+            if (!claimed.ok) {
+                await interaction.editReply(claimed.error);
+                return;
+            }
 
             const claimEmbed = new EmbedBuilder()
                 .setColor(themeColor(interaction.guildId, 'warning'))
@@ -202,6 +203,10 @@ async function handleTicketManagement(interaction, subcommand, guildId) {
                 "UPDATE tickets SET claimed_by_id = NULL WHERE id = ?",
                 [ticket.id]
             );
+            await syncClaimedChannel({
+                client: interaction.client, channel: interaction.channel, panel,
+                ticket: { ...ticket, claimed_by_id: null }, formerClaimerId: ticket.claimed_by_id,
+            });
 
             const unclaimEmbed = new EmbedBuilder()
                 .setColor(themeColor(interaction.guildId, 'warning'))
@@ -222,7 +227,7 @@ async function handleTicketManagement(interaction, subcommand, guildId) {
         } else if (subcommand === "transfer") {
             const newStaff = interaction.options.getMember("member");
 
-            if (!newStaff || !config || !newStaff.roles.cache.has(config.support_role_id)) {
+            if (!newStaff || !isTicketStaff(newStaff, staffRoleIds)) {
                 await interaction.editReply("The selected user is not a valid support staff member.");
                 return;
             }
@@ -236,6 +241,10 @@ async function handleTicketManagement(interaction, subcommand, guildId) {
                 "UPDATE tickets SET claimed_by_id = ? WHERE id = ?",
                 [newStaff.id, ticket.id]
             );
+            await syncClaimedChannel({
+                client: interaction.client, channel: interaction.channel, panel,
+                ticket: { ...ticket, claimed_by_id: newStaff.id }, formerClaimerId: ticket.claimed_by_id,
+            });
 
             const transferEmbed = new EmbedBuilder()
                 .setColor(themeColor(interaction.guildId, 'primary'))
@@ -259,22 +268,29 @@ async function handleTicketManagement(interaction, subcommand, guildId) {
             // Import ticket-manager and close ticket
             const { closeTicket } = await import('../../../core/ticket-manager.js');
 
+            // Archive path (panel with a closed category): close the row first (the command was
+            // acknowledged at the top), so racing the Close button is answered "already closed" before
+            // anything is announced. If the announcement fails, the row is opened again.
+            const archive = closePath(panel) === 'archive';
+            if (archive && !(await claimArchiveClose(ticket.id, interaction.user.id))) {
+                await interaction.editReply("This ticket has already been closed.");
+                return;
+            }
+
             const closingEmbed = new EmbedBuilder()
                 .setColor(themeColor(interaction.guildId, 'danger'))
                 .setDescription(`🔒 Ticket closed by ${interaction.user}${reason ? `\n**Reason:** ${reason}` : ''}. Generating transcript and archiving...`);
 
-            await interaction.editReply({ embeds: [closingEmbed] });
-
-            // Close with the ticket's panel settings (log channel, transcripts), as the Close button does.
-            // `config` here is only ticket_config's support role; closeTicket falls back to its log channel.
-            let panelConfig = null;
-            if (ticket.panel_id) {
-                const [[panel]] = await pool.execute(
-                    'SELECT * FROM ticket_panels WHERE panel_id = ? AND guild_id = ?',
-                    [ticket.panel_id, interaction.guildId]
-                ).catch(() => [[null]]);
-                panelConfig = panel || null;
+            try {
+                await interaction.editReply({ embeds: [closingEmbed] });
+            } catch (error) {
+                if (archive) await releaseArchiveClose(ticket.id, interaction.user.id);
+                throw error;
             }
+
+            // Close with the ticket's panel settings (log channel, transcripts, closed category), as the
+            // Close button does. Without a panel closeTicket falls back to ticket_config's log channel.
+            const panelConfig = panel || null;
 
             // Close the ticket
             const result = await closeTicket(
@@ -284,10 +300,22 @@ async function handleTicketManagement(interaction, subcommand, guildId) {
                 ticket,
                 interaction.user,
                 panelConfig,
-                reason
+                reason,
+                { preClaimed: archive }
             );
 
-            if (!result.success) {
+            if (result.success && result.warning) {
+                await interaction.followUp({ content: result.warning, ephemeral: true }).catch(() => {});
+            }
+
+            if (!result.success && (result.alreadyClosed || result.path === 'archive')) {
+                // An archived ticket is never deleted to clean up a failed close.
+                if (!result.alreadyClosed) logger.error('[Close Ticket Command Error]', result.error);
+                await interaction.followUp({
+                    content: result.alreadyClosed ? 'This ticket has already been closed.' : 'Closing failed part-way. The channel was kept; check it and try again.',
+                    ephemeral: true,
+                }).catch(() => {});
+            } else if (!result.success) {
                 logger.error('[Close Ticket Command Error]', result.error);
                 await interaction.followUp({
                     content: 'An error occurred while closing the ticket. The channel will be deleted in 10 seconds.',
