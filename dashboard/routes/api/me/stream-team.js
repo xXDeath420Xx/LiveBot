@@ -12,6 +12,7 @@ import { buildTicketChannelName } from '../../../../utils/ticket-channel-name.js
 import logger from '../../../../utils/logger.js';
 import { parseOptions } from '../../../../core/form-questions.js';
 import { logFeatureEvent, userLabel } from '../../../../core/feature-log.js';
+import { panelStaffRoleIds, splitExistingRoles } from '../../../../core/ticket-rules.js';
 
 /**
  * User-scoped Stream Team Signup API.
@@ -164,10 +165,14 @@ router.post('/signup', async (req, res) => {
                 ]
             }
         ];
-        // support_role_id is the empty string for this panel → falsy → skipped (mirror).
-        if (panel.support_role_id) {
+        // Every staff role of the panel (support_role_id + support_role_ids, migration 514) that the server
+        // still has; for this panel support_role_id is empty, so usually none (mirror of ticket_create.js).
+        const { kept: staffRoleIds, dropped } = splitExistingRoles(panelStaffRoleIds(panel), guild);
+        if (dropped.length) logger.warn(`[stream-team] support role(s) no longer in the server, skipped: ${dropped.join(', ')}`, { guildId, category: 'tickets' });
+        for (const roleId of staffRoleIds) {
             permissionOverwrites.push({
-                id: panel.support_role_id,
+                id: roleId,
+                type: 0, // role
                 allow: [
                     PermissionsBitField.Flags.ViewChannel,
                     PermissionsBitField.Flags.SendMessages,
@@ -224,8 +229,8 @@ router.post('/signup', async (req, res) => {
         );
 
         let messageContent = `<@${userId}>`;
-        if (panel.support_role_id) {
-            messageContent += ` - <@&${panel.support_role_id}>`;
+        if (staffRoleIds.length) {
+            messageContent += ` - ${staffRoleIds.map((id) => `<@&${id}>`).join(' ')}`;
         } else if (panel.extra_viewer_id) {
             messageContent += ` - <@${panel.extra_viewer_id}>`;
         }

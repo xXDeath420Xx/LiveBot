@@ -48,3 +48,11 @@ paths = [
 description = "RFC 8291 section 5 published Web Push example keys (the test checks our encryption against the RFC's vector)"
 targetRules = ["generic-api-key"]
 paths = ['''(^|/)tests/web-push\.test\.js$''']
+
+[[allowlists]]
+description = "Placeholder key cfk_YOUR_KEY in the Studio developer page curl examples (no real key)"
+targetRules = ["curl-auth-header"]
+condition = "AND"
+paths = ['''(^|/)dashboard/views/studio-web-developer\.ejs$''']
+regexTarget = "line"
+regexes = ['''Bearer cfk_YOUR_KEY''']

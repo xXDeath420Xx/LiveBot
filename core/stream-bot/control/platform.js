@@ -14,12 +14,13 @@
  *   shield mode                      moderator:manage:shield_mode
  *   warn                             moderator:manage:warnings
  *   rewards, redemptions             channel:manage:redemptions (already granted; only rewards CertiFried's client created)
+ *                                    Wave C: allRewards, createReward, deleteReward (POST / DELETE /channel_points/custom_rewards)
  *   stream marker                    channel:manage:broadcast (already granted)
  *   ad schedule (read)               channel:read:ads (already granted); snooze: channel:manage:ads
  *   cancel raid                      channel:manage:raids (already granted)
  *   user info, follow age            no scope for /users; moderator:read:followers (already granted) for /channels/followers
  * Kick: moderation:ban (unban), chat:write (reply), channel:rewards:write (rewards and redemptions, added to the channel bot
- * sign-in 2026-11-20).
+ * sign-in 2026-11-20; Wave C: create and delete through POST / DELETE /channels/rewards, docs.kick.com).
  *
  * Tested in tests/stream-bot-control.test.js against fake fetches.
  */
@@ -80,6 +81,25 @@ export function createTwitchControl({ helix }) {
             const { data } = await call(pid, 'PATCH', '/channel_points/custom_rewards', { query: (me) => ({ broadcaster_id: me.userId, id: rewardId }), body, need: [TWITCH_SCOPE.rewards] });
             return data?.data?.[0] || null;
         },
+        /** Wave C: every custom reward on the channel, each marked with whether CertiFried's client made it (and may change it). */
+        async allRewards(pid) {
+            const [{ data: all }, mine] = await Promise.all([
+                call(pid, 'GET', '/channel_points/custom_rewards', { query: (me) => ({ broadcaster_id: me.userId }), need: [TWITCH_SCOPE.rewards] }),
+                call(pid, 'GET', '/channel_points/custom_rewards', { query: (me) => ({ broadcaster_id: me.userId, only_manageable_rewards: 'true' }), need: [TWITCH_SCOPE.rewards] }),
+            ]);
+            const ours = new Set((mine?.data?.data || []).map((r) => String(r.id)));
+            return (all?.data || []).map((r) => twitchRewardView(r, ours.has(String(r.id))));
+        },
+        /** Wave C: create a reward (POST /channel_points/custom_rewards; body from effects/rewards.js twitchRewardBody). */
+        async createReward(pid, body) {
+            const { data } = await call(pid, 'POST', '/channel_points/custom_rewards', { query: (me) => ({ broadcaster_id: me.userId }), body, need: [TWITCH_SCOPE.rewards] });
+            const r = data?.data?.[0];
+            return r ? twitchRewardView(r, true) : null;
+        },
+        /** Wave C: delete a reward CertiFried's client made (Twitch refuses the others with 403). */
+        async deleteReward(pid, rewardId) {
+            await call(pid, 'DELETE', '/channel_points/custom_rewards', { query: (me) => ({ broadcaster_id: me.userId, id: String(rewardId) }), need: [TWITCH_SCOPE.rewards] });
+        },
         updateRedemption: (pid, o) => helix.updateRedemption(pid, o),
         async marker(pid, description) {
             const { data } = await call(pid, 'POST', '/streams/markers', { body: (me) => ({ user_id: me.userId, ...(description ? { description: short(description, 140) } : {}) }), need: [TWITCH_SCOPE.broadcast] });
@@ -110,6 +130,26 @@ export function createTwitchControl({ helix }) {
             const { data } = await call(pid, 'GET', '/channels/followers', { query: (me) => ({ broadcaster_id: me.userId, user_id: String(userId) }), need: [TWITCH_SCOPE.followers] });
             return data?.data?.[0]?.followed_at || null;
         },
+    };
+}
+
+/** Wave C: a Twitch custom reward as the Rewards page shows it. */
+export function twitchRewardView(r, manageable) {
+    return {
+        id: String(r.id), title: String(r.title || ''), cost: Number(r.cost) || 0, prompt: String(r.prompt || ''), enabled: !!r.is_enabled, paused: !!r.is_paused,
+        color: r.background_color || null, userInput: !!r.is_user_input_required, skipQueue: !!r.should_redemptions_skip_request_queue,
+        maxPerStream: r.max_per_stream_setting?.is_enabled ? Number(r.max_per_stream_setting.max_per_stream) || 0 : 0,
+        maxPerUserPerStream: r.max_per_user_per_stream_setting?.is_enabled ? Number(r.max_per_user_per_stream_setting.max_per_user_per_stream) || 0 : 0,
+        cooldownSeconds: r.global_cooldown_setting?.is_enabled ? Number(r.global_cooldown_setting.global_cooldown_seconds) || 0 : 0,
+        manageable: !!manageable,
+    };
+}
+/** Wave C: a Kick reward as the Rewards page shows it (Kick has no cooldowns or per-stream limits on rewards). */
+export function kickRewardView(r) {
+    return {
+        id: String(r.id), title: String(r.title || ''), cost: Number(r.cost) || 0, prompt: String(r.description || ''), enabled: !!r.is_enabled, paused: !!r.is_paused,
+        color: r.background_color || null, userInput: !!r.is_user_input_required, skipQueue: !!r.should_redemptions_skip_request_queue,
+        maxPerStream: 0, maxPerUserPerStream: 0, cooldownSeconds: 0, manageable: null,
     };
 }
 
@@ -163,6 +203,21 @@ export function createKickControl({ resolveChannel = null, fetchImpl = (...a) =>
         async updateReward(channelId, id, body) {
             await send(channelId, KICK_REWARDS_SCOPE, 'PATCH', `/channels/rewards/${encodeURIComponent(id)}`, { body });
         },
+        /** Wave C: every reward with its details (GET /channels/rewards). */
+        async allRewards(channelId) {
+            const data = await send(channelId, KICK_REWARDS_SCOPE, 'GET', '/channels/rewards');
+            return (Array.isArray(data?.data) ? data.data : []).map(kickRewardView);
+        },
+        /** Wave C: create a reward (POST /channels/rewards, at most 50 per channel; body from effects/rewards.js kickRewardBody). */
+        async createReward(channelId, body) {
+            const data = await send(channelId, KICK_REWARDS_SCOPE, 'POST', '/channels/rewards', { body });
+            const r = data?.data && !Array.isArray(data.data) ? data.data : Array.isArray(data?.data) ? data.data[0] : null;
+            return r ? kickRewardView(r) : null;
+        },
+        /** Wave C: delete a reward (only the app that created it may). */
+        async deleteReward(channelId, id) {
+            await send(channelId, KICK_REWARDS_SCOPE, 'DELETE', `/channels/rewards/${encodeURIComponent(id)}`);
+        },
         async redemption(channelId, id, accept) {
             const data = await send(channelId, KICK_REWARDS_SCOPE, 'POST', `/channels/rewards/redemptions/${accept ? 'accept' : 'reject'}`, { body: { ids: [String(id)] } });
             const failed = Array.isArray(data?.data) ? data.data : [];
@@ -171,4 +226,4 @@ export function createKickControl({ resolveChannel = null, fetchImpl = (...a) =>
     };
 }
 
-export default { createTwitchControl, createKickControl, friendlyError, TWITCH_SCOPE, KICK_REWARDS_SCOPE };
+export default { createTwitchControl, createKickControl, friendlyError, twitchRewardView, kickRewardView, TWITCH_SCOPE, KICK_REWARDS_SCOPE };

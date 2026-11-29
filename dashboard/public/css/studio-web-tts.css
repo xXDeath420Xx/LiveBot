@@ -1,0 +1,44 @@
+/*
+ * Studio Web Wave F pages (views/studio-web-{tts,overlay-remote}.ejs) and the public text to speech guide
+ * (views/stream-bot-public-tts.ejs). Theme tokens only (Dark, Light and Sand come from cf-settings.css).
+ */
+.tts-links { margin: 0 0 var(--cf-4); font-size: var(--cf-text-sm); color: var(--cf-text-2); }
+.tts-buttons { flex-wrap: wrap; gap: var(--cf-2); }
+.tts-volume { display: flex; align-items: center; gap: var(--cf-2); }
+.tts-volume input[type="range"] { flex: 1 1 auto; min-width: 8rem; }
+.tts-volume output { min-width: 2.5em; text-align: right; font-variant-numeric: tabular-nums; color: var(--cf-text-2); }
+.tts-sub { margin: var(--cf-4) var(--cf-4) var(--cf-2); font-size: var(--cf-text-sm); font-weight: 600; color: var(--cf-text-2); }
+.tts-list { padding: 0 var(--cf-4) var(--cf-2); }
+.tts-item .cf-row-text { min-width: 0; }
+.tts-text { overflow-wrap: anywhere; }
+.tts-source .cf-row-control { width: 100%; }
+.tts-grid { display: grid; gap: var(--cf-2) var(--cf-3); grid-template-columns: repeat(auto-fill, minmax(min(100%, 13rem), 1fr)); align-items: end; }
+.tts-grid--wide { grid-template-columns: 1fr; }
+.tts-grid label { display: flex; flex-direction: column; gap: 4px; font-size: var(--cf-text-sm); color: var(--cf-text-2); }
+.tts-grid label.tts-check, .tts-check { flex-direction: row; align-items: center; gap: var(--cf-2); color: var(--cf-text-1, var(--cf-text)); }
+.tts-rewards { display: flex; flex-direction: column; gap: 4px; }
+.tts-perm a { color: var(--cf-accent); }
+.tts-table-wrap { overflow-x: auto; padding: 0 var(--cf-4) var(--cf-3); }
+.tts-table { width: 100%; border-collapse: collapse; font-size: var(--cf-text-sm); }
+.tts-table th { text-align: left; font-weight: 600; color: var(--cf-text-2); padding: var(--cf-2); border-bottom: 1px solid var(--cf-border); }
+.tts-table td { padding: var(--cf-2); border-bottom: 1px solid var(--cf-border); vertical-align: middle; }
+.tts-table input:not([type="checkbox"]) { width: 100%; min-width: 7rem; }
+.tts-voice { display: flex; align-items: center; gap: var(--cf-2); }
+.tts-licence { display: inline-block; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--cf-border); color: var(--cf-text-2); white-space: nowrap; font-size: var(--cf-text-xs); }
+.tts-licence--open, .tts-licence--attribution, .tts-licence--own { border-color: var(--cf-accent); color: var(--cf-text-1, var(--cf-text)); }
+.tts-licence--noncommercial, .tts-licence--restricted, .tts-licence--unknown { color: var(--cf-text-3); }
+.tts-parts { margin: 0 var(--cf-4) var(--cf-3); padding-left: 1.4em; font-size: var(--cf-text-sm); color: var(--cf-text-2); }
+.tts-parts li { margin-bottom: 4px; overflow-wrap: anywhere; }
+.tts-panels { display: flex; flex-direction: column; gap: var(--cf-2); }
+.tts-panels canvas { width: 100%; max-width: 320px; height: auto; border: 1px solid var(--cf-border); border-radius: var(--cf-radius, 8px); }
+.tts-guide-grid { display: grid; gap: var(--cf-2); grid-template-columns: repeat(auto-fill, minmax(min(100%, 14rem), 1fr)); padding: 0 var(--cf-4) var(--cf-4); }
+.tts-guide-card { border: 1px solid var(--cf-border); border-radius: var(--cf-radius, 8px); padding: var(--cf-3); background: var(--cf-surface); display: flex; flex-direction: column; gap: 6px; }
+.tts-guide-card h3 { margin: 0; font-size: var(--cf-text-md, 1rem); }
+.tts-guide-card p { margin: 0; font-size: var(--cf-text-sm); color: var(--cf-text-2); }
+.tts-guide-card audio { width: 100%; height: 32px; }
+.tts-guide-list { margin: 0 var(--cf-4) var(--cf-4); padding-left: 1.2em; font-size: var(--cf-text-sm); color: var(--cf-text-2); }
+.tts-guide-list li { margin-bottom: 6px; }
+.tts-credits { margin: 0 var(--cf-4) var(--cf-4); font-size: var(--cf-text-xs); color: var(--cf-text-3); }
+@media (max-width: 640px) {
+    .tts-buttons .btn { flex: 1 1 40%; }
+}

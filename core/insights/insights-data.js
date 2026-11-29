@@ -9,6 +9,7 @@
  *   loadTopWriters(db, { days, n })                     the servers that write the most to the message store
  */
 import { activityHeatmap, channelHealth, weeklyFlow, modAccuracy, goLiveSpeed, topWriters, percentile, DAY_MS, BACKLOG_MS, weekStartMs, isoDay } from './insights-logic.js';
+import { COOLDOWN_NOTE, CATCHUP_NOTE } from '../feeds/latency-ledger.js';
 
 const missing = (err) => err?.code === 'ER_NO_SUCH_TABLE';
 async function rowsOr(db, sql, params, fallback = []) {
@@ -99,9 +100,13 @@ export async function loadModAccuracy(db, guildId, { days = 90, now = Date.now()
 
 export async function loadGoLiveSpeed(db, { now = Date.now() } = {}) {
     const since = now - 30 * DAY_MS;
-    const rows = await rowsOr(db,
-        `SELECT platform, total_ms, sent_ms FROM feed_latency_ledger
+    const all = await rowsOr(db,
+        `SELECT platform, total_ms, sent_ms, note FROM feed_latency_ledger
           WHERE kind = 'live' AND status = 'sent' AND sent_ms >= ? AND total_ms IS NOT NULL`, [since]);
+    // Posts held back by the re-announcement cooldown, and catch-up posts for streams that were live before we could
+    // announce them (new subscription, restart), are not pipeline latency: counted apart, not in the percentiles, the
+    // same rows jobs/go-live-speed-watch.js (GoLiveSlow) leaves out.
+    const rows = all.filter(r => r.note !== COOLDOWN_NOTE && r.note !== CATCHUP_NOTE);
     const pick = (ms) => goLiveSpeed(rows.filter(r => Number(r.sent_ms) >= now - ms));
     const [[noStart]] = await db.query(
         "SELECT COUNT(*) AS n FROM feed_latency_ledger WHERE kind = 'live' AND status = 'sent' AND sent_ms >= ? AND total_ms IS NULL", [since])
@@ -125,6 +130,8 @@ export async function loadGoLiveSpeed(db, { now = Date.now() } = {}) {
         daily: platforms.map(p => ({ platform: p, days: days.map(d => { const v = daily.get(`${p}|${d}`) || []; return { day: d, n: v.length, p95: percentile(v, 95) }; }) })),
         backlog: rows.filter(r => Number(r.total_ms) > BACKLOG_MS).length,
         withoutStart: Number(noStart?.n) || 0,
+        cooldownHeld: all.filter(r => r.note === COOLDOWN_NOTE).length,
+        catchUp: all.filter(r => r.note === CATCHUP_NOTE).length,
     };
 }
 

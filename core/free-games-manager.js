@@ -788,7 +788,7 @@ export default class FreeGamesManager {
         // for retry, reporting this as a normal failure would pin every announcement open forever,
         // retrying a channel that is never coming back. Close it out for this subscription and say
         // so loudly instead.
-        logger.warn(`[FreeGamesManager] Channel ${subscription.discord_channel_id} is gone for guild ${subscription.guild_id} — ` +
+        logger.info(`[FreeGamesManager] Channel ${subscription.discord_channel_id} is gone for guild ${subscription.guild_id} — ` +
           'closing this announcement for that subscription. Re-point it with /alerts freegames.', {
           usingCustomBot,
           botId: botClient.user?.id,

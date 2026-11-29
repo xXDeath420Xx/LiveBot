@@ -11,12 +11,23 @@
  *        7tv-emote  [id]            cdn.7tv.app/emote/<id>/2x.webp
  *        bttv-emote [id]            cdn.betterttv.net/emote/<id>/2x
  *        ffz-emote  [id]            cdn.frankerfacez.com/emote/<id>/2
+ *        giphy      [id, file]      media.giphy.com/media/<id>/<file> (file 200.webp, 200.gif, 200w.webp or 200w.gif; Wave D !gif, up to 4 MB)
+ *        steam-ach  [appid, file]   cdn.akamai.steamstatic.com/steamcommunity/public/images/apps/<appid>/<sha1>.jpg (Wave D
+ *                                   Steam achievements overlay: the achievement's icon)
  *
  * Only those hosts are fetched (also after redirects), 5 s timeout, images only, at most 1 MB each (animated 7TV emotes).
  * A small in-memory cache (400 images or 32 MB, 6 hours) keeps a busy chat from fetching the same emote twice.
  */
 export const IMAGE_LIMITS = Object.freeze({ items: 400, bytes: 32 * 1024 * 1024, ttlMs: 6 * 60 * 60 * 1000, fileBytes: 1024 * 1024, timeoutMs: 5000, badgeTtlMs: 6 * 60 * 60 * 1000 });
-const HOSTS = new Set(['static-cdn.jtvnw.net', 'files.kick.com', 'cdn.7tv.app', 'cdn.betterttv.net', 'cdn.frankerfacez.com', 'cdn2.frankerfacez.com']);
+const HOSTS = new Set(['static-cdn.jtvnw.net', 'files.kick.com', 'cdn.7tv.app', 'cdn.betterttv.net', 'cdn.frankerfacez.com', 'cdn2.frankerfacez.com',
+    // Wave D: GIFs found with !gif (GIPHY's own image hosts) and Steam achievement icons
+    'media.giphy.com', 'i.giphy.com', 'media0.giphy.com', 'media1.giphy.com', 'media2.giphy.com', 'media3.giphy.com', 'media4.giphy.com',
+    'cdn.akamai.steamstatic.com', 'steamcdn-a.akamaihd.net', 'shared.akamai.steamstatic.com']);
+const GIPHY_ID = /^[A-Za-z0-9]{6,40}$/;
+const GIPHY_FILE = /^200w?\.(?:webp|gif)$/;
+const STEAM_APP = /^\d{1,10}$/;
+const STEAM_ICON = /^[a-f0-9]{40}\.jpg$/;
+const GIF_BYTES = 4 * 1024 * 1024;
 const STV = /^[A-Za-z0-9]{1,40}$/;
 const BTTV = /^[a-f0-9]{24}$/;
 const FFZ = /^\d{1,12}$/;
@@ -40,7 +51,7 @@ export function createImageProxy({ fetchImpl = (...a) => fetch(...a), appToken =
         }
     };
 
-    async function fetchImage(url) {
+    async function fetchImage(url, { maxBytes = L.fileBytes } = {}) {
         let u;
         try { u = new URL(url); } catch { return null; }
         if (u.protocol !== 'https:' || !HOSTS.has(u.hostname)) return null;
@@ -55,9 +66,9 @@ export function createImageProxy({ fetchImpl = (...a) => fetch(...a), appToken =
             const type = String(res.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
             if (!/^image\/(png|gif|webp|jpeg|avif)$/.test(type)) return null;
             const len = Number(res.headers.get('content-length') || 0);
-            if (len > L.fileBytes) return null;
+            if (len > maxBytes) return null;
             const body = Buffer.from(await res.arrayBuffer());
-            if (body.length > L.fileBytes || !body.length) return null;
+            if (body.length > maxBytes || !body.length) return null;
             const item = { at: now(), body, type };
             cache.set(url, item);
             bytes += body.length;
@@ -107,6 +118,8 @@ export function createImageProxy({ fetchImpl = (...a) => fetch(...a), appToken =
             if (kind === '7tv-emote' && STV.test(String(a))) return fetchImage(`https://cdn.7tv.app/emote/${a}/2x.webp`);
             if (kind === 'bttv-emote' && BTTV.test(String(a))) return fetchImage(`https://cdn.betterttv.net/emote/${a}/2x`);
             if (kind === 'ffz-emote' && FFZ.test(String(a))) return fetchImage(`https://cdn.frankerfacez.com/emote/${a}/2`);
+            if (kind === 'giphy' && GIPHY_ID.test(String(a)) && GIPHY_FILE.test(String(b))) return fetchImage(`https://media.giphy.com/media/${a}/${b}`, { maxBytes: GIF_BYTES });
+            if (kind === 'steam-ach' && STEAM_APP.test(String(a)) && STEAM_ICON.test(String(b))) return fetchImage(`https://cdn.akamai.steamstatic.com/steamcommunity/public/images/apps/${a}/${b}`);
             if (kind === 'tw-pic' && TW_PIC.test(String(a)) && !String(a).startsWith('.')) return fetchImage(`https://static-cdn.jtvnw.net/jtv_user_pictures/${a}`);
             if (kind === 'tw-badge' && BADGE_PART.test(String(a)) && BADGE_PART.test(String(b))) {
                 const key = `${a}/${b}`;

@@ -210,8 +210,12 @@ export function buildDashboards() {
     const fq = (p, field, win = '1h') => `quantile_over_time(${p}, ${fl} | unwrap ${field} | __error__="" [${win}]) by (platform, kind)`;
     const ms = (title, exprs, pos) => timeseries(title, exprs, pos, { unit: 'ms', stack: false });
     // Go-live posts only (kind "live"): the platform's started_at -> Discord accepted our post, over a 30-minute window,
-    // the same window jobs/go-live-speed-watch.js alerts on (rule GoLiveSlow).
-    const gl = `${bot} |= "[FeedLatency] posted" |= "live" ${ctx} | kind="live" | backlog="0" | platform=~"$platform"`;
+    // the same window jobs/go-live-speed-watch.js alerts on (rule GoLiveSlow). Posts the re-announcement cooldown held
+    // back (delay="cooldown", 2026-11-23) and catch-up posts for streams live before we could announce them
+    // (delay="catchup": added mid-stream or a restart, 2026-11-29) are left out here as there, each counted in its own panel.
+    const gl = `${bot} |= "[FeedLatency] posted" |= "live" ${ctx} | kind="live" | backlog="0" | delay!~"cooldown|catchup" | platform=~"$platform"`;
+    const glHeld = `${bot} |= "[FeedLatency] posted" |= "cooldown" ${ctx} | kind="live" | delay="cooldown" | platform=~"$platform"`;
+    const glCatchUp = `${bot} |= "[FeedLatency] posted" |= "catchup" ${ctx} | kind="live" | delay="catchup" | platform=~"$platform"`;
     const gq = (p) => `quantile_over_time(${p}, ${gl} | unwrap total_ms | __error__="" [30m]) by (platform)`;
     out.push(dashboard('logs-feed-latency', 'Logs: feed latency and Discord response', [
         stat('Posts sent (range)', `sum(count_over_time(${bot} |= "[FeedLatency] posted" [$__range]))`, grid(0, 0, 6, 4)),
@@ -228,7 +232,9 @@ export function buildDashboards() {
         timeseries('DB pool (sampled each minute)', [[`min(min_over_time(${pm} | unwrap db_free | __error__="" [$__interval]))`, 'free connections'], [`max(max_over_time(${pm} | unwrap db_queue | __error__="" [$__interval]))`, 'queued requests']], grid(12, 29, 12, 8), { stack: false }),
         ms('Go-live: stream start -> our post, p50 (30 min window)', [[gq(0.5), '{{platform}}']], grid(0, 37, 12, 9)),
         ms('Go-live: stream start -> our post, p95 (30 min window; alert limits: Twitch 120 s, Kick 180 s, Rumble 600 s, YouTube/TikTok 900 s)', [[gq(0.95), '{{platform}}']], grid(12, 37, 12, 9)),
-        logs('Go-live speed alerts', `${bot} |= "[GoLiveSpeed]" |~ "(?i)$search"`, grid(0, 46, 24, 6)),
+        logs('Go-live speed alerts', `${bot} |= "[GoLiveSpeed]" != "[NewError]" |~ "(?i)$search"`, grid(0, 46, 12, 6)),
+        stat('Go-live posts held by the re-announce cooldown (range; not in the p95)', `sum(count_over_time(${glHeld} [$__range]))`, grid(12, 46, 6, 6), { color: 'orange' }),
+        stat('Catch-up go-live posts: live before we could announce (range; not in the p95)', `sum(count_over_time(${glCatchUp} [$__range]))`, grid(18, 46, 6, 6), { color: 'blue' }),
         logs('Feed health (down / recovered)', `${bot} |= "[FeedHealth]" |~ "(?i)$search"`, grid(0, 52, 24, 8)),
         logs('Posts sent', `${bot} |= "[FeedLatency] posted" |~ "(?i)$search"`, grid(0, 60, 24, 10)),
     ], [{ type: 'custom', name: 'platform', label: 'Platform', query: 'twitter,bluesky,youtube,tiktok,twitch,kick,rumble', includeAll: true, multi: true, allValue: '.+', current: { text: ['All'], value: ['$__all'] }, hide: 0 }], ['feeds']));

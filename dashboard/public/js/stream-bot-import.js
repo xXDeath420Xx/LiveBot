@@ -49,8 +49,8 @@
     var data = readData();
     var categories = data.categories || [];
     var preview = data.preview || null;
-    var SRC = { firebot: 'Firebot', streamerbot: 'Streamer.bot' };
-    var KIND = { 'firebot-profile': 'Firebot profile', 'firebot-setup': 'Firebot setup', 'streamerbot-data': 'Streamer.bot data folder', 'streamerbot-export': 'Streamer.bot export' };
+    var SRC = { firebot: 'Firebot', streamerbot: 'Streamer.bot', nightbot: 'Nightbot', streamelements: 'StreamElements' };
+    var KIND = { 'firebot-profile': 'Firebot profile', 'firebot-setup': 'Firebot setup', 'streamerbot-data': 'Streamer.bot data folder', 'streamerbot-export': 'Streamer.bot export', 'nightbot-json': 'Nightbot export', 'streamelements-json': 'StreamElements export', 'loyalty-csv': 'Points and watch time (CSV)' };
     var PHASE = { '2b': 'CertiFried Studio update', '3': 'Phase 3 (overlays)', '4': 'Phase 4 (chat and stream tools)', '5': 'Phase 5 (lights)', '6': 'Phase 6', never: 'Not planned', done: 'Available now', importer: 'Available, not imported yet', '-': 'Under review' };
 
     function item(title, meta, body) {
@@ -103,7 +103,7 @@
         vRow.hidden = !vSrc.length;
         if (vSrc.length) {
             $('sbi-viewers-desc').textContent = vSrc.map(function (k) { return SRC[k] + ': ' + plural(p.viewers[k].count, 'viewer'); }).join('. ')
-                + '. Off unless you tick it in the table. When ticked, they go to the Viewers tab: watch time, chat messages and points from Firebot, names and last-seen dates from Streamer.bot. Importing again does not count anything twice. Viewers can see and delete their records through /privacy.';
+                + '. Off unless you tick it in the table. When ticked, they go to the Viewers tab: watch time, chat messages and points from Firebot, names and last-seen dates from Streamer.bot, points and watch time from StreamElements or a CSV. Importing again does not count anything twice. Viewers can see and delete their records through /privacy.';
         }
 
         [['as_is', 'Imported as they are'], ['changed', 'Imported with changes'], ['skipped', 'Not imported']].forEach(function (g) {

@@ -7,7 +7,8 @@
  *   GET  /privacy/viewer/export              JSON download (signed in; rate limited)
  *   POST /privacy/viewer/delete              { confirm: 'DELETE' } (signed in; CSRF; rate limited)
  *   POST /privacy/viewer/sign-out            forget the signed-in accounts (CSRF)
- *   GET  /privacy/viewer/:provider           start the Twitch or Kick sign-in (rate limited)
+ *   GET  /privacy/viewer/:provider           start the Twitch or Kick sign-in (rate limited); ?return=/prize/<token> comes back to a
+ *                                            giveaway prize page (Wave H) instead of this page
  *   GET  /privacy/viewer/:provider/callback  finish it; the account is kept in this browser's session for 30 minutes
  *
  * What it covers: core/stream-bot/privacy.js exportForAccounts / deleteForAccounts (events where they are the actor,
@@ -191,7 +192,9 @@ export function createPrivacyViewerRouter({ signIn, privacy, follows = null, pla
         if (!PROVIDERS.has(provider)) return res.status(404).send('Not found');
         try {
             const s = signIn.start(provider);
-            req.session.privacyViewerAuth = { provider, state: s.state, verifier: s.verifier, at: now() };
+            // Wave H (#52): a giveaway prize page sends the winner here to prove their account, then back (only /prize/<token>).
+            const back = typeof req.query?.return === 'string' && /^\/prize\/[A-Za-z0-9_-]{20,64}$/.test(req.query.return) ? req.query.return : null;
+            req.session.privacyViewerAuth = { provider, state: s.state, verifier: s.verifier, at: now(), back };
             return res.redirect(s.url);
         } catch (err) {
             req.session.privacyViewerFlash = { error: MESSAGES[err instanceof ViewerSignInError ? err.reason : 'provider'] || MESSAGES.provider };
@@ -209,7 +212,7 @@ export function createPrivacyViewerRouter({ signIn, privacy, follows = null, pla
             const others = sessionAccounts(req.session, now()).filter((a) => a.platform !== who.platform);
             req.session.privacyViewer = { accounts: [...others, { ...who, at: now() }] };
             logger.info(`${LOG} signed in`, { platform: who.platform });
-            return res.redirect(303, '/privacy/viewer');
+            return res.redirect(303, saved?.back && /^\/prize\/[A-Za-z0-9_-]{20,64}$/.test(saved.back) ? saved.back : '/privacy/viewer');
         } catch (err) {
             const reason = err instanceof ViewerSignInError ? err.reason : 'provider';
             if (!(err instanceof ViewerSignInError)) logger.warn(`${LOG} sign-in failed`, { provider, error: err?.message });

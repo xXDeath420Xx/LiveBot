@@ -335,7 +335,7 @@ async function resolveEvidenceChannel(guild, channelId) {
     if (!channelId) return null;
     const channel = await guild.channels.fetch(channelId).catch(() => null);
     if (!channel?.isTextBased?.()) {
-        logger.warn('[Evidence] Evidence channel missing or not text-based', { guildId: guild.id, channelId });
+        logger.debug('[Evidence] Evidence channel missing or not text-based', { guildId: guild.id, channelId });
         return null;
     }
     const me = guild.members.me ?? await guild.members.fetchMe().catch(() => null);

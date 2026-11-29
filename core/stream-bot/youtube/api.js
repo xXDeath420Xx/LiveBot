@@ -11,6 +11,8 @@
  *     .deleteMessage(token, messageId, profileId)            liveChatMessages.delete                                           20 units
  *     .ban(token, chatId, userChannelId, seconds|null, profileId)   liveChatBans.insert (temporary or permanent)            200 units
  *     .recentSubscribers(token, profileId)                  subscriptions.list myRecentSubscribers (newest first, public ones)  1 unit
+ *     .createPoll(token, chatId, question, options, profileId)   liveChatMessages.insert type pollEvent (Wave C; 2 to 4 options)  20 units
+ *     .closePoll(token, messageId, profileId)                liveChat/messages/transition status=closed (Wave C)               20 units
  *
  * streamList is HTTP server streaming: GET /youtube/v3/liveChat/messages/stream answers with a JSON array whose elements
  * (liveChatMessageListResponse) arrive as they happen. Checked against the live API on 2026-11-20 with a public chat and the
@@ -224,6 +226,18 @@ export function createYouTubeApi({ fetchImpl = (...a) => globalThis.fetch(...a),
         return call('liveChatBans.insert', { token, profileId, path: '/liveChat/bans', httpMethod: 'POST', query: { part: 'snippet' }, body: { snippet } });
     }
 
+    /** Wave C: a native YouTube poll in the live chat (pollEvent). Polls award nothing. → { id } of the poll message. */
+    async function createPoll(token, chatId, question, options, profileId) {
+        const pollDetails = { metadata: { questionText: String(question ?? '').slice(0, 100), options: (options || []).slice(0, 4).map((o) => ({ optionText: String(o).slice(0, 35) })) } };
+        const r = await call('liveChatMessages.poll', { token, profileId, path: '/liveChat/messages', httpMethod: 'POST', query: { part: 'snippet' },
+            body: { snippet: { liveChatId: chatId, type: 'pollEvent', pollDetails } } });
+        return { id: r?.id ? String(r.id) : null };
+    }
+    /** Wave C: end a poll (its message id). The answer's snippet holds the final result. */
+    async function closePoll(token, messageId, profileId) {
+        return call('liveChatMessages.transition', { token, profileId, path: '/liveChat/messages/transition', httpMethod: 'POST', query: { id: messageId, status: 'closed', part: 'snippet' } });
+    }
+
     /** The channel's newest subscribers (only those whose subscriptions are public), newest first: [{ channelId, name, at }]. */
     async function recentSubscribers(token, profileId) {
         const data = await call('subscriptions.list', { token, profileId, path: '/subscriptions', query: { part: 'subscriberSnippet,snippet', myRecentSubscribers: 'true', maxResults: 20 } });
@@ -232,7 +246,7 @@ export function createYouTubeApi({ fetchImpl = (...a) => globalThis.fetch(...a),
         })).filter((s) => /^UC[A-Za-z0-9_-]{22}$/.test(s.channelId));
     }
 
-    return { activeBroadcasts, video, listChat, streamChat, sendMessage, deleteMessage, ban, recentSubscribers };
+    return { activeBroadcasts, video, listChat, streamChat, sendMessage, deleteMessage, ban, recentSubscribers, createPoll, closePoll };
 }
 
 export default { createYouTubeApi, createArrayStreamParser, YouTubeError, errorReason, API_BASE };

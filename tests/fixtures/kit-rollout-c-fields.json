@@ -543,6 +543,7 @@
       "names": [
         "bot_roles",
         "category_id",
+        "channel_scope",
         "creator_channel_id",
         "delay_minutes",
         "enabled",

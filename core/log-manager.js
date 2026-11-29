@@ -14,6 +14,7 @@ import { themeColor } from './guild-theme.js';
 import { redactSecrets } from './secret-scan-logic.js';
 import { recordBotMessage } from './bot-messages.js';
 import { optInAllowed } from './log-actions.js';
+import { messageJumpUrl, withJumpLink } from './log-links.js';
 import { isMessageLoggingOptedOut } from './privacy-settings.js';
 import { preserveDeletedAttachments, describeAttachments, getEvidenceConfig } from './evidence-capture.js';
 import { embedToContainer } from '../utils/log-v2-wrap.js';
@@ -43,10 +44,15 @@ async function usesModlogV2(guildId) {
 }
 function _invalidateModlogV2CacheInProcess(guildId) { _modlogV2Cache.delete(guildId); }
 import {
-    fetchJoinSource, bypassedApplication, requiresApplication, findApprovalForJoin, claimForPosting,
-    decidedByText, answerFields,
+    lookupJoinSource, fetchJoinSourceWithRetry, bypassedApplication, requiresApplication, findApprovalForJoin,
+    claimForPosting, decidedByText, answerFields,
 } from './join-request-tracker.js';
 import { riskFieldForJoin } from './member-insight.js';
+import { diffAfterJoin, cachedInvite } from './invite-cache.js';
+import {
+    resolveInvite, joinMethodText, inviteFields, historyField, profileField, statusField, verificationState,
+    gatherJoinFacts,
+} from './join-log-details.js';
 
 // ===========================
 // HELPER FUNCTIONS
@@ -320,7 +326,8 @@ async function sendLogEmbed(guild, eventType, embed, action = eventType, subject
                     messageId: posted?.id || null, templateKey: action, feature: 'log',
                 });
                 logger.debug(`[sendLogEmbed] Sent via webhook to channel ${targetChannelId}`);
-                return;
+                // A handle for editLogEmbed (the join log fills in late fields). Callers that ignore it lose nothing.
+                return posted?.id ? { channelId: targetChannelId, messageId: posted.id, webhook: webhookClient, message: null, action } : undefined;
             } catch (webhookError) {
                 logger.warn('[sendLogEmbed] Webhook send failed, falling back to channel.send()', {
                     error: webhookError.message
@@ -335,7 +342,7 @@ async function sendLogEmbed(guild, eventType, embed, action = eventType, subject
         });
 
         if (!logChannel || !logChannel.isTextBased()) {
-            logger.warn(`[sendLogEmbed] Channel ${targetChannelId} not found or not text-based for guild ${guild.id}`);
+            logger.debug(`[sendLogEmbed] Channel ${targetChannelId} not found or not text-based for guild ${guild.id}`);
             return;
         }
 
@@ -345,12 +352,44 @@ async function sendLogEmbed(guild, eventType, embed, action = eventType, subject
             messageId: sent?.id || null, templateKey: action, feature: 'log',
         });
         logger.debug(`[sendLogEmbed] Successfully sent via channel.send() to channel ${targetChannelId}`);
+        return sent?.id ? { channelId: targetChannelId, messageId: sent.id, webhook: null, message: sent, action } : undefined;
     } catch (error) {
         logger.error('[sendLogEmbed] Error sending log embed', {
             guildId: guild.id,
             eventType,
             error: error.message
         });
+    }
+}
+
+/**
+ * Replace the embed of a log post sendLogEmbed made (its returned handle), in the same shape it was posted
+ * (Components V2 container or legacy embed) and with the server's colour for the action. Edits only our own
+ * post: through the webhook that sent it, or the bot's own message. Returns true when it edited.
+ */
+async function editLogEmbed(guild, handle, embed) {
+    if (!handle?.messageId) return false;
+    try {
+        const customColor = await customActionColor(guild.id, handle.action);
+        if (customColor) embed.setColor(customColor);
+        const v2 = await usesModlogV2(guild.id);
+        const payload = v2
+            ? { components: [embedToContainer(embed)], flags: MessageFlags.IsComponentsV2 }
+            : { embeds: [embed] };
+        if (handle.webhook) {
+            await handle.webhook.editMessage(handle.messageId, v2 ? { components: payload.components } : payload);
+        } else if (handle.message?.edit) {
+            await handle.message.edit(v2 ? { components: payload.components } : payload);
+        } else {
+            const channel = await guild.channels.fetch(handle.channelId);
+            const msg = await channel.messages.fetch(handle.messageId);
+            if (msg.author?.id !== guild.client.user?.id) return false;
+            await msg.edit(v2 ? { components: payload.components } : payload);
+        }
+        return true;
+    } catch (error) {
+        logger.warn(`[editLogEmbed] could not edit log ${handle.messageId} in ${guild.id}: ${error.message}`);
+        return false;
     }
 }
 
@@ -773,7 +812,7 @@ async function logMessageUpdate(oldMessage, newMessage, { prior = undefined } = 
     const embed = new EmbedBuilder()
         .setColor(0xFEE75C)
         .setTitle('✏️ Message Edited')
-        .setDescription(`Message by ${newMessage.author} was edited in ${newMessage.channel}`)
+        .setDescription(withJumpLink(`Message by ${newMessage.author} was edited in ${newMessage.channel}`, messageJumpUrl(guildId, channelId, messageId)))
         .addFields(
             { name: 'Author', value: `${newMessage.author.tag} (${newMessage.author.id})`, inline: true },
             { name: 'Channel', value: `${newMessage.channel.name}`, inline: true },
@@ -912,95 +951,23 @@ async function logVoiceStateUpdate(oldState, newState) {
 // MEMBER EVENT HANDLERS
 // ===========================
 
-async function logMemberJoin(member) {
-    if (!member.guild) return;
+/**
+ * The "Member Joined" embed from everything known so far. Pure apart from themeColor; logMemberJoin
+ * calls it again when late facts arrive (members-search index lag, roles given after the log) and edits
+ * the post when the result differs.
+ */
+function buildMemberJoinEmbed(member, s) {
+    const guild = member.guild;
+    const source = s.source || null;
+    const invite = resolveInvite({ source, diff: s.diff, lookupInvite: code => cachedInvite(guild.id, code) });
+    const method = joinMethodText({ source, diff: s.diff });
+    const bypassed = bypassedApplication(guild, source, member);
+    const forbiddenBot = !invite && s.diff?.forbidden && !source?.inviteCode && source?.type !== 6
+        ? (guild.client?.user?.username || 'The bot') : null;
 
-    // Discord's own record of how they got in — exact, unlike the invite-use diff below,
-    // which stays as the fallback (and keeps invite_tracking counts current).
-    const joinSource = await fetchJoinSource(member.guild, member.id);
-    const application = requiresApplication(member.guild) && !member.user.bot
-        && (!joinSource || joinSource.type === 7)
-        ? await findApprovalForJoin(member.guild, member.id).catch(() => null)
-        : null;
-    // The join log announces the approval itself; the sync job skips a claimed row.
-    if (application && !application.posted_at) await claimForPosting(application.request_id).catch(() => {});
-    const bypassed = bypassedApplication(member.guild, joinSource, member);
-
-    // Try to determine who invited this member
-    let inviteInfo = null;
-    try {
-        // Get current invites
-        const currentInvites = await member.guild.invites.fetch();
-
-        // Check our tracked invites in database
-        const [trackedInvites] = await db.execute(
-            'SELECT invite_code, inviter_id, uses FROM invite_tracking WHERE guild_id = ?',
-            [member.guild.id]
-        );
-
-        // Find which invite was used (uses increased by 1)
-        for (const [code, invite] of currentInvites) {
-            const tracked = trackedInvites.find(t => t.invite_code === code);
-            if (tracked && invite.uses > tracked.uses) {
-                // This invite was used!
-                inviteInfo = {
-                    code: code,
-                    inviterId: invite.inviter?.id || tracked.inviter_id,
-                    inviterTag: invite.inviter?.tag || 'Unknown'
-                };
-
-                // Update the uses count
-                await db.execute(
-                    'UPDATE invite_tracking SET uses = ? WHERE guild_id = ? AND invite_code = ?',
-                    [invite.uses, member.guild.id, code]
-                );
-                break;
-            }
-        }
-
-        // Discord's answer beats the guess whenever it has one.
-        if (joinSource?.inviteCode) {
-            const live = currentInvites.get(joinSource.inviteCode);
-            inviteInfo = {
-                code: joinSource.inviteCode,
-                inviterId: joinSource.inviterId || live?.inviter?.id || inviteInfo?.inviterId,
-                inviterTag: live?.inviter?.tag || (inviteInfo?.code === joinSource.inviteCode ? inviteInfo.inviterTag : 'Unknown')
-            };
-        }
-
-        // Log who used which invite
-        if (inviteInfo) {
-            await db.execute(
-                `INSERT INTO invite_tracker_logs (guild_id, user_id, inviter_id, invite_code, event_type)
-                 VALUES (?, ?, ?, ?, 'join')`,
-                [member.guild.id, member.id, inviteInfo.inviterId, inviteInfo.code]
-            );
-        }
-
-        // Check for vanity URL
-        if (!inviteInfo && member.guild.vanityURLCode) {
-            try {
-                const vanity = await member.guild.fetchVanityData();
-                // Can't track vanity invites per-user, but note if it was likely used
-            } catch (e) {
-                // No vanity or no access
-            }
-        }
-    } catch (error) {
-        logger.debug(`[MemberJoin] Could not determine invite source: ${error.message}`);
-    }
-
-    logger.info(`[JOIN] ${member.user.tag} joined the server${inviteInfo ? ` (invited by ${inviteInfo.inviterTag} via ${inviteInfo.code})` : ''}`, {
-        guildId: member.guild.id,
-        userId: member.id,
-        inviteCode: inviteInfo?.code,
-        inviterId: inviteInfo?.inviterId,
-        category: 'memberJoin'
-    });
-
-    const joinedTimestamp = Math.floor(member.joinedTimestamp / 1000);
+    const joinedTimestamp = Math.floor((member.joinedTimestamp ?? Date.now()) / 1000);
     const embed = new EmbedBuilder()
-        .setColor(themeColor(member.guild?.id, 'success'))
+        .setColor(themeColor(guild?.id, 'success'))
         .setTitle('👋 Member Joined')
         .setDescription(`${member} joined the server`)
         .addFields(
@@ -1009,51 +976,137 @@ async function logMemberJoin(member) {
             { name: 'Joined At', value: `<t:${joinedTimestamp}:f>`, inline: true }
         )
         .setThumbnail(member.user.displayAvatarURL({ dynamic: true }))
-        .setTimestamp(member.joinedAt);
+        .setTimestamp(member.joinedAt || new Date());
 
-    // Add invite info if available
-    if (inviteInfo) {
-        embed.addFields(
-            { name: 'Invited By', value: `<@${inviteInfo.inviterId}> (${inviteInfo.inviterTag})`, inline: true },
-            { name: 'Invite Code', value: `\`${inviteInfo.code}\``, inline: true }
-        );
-    }
+    const inv = inviteFields(invite, { forbiddenBot, ambiguous: s.diff?.candidates || [] });
+    if (inv.length) embed.addFields(...inv);
+    if (method) embed.addFields({ name: 'Join Method', value: method, inline: true });
 
-    if (joinSource) {
-        embed.addFields({ name: 'Join Method', value: joinSource.label, inline: true });
-    }
+    const f = s.facts || {};
+    embed.addFields(historyField({ joins: f.joins, lastLeftAt: f.lastLeftAt, previousJoinAt: f.previousJoinAt }));
+    embed.addFields(profileField({ user: member.user, bannerURL: f.bannerURL, flagHistory: f.flagHistory, showBadges: !s.insight }));
+    const roleIds = s.roleIds || [...(member.roles?.cache?.keys?.() || [])];
+    embed.addFields(statusField({
+        guildId: guild.id, roleIds, pending: s.pending ?? !!member.pending,
+        verification: member.user.bot ? null : verificationState(f.verifyCfg, roleIds),
+    }));
 
     // Risk insight (core/member-insight.js): account age against the server's threshold, default avatar,
     // Discord's spammer flag, the global ban network, rejoins, earlier protection hits, badges, and a
     // low / medium / high verdict. Per server on/off on the Logging page; never blocks the log.
-    const insight = member.user.bot ? null : await riskFieldForJoin(member);
-    if (insight) {
-        embed.addFields({ name: insight.field.name, value: insight.field.value, inline: false });
-    }
-    if (application) {
+    if (s.insight) embed.addFields({ name: s.insight.field.name, value: s.insight.field.value, inline: false });
+    if (s.application) {
         embed.addFields(
-            { name: 'Application Approved By', value: decidedByText(application), inline: false },
-            ...answerFields(application)
+            { name: 'Application Approved By', value: decidedByText(s.application), inline: false },
+            ...answerFields(s.application)
         );
     }
     if (bypassed) {
-        embed.setColor(themeColor(member.guild?.id, 'danger'))
+        embed.setColor(themeColor(guild?.id, 'danger'))
             .setTitle('⚠️ Member Joined Without an Application')
             .addFields({
                 name: 'Bypassed Apply-to-Join',
-                value: `This server requires an approved application, but Discord records this join as **${joinSource.label}**.`
-                    + (joinSource.type === 2 ? ' Check the server\'s linked integrations (Server Settings → Integrations).' : '')
+                value: `This server requires an approved application, but Discord records this join as **${source.label}**.`
+                    + (source.type === 2 ? ' Check the server\'s linked integrations (Server Settings → Integrations).' : '')
             });
     }
+    return { embed, invite, bypassed };
+}
 
-    await sendLogEmbed(member.guild, 'memberJoin', embed, bypassed ? 'memberJoin.noApplication' : 'memberJoin.joined');
+/** invite_tracker_logs gets one 'join' row per member per join, whenever the invite becomes known. */
+async function recordInviteUse(member, s, invite) {
+    if (!invite?.code || s.inviteLogged === invite.code) return;
+    s.inviteLogged = invite.code;
+    await db.execute(
+        `INSERT INTO invite_tracker_logs (guild_id, user_id, inviter_id, invite_code, event_type)
+         VALUES (?, ?, ?, ?, 'join')`,
+        [member.guild.id, member.id, invite.inviterId || 'unknown', invite.code]
+    ).catch(err => logger.debug(`[MemberJoin] invite_tracker_logs insert failed: ${err.message}`));
+}
+
+const JOIN_SETTLE_MS = 8_000;
+const sleepUnref = ms => new Promise(resolve => { const t = setTimeout(resolve, ms); t.unref?.(); });
+
+/**
+ * After the post: keep asking members-search (2 s, 8 s, 30 s) while Discord has not indexed the member yet,
+ * then re-read roles and screening, and edit the post if anything changed. Never throws.
+ */
+async function followUpJoinLog(member, s, handle, firstStatus, opts = {}) {
+    const guild = member.guild;
+    const sleep = opts.sleep || sleepUnref;
+    const before = JSON.stringify(buildMemberJoinEmbed(member, s).embed.toJSON());
+    if (firstStatus !== 'ok' && firstStatus !== 'forbidden') {
+        const r = await fetchJoinSourceWithRetry(guild, member.id, { delays: opts.delays, sleep, lookup: opts.lookup });
+        if (r.status === 'ok') {
+            s.source = r.source;
+            logger.info(`[JOIN] members-search found ${member.user.tag} after ${r.attempts} attempt(s): ${r.source.label}${r.source.inviteCode ? ` via ${r.source.inviteCode}` : ''}`, {
+                guildId: guild.id, userId: member.id, inviteCode: r.source.inviteCode, inviterId: r.source.inviterId, category: 'memberJoin',
+            });
+        } else {
+            logger.info(`[JOIN] members-search had no record of ${member.user.tag} after ${r.attempts} attempt(s) (${r.status})`, {
+                guildId: guild.id, userId: member.id, category: 'memberJoin',
+            });
+        }
+    } else {
+        await sleep(opts.settleMs ?? JOIN_SETTLE_MS);
+    }
+    const fresh = guild.members?.cache?.get(member.id) || member;
+    s.roleIds = [...(fresh.roles?.cache?.keys?.() || [])];
+    s.pending = !!fresh.pending;
+    const built = buildMemberJoinEmbed(fresh, s);
+    await (opts.record || recordInviteUse)(member, s, built.invite);
+    if (JSON.stringify(built.embed.toJSON()) === before) return false;
+    return (opts.edit || editLogEmbed)(guild, handle, built.embed);
+}
+
+/** Tests only (tests/join-log-invite.test.js). */
+export const _joinLogInternals = { buildMemberJoinEmbed, followUpJoinLog };
+
+/**
+ * @param opts  tests only: { delays, sleep, settleMs, lookup, edit, record, awaitFollowUp }
+ */
+async function logMemberJoin(member, opts = {}) {
+    if (!member.guild) return;
+    const guild = member.guild;
+
+    // Discord's own record of how they got in (exact, once the member is indexed), the invite-use diff
+    // against this bot's snapshot of every invite (core/invite-cache.js), and the cheap extra facts.
+    const [first, diff, facts] = await Promise.all([
+        (opts.lookup || lookupJoinSource)(guild, member.id),
+        diffAfterJoin(guild),
+        gatherJoinFacts(member).catch(() => ({})),
+    ]);
+    const s = { source: first.source, diff, facts, application: null, insight: null, inviteLogged: null };
+
+    s.application = requiresApplication(guild) && !member.user.bot
+        && (!s.source || s.source.type === 7)
+        ? await findApprovalForJoin(guild, member.id).catch(() => null)
+        : null;
+    // The join log announces the approval itself; the sync job skips a claimed row.
+    if (s.application && !s.application.posted_at) await claimForPosting(s.application.request_id).catch(() => {});
+    s.insight = member.user.bot ? null : await riskFieldForJoin(member);
+
+    const { embed, invite, bypassed } = buildMemberJoinEmbed(member, s);
+    await recordInviteUse(member, s, invite);
+
+    logger.info(`[JOIN] ${member.user.tag} joined the server${invite ? ` (invited by ${invite.inviterTag || invite.inviterId} via ${invite.code}, ${invite.via})` : ''}`, {
+        guildId: guild.id,
+        userId: member.id,
+        inviteCode: invite?.code,
+        inviterId: invite?.inviterId,
+        joinSearch: first.status,
+        inviteDiff: diff?.forbidden ? 'forbidden' : (diff?.method || (diff?.seeded ? 'none' : 'unseeded')),
+        category: 'memberJoin'
+    });
+
+    const handle = await sendLogEmbed(guild, 'memberJoin', embed, bypassed ? 'memberJoin.noApplication' : 'memberJoin.joined');
 
     await saveAuditLog(
-        member.guild.id,
+        guild.id,
         'GUILD_MEMBER_JOIN',
         member.id,
         member.id,
-        inviteInfo?.inviterId || null,
+        invite?.inviterId || null,
         null,
         'Member joined',
         null,
@@ -1062,11 +1115,17 @@ async function logMemberJoin(member) {
         {
             username: member.user.tag,
             createdAt: member.user.createdAt.toISOString(),
-            inviteCode: inviteInfo?.code,
-            invitedBy: inviteInfo?.inviterTag,
-            ...(insight ? { risk: insight.risk.level, riskScore: insight.risk.score } : {})
+            inviteCode: invite?.code,
+            invitedBy: invite?.inviterTag,
+            joinMethod: s.source?.label || (diff?.method === 'vanity' ? 'Vanity URL' : undefined),
+            ...(s.insight ? { risk: s.insight.risk.level, riskScore: s.insight.risk.score } : {})
         }
     );
+
+    if (!handle) return;
+    const follow = followUpJoinLog(member, s, handle, first.status, opts)
+        .catch(err => logger.warn(`[JOIN] follow-up for ${member.id} in ${guild.id} failed: ${err.message}`));
+    if (opts.awaitFollowUp) await follow;
 }
 
 async function logMemberLeave(member) {
@@ -2443,6 +2502,7 @@ async function logIntegrationUpdate(guild) {
 export {
     // Helper functions
     sendLogEmbed,
+    editLogEmbed,
     resolveLogTarget,
     isLogSubjectIgnored,
     invalidateLogActionColors,

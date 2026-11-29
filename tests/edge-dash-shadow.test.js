@@ -34,6 +34,11 @@ test('routing: dash routes go to dash then bot; webhooks, WebSockets and the str
     for (const p of ['/stream/bot/overlays', '/stream/bot/overlays/12', '/studio/web/alerts/12', '/studio/web/layout/3', '/stream/bot/community', '/stream/bot/community/media',
         '/stream/bot/api/chat-filters', '/stream/bot/api/giveaways/123/open', '/stream/bot/api/stats', '/stream/bot/api/labels', '/stream/bot/api/tip-links'])
         assert.deepEqual(routeFor('GET', p, pools, { dashRoute: all }), ['bot'], p);
+    // the Discord Activities keep each watch session in the process that made it: page, API and media all go to the bot
+    for (const p of ['/activity', '/activity/', '/activity/index.html', '/activity/api/watch/state', '/activity/api/watch/diag',
+        '/activity/media/auZPqMQBGm99yzOGEnWLYMcy/3/index.m3u8', '/activity/media/img/abc/def/sig', '/activity/greenhouse'])
+        for (const m of ['GET', 'POST']) assert.deepEqual(routeFor(m, p, pools, { dashRoute: all }), ['bot'], `${m} ${p}`);
+    assert.deepEqual(routeFor('GET', '/activityx', pools, { dashRoute: all }), ['dash', 'bot'], 'a path segment, not a prefix');
     // the hub's own pages hold no live state (their scripts read /stream/bot/api) and stay dashboard pages
     for (const p of ['/stream/bot/music', '/stream/bot/botany', '/stream/bot/overlaysx', '/studio/web', '/studio/web/alerts', '/studio/web/layout', '/studio/web/live',
         '/studio/web/filters', '/studio/web/giveaways', '/studio/web/stats', '/studio/web/labels', '/studio/web/tips', '/studio/web/alertsx/1'])

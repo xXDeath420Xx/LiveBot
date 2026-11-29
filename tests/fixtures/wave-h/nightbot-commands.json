@@ -1,0 +1,8 @@
+{"_total":6,"status":200,"commands":[
+ {"_id":"5f1a00000000000000000001","createdAt":"2025-02-01T18:00:00.000Z","updatedAt":"2025-03-01T18:00:00.000Z","name":"!discord","message":"Join the den: https://discord.gg/example","coolDown":30,"count":412,"userLevel":"everyone"},
+ {"_id":"5f1a00000000000000000002","name":"!hug","message":"$(user) gives $(touser) a big hug","coolDown":5,"count":88,"userLevel":"everyone"},
+ {"_id":"5f1a00000000000000000003","name":"!deaths","message":"This run has $(count) deaths so far","coolDown":10,"count":57,"userLevel":"moderator"},
+ {"_id":"5f1a00000000000000000004","name":"!quote","message":"$(urlfetch https://example.com/quote?ch=$(channel))","coolDown":15,"count":3,"userLevel":"everyone"},
+ {"_id":"5f1a00000000000000000005","name":"!vipsonly","message":"Thanks for being a regular, $(user)!","coolDown":0,"count":0,"userLevel":"regular"},
+ {"_id":"5f1a00000000000000000006","name":"!time","message":"It is $(time Europe/London \"HH:mm\") for me","coolDown":5,"count":9,"userLevel":"everyone"}
+]}

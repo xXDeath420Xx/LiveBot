@@ -32,7 +32,7 @@ export default {
         {
             title: 'Connect Twitch',
             text: [
-                'On **Connections**, choose **Connect Twitch** and approve the Stream bot grant. It covers follows, subs, bits, channel points, hype trains, polls, predictions, ad breaks and chat for your channel, plus stream management (title and category, raids, ads, clips, polls, predictions, announcements, shoutouts and clearing chat); the page lists each one. It never asks for who you follow or for your earnings.',
+                'On **Connections**, choose **Connect Twitch** and approve the Stream bot grant. It covers follows, subs, bits, channel points, hype trains, polls, predictions, ad breaks and chat for your channel, plus stream management (title and category, raids, ads, clips, polls, predictions, announcements, shoutouts and clearing chat); the page lists each one. It also covers the channels you follow, read only when you open the following list or follow-back check and never stored. No Twitch permission shows your payouts.',
                 'When Twitch sends you back, your channel is linked. Going live, going offline and raids need no extra permission.',
                 'If you connected Twitch before clearing chat, deleting messages and shoutouts were added, Connections says **Re-approve to enable** with what is missing. Choose **Re-approve on Twitch** once; Twitch shows the same screen with them included.',
             ],

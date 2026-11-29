@@ -1,6 +1,8 @@
 import { EmbedBuilder, PermissionFlagsBits } from 'discord.js';
 import { displayNameFor } from '../../utils/display-name.js';
 import { themeColor } from '../../core/guild-theme.js';
+import { birthdayListPages } from '../../core/birthday-list.js';
+import { dateInZone } from '../../core/birthday-helpers.js';
 
 export async function handleSet(interaction) {
     const birthdayManager = interaction.client.birthdayManager;
@@ -102,6 +104,25 @@ export async function handleView(interaction) {
     await interaction.editReply({ embeds: [embed] });
 }
 
+/**
+ * Display names for these members: one bulk fetch (100 at a time), then a user lookup for anyone who
+ * is not in the server any more.
+ */
+export async function memberNames(guild, ids, client) {
+    const names = new Map();
+    const unique = [...new Set(ids)];
+    for (let i = 0; i < unique.length; i += 100) {
+        const members = await guild.members.fetch({ user: unique.slice(i, i + 100) }).catch(() => null);
+        members?.forEach(m => names.set(m.id, m.displayName));
+    }
+    for (const id of unique) {
+        if (names.has(id)) continue;
+        const user = await client.users.fetch(id).catch(() => null);
+        names.set(id, displayNameFor(user, guild));
+    }
+    return names;
+}
+
 export async function handleList(interaction) {
     const birthdayManager = interaction.client.birthdayManager;
 
@@ -113,46 +134,25 @@ export async function handleList(interaction) {
 
     await interaction.deferReply();
 
-    const upcomingBirthdays = await birthdayManager.getUpcomingBirthdays(interaction.guild.id, days);
+    const guild = interaction.guild;
+    const upcoming = await birthdayManager.getUpcomingBirthdays(guild.id, days);
+    const zone = (await birthdayManager.zonesFor([guild.id]))(guild.id);
+    const names = await memberNames(guild, upcoming.map(b => b.userId), interaction.client);
 
-    if (upcomingBirthdays.length === 0) {
-        return interaction.editReply({ content: `No birthdays in the next ${days} days.` });
+    // Grouped by month, one line each, paged inside Discord's limits (core/birthday-list.js).
+    const pages = birthdayListPages({
+        birthdays: upcoming,
+        nameOf: id => names.get(id),
+        days,
+        today: dateInZone(zone),
+        guildName: guild.name,
+        zone,
+    });
+
+    await interaction.editReply({ embeds: [pages[0]], allowedMentions: { parse: [] } });
+    for (const page of pages.slice(1)) {
+        await interaction.followUp({ embeds: [page], allowedMentions: { parse: [] } });
     }
-
-    const monthNames = ['January', 'February', 'March', 'April', 'May', 'June',
-                       'July', 'August', 'September', 'October', 'November', 'December'];
-
-    const embed = new EmbedBuilder()
-        .setColor('#FF69B4')
-        .setTitle(`Upcoming Birthdays (Next ${days} Days)`)
-        .setFooter({ text: `${interaction.guild.name} Birthdays` })
-        .setTimestamp();
-
-    let description = '';
-
-    for (const birthday of upcomingBirthdays) {
-        try {
-            const user = await interaction.client.users.fetch(birthday.userId).catch(() => null);
-            const username = displayNameFor(user, interaction.guild);
-            let dateStr = `${monthNames[birthday.month - 1]} ${birthday.day}`;
-            // The year is optional — only shown by members who chose to give one.
-            if (birthday.year) {
-                dateStr += `, ${birthday.year}`;
-                if (birthday.turningAge) dateStr += ` — turning ${birthday.turningAge}`;
-            }
-            const daysText = birthday.daysUntil === 0 ? 'Today!' :
-                            birthday.daysUntil === 1 ? 'Tomorrow' :
-                            `in ${birthday.daysUntil} days`;
-
-            description += `**${username}** - ${dateStr} (${daysText})\n`;
-        } catch (error) {
-            // Skip if user can't be fetched
-        }
-    }
-
-    embed.setDescription(description || 'No upcoming birthdays found.');
-
-    await interaction.editReply({ embeds: [embed] });
 }
 
 export async function handleSetup(interaction) {

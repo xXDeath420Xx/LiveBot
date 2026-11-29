@@ -54,7 +54,10 @@ export async function handleCreatePanel(interaction) {
             content: `Panel created successfully!\n\n` +
                 `**Message ID:** \`${result.messageId}\`\n` +
                 `**Panel ID:** ${result.panelId}\n\n` +
-                `Use this message ID to add roles with \`/manage roles add-role\`.`,
+                `Use this message ID to add roles with \`/manage roles add-role\`.` +
+                (result.unsupported?.length
+                    ? `\n\nNot saved (the database needs an update): ${result.unsupported.join(', ').replace(/_/g, ' ')}.`
+                    : ''),
             ephemeral: true
         });
     } else {

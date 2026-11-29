@@ -2,12 +2,15 @@ import { Events, ActivityType } from 'discord.js';
 import logger from '../utils/logger.js';
 import { startTheaterUpdater } from '../core/theater-panel.js';
 import pool from '../utils/db.js';
-import { scanForActiveStreamers } from './presenceUpdate.js';
+import { scanForActiveStreamers, startLinkedKickSweeps } from './presenceUpdate.js';
 import { seedMessageCache } from '../utils/message-cache.js';
 import { setPrimaryClient } from '../utils/cookie-health-monitor.js';
 import { startMusicHealthMonitor } from '../core/music-health-monitor.js';
 import { drainInstallDmBackfillQueue } from '../utils/owner-install-notifier.js';
 import { startHolidayPinUpdater } from '../core/holiday-manager.js';
+import { seedClient as seedInviteCache } from '../core/invite-cache.js';
+import { shouldIgnoreGuild } from '../utils/custom-bot-check.js';
+import { runCaseNumberBackfill } from '../core/infraction-cases.js';
 
 const DELETE_DELAY_MS = 1200; // ~1.2s between individual deletes to respect rate limits
 
@@ -194,6 +197,12 @@ export default {
       logger.error(`[MessageCache Seed] Unhandled error: ${err.message}`);
     });
 
+    // Snapshot every invite's use count so the join log can tell which invite a new member used
+    // (core/invite-cache.js). Every bot does its own servers; the default bot skips custom-bot servers.
+    seedInviteCache(client, { skip: client.isDefaultBot ? shouldIgnoreGuild : null }).catch(err => {
+      logger.warn(`[InviteCache] seed failed: ${err.message}`);
+    });
+
     if (client.isDefaultBot) {
       setPrimaryClient(client);
       startMusicHealthMonitor(client);
@@ -211,6 +220,12 @@ export default {
       // messages. Internal timer schedules a boot refresh after 30s and a
       // 6-hour interval after that; see core/holiday-manager.js.
       startHolidayPinUpdater(client);
+
+      // Moderation case numbers (migration 518): number the records the previous process wrote after the migration
+      // ran and before this restart. Only rows without a number are touched; again 15 minutes later for any written
+      // by a worker that restarted after this one. Never blocks startup, never throws (core/infraction-cases.js).
+      setTimeout(() => { void runCaseNumberBackfill({ logger }); }, 30_000).unref?.();
+      setTimeout(() => { void runCaseNumberBackfill({ logger, force: true }); }, 15 * 60_000).unref?.();
     }
 
     // Scan for members already streaming (catches transitions missed during restart)
@@ -219,6 +234,8 @@ export default {
       scanForActiveStreamers(client).catch(err => {
         logger.error(`[AutoTrack Startup] Unhandled error: ${err.message}`, { category: 'streams' });
       });
+      // The startup scan above also sweeps linked Kick channels (track_kick mappings); repeat that every 6 hours.
+      startLinkedKickSweeps(client);
     }, 10000);
   }
 };

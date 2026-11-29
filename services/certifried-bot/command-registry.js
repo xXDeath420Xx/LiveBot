@@ -22,6 +22,7 @@ import { shoutoutCommand } from './commands/shoutout.js';
 import { sourceCommand } from './commands/source.js';
 import { defaultHandlers } from './commands/defaults.js';
 import { DEFAULT_KEYS } from '../../core/stream-bot/channel-basics/defaults.js';
+import { parseOptions } from './command-options.js';
 
 // Map command keys to their handler functions
 const commandHandlers = {
@@ -143,7 +144,9 @@ async function loadChannelCommands(channelId) {
                 cooldown: row.cooldown_override,
                 modOnly: row.mod_only === 1,
                 // Wave A (migration 503): a renamed built-in answers to this name instead of its key.
-                name: row.custom_name ? String(row.custom_name).toLowerCase() : null
+                name: row.custom_name ? String(row.custom_name).toLowerCase() : null,
+                // Wave H (#45, migration 511): reply style, live/offline only, end date, crowd threshold.
+                options: row.cmd_options ? parseOptions(row.cmd_options) : null
             });
         }
 
@@ -183,7 +186,8 @@ async function loadCustomCommands(channelId) {
                 response: row.response,
                 cooldown: row.cooldown || 5,
                 modOnly: row.mod_only === 1,
-                useCount: row.use_count
+                useCount: row.use_count,
+                options: row.cmd_options ? parseOptions(row.cmd_options) : null
             });
         }
 
@@ -218,7 +222,8 @@ export async function getCommand(channelId, commandName) {
             cooldown: custom.cooldown,
             modOnly: custom.modOnly,
             isCustom: true,
-            customId: custom.id
+            customId: custom.id,
+            options: custom.options || null
         };
     }
 
@@ -290,7 +295,8 @@ export async function getCommand(channelId, commandName) {
         cooldown: override?.cooldown ?? foundConfig.cooldown,
         modOnly: override?.modOnly ?? foundConfig.modOnly,
         broadcasterOnly: foundConfig.broadcasterOnly,
-        isCustom: false
+        isCustom: false,
+        options: override?.options || null
     };
 }
 

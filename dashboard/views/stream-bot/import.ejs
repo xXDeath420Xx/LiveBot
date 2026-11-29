@@ -9,14 +9,14 @@
 <%- include('_head', { pageTitle: 'Import', active: 'import' }) %>
 <%
   const _when = (iso) => iso ? new Date(iso).toISOString().slice(0, 16).replace('T', ' ') + ' UTC' : '';
-  const _src = { firebot: 'Firebot', streamerbot: 'Streamer.bot' };
+  const _src = { firebot: 'Firebot', streamerbot: 'Streamer.bot', nightbot: 'Nightbot', streamelements: 'StreamElements' };
   const _sources = (s) => String(s || '').split(',').filter(Boolean).map((x) => _src[x] || x).join(' and ');
   const _total = (sum) => { let n = 0; for (const c of Object.values((sum && sum.counts) || {})) n += (c.created || 0); return n; };
 %>
 <div class="cf-page-head">
     <div>
         <h1 class="cf-page-title">Import</h1>
-        <p class="cf-page-sub">Bring your commands, events, timers, counters and rewards over from Firebot or Streamer.bot. Everything arrives switched off, so nothing answers chat twice while your old bot is still running. Turn things on when you switch over.</p>
+        <p class="cf-page-sub">Bring your commands, events, timers, counters and rewards over from Firebot, Streamer.bot, Nightbot or StreamElements. Everything arrives switched off, so nothing answers chat twice while your old bot is still running. Turn things on when you switch over.</p>
     </div>
 </div>
 <%- include('_tabs', { active: 'import' }) %>
@@ -47,6 +47,20 @@
                 <p class="cf-list-body"><span class="cf-em">Import string.</span> On the Actions tab, select the actions, right-click, choose Export, and copy the import string. Paste it in the box below, or upload the <code>.sb</code> file.</p>
             </div>
         </details>
+        <details class="cf-expand">
+            <summary>Nightbot</summary>
+            <div class="cf-expand-body">
+                <p class="cf-list-body">Nightbot has no download button, and CertiFried never signs in to Nightbot for you. Nightbot's own API gives your commands, timers and regulars as JSON once you are signed in to Nightbot: save each answer as a <code>.json</code> file and upload them one after another (they are combined in one preview). The answers start with <code>{"_total"</code> and hold <code>"commands"</code>, <code>"timers"</code> or <code>"regulars"</code>.</p>
+                <p class="cf-list-body">Commands whose reply has only your name, the text typed after the command and your channel name become channel commands; the rest become automations. <code>$(count)</code> becomes a counter that starts at Nightbot's count. Regulars become the viewer group "regulars".</p>
+            </div>
+        </details>
+        <details class="cf-expand">
+            <summary>StreamElements</summary>
+            <div class="cf-expand-body">
+                <p class="cf-list-body">CertiFried never signs in to StreamElements for you and never asks for your JWT. Signed in to StreamElements, save the JSON its API gives for your bot commands, timers, quotes, points (all time or top) and watch time, and upload each file. A file that still holds your JWT is cleaned before it is read; the token is never kept.</p>
+                <p class="cf-list-body"><span class="cf-em">Points and watch time as a spreadsheet.</span> A <code>.csv</code> file with a name column and a points and/or watch minutes column works too. Names are matched to the Twitch accounts they belong to. Importing the same file again replaces what the last import added; it never adds the points twice. YouTube viewers are given no points.</p>
+            </div>
+        </details>
         <div class="cf-row">
             <div class="cf-row-text"><p class="cf-row-label">What happens to passwords</p>
                 <p class="cf-row-desc">Login files (<code>auth-twitch.json</code>, <code>auth.db</code>) are skipped without being read. Passwords, tokens, keys and webhook addresses are removed before anything is saved, and the result is checked again. Programs and scripts in a zip are never opened. Connect your services again on Connections instead.</p></div>
@@ -56,12 +70,12 @@
 
 <section class="cf-section" aria-labelledby="sbi-up-title">
     <header class="cf-section-head"><div><h2 class="cf-section-title" id="sbi-up-title">Upload</h2>
-        <p class="cf-section-desc">A <code>.zip</code>, <code>.firebotsetup</code>, <code>.sb</code> or <code>.json</code> file up to <%= uploadMb %> MB, or a pasted Streamer.bot import string. Nothing is imported until you check the preview and press Import.</p></div></header>
+        <p class="cf-section-desc">A <code>.zip</code>, <code>.firebotsetup</code>, <code>.sb</code>, <code>.json</code> or <code>.csv</code> file up to <%= uploadMb %> MB, or a pasted Streamer.bot import string. Nothing is imported until you check the preview and press Import.</p></div></header>
     <div class="cf-rows">
         <form id="sbi-form" novalidate>
             <div class="cf-row">
                 <div class="cf-row-text"><label class="cf-row-label" for="sbi-file">File</label></div>
-                <div class="cf-row-control"><input type="file" id="sbi-file" accept=".zip,.firebotsetup,.json,.sb,.txt,application/zip,application/json,text/plain"></div>
+                <div class="cf-row-control"><input type="file" id="sbi-file" accept=".zip,.firebotsetup,.json,.sb,.txt,.csv,application/zip,application/json,text/plain,text/csv"></div>
             </div>
             <div class="cf-row">
                 <div class="cf-row-text"><label class="cf-row-label" for="sbi-text">Or paste an import string</label><p class="cf-row-desc">Streamer.bot only. Leave empty when you upload a file.</p></div>

@@ -2,6 +2,7 @@ import { Events } from 'discord.js';
 import logger from '../utils/logger.js';
 import { logInviteDelete } from '../core/log-manager.js';
 import { shouldIgnoreGuild } from '../utils/custom-bot-check.js';
+import { noteInviteDelete } from '../core/invite-cache.js';
 import { untrackInvite as untrackTempAccessInvite } from '../core/temp-access-manager.js';
 import pool from '../utils/db.js';
 
@@ -14,6 +15,10 @@ export default {
 
             // Only the default bot should ignore guilds with custom bots
             if (invite.client.isDefaultBot && await shouldIgnoreGuild(guild.id)) return;
+
+            // The join log's invite-use snapshot (core/invite-cache.js): a max-uses invite is deleted the
+            // moment its last use is taken, so it is kept briefly as a candidate for that join.
+            noteInviteDelete(invite);
 
             // Log to Discord channel
             await logInviteDelete(invite);

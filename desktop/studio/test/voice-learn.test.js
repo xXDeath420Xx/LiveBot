@@ -21,7 +21,7 @@ const crypto = require('node:crypto');
 const { EventEmitter } = require('node:events');
 const { PassThrough } = require('node:stream');
 
-const { scoreCommand, matchCommands, calibrate, biasPrompt, PROMPT_MAX, CAL_FLOOR } = require('../src/main/voice-match');
+const { scoreCommand, matchCommands, calibrate, biasPrompt, PROMPT_MAX, CAL_FLOOR, CAL_CEIL } = require('../src/main/voice-match');
 const { createWhisperVoice, normaliseCommand } = require('../src/main/voice-whisper');
 const { createVoiceTrainer, clampTakes } = require('../src/main/voice-train');
 const { createWhisperEngine, wavBytes, MODELS, CUDA_RUNTIME } = require('../src/main/whisper-engine');
@@ -66,12 +66,19 @@ test('negatives: words close to a "not a command" example score lower; the comma
     assert.ok(scoreCommand('poker chips', both).score < 0.5);
 });
 
+test('calibration (0.2.27): takes heard perfectly never make a command stricter than an untrained one', () => {
+    const c = calibrate({ cmd: { text: "Let's Have a Chat" }, takes: ['lets have a chat', 'lets have a chat', 'lets have a chat'] });
+    assert.equal(c.lowest, 1);
+    assert.equal(c.threshold, CAL_CEIL, 'was 0.95: the command then needed a near-perfect transcript');
+    assert.equal(CAL_CEIL, 0.8);
+});
+
 test('calibration: a margin below the lowest take (leave one out), floored at 60%, above ordinary speech', () => {
     const c = calibrate({ cmd: { text: 'Pokeycheck' }, takes: ['pokey check', 'poke check', 'pokey chek', 'okey check'], negatives: ['poker chips', 'what a lovely day', 'pokemon check'] });
     assert.equal(c.perTake.length, 4);
     assert.ok(c.perTake.every((p) => p.score >= p.phraseScore), 'other takes only help');
     assert.ok(c.lowest > 0.85 && c.lowest < 1);
-    assert.equal(c.threshold, Math.floor((c.lowest - 0.05) * 100) / 100);
+    assert.equal(c.threshold, Math.min(CAL_CEIL, Math.floor((c.lowest - 0.05) * 100) / 100));
     assert.ok(c.negMax < c.threshold, `ordinary speech stays below: ${c.negMax} < ${c.threshold}`);
     assert.deepEqual(c.overlaps, []);
     // badly heard takes: never under 60%
@@ -200,7 +207,8 @@ function trainerSetup({ keep = false, answers = [] } = {}) {
     const tr = createVoiceTrainer({ voice, getCommand: (key) => (key === cmd.key ? cmd : null), getNegatives: () => ['what a lovely day', 'run to the shop'],
         learn: async (c, r) => { learned.push({ id: c.automationId, ...r }); return { ok: true }; }, recordingsDir: dir, keepRecordings: () => k, wavBytes, now: () => 1_800_000_000_000 });
     const say = (text) => capture && capture({ kind: 'take', text, samples: new Float32Array(16000), asrMs: 5, vad: { speechMs: 900 } });
-    return { tr, say, learned, dir, voice, isCapturing: () => !!capture, setKeep: (v) => { k = v; }, short: () => capture && capture({ kind: 'short', vad: {} }), answers };
+    return { tr, say, learned, dir, voice, isCapturing: () => !!capture, setKeep: (v) => { k = v; }, short: () => capture && capture({ kind: 'short', vad: {} }),
+        unclear: () => capture && capture({ kind: 'short', vad: { speechMs: 1400, prob: 0.62, reason: 'unclear' } }), answers };
 }
 const filesIn = (d) => (fs.existsSync(d) ? fs.readdirSync(d, { recursive: true }).filter((f) => f.endsWith('.wav')) : []);
 
@@ -215,6 +223,9 @@ test('trainer: takes until enough, Whisper\'s silence words do not count, delete
     x.say('Thank you.');
     x.short();
     assert.match(x.tr.view().note, /too short/);
+    x.unclear();   // 0.2.27: not clearly a voice is not 'too short'
+    assert.doesNotMatch(x.tr.view().note, /too short/);
+    assert.match(x.tr.view().note, /1\.4 s of sound but was only 62% sure it was a voice/);
     x.say('Ron beach run.');
     let v = x.tr.view();
     assert.equal(v.good, 2);

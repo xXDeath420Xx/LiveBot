@@ -9,10 +9,11 @@
 <%- include('partials/site-head', { title: 'Giveaways · Studio Web · CertiFried', description: 'Keyword giveaways in your Twitch chat: open, close, draw, entry rules and past winners.', noindex: true }) %>
     <link rel="stylesheet" href="/css/cf-settings.css">
     <link rel="stylesheet" href="/css/studio-web.css">
+    <link rel="stylesheet" href="/css/studio-web-wave-h.css">
 </head>
 <%- include('partials/studio-web-page-open', { current: 'giveaways', swTitle: 'Giveaways',
 
-    swSub: 'Open a giveaway and viewers enter by typing a keyword such as !join in your Twitch chat; CertiFried\'s chat bot answers each one once. Close entries, then draw. Draw again picks someone new. For a raffle that costs points, use Raffles and games.' }) %>
+    swSub: 'Open a giveaway in your Twitch chat: viewers enter with a keyword such as !join, or the draw picks from who chatted recently, or the first to guess a secret number wins. Close entries, then draw; Draw again picks someone new. For a raffle that costs points, use Raffles and games.' }) %>
 
     <section class="cf-section" aria-labelledby="swg-ch-title" id="swg-pick" hidden>
         <header class="cf-section-head"><div><h2 class="cf-section-title" id="swg-ch-title">Channel</h2></div></header>
@@ -36,6 +37,10 @@
         <div class="cf-rows">
             <div class="cf-row"><div class="cf-row-text"><p class="cf-row-label">Winners</p></div>
                 <div class="cf-row-control"><p class="sw-winners" id="swg-winners">None yet.</p></div></div>
+            <div class="cf-row" id="swg-claim-row" hidden><div class="cf-row-text"><p class="cf-row-label">Claim</p></div>
+                <div class="cf-row-control"><p class="sw-winners" id="swg-claim-text" role="status" aria-live="polite"></p></div></div>
+            <div class="cf-row" id="swg-secret-row" hidden><div class="cf-row-text"><p class="cf-row-label">Secret number</p><p class="cf-row-desc">Only you see this.</p></div>
+                <div class="cf-row-control"><p class="sw-winners" id="swg-secret"></p></div></div>
             <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="swg-announce">Post the winner in chat as you</label><p class="cf-row-desc">Needs CertiFried to be allowed to send chat as you (Connections).</p></div>
                 <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="swg-announce"></div></div>
         </div>
@@ -56,12 +61,32 @@
         <div class="cf-rows">
             <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="swg-title">What it is for</label><p class="cf-row-desc">Shown here and in the winner's line in chat.</p></div>
                 <div class="cf-row-control"><input type="text" id="swg-title" maxlength="200" placeholder="A copy of Lantern Hollow"></div></div>
-            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="swg-keyword">Keyword</label><p class="cf-row-desc">Viewers type it after your command prefix.</p></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="swg-mode">How viewers take part</label>
+                    <p class="cf-row-desc" id="swg-mode-desc">Viewers type a keyword to enter.</p></div>
+                <div class="cf-row-control"><select id="swg-mode">
+                    <option value="keyword">They type a keyword</option>
+                    <option value="chatters">Anyone who chatted recently (no keyword)</option>
+                    <option value="number">First to guess a secret number</option>
+                </select></div></div>
+            <div class="cf-row swg-for-keyword"><div class="cf-row-text"><label class="cf-row-label" for="swg-keyword">Keyword</label><p class="cf-row-desc">Viewers type it after your command prefix.</p></div>
                 <div class="cf-row-control"><div class="cf-input-unit sw-prefixed"><span class="cf-unit">!</span><input type="text" id="swg-keyword" maxlength="30" value="join" spellcheck="false" autocomplete="off"></div></div></div>
+            <div class="cf-row swg-for-number" hidden><div class="cf-row-text"><label class="cf-row-label" for="swg-number-max">Secret number between 1 and</label><p class="cf-row-desc">CertiFried picks it when you open the giveaway and shows it only to you. Each viewer may guess once every 3 seconds.</p></div>
+                <div class="cf-row-control"><input type="number" id="swg-number-max" min="2" max="100000" value="100"></div></div>
+            <div class="cf-row swg-for-active"><div class="cf-row-text"><label class="cf-row-label" for="swg-active">Chatted in the last</label><p class="cf-row-desc" id="swg-active-desc">Who counts as chatting recently.</p></div>
+                <div class="cf-row-control"><div class="cf-input-unit"><input type="number" id="swg-active" min="1" max="120" value="10"><span class="cf-unit">minutes</span></div></div></div>
+            <div class="cf-row cf-row--switch swg-for-keyword"><div class="cf-row-text"><label class="cf-row-label" for="swg-drop">Only viewers still chatting</label><p class="cf-row-desc">At the draw, skip anyone who entered but has not chatted in the time above.</p></div>
+                <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="swg-drop"></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="swg-claim">Winner must claim within</label><p class="cf-row-desc">The winner says anything in chat in time, or CertiFried draws again (up to 5 times). 0 turns this off.</p></div>
+                <div class="cf-row-control"><div class="cf-input-unit"><input type="number" id="swg-claim" min="0" max="600" value="0"><span class="cf-unit">seconds</span></div></div></div>
             <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="swg-eligible">Who can enter</label></div>
                 <div class="cf-row-control"><select id="swg-eligible"><option value="everyone">Everyone</option><option value="subscribers">Subscribers, VIPs and moderators</option></select></div></div>
             <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="swg-luck">Subscriber luck</label><p class="cf-row-desc">Tickets each subscriber gets. Everyone else has 1.</p></div>
                 <div class="cf-row-control"><div class="cf-input-unit"><input type="number" id="swg-luck" min="1" max="10" value="1"><span class="cf-unit">tickets</span></div></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="swg-vip-luck">VIP luck</label><p class="cf-row-desc">Tickets each VIP gets. A viewer gets the largest luck that applies to them.</p></div>
+                <div class="cf-row-control"><div class="cf-input-unit"><input type="number" id="swg-vip-luck" min="1" max="10" value="1"><span class="cf-unit">tickets</span></div></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="swg-reg-luck">Regulars' luck</label><p class="cf-row-desc">Tickets for viewers who have watched you for at least the hours on the right (from your loyalty records).</p></div>
+                <div class="cf-row-control sw-inline-tools"><span class="cf-input-unit"><input type="number" id="swg-reg-luck" min="1" max="10" value="1"><span class="cf-unit">tickets</span></span>
+                    <span class="cf-input-unit"><input type="number" id="swg-reg-hours" min="1" max="1000" value="10" aria-label="Hours watched to count as a regular"><span class="cf-unit">hours</span></span></div></div>
             <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="swg-skip">Skip recent winners</label><p class="cf-row-desc">Viewers who won a giveaway here in this many days cannot enter. 0 lets everyone in.</p></div>
                 <div class="cf-row-control"><div class="cf-input-unit"><input type="number" id="swg-skip" min="0" max="90" value="0"><span class="cf-unit">days</span></div></div></div>
             <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="swg-follow">Followers only</label><p class="cf-row-desc">Checked once for each viewer when they type the keyword. If Twitch cannot answer, the viewer is asked to try again rather than let in.</p>
@@ -85,4 +110,52 @@
         </table></div>
     </section>
 
+    <%# Wave H (#52): prize keys (stored encrypted, shown once to the winner) and scheduled giveaways (/js/studio-web/giveaway-prizes.js). %>
+    <section class="cf-section" aria-labelledby="swp-title" id="swp">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="swp-title">Prize keys</h2>
+            <p class="cf-section-desc">Paste game keys or codes into a list. CertiFried stores them encrypted and never shows them here again. A winner gets a link in chat that shows their key once, only after they sign in as the winning Twitch or Kick account. Unopened prizes go back to the list after 30 days.</p></div>
+            <div class="cf-section-actions"><select id="swp-channel" aria-label="Channel"></select></div></header>
+        <p class="cf-status-line is-warn swh-pad" id="swp-migrate" hidden>Prize keys start after the next CertiFried update.</p>
+        <div class="sw-table-wrap"><table class="sw-table">
+            <thead><tr><th scope="col">List</th><th scope="col">Waiting</th><th scope="col">Given out</th><th scope="col">Opened</th></tr></thead>
+            <tbody id="swp-pools"></tbody></table></div>
+        <div class="cf-rows">
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="swp-pool">List name</label></div>
+                <div class="cf-row-control"><input type="text" id="swp-pool" maxlength="40" value="default"></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="swp-keys">Keys</label><p class="cf-row-desc">One per line. To name one, write the name, a space, a bar and a space first: Lantern Hollow | ABCD-1234.</p></div>
+                <div class="cf-row-control"><textarea id="swp-keys" class="swh-keys" autocomplete="off" spellcheck="false"></textarea></div></div>
+        </div>
+        <div class="cf-section-foot"><span class="cf-status-line" id="swp-status" role="status" aria-live="polite"></span><button type="button" class="btn btn-primary" id="swp-add">Add keys</button></div>
+        <div class="cf-rows">
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="swp-give-g">Give a key to a winner</label><p class="cf-row-desc">For a giveaway you drew above.</p></div>
+                <div class="cf-row-control sw-inline-tools"><select id="swp-give-g" aria-label="Giveaway"></select><select id="swp-give-pool" aria-label="Key list"></select>
+                    <label class="cf-inline"><input type="checkbox" id="swp-give-chat" checked> Post the link in chat</label>
+                    <button type="button" class="btn btn-secondary btn-sm" id="swp-give">Give</button></div></div>
+            <div class="cf-row" id="swp-link-row" hidden><div class="cf-row-text"><label class="cf-row-label" for="swp-link">Prize link</label><p class="cf-row-desc">Only the winner can open it.</p></div>
+                <div class="cf-row-control sw-inline-tools"><input type="text" id="swp-link" readonly><button type="button" class="btn btn-secondary btn-sm" data-copy="swp-link">Copy</button></div></div>
+        </div>
+        <details class="cf-expand"><summary>Keys, by label</summary><ul class="sw-list" id="swp-key-list"></ul></details>
+    </section>
+
+    <section class="cf-section" aria-labelledby="sws-title">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="sws-title">Scheduled giveaways</h2>
+            <p class="cf-section-desc">Opens a giveaway on a timer, draws after a few minutes and gives the winner the next key of a list. Nothing opens when the list is empty. Off until you switch it on.</p></div></header>
+        <div class="cf-rows" id="sws-rows"></div>
+        <form id="sws-form" novalidate><div class="cf-rows">
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sws-title-in">Title</label></div>
+                <div class="cf-row-control"><input type="text" id="sws-title-in" maxlength="200" placeholder="A Steam key every evening"></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sws-keyword">Keyword and list</label></div>
+                <div class="cf-row-control sw-inline-tools"><div class="cf-input-unit sw-prefixed"><span class="cf-unit">!</span><input type="text" id="sws-keyword" maxlength="30" value="join"></div>
+                    <input type="text" id="sws-pool" maxlength="40" value="default" aria-label="Key list"></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sws-every">Every</label></div>
+                <div class="cf-row-control sw-inline-tools"><div class="cf-input-unit"><input type="number" id="sws-every" min="1" max="720" value="24"><span class="cf-unit">hours</span></div>
+                    <div class="cf-input-unit"><input type="number" id="sws-open" min="1" max="120" value="10" aria-label="Open for"><span class="cf-unit">minutes open</span></div></div></div>
+            <div class="cf-row"><div class="cf-row-text"><p class="cf-row-label">When</p></div>
+                <div class="cf-row-control sw-inline-tools"><label class="cf-inline"><input type="checkbox" id="sws-live" checked> Only while live</label>
+                    <label class="cf-inline"><input type="checkbox" id="sws-on"> Switched on</label></div></div>
+        </div>
+        <div class="cf-section-foot"><span class="cf-status-line" id="sws-status" role="status" aria-live="polite"></span><button type="submit" class="btn btn-primary">Add schedule</button></div></form>
+    </section>
+
+<script src="/js/studio-web/giveaway-prizes.js" defer></script>
 <%- include('partials/studio-web-page-close', { swScript: 'giveaways.js' }) %>

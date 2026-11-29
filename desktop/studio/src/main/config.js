@@ -1,7 +1,8 @@
 'use strict';
 /*
  * Settings (plain JSON) and secrets (the device token, the OBS password, the Stream Deck pairing token, one token per
- * paired light: dev:hue:<bridge id>, dev:nanoleaf:<id>, and 0.2.15's app keys: dev:vts:token, dev:voicemod:key, dev:lumia:token).
+ * paired light: dev:hue:<bridge id>, dev:nanoleaf:<id>, and 0.2.15's app keys: dev:vts:token, dev:voicemod:key, dev:lumia:token;
+ * 0.2.22: game server passwords dev:rcon:<server id> and the game connector's dev:gameconn:password).
  *
  *   createConfig({ dir, safeStorage, logger?, localKey? })
  *     get()                 a copy of the settings
@@ -81,9 +82,25 @@ const DEFAULTS = Object.freeze({
         vts: { enabled: false, port: 8001 }, voicemod: { enabled: false }, wavelink: { enabled: false },
         lumia: { enabled: false, port: 39231 }, tits: { enabled: false, port: 42069 }, obsbot: { enabled: false, port: 16284, device: 0 },
     },
+    // 0.2.22 (games/): game servers (no passwords here: each is the secret dev:rcon:<id>), RetroArch network commands, the BizHawk
+    // Lua bridge and the local game connector (its password: dev:gameconn:password). All off; emulators and mods on 127.0.0.1 only.
+    games: { servers: [], retroarch: { enabled: false, port: 55355 }, bizhawk: { enabled: false, port: 43390 }, connector: { enabled: false, mode: 'listen', port: 43384, login: '' } },
+    // 0.2.23 (Wave F, tools/): everything off. Questions on this PC, app control (windows and per-app volume), receipt printers
+    // and serial devices (added here by name), reading text from OBS sources, live captions and chat translation (both shown
+    // only on Studio's own pages on 127.0.0.1:<localPort>; translation through the streamer's own Ollama on 127.0.0.1) and the
+    // Loupedeck plugin's key file.
+    tools: {
+        prompts: false, apps: false, ocr: false, loupedeck: false, localPort: 43392,
+        printers: { enabled: false, devices: [] },
+        captions: { enabled: false, size: 34, color: '#ffffff', background: 0.72, align: 'center' },
+        translate: { enabled: false, model: '', target: 'English', port: 11434 },
+    },
+    // 0.2.24 (Wave H, mcp.js): the local MCP server for AI agents on this PC. Off; 127.0.0.1 only; its token is the secret
+    // mcpToken. tools: { <tool name>: true | false } (unset: read tools on, write tools off).
+    mcp: { enabled: false, port: 43394, tools: {} },
 });
 
-const SECRET_NAMES = new Set(['deviceToken', 'obsPassword', 'streamdeckToken']);
+const SECRET_NAMES = new Set(['deviceToken', 'obsPassword', 'streamdeckToken', 'mcpToken']);
 // Phase 5: one secret per paired light (Hue bridge user, Nanoleaf token), named dev:<driver>:<id>.
 const DEVICE_SECRET = /^dev:[a-z0-9-]{1,20}:[A-Za-z0-9._-]{1,80}$/;
 const isSecretName = (n) => SECRET_NAMES.has(n) || DEVICE_SECRET.test(String(n));

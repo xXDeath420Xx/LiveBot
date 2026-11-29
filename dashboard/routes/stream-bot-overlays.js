@@ -59,11 +59,31 @@ import { youtubeBotConfig } from '../../core/stream-bot/youtube/config.js';
 import { frameToken, framePath, frameOrigin, mediaPath, widgetRow, codePreviewDocument, codedAlertView } from '../../core/stream-bot/wave4b/widgets.js';
 import pool from '../../utils/db.js';
 import { LB_METRIC_LABEL, LB_PERIOD_LABEL, LB_ALL_TIME_ONLY } from '../../core/stream-bot/overlays/types-wave4b.js';
+import {
+    SOCIAL_PLATFORMS, SOCIAL_KEYS, CLIP_SOURCE_LABEL, VOD_SOURCE_LABEL, VOD_ORDER_LABEL, RAIN_MODE_LABEL, BURST_EVENT_LABEL, SOCIAL_MODE_LABEL, WAVE_D_LIMITS,
+} from '../../core/stream-bot/overlays/types-wave-d.js';
+
+/** Wave D: what the editor offers for the clips, vods, emoterain, gif, weather, steam, topwords and socials types, and goal tiers. */
+const opt = (labels) => Object.entries(labels).map(([value, label]) => ({ value, label }));
+export const WAVE_D_FORM = Object.freeze({
+    clipSources: opt(CLIP_SOURCE_LABEL), vodSources: opt(VOD_SOURCE_LABEL), vodOrders: opt(VOD_ORDER_LABEL), rainModes: opt(RAIN_MODE_LABEL),
+    burstEvents: opt(BURST_EVENT_LABEL), socialModes: opt(SOCIAL_MODE_LABEL), socialPlatforms: SOCIAL_KEYS.map((k) => ({ value: k, label: SOCIAL_PLATFORMS[k].label })),
+    limits: WAVE_D_LIMITS,
+});
 
 const router = express.Router();
 const LOG = '[StreamBotOverlays]';
 const DASHBOARD_URL = (process.env.DASHBOARD_URL || 'https://certifriedmultitool.com').replace(/\/+$/, '');
 const signedIn = (req) => !!(req.isAuthenticated?.() && req.user?.id);
+/** Wave D: the Clip player and the Away screen player frame Twitch's own players (clips.twitch.tv/embed, player.twitch.tv). */
+export const TWITCH_PLAYERS = 'https://clips.twitch.tv https://player.twitch.tv';
+/** Wave D: which overlay pages may load which pictures through img/<kind>/… (chat emotes and badges, GIFs, Steam icons). */
+export const IMG_KINDS = Object.freeze({
+    chat: null, emotewall: null,   // every kind
+    canvas: ['tw-pic'], alerts: ['tw-pic'],   // wave 4: the shoutout card's picture
+    emoterain: ['tw-emote', 'kick-emote', '7tv-emote', 'bttv-emote', 'ffz-emote'],
+    gif: ['giphy'], steam: ['steam-ach'],
+});
 /** Let this page frame same-origin pages (and the widget frame host when it has its own): helmet's frame-src lists only video hosts. */
 export function allowSelfFrames(res, extra = '') {
     const csp = res.getHeader('Content-Security-Policy');
@@ -136,6 +156,14 @@ function summaryOf(o) {
         case 'leaderboard': return `${andList((c.metrics || []).map((m) => (LB_METRIC_LABEL[m] || m).replace(/ \(.*\)$/, '').toLowerCase())).replace(/^./, (x) => x.toUpperCase())}, top ${c.count}${(c.metrics || []).some((m) => !LB_ALL_TIME_ONLY.includes(m)) ? `, ${String(LB_PERIOD_LABEL[c.period] || '').toLowerCase()}` : ''}`;
         case 'layout': return `${(c.items || []).length} overlay${(c.items || []).length === 1 ? '' : 's'} on one canvas`;
         case 'widget': { const kb = Math.max(1, Math.round((Buffer.byteLength(c.html || '') + Buffer.byteLength(c.css || '') + Buffer.byteLength(c.js || '')) / 1024)); return `Your own code (${kb} KB)${c.chat ? ', with chat' : ''}`; }
+        case 'clips': return andList([c.shoutouts ? 'shoutout clips' : '', c.replays ? 'replays' : '', c.rotation ? 'your own clips in turn' : ''].filter(Boolean)).replace(/^./, (x) => x.toUpperCase()) || 'Clips from automations';
+        case 'vods': return `Your ${String(VOD_SOURCE_LABEL[c.source] || 'videos').toLowerCase()}, up to ${c.maxMinutes} minutes each`;
+        case 'emoterain': return `${c.fromChat && c.mode !== 'burst' ? 'Emotes from chat' : 'Explosions only'}${c.comboCount >= 2 ? `, a burst at ${c.comboCount} in ${c.comboSec} s` : ''}`;
+        case 'gif': return `GIFs from !gif, ${c.durationSec} s each`;
+        case 'weather': return c.place ? `${c.place}${c.showTime ? ', with the time' : ''}` : 'No place picked yet';
+        case 'steam': return c.steamId ? (c.appId ? `Steam game ${c.appId}` : 'The Steam game you are playing') : 'No Steam ID yet';
+        case 'topwords': return `Top ${c.count} words of a word vote`;
+        case 'socials': return (c.items || []).length ? andList((c.items || []).map((i) => SOCIAL_PLATFORMS[i.platform]?.label || i.platform)) : 'No handles yet';
         default: return 'Text and images from automations';
     }
 }
@@ -232,6 +260,9 @@ router.get(['/stream/bot/overlays/:id', '/studio/web/alerts/:id', '/studio/web/l
         hub, codeExample: ALERT_CODE_EXAMPLE,
         // Stream labels: the Goal overlays its "Goal" label may follow (Studio Web, 2026-11-22)
         goalChoices: o.type === 'labels' ? (await ov.ostore.list(profile.id)).filter((x) => x.type === 'goal').map((x) => ({ value: x.id, label: x.name })) : [],
+        // Wave D: a goal's tiers each run one of the streamer's automations
+        automationChoices: o.type === 'goal' ? (await sb.store.listAutomations(profile.id).catch(() => [])).map((a) => ({ value: a.id, label: a.name })) : [],
+        waveD: WAVE_D_FORM,
     });
 }));
 
@@ -297,8 +328,10 @@ router.delete('/stream/bot/api/overlays/media/:fileId', needApi, apiRoute(async 
 
 /** What a save may point at: the profile's media, sounds and (for a layout) its other overlays. */
 async function idsFor(sb, ov, profile, o) {
-    const [mediaList, soundList, overlays] = await Promise.all([ov.media.list(profile.id), sb.sounds.list(profile.id).catch(() => []), o.type === 'layout' ? ov.ostore.list(profile.id) : []]);
-    return { mediaIds: new Set(mediaList.map((m) => m.id)), soundIds: new Set(soundList.map((s) => s.id)), overlayIds: new Set(layoutChoices(overlays, o.id).map((x) => x.id)) };
+    const [mediaList, soundList, overlays, automations] = await Promise.all([ov.media.list(profile.id), sb.sounds.list(profile.id).catch(() => []), o.type === 'layout' ? ov.ostore.list(profile.id) : [],
+        o.type === 'goal' ? sb.store.listAutomations(profile.id).catch(() => []) : []]);
+    return { mediaIds: new Set(mediaList.map((m) => m.id)), soundIds: new Set(soundList.map((s) => s.id)), overlayIds: new Set(layoutChoices(overlays, o.id).map((x) => x.id)),
+        ...(o.type === 'goal' ? { automationIds: new Set(automations.map((a) => Number(a.id))) } : {}) };   // Wave D: goal tiers run the streamer's own automations
 }
 
 const previewLimiter = rateLimit({ windowMs: 60_000, max: 60, standardHeaders: true, legacyHeaders: false, keyGenerator: (req) => `sbo-prev:${req.user?.id || 'anon'}`,
@@ -482,6 +515,7 @@ router.get('/stream/bot/overlay/:type/:key', skipOther, pageLimiter, async (req,
         const frame = t === 'widget' || codeOn ? `${frameOrigin()}${framePath(hit.overlay.id, frameToken(keyHash(req.params.key)))}` : null;
         const children = t === 'layout' ? await layoutChildren(hit, req.query) : null;
         if (frame || children) allowSelfFrames(res, frameOrigin());
+        else if (t === 'clips' || t === 'vods') allowSelfFrames(res, TWITCH_PLAYERS);
         const fit = req.query.fit === '1';
         res.status(hit ? 200 : 404).render('stream-bot/overlay', {
             ok: !!hit, type: req.params.type,
@@ -587,9 +621,9 @@ router.get('/stream/bot/overlay/:type/:key/text/:label', skipOther, fileLimiter,
 
 router.get('/stream/bot/overlay/:type/:key/img/:kind/:a/:b?', skipOther, imgLimiter, async (req, res) => {
     try {
-        // Wave 4: the shoutout card's picture (tw-pic) on the Text and media overlay and the alert box.
-        const fxPic = req.params.kind === 'tw-pic' && (req.params.type === 'canvas' || req.params.type === 'alerts');
-        if (req.params.type !== 'chat' && req.params.type !== 'emotewall' && !fxPic) return res.status(404).end();
+        // Wave 4: the shoutout card's picture (tw-pic) on the Text and media overlay and the alert box; Wave D: IMG_KINDS above.
+        const kinds = Object.hasOwn(IMG_KINDS, req.params.type) ? IMG_KINDS[req.params.type] : undefined;
+        if (kinds === undefined || (kinds && !kinds.includes(String(req.params.kind)))) return res.status(404).end();
         const hit = await overlayFor(req);
         if (!hit) return res.status(404).end();
         let channelId = null;

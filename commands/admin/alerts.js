@@ -1,6 +1,6 @@
 import { SlashCommandBuilder, PermissionsBitField, ChannelType } from 'discord.js';
 import { execute as handleScheduled } from './alerts/announce.js';
-import { execute as handleAutoPublish } from './alerts/autopublish.js';
+import { execute as handleAutoPublish, autocomplete as autoPublishAutocomplete } from './alerts/autopublish.js';
 import { execute as handleFreeGames } from './alerts/freegames.js';
 import { execute as handleGameNews, autocomplete as gameNewsAutocomplete } from './alerts/gamenews.js';
 import { execute as handleClips } from './alerts/clips.js';
@@ -55,7 +55,15 @@ export default {
                 .setDescription('Auto-publish messages in announcement channels')
                 .addSubcommand(sub => sub.setName('enable').setDescription('Enable auto-publishing'))
                 .addSubcommand(sub => sub.setName('disable').setDescription('Disable auto-publishing'))
-                .addSubcommand(sub => sub.setName('status').setDescription('Check auto-publish status')))
+                .addSubcommand(sub => sub.setName('status').setDescription('Check auto-publish status'))
+                // Chosen channels only (auto_publisher_config.channel_ids); none chosen = every announcement channel.
+                .addSubcommand(sub => sub.setName('add-channel').setDescription('Publish only in chosen channels: add an announcement channel')
+                    .addChannelOption(opt => opt.setName('channel').setDescription('Announcement channel to publish').addChannelTypes(ChannelType.GuildAnnouncement).setRequired(true)))
+                .addSubcommand(sub => sub.setName('remove-channel').setDescription('Stop publishing an announcement channel you chose')
+                    .addChannelOption(opt => opt.setName('channel').setDescription('Announcement channel to remove').addChannelTypes(ChannelType.GuildAnnouncement))
+                    .addStringOption(opt => opt.setName('channel-id').setDescription('Or a chosen channel that was deleted (pick from the list)').setAutocomplete(true)))
+                .addSubcommand(sub => sub.setName('channels').setDescription('Show which announcement channels are published'))
+                .addSubcommand(sub => sub.setName('all-channels').setDescription('Publish in every announcement channel again')))
 
         // ── Free Games Group ──
         .addSubcommandGroup(group =>
@@ -151,6 +159,9 @@ export default {
     async autocomplete(interaction) {
         if (interaction.options.getSubcommandGroup() === 'gamenews') {
             return gameNewsAutocomplete(interaction);
+        }
+        if (interaction.options.getSubcommandGroup() === 'autopublish') {
+            return autoPublishAutocomplete(interaction);
         }
         return interaction.respond([]);
     },

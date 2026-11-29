@@ -45,6 +45,14 @@ test('settings → request for every action; unconfigured settings give null', (
     assert.deepEqual(requestFor(u('counter'), { counter: 'deaths', step: 99999 }).params.amount, 1000);
     assert.deepEqual(requestFor(u('play-sound'), { sound: 'airhorn' }), { method: 'sound.play', params: { sound: 'airhorn' } });
     assert.deepEqual(requestFor(u('light-preset'), { preset: 'p1' }), { method: 'lights.apply', params: { preset: 'p1' } });
+    // 0.2.23: text to speech and overlays go to Studio as remote.control
+    assert.deepEqual(requestFor(u('tts'), { action: 'pause' }), { method: 'remote.control', params: { what: 'tts', action: 'pause' } });
+    assert.deepEqual(requestFor(u('tts'), { action: 'volume', value: '64.6' }), { method: 'remote.control', params: { what: 'tts', action: 'volume', value: 65 } });
+    assert.equal(requestFor(u('tts'), { action: 'volume', value: 101 }), null);
+    assert.equal(requestFor(u('tts'), { action: 'explode' }), null);
+    assert.deepEqual(requestFor(u('overlay'), { overlay: '12', action: 'reload' }), { method: 'remote.control', params: { what: 'overlay', overlay: 12, action: 'reload' } });
+    assert.deepEqual(requestFor(u('overlay'), { overlay: 3, action: 'nope' }).params.action, 'toggle');
+    assert.equal(requestFor(u('overlay'), { overlay: 'abc' }), null);
     for (const n of ACTIONS) assert.equal(requestFor(u(n), {}), null, n);
     assert.equal(requestFor(u('toggle-source'), { scene: 'Main' }), null);
     assert.equal(requestFor('com.other.plugin.switch-scene', { scene: 'BRB' }), null);
@@ -210,4 +218,32 @@ test('wrong token: the property inspector hears why, lists explain it, and keys 
         assert.equal((await controller.keyDown(k, { scene: 'BRB' })).ok, true);
         assert.equal(k.oks, 1);
     } finally { client.stop(); await studio.close(); }
+});
+
+test('0.2.23: text to speech and overlay keys reach Studio as remote.control; the overlay list holds names only', async () => {
+    const calls = [];
+    const studio = await startMockStudio({ token: TOKEN, handlers: {
+        'remote.control': (p) => { calls.push(p); return { state: { paused: p.action === 'pause' } }; },
+        'overlays.names': () => ({ overlays: [{ id: 3, name: 'Alerts' }, { id: 4, name: 'Chat' }] }),
+    } });
+    const client = createStudioClient();
+    const pi = [];
+    const controller = createController({ client, ui: { sendToPropertyInspector: async (p) => { pi.push(p); } } });
+    controller.globalSettings({ port: studio.port, token: TOKEN });
+    await until(() => client.connected);
+    const tts = fakeKey('tts');
+    const r1 = await controller.keyDown(tts, { action: 'pause' });
+    assert.equal(r1.ok, true);
+    assert.equal(tts.oks, 1);
+    const ov = fakeKey('overlay');
+    await controller.keyDown(ov, { overlay: '4', overlayName: 'Chat', action: 'reload' });
+    assert.deepEqual(calls, [{ what: 'tts', action: 'pause' }, { what: 'overlay', overlay: 4, action: 'reload' }]);
+    const unset = fakeKey('tts');
+    assert.equal((await controller.keyDown(unset, {})).error, 'not_configured');
+    assert.equal(unset.alerts, 1);
+    await controller.fromPropertyInspector(ov, { event: 'list', kind: 'overlays' });
+    await until(() => pi.find((p) => p.event === 'list' && p.kind === 'overlays'));
+    assert.deepEqual(pi.find((p) => p.kind === 'overlays').items, [{ value: '3', label: 'Alerts' }, { value: '4', label: 'Chat' }]);
+    client.stop();
+    await studio.close();
 });

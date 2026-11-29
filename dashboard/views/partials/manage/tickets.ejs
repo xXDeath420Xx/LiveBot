@@ -59,6 +59,9 @@ const tkReady = !!(ticketConfig && ticketConfig.panel_channel_id && ticketConfig
                 <% tkPanels.forEach(panel => {
                     const cat = tkCats.find(c => c.id === panel.ticket_category_id);
                     const role = tkRoles.find(r => r.id === panel.support_role_id);
+                    let extraRoleCount = 0;
+                    try { const xs = typeof panel.support_role_ids === 'string' ? JSON.parse(panel.support_role_ids) : panel.support_role_ids; extraRoleCount = Array.isArray(xs) ? xs.filter(x => String(x) !== String(panel.support_role_id)).length : 0; } catch (e) { extraRoleCount = 0; }
+                    const closedCat = panel.closed_category_id ? tkCats.find(c => c.id === panel.closed_category_id) : null;
                     const chan = panel.panel_channel_id ? (Array.isArray(channels) ? channels : []).find(c => c.id === panel.panel_channel_id) : null;
                     const logChan = panel.log_channel_id ? (Array.isArray(channels) ? channels : []).find(c => c.id === panel.log_channel_id) : null;
                     const desc = panel.embed_description || 'Click the button below to create a support ticket. Our team will assist you shortly!';
@@ -73,7 +76,8 @@ const tkReady = !!(ticketConfig && ticketConfig.panel_channel_id && ticketConfig
                         <p class="cf-list-meta">
                             <span><%= chan ? '#' + chan.name : 'No channel set' %></span>
                             <span>Category: <%= cat ? cat.name : 'missing' %></span>
-                            <span>Support: <%= role ? '@' + role.name : 'missing role' %></span>
+                            <span>Support: <%= role ? '@' + role.name : 'missing role' %><% if (extraRoleCount) { %> and <%= extraRoleCount %> more<% } %></span>
+                            <% if (panel.closed_category_id) { %><span>Closed tickets kept in <%= closedCat ? closedCat.name : 'a missing category' %></span><% } %>
                             <span>Log: <%= logChan ? '#' + logChan.name : 'none' %></span>
                             <% const alertChan = panel.alert_channel_id ? (Array.isArray(channels) ? channels : []).find(c => c.id === panel.alert_channel_id) : null; %>
                             <span>Alerts: <%= alertChan ? '#' + alertChan.name : 'none' %></span>
@@ -363,6 +367,17 @@ const tkReady = !!(ticketConfig && ticketConfig.panel_channel_id && ticketConfig
                                 </select>
                             </div>
                         </div>
+                        <div class="cf-row">
+                            <div class="cf-row-text">
+                                <label class="cf-row-label" for="cfk-tk-support-roles">More staff roles</label>
+                                <p class="cf-row-desc" id="cfk-tk-support-roles-desc">Optional. These roles also see this panel's tickets and can claim and close them.</p>
+                            </div>
+                            <div class="cf-row-control">
+                                <select id="cfk-tk-support-roles" class="form-select" multiple aria-describedby="cfk-tk-support-roles-desc">
+                                    <%- include('../kit/_options', { items: tkRoles, selected: null, prefix: '', kind: 'role' }) %>
+                                </select>
+                            </div>
+                        </div>
 
                         <div class="cf-rows-head">Panel message</div>
                         <div class="cf-row cf-row--stack">
@@ -411,6 +426,24 @@ const tkReady = !!(ticketConfig && ticketConfig.panel_channel_id && ticketConfig
                         </div>
                         <div class="cf-row">
                             <div class="cf-row-text">
+                                <label class="cf-row-label" for="cfk-tk-padding">Number digits</label>
+                                <p class="cf-row-desc" id="cfk-tk-padding-desc">Pads <code>{number}</code> with zeros: 4 makes ticket 1 <code>0001</code>. 0 leaves it as it is.</p>
+                            </div>
+                            <div class="cf-row-control">
+                                <input type="number" id="cfk-tk-padding" class="form-control" min="0" max="10" step="1" placeholder="0" aria-describedby="cfk-tk-padding-desc">
+                            </div>
+                        </div>
+                        <div class="cf-row">
+                            <div class="cf-row-text">
+                                <label class="cf-row-label" for="cfk-tk-max-open">Open tickets per member</label>
+                                <p class="cf-row-desc" id="cfk-tk-max-open-desc">How many tickets one member can have open at once, across all panels. Leave empty for no limit.</p>
+                            </div>
+                            <div class="cf-row-control">
+                                <input type="number" id="cfk-tk-max-open" class="form-control" min="1" max="50" step="1" placeholder="No limit" aria-describedby="cfk-tk-max-open-desc">
+                            </div>
+                        </div>
+                        <div class="cf-row">
+                            <div class="cf-row-text">
                                 <label class="cf-row-label" for="log_channel_id">Log channel</label>
                                 <p class="cf-row-desc">Optional. Each closed ticket is logged here, with a link to its transcript. Left empty, the default panel's log channel is used.</p>
                             </div>
@@ -438,6 +471,84 @@ const tkReady = !!(ticketConfig && ticketConfig.panel_channel_id && ticketConfig
                             </div>
                             <div class="cf-row-control">
                                 <input type="checkbox" id="save_transcripts" class="cf-switch" role="switch" checked>
+                            </div>
+                        </div>
+
+                        <div class="cf-rows-head">Closing</div>
+                        <div class="cf-row cf-row--switch">
+                            <div class="cf-row-text">
+                                <label class="cf-row-label" for="cfk-tk-confirm-close">Ask before closing</label>
+                                <p class="cf-row-desc">The Close button asks "Are you sure?" first, so a stray click does not close the ticket.</p>
+                            </div>
+                            <div class="cf-row-control">
+                                <input type="checkbox" id="cfk-tk-confirm-close" class="cf-switch" role="switch">
+                            </div>
+                        </div>
+                        <div class="cf-row">
+                            <div class="cf-row-text">
+                                <label class="cf-row-label" for="cfk-tk-closed-category">Closed category</label>
+                                <p class="cf-row-desc" id="cfk-tk-closed-category-desc">Optional. Closed tickets move here instead of being deleted: the member loses access and staff get Transcript, Reopen and Delete buttons. Left empty, a closed ticket's channel is deleted.</p>
+                            </div>
+                            <div class="cf-row-control">
+                                <select id="cfk-tk-closed-category" class="form-select" aria-describedby="cfk-tk-closed-category-desc">
+                                    <%- include('../kit/_options', { items: tkCats, selected: null, prefix: '', empty: 'None (delete the channel)' }) %>
+                                </select>
+                            </div>
+                        </div>
+                        <div class="cf-row">
+                            <div class="cf-row-text">
+                                <label class="cf-row-label" for="cfk-tk-closed-format">Closed ticket name</label>
+                                <p class="cf-row-desc" id="cfk-tk-closed-format-desc">Optional, for kept tickets. For example <code>closed-{number}</code>. Empty keeps the name.</p>
+                            </div>
+                            <div class="cf-row-control">
+                                <input type="text" id="cfk-tk-closed-format" class="form-control" placeholder="closed-{number}" maxlength="100" aria-describedby="cfk-tk-closed-format-desc">
+                            </div>
+                        </div>
+                        <div class="cf-row cf-row--switch">
+                            <div class="cf-row-text">
+                                <label class="cf-row-label" for="cfk-tk-dm-transcript">Send the transcript to the member</label>
+                                <p class="cf-row-desc">The message they get when their ticket closes has the transcript attached.</p>
+                            </div>
+                            <div class="cf-row-control">
+                                <input type="checkbox" id="cfk-tk-dm-transcript" class="cf-switch" role="switch">
+                            </div>
+                        </div>
+                        <div class="cf-row cf-row--switch">
+                            <div class="cf-row-text">
+                                <label class="cf-row-label" for="cfk-tk-close-on-leave">Close when the member leaves</label>
+                                <p class="cf-row-desc">A member who leaves the server has their open tickets from this panel closed.</p>
+                            </div>
+                            <div class="cf-row-control">
+                                <input type="checkbox" id="cfk-tk-close-on-leave" class="cf-switch" role="switch">
+                            </div>
+                        </div>
+
+                        <div class="cf-rows-head">Claiming</div>
+                        <div class="cf-row cf-row--switch">
+                            <div class="cf-row-text">
+                                <label class="cf-row-label" for="cfk-tk-claim-button">Claim button</label>
+                                <p class="cf-row-desc">Adds a Claim button to each new ticket, for staff. <code>/support ticket claim</code> works either way.</p>
+                            </div>
+                            <div class="cf-row-control">
+                                <input type="checkbox" id="cfk-tk-claim-button" class="cf-switch" role="switch">
+                            </div>
+                        </div>
+                        <div class="cf-row">
+                            <div class="cf-row-text">
+                                <label class="cf-row-label" for="cfk-tk-claimed-format">Claimed ticket name</label>
+                                <p class="cf-row-desc" id="cfk-tk-claimed-format-desc">Optional. For example <code>claimed-{number}</code>. Empty keeps the name.</p>
+                            </div>
+                            <div class="cf-row-control">
+                                <input type="text" id="cfk-tk-claimed-format" class="form-control" placeholder="claimed-{number}" maxlength="100" aria-describedby="cfk-tk-claimed-format-desc">
+                            </div>
+                        </div>
+                        <div class="cf-row cf-row--switch">
+                            <div class="cf-row-text">
+                                <label class="cf-row-label" for="cfk-tk-claim-lock">Only the claimer sees it</label>
+                                <p class="cf-row-desc">Once claimed, the ticket is hidden from the other staff roles. Unclaiming gives it back to them.</p>
+                            </div>
+                            <div class="cf-row-control">
+                                <input type="checkbox" id="cfk-tk-claim-lock" class="cf-switch" role="switch">
                             </div>
                         </div>
                     </div>
@@ -682,7 +793,22 @@ const tkReady = !!(ticketConfig && ticketConfig.panel_channel_id && ticketConfig
     const DEFAULTS = {
         embed_title: 'Support Ticket', embed_color: '#a78bfa', button_text: 'Create Ticket', ticket_name_format: 'ticket-{username}',
         embed_description: 'Click the button below to create a support ticket. Our team will assist you shortly!',
+        max_open_per_user: 1, number_padding: 0,
     };
+    // Migration 514 settings: column -> field id (their ids start with cfk- like every id added to this page).
+    const MORE_FIELDS = {
+        closed_category_id: 'cfk-tk-closed-category', closed_name_format: 'cfk-tk-closed-format', claimed_name_format: 'cfk-tk-claimed-format',
+        number_padding: 'cfk-tk-padding', max_open_per_user: 'cfk-tk-max-open',
+    };
+    const MORE_SWITCHES = {
+        confirm_close: 'cfk-tk-confirm-close', claim_button: 'cfk-tk-claim-button', claim_locks_others: 'cfk-tk-claim-lock',
+        dm_transcript_on_close: 'cfk-tk-dm-transcript', close_on_member_leave: 'cfk-tk-close-on-leave',
+    };
+    const rolesSelect = $('cfk-tk-support-roles');
+    function roleIdsOf(value) {
+        if (Array.isArray(value)) return value.map(String);
+        try { const list = JSON.parse(value || '[]'); return Array.isArray(list) ? list.map(String) : []; } catch (e) { return []; }
+    }
     let editingId = null;
     let lastFocus = null;
 
@@ -696,10 +822,18 @@ const tkReady = !!(ticketConfig && ticketConfig.panel_channel_id && ticketConfig
         const emoji = $('button_emoji').value.trim();
         if (emoji) btn.appendChild(el('span', null, emoji));
         btn.appendChild(document.createTextNode($('button_text').value.trim() || 'Create Ticket'));
-        const fmt = $('ticket_name_format').value.trim() || DEFAULTS.ticket_name_format;
-        const sample = fmt.replace(/\{(username|user)\}/gi, 'kestrel').replace(/\{number\}/gi, '42').replace(/\{id\}/gi, '311298654338383873')
+        const width = Math.max(0, Math.min(10, parseInt($('cfk-tk-padding').value, 10) || 0));
+        const number = '42'.padStart(width, '0');
+        const name = (format) => format.replace(/\{(username|user)\}/gi, 'kestrel').replace(/\{number\}/gi, number).replace(/\{id\}/gi, '311298654338383873')
             .replace(/\{[^{}]*\}/g, '').toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, '').slice(0, 100);
-        $('cfk-tk-pv-name').replaceChildren(document.createTextNode('A ticket opens as '), el('code', null, '#' + (sample || 'ticket-kestrel')));
+        const fmt = $('ticket_name_format').value.trim() || DEFAULTS.ticket_name_format;
+        const sample = name(fmt);
+        const parts = [document.createTextNode('A ticket opens as '), el('code', null, '#' + (sample || 'ticket-kestrel'))];
+        const closedFmt = $('cfk-tk-closed-format').value.trim();
+        if ($('cfk-tk-closed-category').value && closedFmt) {
+            parts.push(document.createTextNode(' and is kept as '), el('code', null, '#' + (name(closedFmt) || sample)));
+        }
+        $('cfk-tk-pv-name').replaceChildren(...parts, document.createTextNode('.'));
     }
     form.addEventListener('input', preview);
     form.addEventListener('change', preview);
@@ -711,6 +845,11 @@ const tkReady = !!(ticketConfig && ticketConfig.panel_channel_id && ticketConfig
         for (const key of FIELDS) $(key).value = src[key] == null ? '' : src[key];
         if (!/^#[0-9a-f]{6}$/i.test($('embed_color').value)) $('embed_color').value = DEFAULTS.embed_color;
         $('save_transcripts').checked = !(panel && panel.save_transcripts === 0);
+        for (const [key, id] of Object.entries(MORE_FIELDS)) $(id).value = src[key] == null ? '' : src[key];
+        for (const [key, id] of Object.entries(MORE_SWITCHES)) $(id).checked = Number(src[key]) === 1;
+        const extra = roleIdsOf(src.support_role_ids);
+        for (const opt of rolesSelect.options) opt.selected = extra.includes(opt.value);
+        rolesSelect.dispatchEvent(new Event('change', { bubbles: true }));
         $('cfk-tk-form-status').textContent = '';
         preview();
         lastFocus = document.activeElement;
@@ -737,6 +876,9 @@ const tkReady = !!(ticketConfig && ticketConfig.panel_channel_id && ticketConfig
         for (const key of FIELDS) body[key] = $(key).value.trim() || null;
         body.panel_name = $('panel_name').value.trim();
         body.save_transcripts = $('save_transcripts').checked;
+        for (const [key, id] of Object.entries(MORE_FIELDS)) body[key] = $(id).value.trim();
+        for (const [key, id] of Object.entries(MORE_SWITCHES)) body[key] = $(id).checked;
+        body.support_role_ids = Array.from(rolesSelect.selectedOptions).map((o) => o.value).filter(Boolean);
         const btn = $('cfk-tk-save');
         btn.disabled = true;
         status.className = 'cf-foot-note cf-status-line is-busy';

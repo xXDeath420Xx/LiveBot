@@ -1,0 +1,52 @@
+<%#
+  GET /studio/web/votes (dashboard/routes/studio-web-effects.js), signed in. Wave C: the game vote (gap #39: viewers on Twitch, Kick
+  and YouTube type !gamevote; it can run for days; a list of games that are never offered) and native YouTube polls (gap #36).
+  Votes award nothing. The poll overlay shows the game vote. /js/studio-web/votes.js uses /stream/bot/api/votes*.
+%>
+<!DOCTYPE html>
+<html data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>" lang="en">
+<head>
+<%- include('partials/site-head', { title: 'Votes · Studio Web · CertiFried', description: 'Let chat pick your next game, and run YouTube polls.', noindex: true }) %>
+    <link rel="stylesheet" href="/css/cf-settings.css">
+    <link rel="stylesheet" href="/css/studio-web.css">
+    <link rel="stylesheet" href="/css/studio-web-effects.css">
+</head>
+<%- include('partials/studio-web-page-open', { current: 'votes', swTitle: 'Votes',
+    swSub: 'Let chat pick what you play next, on every platform at once, and start polls in your YouTube chat. Votes never earn or cost anything.' }) %>
+
+    <p class="swb-links"><a href="/stream/bot/overlays">Overlays (the poll overlay shows the game vote)</a> · <a href="/stream/bot/automations">Automations ("Poll ended")</a></p>
+
+    <section class="cf-section" aria-labelledby="gv-title">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="gv-title">Game vote</h2>
+            <p class="cf-section-desc">Viewers type <code>!<span id="gv-cmd-show">gamevote</span> 2</code> or part of a name, on Twitch, Kick or YouTube. One vote each; a new vote replaces the old one. It keeps going across restarts.</p></div>
+            <div class="cf-section-actions"><span class="cf-pill" id="gv-pill">…</span></div></header>
+        <div class="cf-rows" id="gv-live"></div>
+        <form id="gv-form" novalidate>
+            <div class="cf-rows">
+                <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="gv-question">Question</label></div><div class="cf-row-control"><input id="gv-question" maxlength="100" value="What should I play next?"></div></div>
+                <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="gv-games">Games</label><p class="cf-row-desc">One per line, 2 to 25.</p></div><div class="cf-row-control"><textarea id="gv-games" rows="5"></textarea></div></div>
+                <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="gv-never">Never offer</label><p class="cf-row-desc">One per line. Left out of the vote even when listed above.</p></div><div class="cf-row-control"><textarea id="gv-never" rows="2"></textarea></div></div>
+                <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="gv-minutes">Runs for</label><p class="cf-row-desc">Up to 14 days (20160 minutes).</p></div><div class="cf-row-control"><div class="cf-input-unit"><input id="gv-minutes" type="number" min="1" max="20160" value="60"><span class="cf-unit">minutes</span></div></div></div>
+                <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="gv-command">Chat command</label></div><div class="cf-row-control"><div class="cf-input-unit"><span class="cf-unit">!</span><input id="gv-command" maxlength="20" value="gamevote"></div></div></div>
+            </div>
+            <div class="cf-section-foot"><span class="cf-status-line" id="gv-status" role="status" aria-live="polite"></span>
+                <button type="button" class="btn btn-secondary" id="gv-cancel" hidden>Cancel the vote</button>
+                <button type="button" class="btn btn-secondary" id="gv-end" hidden>End it now</button>
+                <button type="submit" class="btn btn-primary" id="gv-start">Start the vote</button></div>
+        </form>
+    </section>
+
+    <section class="cf-section" aria-labelledby="yp-title">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="yp-title">YouTube poll</h2>
+            <p class="cf-section-desc">A native poll in your YouTube live chat, with 2 to 4 choices. Only while you are live on YouTube. Each poll uses part of the daily YouTube allowance.</p></div>
+            <div class="cf-section-actions"><span class="cf-pill" id="yp-pill">…</span></div></header>
+        <p class="cf-status-line sw-pun-note" id="yp-note" role="status" hidden></p>
+        <div class="cf-rows">
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="yp-question">Question</label></div><div class="cf-row-control"><input id="yp-question" maxlength="100"></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="yp-choices">Choices</label><p class="cf-row-desc">One per line, 2 to 4, up to 35 characters each.</p></div><div class="cf-row-control"><textarea id="yp-choices" rows="4"></textarea></div></div>
+        </div>
+        <div class="cf-section-foot"><span class="cf-status-line" id="yp-status" role="status" aria-live="polite"></span>
+            <button type="button" class="btn btn-secondary" id="yp-end" disabled>End the poll</button><button type="button" class="btn btn-primary" id="yp-start" disabled>Start the poll</button></div>
+    </section>
+
+<%- include('partials/studio-web-page-close', { swScript: 'votes.js' }) %>

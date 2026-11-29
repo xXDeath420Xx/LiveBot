@@ -1,5 +1,6 @@
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
+import { insertInfraction } from './infraction-cases.js';
 import { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle } from 'discord.js';
 import configCache from '../utils/configCache.js';
 import { isProtectedFromBanCommands } from '../utils/owner-protection.js';
@@ -498,18 +499,15 @@ class RaidDetectionManager {
         try {
             const expiresAt = durationMinutes ? new Date(Date.now() + durationMinutes * 60000) : null;
 
-            await pool.execute(
-                `INSERT INTO infractions (guild_id, user_id, moderator_id, type, reason, duration_minutes, expires_at)
-                 VALUES (?, ?, ?, 'RaidDetection', ?, ?, ?)`,
-                [
-                    guild.id,
-                    user.id,
-                    this.client.user.id,
-                    `Automatic raid detection: ${actionType}`,
-                    durationMinutes,
-                    expiresAt
-                ]
-            );
+            await insertInfraction({
+                guildId: guild.id,
+                userId: user.id,
+                moderatorId: this.client.user.id,
+                type: 'RaidDetection',
+                reason: `Automatic raid detection: ${actionType}`,
+                durationMinutes,
+                expiresAt
+            });
 
             // Trigger escalation check
             const { checkEscalations } = await import('./escalation-manager.js');

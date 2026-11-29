@@ -210,6 +210,31 @@ test('T.I.T.S.: throws items and activates triggers by name', async () => {
     await assert.rejects(tits.handlers()['tits.trigger']({ trigger: 'Rain' }), { code: 'tits_off' });
 });
 
+test('0.2.26 OBSBOT Meet: tracking goes through Meet/SetAutoFraming (group first, then single for upper, twice for close-up); no presets', async () => {
+    const got = [];
+    const srv = dgram.createSocket('udp4');
+    srv.on('message', (b) => got.push(decodeOsc(b)));
+    await new Promise((r) => srv.bind(0, '127.0.0.1', r));
+    const bot = createObsbot({ getSettings: () => ({ enabled: true, port: srv.address().port, device: 0 }), timeoutMs: 300, meetStepMs: 5 });
+    const run = async (mode) => {
+        got.length = 0;
+        assert.deepEqual(await bot.handlers()['obsbot.tracking']({ mode, series: 'meet' }), { tracking: mode, series: 'meet' });
+        await new Promise((r) => setTimeout(r, 40));
+        return got.map((m) => [m.address, m.args]);
+    };
+    const A = '/OBSBOT/WebCam/Meet/SetAutoFraming';
+    assert.deepEqual(await run('off'), [[A, [0, 0]]]);
+    assert.deepEqual(await run('normal'), [[A, [0, 2]]]);
+    assert.deepEqual(await run('upper'), [[A, [0, 2]], [A, [0, 1]]]);
+    assert.deepEqual(await run('closeup'), [[A, [0, 2]], [A, [0, 1]], [A, [0, 1]]]);
+    await assert.rejects(bot.handlers()['obsbot.preset']({ preset: 1, series: 'meet' }), { code: 'bad_params', message: /no preset positions/ });
+    got.length = 0;
+    await bot.handlers()['obsbot.tracking']({ mode: 'upper', series: 'tiny' });
+    await new Promise((r) => setTimeout(r, 40));
+    assert.deepEqual(got.map((m) => [m.address, m.args]), [['/OBSBOT/WebCam/Tiny/SetAiMode', [0, 2]]], 'Tiny cameras are unchanged');
+    await new Promise((r) => srv.close(r));
+});
+
 test('OBSBOT: OSC over UDP to 127.0.0.1, device then value, check waits for ConnectedResp', async () => {
     assert.deepEqual(decodeOsc(encodeOsc('/OBSBOT/WebCam/General/SetZoom', [{ t: 'i', v: 0 }, { t: 'i', v: 55 }])), { address: '/OBSBOT/WebCam/General/SetZoom', args: [0, 55] });
     assert.deepEqual(decodeOsc(encodeOsc('/a', [{ t: 's', v: 'hey' }, { t: 'f', v: 0.5 }])).args, ['hey', 0.5]);

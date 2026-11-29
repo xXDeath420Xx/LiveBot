@@ -313,6 +313,8 @@ export const LOG_ACTIONS = Object.freeze({
         { key: 'tickets.memberAdded', label: 'Member added', color: slot('success') },
         { key: 'tickets.memberRemoved', label: 'Member removed', color: slot('danger') },
         { key: 'tickets.closed', label: 'Closed', color: slot('danger') },
+        { key: 'tickets.reopened', label: 'Reopened', color: slot('success') },
+        { key: 'tickets.deleted', label: 'Deleted', color: slot('danger') },
         { key: 'tickets.feedback', label: 'Rated', color: slot('primary') },
     ],
 });

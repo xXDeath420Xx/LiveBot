@@ -20,7 +20,7 @@ import pool from '../../utils/db.js';
 import logger from '../../utils/logger.js';
 import { logFeatureEvent, userLabel } from '../../core/feature-log.js';
 import { expand as expandModReason } from '../../core/moderation-aliases.js';
-import { protectedRoleFor, sendModerationDm, getModerationSettings, logInfraction } from '../../core/moderation-manager.js';
+import { protectedRoleFor, sendModerationDm, getModerationSettings, logInfraction, postPublicAction } from '../../core/moderation-manager.js';
 import { readBanRequestConfig, banRequestRole } from '../../core/ban-requests.js';
 
 const data = new SlashCommandBuilder()
@@ -101,7 +101,10 @@ async function execute(interaction) {
             `INSERT INTO ban_requests (guild_id,target_id,target_tag,requested_by,reason,kicked,status,decided_by,decided_at)
              VALUES (?,?,?,?,?,0,'approved',?,NOW())`,
             [guild.id, target.id, target.tag, interaction.user.id, reason, interaction.user.id]);
-        return interaction.editReply(`**${target.tag}** is banned. Reason recorded.`);
+        await interaction.editReply(`**${target.tag}** is banned. Reason recorded.`);
+        // "**name** was banned. Reason" in the channel, when the Moderation page has it on (off by default).
+        await postPublicAction(interaction, 'ban', target, reason);
+        return;
     }
 
     // ── mod path: kick now, ask after ─────────────────────────────────────
@@ -129,6 +132,9 @@ async function execute(interaction) {
             logger.error(`[Ban] kick failed: ${err.message}`, { guildId: guild.id });
         }
     }
+
+    // The kick is what happened in the channel's eyes; the ban request stays between the staff.
+    if (kicked) await postPublicAction(interaction, 'kick', target, reason);
 
     const [res] = await pool.execute(
         `INSERT INTO ban_requests (guild_id,target_id,target_tag,requested_by,reason,kicked,channel_id)

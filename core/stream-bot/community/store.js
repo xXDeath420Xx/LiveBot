@@ -32,6 +32,8 @@ export function itemRow(r) {
         limitWindow: r.limit_window === 'ever' ? 'ever' : 'day', cooldownSec: Number(r.cooldown_sec) || 0,
         automationId: r.automation_id == null ? null : Number(r.automation_id), enabled: !!r.enabled, sortOrder: Number(r.sort_order) || 0,
         lastRedeemedAt: r.last_redeemed_at || null,
+        // Wave G (migration 510): 'now' | 'inventory' | 'manual' (core/stream-bot/economy/inventory.js); 'now' before the migration
+        delivery: r.delivery === 'inventory' || r.delivery === 'manual' ? r.delivery : 'now',
     };
 }
 export function redemptionRow(r) {
@@ -203,7 +205,7 @@ export function createCommunityStore({ db, prefix = 'stream_bot_', now = () => D
         async getRedemption(profileId, id) { return redemptionRow((await q(`SELECT * FROM ${R} WHERE profile_id = ? AND id = ?`, [profileId, id]))[0]); },
         /** Mark refunded (only once): true when this call changed it. */
         async markRefunded(profileId, id, note = null) {
-            return (await q(`UPDATE ${R} SET status = 'refunded', note = COALESCE(?, note) WHERE profile_id = ? AND id = ? AND status = 'done'`, [str(note, 200), profileId, id])).affectedRows > 0;
+            return (await q(`UPDATE ${R} SET status = 'refunded', note = COALESCE(?, note) WHERE profile_id = ? AND id = ? AND status IN ('done', 'pending')`, [str(note, 200), profileId, id])).affectedRows > 0;
         },
 
         // ── media requests ──

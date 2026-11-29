@@ -74,6 +74,13 @@ export function pushGoLive(guildId, streamer = null) {
     if (!guildId) return;
     quiet(getPush().notifyGuild(String(guildId), 'go_live', { url: `/manage/${guildId}`, tag: `live-${guildId}-${String(streamer || '').toLowerCase().slice(0, 20)}`, streamer }));
 }
+/** Wave B: a moderator pinged the streamer (!ping or the Studio Web button). Never shown on stream. */
+export function pushModPing(ownerDiscordId, { from = 'A moderator', text = '' } = {}) {
+    if (!ownerDiscordId) return;
+    quiet(getPush().notifyUser(String(ownerDiscordId), 'studio', {
+        title: `${String(from).slice(0, 40)} needs you`, body: String(text || 'A moderator pinged you').slice(0, 200), url: '/studio/web/moderation', tag: 'mod-ping',
+    }));
+}
 export function pushStudioLost(ownerDiscordId, { live = false } = {}) {
     if (!ownerDiscordId) return;
     quiet(getPush().notifyUser(String(ownerDiscordId), 'studio', {

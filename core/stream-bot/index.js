@@ -21,6 +21,8 @@
  *   youtube/       YouTube Live (H-741): live detection, chat through streamList, Super Chats, memberships, quota guard
  *   heart/         heart rate (Studio 0.2.14): the watch over Bluetooth through Studio, Pulsoid as a fallback; memory only
  *   extras/        wave 3: more Twitch triggers, webhooks in, flow steps, combos, pronouns, emote changes, more games and currencies
+ *   ai-chat/       Wave E: AI replies in chat (@mention, !ask) and the spoiler / backseat / harassment guard
+ *   wave-h/ relay/ devapi/ mcp/   Wave H: activity log and editors glue, chat relay, developer event API, Studio's AI tools
  *
  *   getStreamBot()             → { store, feed, hub, engine, ingest, io, render, sounds, studio, auth, helix, kick, streamInfo,
  *                                  streamActions } (built on first use)
@@ -212,6 +214,85 @@ async function build() {
     } catch (err) {
         logger.warn?.(`[StreamBot] wave A features did not load: ${err?.message}`);
     }
+    // Wave B (core/stream-bot/moderation, migration 505): Lockdown, Sweep, the AutoMod queue, chat history, the participation gate,
+    // trusted viewers and feature bans, mod pings and the shared ban list. Last: it wraps feed.publish and the engine's run gate.
+    try {
+        const { attachModeration } = await import('./moderation/index.js');
+        box.moderation = await attachModeration(box);
+    } catch (err) {
+        logger.warn?.(`[StreamBot] wave B moderation did not load: ${err?.message}`);
+    }
+    // Wave C (core/stream-bot/effects, migration 506): the Effect board, channel point rewards from Studio Web with their rules, the
+    // game vote, YouTube polls, and the steps CertiFried Studio 0.2.22 carries out (game servers, emulators, the game connector).
+    try {
+        const { attachEffects } = await import('./effects/index.js');
+        box.effects = await attachEffects(box);
+    } catch (err) {
+        logger.warn?.(`[StreamBot] wave C effects did not load: ${err?.message}`);
+    }
+    // Wave D (core/stream-bot/media): clip player and clip shoutouts, automatic clips, emote rain, !gif, weather, the away player,
+    // Steam achievements, the word vote, social links, goal tiers and the custom widget's function calls. No tables of its own.
+    try {
+        const { attachMedia } = await import('./media/index.js');
+        box.media = await attachMedia(box);
+    } catch (err) {
+        logger.warn?.(`[StreamBot] wave D media did not load: ${err?.message}`);
+    }
+    // Wave E (core/stream-bot/ai-chat): AI replies to @mentions and !ask, and the spoiler / backseat / harassment guard. Free models
+    // only (the core/twitch-ai.js local chain, Gemini only where the streamer allowed it). No tables of its own. After Wave D.
+    try {
+        const { attachAiChat } = await import('./ai-chat/index.js');
+        box.ai = await attachAiChat(box);
+    } catch (err) {
+        logger.warn?.(`[StreamBot] wave E AI chat did not load: ${err?.message}`);
+    }
+    // Wave F (core/stream-bot/tts, migration 509): text to speech 2 (voice tags, sound bites, saved voices, sources with minimums,
+    // review, pause/mute/skip/replay, the extension panel backend) and remote overlay controls. After Wave E.
+    try {
+        const { attachTts } = await import('./tts/index.js');
+        box.tts = await attachTts(box);
+    } catch (err) {
+        logger.warn?.(`[StreamBot] wave F text to speech did not load: ${err?.message}`);
+    }
+    // Wave G (core/stream-bot/economy, migration 510): more points games, point drops, held bets (escrow), the inventory and trades,
+    // loyalty tiers, the free season pass, point resets and !link. Loyalty points only; YouTube never earns or spends. After Wave F.
+    try {
+        const { attachEconomy } = await import('./economy/index.js');
+        box.economy = await attachEconomy(box);
+    } catch (err) {
+        logger.warn?.(`[StreamBot] wave G economy did not load: ${err?.message}`);
+    }
+    // Wave H (migration 511, wave-h-report.md). The relay and the developer API wrap feed.publish, so they come after Wave B moderation.
+    // Wave H glue (core/stream-bot/wave-h): the activity log around the store's writes (#54), variable pack 2 for automations (#46),
+    // commands past their end date (#45), scheduled giveaways and prize keys (#52).
+    try {
+        const { attachWaveH } = await import('./wave-h/index.js');
+        box.waveH = await attachWaveH(box);
+    } catch (err) {
+        logger.warn?.(`[StreamBot] wave H did not load: ${err?.message}`);
+    }
+    // The cross-platform chat relay (core/stream-bot/relay): Twitch, Kick, YouTube and one Discord channel. Off by default.
+    try {
+        const { attachRelay } = await import('./relay/index.js');
+        box.relay = await attachRelay(box);
+    } catch (err) {
+        logger.warn?.(`[StreamBot] wave H chat relay did not load: ${err?.message}`);
+    }
+    // The developer event API (core/stream-bot/devapi, stream_bot_api_keys): per-streamer keys, scoped and revocable.
+    try {
+        const { attachDevApi } = await import('./devapi/index.js');
+        box.devapi = await attachDevApi(box);
+    } catch (err) {
+        logger.warn?.(`[StreamBot] wave H developer API did not load: ${err?.message}`);
+    }
+    // CertiFried Studio 0.2.24's AI tools (core/stream-bot/mcp): answers Studio's 'mcp.call' / 'mcp.tools' (desktop app only, off by
+    // default, write tools allowed one by one). Chains into the hub's onRequest itself.
+    try {
+        const { attachMcp } = await import('./mcp/index.js');
+        box.mcp = await attachMcp(box);
+    } catch (err) {
+        logger.warn?.(`[StreamBot] wave H AI tools did not load: ${err?.message}`);
+    }
     // Web Push (core/web-push): CertiFried Studio dropping its connection unexpectedly reaches the streamer's devices.
     try {
         const [{ studioDisconnectHook }, { ownerLiveCheck }] = await Promise.all([import('../web-push/studio-hook.js'), import('./studio-jobs.js')]);
@@ -242,6 +323,12 @@ export async function startStreamBot(server) {
     sb.highlights?.start();                                // highlights: the minute flush, the ranking tick and the PC audio job API
     sb.wave4?.start();                                     // the minute ticker: On a schedule automations and values that expire
     sb.basics?.start().catch((err) => sb.logger.warn?.(`[StreamBot] wave A did not start: ${err.message}`));   // auto ads tick, stopwatches
+    sb.moderation?.start();                                // Wave B: the lockdown quiet check and sweep blocked-term expiry
+    sb.effects?.start();                                   // Wave C: refunds of requests a restart cut off, game votes that end
+    sb.media?.start();                                     // Wave D: word votes that end by themselves
+    sb.tts?.start().catch((err) => sb.logger.warn?.(`[StreamBot] wave F did not start: ${err.message}`));   // TTS points a restart cut off
+    sb.economy?.start();                                   // Wave G: held bets a restart cut off go back; drops, store refills, point resets
+    sb.waveH?.start();                                     // Wave H: scheduled giveaways, commands past their end date, prize key sweep
     sb.heart?.start().catch((err) => sb.logger.warn?.(`[StreamBot] Pulsoid did not start: ${err.message}`));   // only profiles with a Pulsoid token
     sb.tipFeeds = createTipFeeds({ store: sb.store, ingest: sb.ingest, logger: sb.logger });
     sb.tipFeeds.start().catch((err) => sb.logger.warn?.(`[StreamBot] tip feeds did not start: ${err.message}`));

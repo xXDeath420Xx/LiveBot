@@ -88,7 +88,8 @@
 </section>
 <% } %>
 
-<% const _widget = ['train', 'tipjar', 'credits', 'emotewall', 'poll', 'labels', 'viewers', 'heartrate', 'events', 'chat', 'leaderboard', 'widget'].includes(t) || t === 'boss'; %>
+<% const _widget = ['train', 'tipjar', 'credits', 'emotewall', 'poll', 'labels', 'viewers', 'heartrate', 'events', 'chat', 'leaderboard', 'widget',
+    'clips', 'vods', 'emoterain', 'gif', 'weather', 'steam', 'topwords', 'socials'].includes(t) || t === 'boss'; %>
 <% if (_widget) { %>
 <section class="cf-section" aria-labelledby="sbo-wtest-title">
     <header class="cf-section-head"><div><h2 class="cf-section-title" id="sbo-wtest-title">Test</h2>
@@ -363,7 +364,8 @@
             <div class="cf-row-control"><input type="text" id="sbo-ck-label" data-cfg="label" maxlength="40" value="<%= c.label %>"></div></div>
         <% } %>
         <%- include('_wave4b-overlay-settings', { t, c, _e, _opts, _on, form }) %>
-        <% if (t !== 'nowplaying' && t !== 'scene' && t !== 'emotewall' && t !== 'widget' && t !== 'layout') { %>
+        <%- include('_wave-d-overlay-settings', { t, c, _e, _opts, _on, form, waveD: locals.waveD || {}, automationChoices: locals.automationChoices || [] }) %>
+        <% if (t !== 'nowplaying' && t !== 'scene' && t !== 'emotewall' && t !== 'emoterain' && t !== 'widget' && t !== 'layout') { %>
         <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sbo-font">Font</label><p class="cf-row-desc">Fonts every Windows PC has, so OBS shows them without downloading anything.</p></div>
             <div class="cf-row-control"><select id="sbo-font" data-cfg="<%= gp %>font"><%- _opts(form.fonts, g.font) %></select></div></div>
         <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sbo-size"><%= t === 'canvas' ? 'Default text size (px)' : 'Text size (px at 1080p)' %></label></div>
@@ -701,5 +703,6 @@
 <script src="/js/stream-bot-overlays.js" defer></script>
 <script src="/js/stream-bot-extras.js" defer></script>
 <% if (t === 'layout') { %><script src="/js/stream-bot-layout-editor.js" defer></script><% } %>
+<% if (t === 'weather') { %><script src="/js/stream-bot-overlay-media-edit.js" defer></script><% } %>
 <% if (_hub) { %><%- include('../partials/studio-web-shell-close') %><% } %>
 <%- include('_foot') %>

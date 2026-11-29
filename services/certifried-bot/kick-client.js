@@ -372,7 +372,7 @@ export class KickBot {
                 // Kick sends the chatter's badges as sender.identity.badges [{ type: 'subscriber' | 'founder' | 'vip' | 'moderator' … }].
                 isVip: kickBadge(data.sender, 'vip'),
                 isSubscriber: kickBadge(data.sender, 'subscriber') || kickBadge(data.sender, 'founder'),
-                reply: (text) => this.sendMessage(chatroomId, text)
+                reply: (text, opts) => this.sendMessage(chatroomId, text, opts)
             });
 
         } catch (error) {
@@ -548,7 +548,7 @@ export class KickBot {
      * Send message to channel via official Kick API
      * Uses channel owner's token with type: 'bot' so message appears from CertiFriedUtility
      */
-    async sendMessage(chatroomId, content) {
+    async sendMessage(chatroomId, content, opts = {}) {
         // Find the channel info by chatroom ID to get broadcaster ID and db channel ID
         let broadcasterId = null;
         let dbChannelId = null;
@@ -584,7 +584,9 @@ export class KickBot {
                 body: JSON.stringify({
                     broadcaster_user_id: parseInt(broadcasterId),
                     content: content.substring(0, 500), // Kick max 500 chars
-                    type: 'bot' // Message appears from CertiFriedUtility app name
+                    type: 'bot', // Message appears from CertiFriedUtility app name
+                    // Wave H (#45): a threaded reply when a command asks for one
+                    ...(opts?.replyTo && /^[A-Za-z0-9-]{1,64}$/.test(String(opts.replyTo)) ? { reply_to_message_id: String(opts.replyTo) } : {})
                 })
             });
 

@@ -123,7 +123,7 @@ export default class AutoMemeManager {
 
       const channel = guild.channels.cache.get(config.channel_id);
       if (!channel) {
-        logger.warn(`[AutoMemeManager] Channel ${config.channel_id} not found in guild ${config.guild_id}`);
+        logger.debug(`[AutoMemeManager] Channel ${config.channel_id} not found in guild ${config.guild_id}`);
         return;
       }
 

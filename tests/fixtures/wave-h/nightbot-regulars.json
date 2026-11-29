@@ -1,0 +1,5 @@
+{"_total":3,"status":200,"regulars":[
+ {"_id":"7b01","name":"mossfern","displayName":"MossFern","provider":"twitch","providerId":"111"},
+ {"_id":"7b02","name":"quietlark","displayName":"QuietLark","provider":"twitch","providerId":"222"},
+ {"_id":"7b03","name":"UCabcdefghijklmnopqrstuv","displayName":"Tube Friend","provider":"youtube","providerId":"UCabcdefghijklmnopqrstuv"}
+]}

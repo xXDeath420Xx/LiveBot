@@ -320,8 +320,10 @@
         <header class="cf-section-head">
             <div>
                 <h2 class="cf-section-title" id="mt-ignore-title">Ignored channels and categories</h2>
-                <p class="cf-section-desc">Skipped by every check on this page and by phishing, link, invite and scam-image checks. A category covers every channel in it,
-                    including ones made later; threads follow their channel. Staff and allowlisted members are never acted on. The allowlist, and the pause that holds every protection, are on <a href="/manage/<%= guild.id %>?page=protection-settings">Protection settings</a>.</p>
+                <p class="cf-section-desc">Skipped by every automatic message protection: every check on this page, phishing, link, invite, scam-image, NSFW image,
+                    filtered-word, commission, AutoMod (spam, mentions, caps, invites, patterns, emoji walls), adaptive spam, self-bot, AI moderation and
+                    escalation checks. Messages there never count towards a member's spam history, so a report channel full of quoted scams is safe.
+                    A category covers every channel in it, including ones made later; threads follow their channel. Leaked-token removal still runs there. Staff and allowlisted members are never acted on. The allowlist, and the pause that holds every protection, are on <a href="/manage/<%= guild.id %>?page=protection-settings">Protection settings</a>.</p>
             </div>
             <div class="cf-section-actions"><span id="mtIgnoreBadge" class="cf-pill"></span></div>
         </header>

@@ -104,27 +104,28 @@ export function createBotAccounts({ db, encryption = null, prefix = 'stream_bot_
         return refresh(row);
     }
 
-    async function post(row, token, channelId, text) {
+    // replyTo (Wave H #45, a threaded reply): Twitch reply_parent_message_id, Kick reply_to_message_id.
+    async function post(row, token, channelId, text, replyTo = null) {
         if (row.platform === 'twitch') {
             return fetchImpl('https://api.twitch.tv/helix/chat/messages', {
                 method: 'POST', headers: { 'Client-Id': twitchClient.id || '', Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-                body: JSON.stringify({ broadcaster_id: String(channelId), sender_id: String(row.bot_user_id), message: text }),
+                body: JSON.stringify({ broadcaster_id: String(channelId), sender_id: String(row.bot_user_id), message: text, ...(replyTo ? { reply_parent_message_id: replyTo } : {}) }),
             });
         }
         return fetchImpl('https://api.kick.com/public/v1/chat', {
             method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', Accept: 'application/json' },
-            body: JSON.stringify({ broadcaster_user_id: Number(channelId), content: text, type: 'user' }),
+            body: JSON.stringify({ broadcaster_user_id: Number(channelId), content: text, type: 'user', ...(replyTo ? { reply_to_message_id: replyTo } : {}) }),
         });
     }
 
     /** One send with the own bot. → { ok } or { ok: false, error, broken } */
-    async function sendOwn(row, channelId, text) {
+    async function sendOwn(row, channelId, text, replyTo = null) {
         let token;
         try { token = await tokenOf(row); } catch (err) { return { ok: false, error: err.message, broken: err.code === 'needs_reauth' }; }
-        let res = await post(row, token, channelId, text);
+        let res = await post(row, token, channelId, text, replyTo);
         if (res.status === 401) {
             try { token = await tokenOf(row, true); } catch (err) { return { ok: false, error: err.message, broken: err.code === 'needs_reauth' }; }
-            res = await post(row, token, channelId, text);
+            res = await post(row, token, channelId, text, replyTo);
         }
         let body = null;
         try { body = await res.json(); } catch { body = null; }
@@ -180,11 +181,12 @@ export function createBotAccounts({ db, encryption = null, prefix = 'stream_bot_
             return r.affectedRows;
         },
 
-        async send({ platform, channelId, text, fallback = null }) {
+        async send({ platform, channelId, text, fallback = null, replyTo = null }) {
             const msg = String(text ?? '').slice(0, 500);
+            const parent = replyTo && /^[A-Za-z0-9-]{1,64}$/.test(String(replyTo)) ? String(replyTo) : null;
             const viaShared = async (why) => {
                 if (!fallback) return { ok: false, via: 'none', error: why || 'no bot to send with' };
-                const r = await fallback(msg);
+                const r = await fallback(msg, parent ? { replyTo: parent } : undefined);
                 const ok = r === undefined ? true : (typeof r === 'object' ? !!r.ok : !!r);
                 return { ...(typeof r === 'object' && r ? r : {}), ok, via: 'shared', ownError: why || null };
             };
@@ -196,7 +198,7 @@ export function createBotAccounts({ db, encryption = null, prefix = 'stream_bot_
             try { row = await rowForChannel(platform, channelId); } catch { row = null; }
             if (!row || row.status === 'needs_reauth') return viaShared(row ? row.last_error : null);
             let r;
-            try { r = await sendOwn(row, channelId, msg); } catch (err) { r = { ok: false, error: `the bot account could not send: ${String(err?.message || '').slice(0, 120)}`, broken: false }; }
+            try { r = await sendOwn(row, channelId, msg, parent); } catch (err) { r = { ok: false, error: `the bot account could not send: ${String(err?.message || '').slice(0, 120)}`, broken: false }; }
             if (r.ok) {
                 if (row.status !== 'active' || row.last_error) await setStatus(row, 'active', null);
                 q(`UPDATE ${T} SET last_used_at = CURRENT_TIMESTAMP WHERE id = ?`, [row.id]).catch(() => {});
@@ -234,13 +236,14 @@ export async function primeBotAccounts() { loaded = await getBotAccounts(); retu
  * (services/certifried-bot/command-handler.js).
  */
 export function ownBotReply(platform, channelId, sharedReply) {
-    return async (text) => {
+    return async (text, opts) => {
         try {
             const b = loaded || await primeBotAccounts();
-            const r = await b.send({ platform, channelId: String(channelId), text, fallback: async (m) => { const x = await sharedReply(m); return { ok: x === undefined ? true : (x && typeof x === 'object' ? !!x.ok : !!x) }; } });
+            const r = await b.send({ platform, channelId: String(channelId), text, replyTo: opts?.replyTo || null,
+                fallback: async (m, o) => { const x = await sharedReply(m, o); return { ok: x === undefined ? true : (x && typeof x === 'object' ? !!x.ok : !!x) }; } });
             return r;
         } catch {
-            return sharedReply(text);
+            return sharedReply(text, opts);
         }
     };
 }

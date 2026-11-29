@@ -344,7 +344,7 @@ export function createEngine({
         // A run gate (core/stream-bot/control/queues.js) can hold a run back, for automations in a blocking queue.
         return Promise.all(matching.map((a) => {
             const go = () => runAutomation(profile, a, ev, { source: 'event', eventId });
-            return runGate ? runGate(profile, a, go) : go();
+            return runGate ? runGate(profile, a, go, ev) : go();
         }));
     }
 

@@ -47,3 +47,5 @@ ecosystem.config.cjs env-value:CF_EDGE_DASH
 services/edge/edge.js env-value:CF_EDGE_DASH
 # reliability phase 3: CF_BOT_WORKER_BOTS=rollout:<step> names a custom-bot worker rollout step (core/bot-loop-routing.js ROLLOUT), not a secret; the test spells it
 tests/bot-loop-routing.test.js env-value:CF_BOT_WORKER_BOTS
+# Wave H: the developer API page shows curl examples with the placeholder cfk_YOUR_KEY, not a real key
+dashboard/views/studio-web-developer.ejs gitleaks:curl-auth-header

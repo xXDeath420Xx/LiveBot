@@ -60,6 +60,24 @@ const rrBotName = (guild && guild.members && guild.members.me && (guild.members.
     .rr-field > input[type=color] { width: 64px; height: 36px; padding: 2px; }
     .rr-pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); gap: var(--cf-4); }
     .rr-tpl-pick { margin: 2px 0 4px; }
+    /* "More embed options": author, title link, footer, role-list switch (closed until needed) */
+    .rr-more { min-width: 0; border: 1px solid var(--cf-border); border-radius: var(--cf-radius); background: var(--cf-surface); }
+    .rr-more > summary {
+        display: flex; align-items: center; justify-content: space-between; gap: var(--cf-2); min-height: 40px;
+        padding: var(--cf-2) var(--cf-3); cursor: pointer; list-style: none; border-radius: var(--cf-radius);
+        font-size: var(--cf-text-sm); font-weight: 500; color: var(--cf-text);
+    }
+    .rr-more > summary::-webkit-details-marker { display: none; }
+    .rr-more > summary::after { content: ''; width: 8px; height: 8px; border-right: 2px solid var(--cf-text-3); border-bottom: 2px solid var(--cf-text-3); transform: rotate(45deg); transition: transform var(--cf-fast, .15s) ease; margin-right: 4px; }
+    .rr-more[open] > summary::after { transform: rotate(-135deg); }
+    .rr-more > summary:hover { background: var(--cf-surface-2); }
+    .rr-more > summary:focus-visible { outline: 2px solid var(--cf-accent); outline-offset: -2px; }
+    .rr-more[open] > summary { border-bottom: 1px solid var(--cf-border); border-radius: var(--cf-radius) var(--cf-radius) 0 0; }
+    .rr-more-body { display: grid; gap: var(--cf-4); padding: var(--cf-3); }
+    .rr-switch { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--cf-4); }
+    .rr-switch > div { min-width: 0; }
+    .rr-switch .form-label { margin-bottom: 2px !important; }
+    .rr-switch .cf-switch { margin-top: 2px; }
 
     /* Template rows in the create dialog */
     .rr-tpl-head { display: flex; align-items: center; justify-content: space-between; gap: var(--cf-2); flex-wrap: wrap; }
@@ -79,6 +97,12 @@ const rrBotName = (guild && guild.members && guild.members.me && (guild.members.
     .rr-pv-app { padding: 0 4px; border-radius: 3px; font-size: 10px; font-weight: 600; line-height: 15px; color: var(--cf-on-accent); background: var(--cf-accent); }
     .rr-pv-embed { max-width: 520px; margin-top: 6px; padding: var(--cf-3); border-left: 4px solid var(--rr-pv-colour, var(--cf-accent)); border-radius: var(--cf-radius-sm); background: var(--cf-surface); }
     .rr-pv-title { font-weight: 600; margin-bottom: 4px; }
+    .rr-pv-title.is-link { color: var(--cf-accent-fg); }
+    .rr-pv-embed-author, .rr-pv-footer { display: flex; align-items: center; gap: 6px; min-width: 0; }
+    .rr-pv-embed-author { margin-bottom: 6px; font-size: var(--cf-text-xs); font-weight: 600; }
+    .rr-pv-footer { margin-top: 8px; font-size: var(--cf-text-xs); color: var(--cf-text-3); }
+    .rr-pv-icon { flex: none; width: 18px; height: 18px; border-radius: 50%; background: var(--cf-border-strong); }
+    .rr-pv-footer .rr-pv-icon { width: 16px; height: 16px; }
     .rr-pv-desc { white-space: pre-wrap; color: var(--cf-text-2); }
     .rr-pv-field { margin-top: 8px; }
     .rr-pv-field-name { font-size: var(--cf-text-xs); font-weight: 600; margin-bottom: 2px; }
@@ -108,6 +132,7 @@ const rrBotName = (guild && guild.members && guild.members.me && (guild.members.
     @media (max-width: 640px) {
         .rr-bulk-actions .btn { flex: 1 1 auto; min-height: 44px; }
         .emoji-picker-btn { width: 44px; }
+        .rr-more > summary { min-height: 44px; }
         .rr-panel .cf-section-actions { width: 100%; }
         .rr-panel .cf-section-actions > .btn, .rr-panel .cf-section-actions > .rr-inline-form { flex: 1 1 auto; }
         .rr-panel .cf-section-actions .rr-inline-form .btn { width: 100%; }
@@ -136,6 +161,8 @@ const rrBotName = (guild && guild.members && guild.members.me && (guild.members.
     <%# Every form on this page redirects back with ?success=/?error=, and nothing used to
         render them — a failed Repost looked exactly like a successful one. %>
     <div id="rrFlash" class="cf-notice" role="status" hidden></div>
+
+    <%- include('_rr-timezone-preset', { channels, guild }) %>
 
     <% if (rrPanels.length > 0) { %>
         <dl class="cf-kpis" aria-label="Reaction roles at a glance">
@@ -368,6 +395,50 @@ const rrBotName = (guild && guild.members && guild.members.me && (guild.members.
                             </select>
                         </div>
                     </div>
+                    <%# Author, title link, footer and the role-list switch (migration 515), folded away:
+                        most panels never need them. Links must be http(s); the server stores anything
+                        else as empty. %>
+                    <details class="rr-more" id="rrCreateMore">
+                        <summary>More embed options</summary>
+                        <div class="rr-more-body">
+                        <div class="rr-pair">
+                            <div class="rr-field">
+                                <label class="form-label" for="f-reaction-roles-author_name">Author <span class="rr-opt">(optional)</span></label>
+                                <input id="f-reaction-roles-author_name" type="text" name="author_name" class="form-control" maxlength="256" placeholder="Shown above the title">
+                            </div>
+                            <div class="rr-field">
+                                <label class="form-label" for="f-reaction-roles-author_icon_url">Author icon URL</label>
+                                <input id="f-reaction-roles-author_icon_url" type="url" name="author_icon_url" class="form-control" placeholder="https://" pattern="https?://\S+" title="An http:// or https:// link">
+                                <span class="form-text">Shown only with an author.</span>
+                            </div>
+                        </div>
+                        <div class="rr-field">
+                            <label class="form-label" for="f-reaction-roles-title_url">Title link <span class="rr-opt">(optional)</span></label>
+                            <input id="f-reaction-roles-title_url" type="url" name="title_url" class="form-control" placeholder="https://" pattern="https?://\S+" title="An http:// or https:// link">
+                            <span class="form-text">Makes the panel name a link.</span>
+                        </div>
+                        <div class="rr-pair">
+                            <div class="rr-field">
+                                <label class="form-label" for="f-reaction-roles-footer_text">Footer <span class="rr-opt">(optional)</span></label>
+                                <input id="f-reaction-roles-footer_text" type="text" name="footer_text" class="form-control" maxlength="2048">
+                            </div>
+                            <div class="rr-field">
+                                <label class="form-label" for="f-reaction-roles-footer_icon_url">Footer icon URL</label>
+                                <input id="f-reaction-roles-footer_icon_url" type="url" name="footer_icon_url" class="form-control" placeholder="https://" pattern="https?://\S+" title="An http:// or https:// link">
+                                <span class="form-text">Shown only with footer text.</span>
+                            </div>
+                        </div>
+                        <div class="rr-switch">
+                            <div>
+                                <label class="form-label" for="f-reaction-roles-show_role_list">List the roles in the embed</label>
+                                <span class="form-text" id="f-reaction-roles-show_role_list-desc">Adds an "Available Roles" field naming every role. Turn it off when your embed text already lists them.</span>
+                            </div>
+                            <%# A checkbox sends nothing when off, so the hidden 0 comes first and a ticked box's 1 wins. %>
+                            <input type="hidden" name="show_role_list" value="0">
+                            <input id="f-reaction-roles-show_role_list" type="checkbox" class="cf-switch" role="switch" name="show_role_list" value="1" aria-describedby="f-reaction-roles-show_role_list-desc" checked>
+                        </div>
+                        </div>
+                    </details>
                     <div class="rr-field rr-tpl" hidden>
                         <div class="rr-tpl-head">
                             <span class="form-label">Roles on this panel</span>
@@ -462,6 +533,46 @@ const rrBotName = (guild && guild.members && guild.members.me && (guild.members.
                         <input type="url" id="rrEditImage" class="form-control" placeholder="https://">
                     </div>
                 </div>
+                <%# Opened by openEditPanel() when the panel uses any of these. %>
+                <details class="rr-more" id="rrEditMore">
+                    <summary>More embed options</summary>
+                    <div class="rr-more-body">
+                    <div class="rr-pair">
+                        <div class="rr-field">
+                            <label class="form-label" for="rrEditAuthorName">Author <span class="rr-opt">(optional)</span></label>
+                            <input type="text" id="rrEditAuthorName" class="form-control" maxlength="256" placeholder="Shown above the title">
+                        </div>
+                        <div class="rr-field">
+                            <label class="form-label" for="rrEditAuthorIcon">Author icon URL</label>
+                            <input type="url" id="rrEditAuthorIcon" class="form-control" placeholder="https://">
+                            <span class="form-text">Shown only with an author.</span>
+                        </div>
+                    </div>
+                    <div class="rr-field">
+                        <label class="form-label" for="rrEditTitleUrl">Title link <span class="rr-opt">(optional)</span></label>
+                        <input type="url" id="rrEditTitleUrl" class="form-control" placeholder="https://">
+                        <span class="form-text">Makes the panel name a link.</span>
+                    </div>
+                    <div class="rr-pair">
+                        <div class="rr-field">
+                            <label class="form-label" for="rrEditFooterText">Footer <span class="rr-opt">(optional)</span></label>
+                            <input type="text" id="rrEditFooterText" class="form-control" maxlength="2048">
+                        </div>
+                        <div class="rr-field">
+                            <label class="form-label" for="rrEditFooterIcon">Footer icon URL</label>
+                            <input type="url" id="rrEditFooterIcon" class="form-control" placeholder="https://">
+                            <span class="form-text">Shown only with footer text.</span>
+                        </div>
+                    </div>
+                    <div class="rr-switch">
+                        <div>
+                            <label class="form-label" for="rrEditShowRoles">List the roles in the embed</label>
+                            <span class="form-text" id="rrEditShowRoles-desc">Adds an "Available Roles" field naming every role. Turn it off when your embed text already lists them.</span>
+                        </div>
+                        <input type="checkbox" id="rrEditShowRoles" class="cf-switch" role="switch" aria-describedby="rrEditShowRoles-desc" checked>
+                    </div>
+                    </div>
+                </details>
                 <div class="rr-field">
                     <span class="form-label">Preview</span>
                     <div class="rr-pv-slot rr-edit-pv"></div>
@@ -556,6 +667,20 @@ function rrEl(tag, props, ...kids) {
     return n;
 }
 
+// What the server could not save as typed (`ignored`), and the part of it that needs migration 515.
+function rrIgnoredNote(ignored, unsupported) {
+    if (!Array.isArray(ignored) || !ignored.length) return '';
+    const missing = new Set(Array.isArray(unsupported) ? unsupported : []);
+    const name = (k) => RR_LINK_LABELS[k] || k.replace(/_/g, ' ');
+    const links = ignored.filter(k => !missing.has(k));
+    let note = '';
+    if (links.length) note += ` Left empty because they are not http(s) links: ${links.map(name).join(', ')}.`;
+    if (missing.size) note += ` Not saved, because the database is not up to date yet: ${[...missing].map(name).join(', ')}.`;
+    return note;
+}
+const RR_LINK_LABELS = { author_icon_url: 'author icon', title_url: 'title link', footer_icon_url: 'footer icon', thumbnail_url: 'thumbnail', image_url: 'image',
+    author_name: 'author', footer_text: 'footer', show_role_list: 'role list switch' };
+
 // ── Redirect flash messages ──────────────────────────────────────────────────
 function rrFlash(text, ok) {
     const el = document.getElementById('rrFlash');
@@ -588,13 +713,16 @@ function rrFlash(text, ok) {
         delete_failed: 'Could not delete that panel.',
         remove_mapping_failed: 'Could not remove that mapping.',
         add_mapping_failed: 'Could not add that mapping.',
+        columns_unknown: 'Could not check the database, so the panel was not created. Try again in a moment.',
     };
 
     const key = success || error;
-    rrFlash(TEXT[key] || (success ? 'Done.' : `Something went wrong (${key}).`), !!success);
+    // The create form redirects with ?ignored=<columns> when something was not saved as typed.
+    const list = (name) => (params.get(name) || '').split(',').filter(Boolean);
+    rrFlash((TEXT[key] || (success ? 'Done.' : `Something went wrong (${key}).`)) + rrIgnoredNote(list('ignored'), list('unsupported')), !!success);
 
     // Drop the params so a refresh doesn't replay a stale banner.
-    params.delete('success'); params.delete('error'); params.delete('note');
+    params.delete('success'); params.delete('error'); params.delete('note'); params.delete('ignored'); params.delete('unsupported');
     history.replaceState({}, '', location.pathname + (params.toString() ? '?' + params : ''));
 })();
 
@@ -617,6 +745,13 @@ const RR_PANELS = <%- (JSON.stringify((reactionRolePanels || []).map(p => ({
     max_selections: p.max_selections || '',
     thumbnail_url: p.thumbnail_url || '',
     image_url: p.image_url || '',
+    author_name: p.author_name || '',
+    author_icon_url: p.author_icon_url || '',
+    title_url: p.title_url || '',
+    footer_text: p.footer_text || '',
+    footer_icon_url: p.footer_icon_url || '',
+    // Absent before migration 515: the role list was always shown.
+    show_role_list: !(p.show_role_list === 0 || p.show_role_list === '0' || p.show_role_list === false),
     posted: !!(p.message_id && p.message_id !== 'PENDING'),
     // Seeds the first paint of each panel's mapping list; every later change replaces it
     // with whatever the API returns, so the two can't disagree.
@@ -673,17 +808,24 @@ function rrUpdateStats() {
 }
 
 // ── Discord-style preview of a panel message ─────────────────────────────────
-// Mirrors core/reaction-role-manager.js buildPanelMessage: title, colour, text, the
-// "Available Roles" field, then buttons (5 per row), one dropdown, or reactions.
-// rows: [{ emoji, label, role }] where role is the role's display name.
+// Mirrors core/reaction-role-embed.js buildPanelEmbed: author, title (a link when set), colour,
+// text, the "Available Roles" field (unless turned off), image and footer, then buttons (5 per
+// row), one dropdown, or reactions. Icons are drawn as plain dots: the page never loads a
+// link someone typed. rows: [{ emoji, label, role }] where role is the role's display name.
+const rrIsLink = (v) => /^https?:\/\/\S+$/i.test(String(v || '').trim());
 function rrPreview(panel, rows) {
     const type = panel.interaction_type || 'button';
     const colour = /^#[0-9a-f]{6}$/i.test(panel.embed_color || '') ? panel.embed_color : '#a78bfa';
+    const author = String(panel.author_name || '').trim();
+    const footer = String(panel.footer_text || '').trim();
     const embed = rrEl('div', { className: 'rr-pv-embed' },
-        rrEl('div', { className: 'rr-pv-title', text: panel.panel_name || 'Panel name' }),
+        author ? rrEl('div', { className: 'rr-pv-embed-author' },
+            rrIsLink(panel.author_icon_url) ? rrEl('span', { className: 'rr-pv-icon', 'aria-hidden': 'true' }) : null,
+            rrEl('span', { text: author })) : null,
+        rrEl('div', { className: 'rr-pv-title' + (rrIsLink(panel.title_url) ? ' is-link' : ''), text: panel.panel_name || 'Panel name' }),
         panel.description ? rrEl('div', { className: 'rr-pv-desc', text: panel.description }) : null);
     embed.style.setProperty('--rr-pv-colour', colour);
-    if (rows.length) {
+    if (rows.length && panel.show_role_list !== false) {
         const field = rrEl('div', { className: 'rr-pv-field' }, rrEl('div', { className: 'rr-pv-field-name', text: 'Available Roles' }));
         rows.forEach(r => field.appendChild(rrEl('div', { className: 'rr-pv-line' },
             (type === 'reaction' ? (r.emoji || '▪️') + ' — ' : '▪️ '),
@@ -691,6 +833,9 @@ function rrPreview(panel, rows) {
         embed.appendChild(field);
     }
     if (panel.image_url) embed.appendChild(rrEl('div', { className: 'rr-pv-img', text: 'Image' }));
+    if (footer) embed.appendChild(rrEl('div', { className: 'rr-pv-footer' },
+        rrIsLink(panel.footer_icon_url) ? rrEl('span', { className: 'rr-pv-icon', 'aria-hidden': 'true' }) : null,
+        rrEl('span', { text: footer })));
 
     let controls = null;
     if (!rows.length) {
@@ -961,12 +1106,23 @@ const RR_NEW = '__new__';
         });
     }
 
+    // Author, title link, footer and the role-list switch, as the API and the preview take them.
+    const embedExtras = () => ({
+        author_name: f('f-reaction-roles-author_name').value,
+        author_icon_url: f('f-reaction-roles-author_icon_url').value,
+        title_url: f('f-reaction-roles-title_url').value,
+        footer_text: f('f-reaction-roles-footer_text').value,
+        footer_icon_url: f('f-reaction-roles-footer_icon_url').value,
+        show_role_list: f('f-reaction-roles-show_role_list').checked,
+    });
+
     function draw() {
         const panel = {
             panel_name: f('f-reaction-roles-panel_name').value.trim(),
             description: f('f-reaction-roles-description').value,
             embed_color: f('f-reaction-roles-embed_color').value,
             interaction_type: type(),
+            ...embedExtras(),
         };
         const isButton = type() === 'button';
         rowsBox.querySelectorAll('.rr-tpl-row').forEach(row => {
@@ -995,8 +1151,11 @@ const RR_NEW = '__new__';
 
     modal.querySelectorAll('.rr-tpl-btn').forEach(b => b.addEventListener('click', () => choose(b.value)));
     modal.querySelector('.rr-tpl-add').addEventListener('click', () => { addRow('', '', null, tpl ? tpl.style : 'primary'); draw(); rowsBox.lastElementChild.querySelector('.rr-tpl-label').focus(); });
-    ['f-reaction-roles-panel_name', 'f-reaction-roles-description', 'f-reaction-roles-embed_color'].forEach(id => f(id).addEventListener('input', draw));
+    ['f-reaction-roles-panel_name', 'f-reaction-roles-description', 'f-reaction-roles-embed_color',
+     'f-reaction-roles-author_name', 'f-reaction-roles-author_icon_url', 'f-reaction-roles-title_url',
+     'f-reaction-roles-footer_text', 'f-reaction-roles-footer_icon_url'].forEach(id => f(id).addEventListener('input', draw));
     f('f-reaction-roles-interaction_type').addEventListener('change', draw);
+    f('f-reaction-roles-show_role_list').addEventListener('change', draw);
     modal.addEventListener('show.bs.modal', draw);
     draw();
 
@@ -1006,6 +1165,13 @@ const RR_NEW = '__new__';
         status.hidden = false;
         submit.disabled = false;
     }
+
+    // A link the browser rejects may sit in the folded "More embed options": open it so the
+    // browser can point at the field instead of silently refusing to submit.
+    form.addEventListener('invalid', (e) => {
+        const more = e.target.closest('details');
+        if (more) more.open = true;
+    }, true);
 
     // A blank panel posts the form as before. A template creates any missing roles, then the
     // panel with all its roles, through the API.
@@ -1048,6 +1214,8 @@ const RR_NEW = '__new__';
                 panel_mode: f('f-reaction-roles-panel_mode').value,
                 interaction_type: t,
                 max_selections: 0,
+                ...embedExtras(),
+                show_role_list: f('f-reaction-roles-show_role_list').checked ? 1 : 0,
                 mappings: list.map(r => ({
                     role_id: r.roleId === RR_NEW ? idByName[r.label.toLowerCase()] : r.roleId,
                     emoji_id: r.emoji || null,
@@ -1056,8 +1224,9 @@ const RR_NEW = '__new__';
                     button_style: t === 'button' ? r.style : 'primary',
                 })),
             };
-            await rrRequest(`/api/guilds/${RR_GUILD_ID}/reaction-roles/panels`, { method: 'POST', body: JSON.stringify(body) });
-            location.href = `/manage/${RR_GUILD_ID}?page=reaction-roles&success=panel_created`;
+            const made = await rrRequest(`/api/guilds/${RR_GUILD_ID}/reaction-roles/panels`, { method: 'POST', body: JSON.stringify(body) });
+            const q = (name, v) => (Array.isArray(v) && v.length ? `&${name}=${encodeURIComponent(v.join(','))}` : '');
+            location.href = `/manage/${RR_GUILD_ID}?page=reaction-roles&success=panel_created${q('ignored', made.ignored)}${q('unsupported', made.unsupported)}`;
         } catch (err) {
             fail(err.message);
         }
@@ -1078,6 +1247,19 @@ function rrEditPanelValues() {
         interaction_type: document.getElementById('rrEditType').value,
         placeholder_text: document.getElementById('rrEditPlaceholder').value,
         image_url: document.getElementById('rrEditImage').value,
+        ...rrEditEmbedExtras(),
+    };
+}
+// Author, title link, footer and the role-list switch (migration 515).
+function rrEditEmbedExtras() {
+    const v = (id) => document.getElementById(id).value;
+    return {
+        author_name: v('rrEditAuthorName'),
+        author_icon_url: v('rrEditAuthorIcon'),
+        title_url: v('rrEditTitleUrl'),
+        footer_text: v('rrEditFooterText'),
+        footer_icon_url: v('rrEditFooterIcon'),
+        show_role_list: document.getElementById('rrEditShowRoles').checked,
     };
 }
 function rrDrawEditPreview() {
@@ -1102,6 +1284,15 @@ function openEditPanel(panelId) {
     document.getElementById('rrEditMaxSelections').value = panel.max_selections;
     document.getElementById('rrEditThumbnail').value = panel.thumbnail_url;
     document.getElementById('rrEditImage').value = panel.image_url;
+    document.getElementById('rrEditAuthorName').value = panel.author_name;
+    document.getElementById('rrEditAuthorIcon').value = panel.author_icon_url;
+    document.getElementById('rrEditTitleUrl').value = panel.title_url;
+    document.getElementById('rrEditFooterText').value = panel.footer_text;
+    document.getElementById('rrEditFooterIcon').value = panel.footer_icon_url;
+    document.getElementById('rrEditShowRoles').checked = panel.show_role_list !== false;
+    // Folded away unless this panel already uses one of them.
+    document.getElementById('rrEditMore').open = panel.show_role_list === false
+        || ['author_name', 'author_icon_url', 'title_url', 'footer_text', 'footer_icon_url'].some(k => String(panel[k] || '').trim());
     document.getElementById('rrEditChannelHelp').textContent = panel.posted
         ? 'Moving a posted panel deletes the old message; you then post it fresh in the new channel.'
         : 'This panel has not been posted yet, so changing the channel just changes where it will go.';
@@ -1116,10 +1307,13 @@ function openEditPanel(panelId) {
 document.addEventListener('DOMContentLoaded', function () {
     const typeSel = document.getElementById('rrEditType');
     if (typeSel) typeSel.addEventListener('change', () => { rrToggleSelectFields(); rrDrawEditPreview(); });
-    ['rrEditPanelName', 'rrEditDescription', 'rrEditColor', 'rrEditPlaceholder', 'rrEditImage'].forEach(id => {
+    ['rrEditPanelName', 'rrEditDescription', 'rrEditColor', 'rrEditPlaceholder', 'rrEditImage',
+     'rrEditAuthorName', 'rrEditAuthorIcon', 'rrEditTitleUrl', 'rrEditFooterText', 'rrEditFooterIcon'].forEach(id => {
         const n = document.getElementById(id);
         if (n) n.addEventListener('input', rrDrawEditPreview);
     });
+    const showRoles = document.getElementById('rrEditShowRoles');
+    if (showRoles) showRoles.addEventListener('change', rrDrawEditPreview);
 
     const saveBtn = document.getElementById('rrEditSave');
     if (!saveBtn) return;
@@ -1144,8 +1338,17 @@ document.addEventListener('DOMContentLoaded', function () {
             placeholder_text: document.getElementById('rrEditPlaceholder').value,
             max_selections: maxRaw === '' ? 0 : parseInt(maxRaw, 10) || 0,
             thumbnail_url: document.getElementById('rrEditThumbnail').value,
-            image_url: document.getElementById('rrEditImage').value
+            image_url: document.getElementById('rrEditImage').value,
+            ...rrEditEmbedExtras(),
         };
+        body.show_role_list = body.show_role_list ? 1 : 0;
+        // The server stores a link that is not http(s) as empty; say so before saving instead.
+        const badLink = ['thumbnail_url', 'image_url', 'author_icon_url', 'title_url', 'footer_icon_url'].find(k => body[k].trim() && !rrIsLink(body[k]));
+        if (badLink) {
+            status.hidden = false; status.className = 'cf-notice is-bad';
+            status.textContent = `The ${RR_LINK_LABELS[badLink]} must be a link starting with http:// or https://.`;
+            return;
+        }
 
         saveBtn.disabled = true;
         const original = saveBtn.textContent;
@@ -1170,7 +1373,9 @@ document.addEventListener('DOMContentLoaded', function () {
                 no_mappings: ['warn', 'Saved, but this panel has no roles yet, so there is nothing to show.'],
                 failed: ['warn', 'Saved, but refreshing the posted message failed. Check the bot logs, then try Repost.']
             };
-            const [cls, text] = outcomes[data.liveMessage] || ['ok', 'Saved.'];
+            let [cls, text] = outcomes[data.liveMessage] || ['ok', 'Saved.'];
+            text += rrIgnoredNote(data.ignored, data.unsupported);
+            if (Array.isArray(data.ignored) && data.ignored.length) cls = 'warn';
             status.className = 'cf-notice ' + ({ ok: 'is-ok', warn: 'is-warn' }[cls] || 'is-info');
             status.textContent = text + ' Reloading…';
             setTimeout(() => window.location.reload(), 1600);

@@ -63,7 +63,10 @@ export const DOWNLOAD_FILE = /^\/downloads\/studio\/[^/?#]+$/;
 // Studio Web part 2 (2026-11-22): the overlay pages and editors (/stream/bot/overlays, /studio/web/alerts/:id and
 // /studio/web/layout/:id) and the Community pages (media share and games state) read the same live state, so a connected
 // overlay showed "Not open in OBS"; they go to the bot process too. The hub's list pages read /stream/bot/api.
-export const BOT_ONLY = /^\/(?:(webhooks?|api\/webhooks?|twitch\/eventsub|eventsub|kick\/webhook|kofi|ko-fi|fourthwall\/webhook|throne|interactions|socket\.io|cfx|cah|stream\/bot\/(ws|hook|api|overlay|overlays|community|widget-frame|deck|dock|devices|automations|connections)|studio\/web\/(alerts|layout)\/[^/]+)(\/|$)|stream\/bot\/?$)/;
+// Watch Together and Greenhouse, the Discord Activities (/activity, 2026-11-25): a watch session lives in the memory of
+// the process that made it (core/activities/watch/registry.js), so with two cf-dashboard workers every other playlist
+// or segment request answered 410 "gone" and the player looped on "Reconnecting to the film".
+export const BOT_ONLY = /^\/(?:(webhooks?|api\/webhooks?|twitch\/eventsub|eventsub|kick\/webhook|kofi|ko-fi|fourthwall\/webhook|throne|interactions|socket\.io|cfx|cah|activity|stream\/bot\/(ws|hook|api|overlay|overlays|community|widget-frame|deck|dock|devices|automations|connections)|studio\/web\/(alerts|layout)\/[^/]+)(\/|$)|stream\/bot\/?$)/;
 /** "prefix,prefix" (or "*" for every route that is not BOT_ONLY) -> matcher */
 export function parseDashRoutes(spec) {
     const list = String(spec || '').split(',').map((s) => s.trim()).filter(Boolean);

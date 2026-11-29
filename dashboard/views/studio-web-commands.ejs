@@ -11,6 +11,7 @@
     <link rel="stylesheet" href="/css/cf-settings.css">
     <link rel="stylesheet" href="/css/studio-web.css">
     <link rel="stylesheet" href="/css/studio-web-basics.css">
+    <link rel="stylesheet" href="/css/studio-web-wave-h.css">
 </head>
 <%- include('partials/studio-web-page-open', { current: 'commands', swTitle: 'Commands',
 
@@ -89,4 +90,53 @@
     </section>
     </form>
 
+    <%# Wave H (#44, #45, #46): your own commands, their options, chat editing and the variables (/js/studio-web/commands-own.js). %>
+    <section class="cf-section" aria-labelledby="swo-title" id="swo">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="swo-title">Your own commands</h2>
+            <p class="cf-section-desc">Commands you write yourself, for Twitch and Kick chat. Each can answer as a reply, with an @mention or in a whisper, work only while live or offline, end on a date, or wait until several viewers type it.</p></div>
+            <div class="cf-section-actions"><select id="swo-channel" aria-label="Channel"></select></div></header>
+        <div class="cf-rows">
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="swo-chat-edit">Edit commands from chat</label>
+                <p class="cf-row-desc">!addcmd !name reply, !editcmd !name new reply, !delcmd !name, !cmd on|off !name. Flags go before the reply: cd=30 role=mods reply=mention when=live expires=2026-12-31 crowd=5/60. Every change is in the activity log.</p></div>
+                <div class="cf-row-control"><select id="swo-chat-edit">
+                    <option value="off">Nobody (off)</option><option value="mods">Moderators and you</option><option value="broadcaster">Only you</option>
+                </select></div></div>
+        </div>
+        <div class="sw-table-wrap"><table class="sw-table">
+            <thead><tr><th scope="col">Command</th><th scope="col">Reply</th><th scope="col">Options</th><th scope="col">On</th><th scope="col"><span class="visually-hidden">Actions</span></th></tr></thead>
+            <tbody id="swo-rows"></tbody>
+        </table></div>
+        <div id="swo-state"></div>
+        <form id="swo-form" novalidate>
+        <div class="cf-rows">
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="swo-name">Name</label><p class="cf-row-desc">Pick a row's Edit to change it, or type a new name.</p></div>
+                <div class="cf-row-control"><div class="cf-input-unit sw-prefixed"><span class="cf-unit">!</span><input type="text" id="swo-name" maxlength="50" spellcheck="false" autocomplete="off"></div></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="swo-response">Reply</label><p class="cf-row-desc">Up to 500 characters. Variables are listed below.</p></div>
+                <div class="cf-row-control"><textarea id="swo-response" maxlength="500" rows="3"></textarea></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="swo-cooldown">Cooldown</label></div>
+                <div class="cf-row-control swh-cmd-opts"><div class="cf-input-unit"><input type="number" id="swo-cooldown" min="0" max="3600" value="5"><span class="cf-unit">seconds</span></div>
+                    <label class="cf-inline"><input type="checkbox" id="swo-mod"> Moderators only</label></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="swo-reply">Answers</label></div>
+                <div class="cf-row-control swh-cmd-opts"><select id="swo-reply">
+                    <option value="plain">In chat</option><option value="reply">As a reply to the viewer</option><option value="mention">With an @mention</option><option value="whisper">In a whisper (Twitch; else @mention)</option>
+                </select><select id="swo-when" aria-label="When it works">
+                    <option value="any">Always</option><option value="live">Only while live</option><option value="offline">Only while offline</option>
+                </select></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="swo-expires">Ends on</label><p class="cf-row-desc">Leave empty to keep it.</p></div>
+                <div class="cf-row-control swh-cmd-opts"><input type="date" id="swo-expires"><select id="swo-on-expiry" aria-label="At the end date">
+                    <option value="off">then switch it off</option><option value="delete">then delete it</option></select></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="swo-crowd">Fires after</label><p class="cf-row-desc">0 answers at once. Otherwise that many different viewers must type it within the window.</p></div>
+                <div class="cf-row-control swh-cmd-opts"><div class="cf-input-unit"><input type="number" id="swo-crowd" min="0" max="50" value="0"><span class="cf-unit">viewers</span></div>
+                    <div class="cf-input-unit"><input type="number" id="swo-crowd-s" min="5" max="600" value="60" aria-label="Window"><span class="cf-unit">seconds</span></div></div></div>
+        </div>
+        <div class="cf-section-foot">
+            <span class="cf-status-line" id="swo-status" role="status" aria-live="polite"></span>
+            <button type="reset" class="btn btn-secondary">Clear</button>
+            <button type="submit" class="btn btn-primary">Save command</button>
+        </div>
+        </form>
+        <details class="cf-expand"><summary>Variables you can use in a reply</summary><dl class="swh-vars" id="swo-vars"></dl></details>
+    </section>
+
+<script src="/js/studio-web/commands-own.js" defer></script>
 <%- include('partials/studio-web-page-close', { swScript: 'commands.js' }) %>

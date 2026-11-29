@@ -30,7 +30,7 @@
  *                                       Every hook is optional: types[], bind(svc) (svc = { forProfile, all, sendAll, invalidate,
  *                                       entry }), pageConfig(o, cfg), initialState(o), onAttach(entry, client, { preview }),
  *                                       onEvent(profileId, ev), wantsChat(), onChat(profileId, r), test(o) (frames sent as 'ext'),
- *                                       stale(profileId), tick() (every 5 s), stop(). A hook that throws never breaks the service.
+ *                                       stale(profileId), tick() (every 5 s), stop(), onGoal(pid, goal, before) (Wave D). A hook that throws never breaks the service.
  *
  * Widgets (widgets.js holds their rules): train (Twitch hype train bar and a sub train across Twitch, Kick and YouTube),
  * tipjar (a running total kept in the overlay's state like a goal, reset when the stream goes live), credits (this stream's
@@ -391,7 +391,11 @@ export function createOverlayService({
         }
         return out;
     }
-    const goalView = (o, current) => ({ title: o.config.title, current: Math.round(current * 100) / 100, target: o.config.target, metric: o.config.metric });
+    // Wave D (#59): a goal's tiers, each marked reached or not (the bar draws them; core/stream-bot/media runs their automations).
+    const goalView = (o, current) => {
+        const tiers = (Array.isArray(o.config.tiers) ? o.config.tiers : []).map((t) => ({ at: Number(t.at), label: String(t.label || ''), reached: current >= Number(t.at) }));
+        return { title: o.config.title, current: Math.round(current * 100) / 100, target: o.config.target, metric: o.config.metric, ...(tiers.length ? { tiers } : {}) };
+    };
     async function counterValue(o) {
         const v = await store.variableStore.get(o.profileId, 'server', o.config.key).catch(() => null);
         return v == null ? '0' : String(v).slice(0, 60);
@@ -675,6 +679,7 @@ export function createOverlayService({
         const list = await goalsFor(Number(profileId));
         const g = list.find((x) => x.id === Number(overlayId));
         if (!g) return { ok: false, error: 'that goal overlay no longer exists' };
+        const before = g.current;
         g.current = Math.max(0, Math.min(1e12, mode === 'set' ? n : g.current + n));
         g.current = Math.round(g.current * 100) / 100;
         const e = entries.get(g.id);
@@ -682,6 +687,7 @@ export function createOverlayService({
         persistGoal(Number(profileId), g);
         pushGoal(g);
         await pushGoalLabels(profileId);
+        callAll('onGoal', Number(profileId), { id: g.id, config: g.config, current: g.current }, before);   // Wave D: goal tiers
         return { ok: true, current: g.current, target: g.config.target };
     }
 

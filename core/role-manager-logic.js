@@ -51,6 +51,91 @@ export function canManageRole(role, { guildId, botTop, actor }) {
     return { ok: true };
 }
 
+/** Discord's own order, top first: higher RAW position first; equal raw positions sort the older (lower) id higher. */
+function byDiscordOrder(a, b) {
+    if (a.rawPosition !== b.rawPosition) return b.rawPosition - a.rawPosition;
+    const x = BigInt(a.id), y = BigInt(b.id);
+    return x < y ? -1 : x > y ? 1 : 0;
+}
+
+/**
+ * The order (ids, top to bottom) Discord would show after applying `moves` to the raw positions.
+ * @param {Array<{id:string, rawPosition:number}>} live
+ * @param {Array<{id:string, position:number}>} moves
+ */
+export function simulateRolePositions(live, moves) {
+    const next = new Map(moves.map(m => [m.id, m.position]));
+    return live.map(r => ({ id: r.id, rawPosition: next.has(r.id) ? next.get(r.id) : r.rawPosition }))
+        .sort(byDiscordOrder).map(r => r.id);
+}
+
+export const ORDER_NO_ROOM = "Discord has several of these roles stored at the same position and there's no room under the bot's role to renumber them. Move the bot's role higher in Server Settings → Roles, then try again.";
+export const ORDER_NOT_EXACT = "Discord wouldn't keep that order exactly, so nothing was saved. Reload the page and try again.";
+
+/**
+ * Turn a requested role order (every role id, top to bottom) into the raw position changes to send to
+ * Discord in one PATCH /guilds/{id}/roles.
+ *
+ * discord.js 14's role.position is a computed rank; role.rawPosition is what Discord stores, and ties
+ * are common (many roles at raw 1). So the plan works on rawPosition: every role below the bot's
+ * highest role (except @everyone) gets the value m - j (j = its index among the m roles other than
+ * @everyone in the requested order, so the lowest gets 1) when its raw value differs, including managed
+ * roles and roles above the actor, which keep their place. Sending only the moved roles would mix new values with old tied ones and could lift a role above the actor's own.
+ * Nothing at or above the bot's highest role is ever in the body (the bot can't sort those). Before
+ * returning, the result is simulated the way Discord sorts and must equal the requested order exactly.
+ *
+ * @everyone (raw 0) never moves and is left out of every comparison: guilds with other roles at raw 0 have
+ * it above those in Discord's order, so the body may carry it anywhere.
+ *
+ * Refuses: a malformed list (400), a stale or partial one, or a `base` (the order the page loaded) that is
+ * not Discord's order now (409), a moved role that canManageRole() locks (403; locked roles are compared by
+ * their place among the roles other than @everyone), no room under the bot's raw position, or a simulated
+ * result that differs (422).
+ * @param {Array<{id:string, name:string, position:number, rawPosition:number, managed:boolean}>} live
+ *        every role incl. @everyone; position = discord.js computed rank (for canManageRole), rawPosition = Discord's value
+ * @param {unknown} order requested ids, top to bottom (untrusted request body)
+ * @param {{guildId:string, botTop:number, actor:{ownerOrBypass:boolean, top:number}}} ctx botTop is the computed rank
+ * @param {unknown} base the live order (ids, top to bottom) the request was built on (untrusted request body)
+ * @returns {{ ok: true, moves: Array<{id:string, position:number}> } | { ok: false, status: number, error: string }}
+ */
+export function planRoleOrder(live, order, ctx, base) {
+    if (!Array.isArray(order) || !order.every(id => typeof id === 'string') || new Set(order).size !== order.length) {
+        return { ok: false, status: 400, error: 'Send the full role order.' };
+    }
+    const byId = new Map(live.map(r => [r.id, r]));
+    const stale = { ok: false, status: 409, error: 'Roles changed in Discord — reload the page and try again.' };
+    if (order.length !== byId.size || !order.every(id => byId.has(id))) return stale;
+    const liveOrder = [...live].sort(byDiscordOrder);
+    if (!byId.has(ctx.guildId)) return stale;
+    if (!Array.isArray(base) || base.length !== liveOrder.length || !liveOrder.every((r, i) => r.id === base[i])) return stale;
+    // @everyone never moves (raw 0) and may sit anywhere in Discord's order: roles at raw 0 rank below it. So every
+    // check below works on the other roles only; where the body puts @everyone is ignored.
+    const want = order.filter(id => id !== ctx.guildId);
+    const liveRest = liveOrder.filter(r => r.id !== ctx.guildId);
+    const liveIndex = new Map(liveRest.map((r, i) => [r.id, i]));
+    for (let j = 0; j < want.length; j++) {
+        const role = byId.get(want[j]);
+        const check = canManageRole(role, ctx);
+        if (!check.ok && liveIndex.get(role.id) !== j) return { ok: false, status: 403, error: `"${role.name}" can't be moved: ${check.reason}` };
+    }
+    // The bot's highest role has rank ctx.botTop, i.e. this index of Discord's full order (top first). Everything
+    // under it in the requested order is numbered m, m-1 ... 1 from the bottom (above @everyone's 0).
+    const botRole = liveOrder[liveOrder.length - 1 - ctx.botTop];
+    const botJ = botRole && botRole.id !== ctx.guildId ? want.indexOf(botRole.id) : want.length;
+    const botRaw = botJ < want.length ? botRole.rawPosition : 0;
+    const m = want.length;
+    const moves = [];
+    for (let j = botJ + 1; j < m; j++) {
+        const role = byId.get(want[j]);
+        const position = m - j;
+        if (position !== role.rawPosition) moves.push({ id: role.id, position });
+    }
+    if (moves.some(mv => mv.position >= botRaw)) return { ok: false, status: 422, error: ORDER_NO_ROOM };
+    const result = simulateRolePositions(live, moves).filter(id => id !== ctx.guildId);
+    if (!result.every((id, j) => id === want[j])) return { ok: false, status: 422, error: ORDER_NOT_EXACT };
+    return { ok: true, moves };
+}
+
 /** Names of the KEY_PERMISSIONS set in a permission bitfield (bigint or string). */
 export function keyPermissions(bits) {
     let value;

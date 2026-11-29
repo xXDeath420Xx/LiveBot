@@ -113,11 +113,19 @@ test('segmenter: brief dips do not split a phrase; long talk is cut at maxSpeech
 
 test('segmenter: sound the model only half believes is a voice (music, a jingle) is dropped as unclear', () => {
     const seg = createSegmenter();
-    const out = run(seg, [...Array(30).fill(0.65), ...Array(12).fill(0.02)]);
+    const out = run(seg, [...Array(30).fill(0.55), ...Array(12).fill(0.02)]);
     assert.equal(out.length, 1);
     assert.equal(out[0].type, 'unclear');
     const strict = createSegmenter({ minMeanProb: 0 });
-    assert.equal(run(strict, [...Array(30).fill(0.65), ...Array(12).fill(0.02)])[0].type, 'segment', 'the gate is a setting');
+    assert.equal(run(strict, [...Array(30).fill(0.55), ...Array(12).fill(0.02)])[0].type, 'segment', 'the gate is a setting');
+});
+
+test('segmenter (0.2.27): a real voice the model is 70% sure of is speech (the 0.8 gate dropped it)', () => {
+    assert.equal(createSegmenter().options.minMeanProb, 0.65);
+    const out = run(createSegmenter(), [...Array(30).fill(0.7), ...Array(12).fill(0.02)]);
+    assert.equal(out[0].type, 'segment');
+    const old = createSegmenter({ minMeanProb: 0.8 });
+    assert.equal(run(old, [...Array(30).fill(0.7), ...Array(12).fill(0.02)])[0].type, 'unclear');
 });
 
 // ── the real Silero model ──

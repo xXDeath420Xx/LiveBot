@@ -1,0 +1,1 @@
+{"streamelements":{"commands":[{"_id":"c9","command":"uptime2","reply":"Live for ${uptime}","cooldown":{"user":0,"global":10},"accessLevel":100,"enabled":true}],"points":{"users":[{"username":"mossfern","points":100}]}}}

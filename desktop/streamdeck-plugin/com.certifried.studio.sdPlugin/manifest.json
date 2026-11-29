@@ -1,9 +1,9 @@
 {
   "$schema": "https://schemas.elgato.com/streamdeck/plugins/manifest.json",
   "Name": "CertiFried",
-  "Version": "0.2.6.0",
+  "Version": "0.2.23.0",
   "Author": "CertiFried",
-  "Description": "Control CertiFried Studio from Stream Deck: run automations, switch OBS scenes, show or hide sources, mute inputs, change counters, play sounds and apply light presets.",
+  "Description": "Control CertiFried Studio from Stream Deck: run automations, switch OBS scenes, show or hide sources, mute inputs, change counters, play sounds, apply light presets, control text to speech and show, hide or reload overlays.",
   "URL": "https://certifriedmultitool.com/downloads/studio",
   "Category": "CertiFried",
   "CategoryIcon": "imgs/plugin/category",
@@ -169,6 +169,42 @@
       "States": [
         {
           "Image": "imgs/actions/light-preset/key",
+          "TitleAlignment": "bottom",
+          "FontSize": 10
+        }
+      ]
+    },
+    {
+      "Name": "Text to speech",
+      "UUID": "com.certifried.studio.tts",
+      "Icon": "imgs/actions/tts/icon",
+      "Tooltip": "Pauses, skips, mutes, clears or replays the CertiFried text to speech queue, or sets its volume.",
+      "PropertyInspectorPath": "ui/tts.html",
+      "Controllers": [
+        "Keypad"
+      ],
+      "SupportedInMultiActions": true,
+      "States": [
+        {
+          "Image": "imgs/actions/tts/key",
+          "TitleAlignment": "bottom",
+          "FontSize": 10
+        }
+      ]
+    },
+    {
+      "Name": "Overlay",
+      "UUID": "com.certifried.studio.overlay",
+      "Icon": "imgs/actions/overlay/icon",
+      "Tooltip": "Hides, shows or reloads a CertiFried overlay in every place it is open.",
+      "PropertyInspectorPath": "ui/overlay.html",
+      "Controllers": [
+        "Keypad"
+      ],
+      "SupportedInMultiActions": true,
+      "States": [
+        {
+          "Image": "imgs/actions/overlay/key",
           "TitleAlignment": "bottom",
           "FontSize": 10
         }

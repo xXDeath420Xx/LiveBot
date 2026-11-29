@@ -90,6 +90,19 @@ def g_bulb(d, c, s):
     d.line((43 * s, 85 * s, 57 * s, 85 * s), fill=c, width=round(6 * s))
 
 
+def g_speech(d, c, s):
+    d.rounded_rectangle((14 * s, 20 * s, 86 * s, 66 * s), radius=round(12 * s), outline=c, width=round(6 * s))
+    d.polygon([(30 * s, 64 * s), (46 * s, 64 * s), (28 * s, 84 * s)], fill=c)
+    for x in (34, 50, 66):
+        d.ellipse(((x - 5) * s, 38 * s, (x + 5) * s, 48 * s), fill=c)
+
+
+def g_layers(d, c, s):
+    d.rounded_rectangle((14 * s, 30 * s, 72 * s, 78 * s), radius=round(6 * s), outline=c, width=round(6 * s))
+    d.line((28 * s, 22 * s, 86 * s, 22 * s), fill=c, width=round(6 * s))
+    d.line((86 * s, 22 * s, 86 * s, 64 * s), fill=c, width=round(6 * s))
+
+
 def g_cf(d, c, s):
     d.ellipse((12 * s, 12 * s, 88 * s, 88 * s), outline=c, width=round(8 * s))
     g_play(d, c, s)
@@ -127,10 +140,13 @@ def main():
         'counter': [('key', g_counter, DIM, {})],
         'play-sound': [('key', g_sound, GREEN, {})],
         'light-preset': [('key', g_bulb, GREEN, {})],
+        'tts': [('key', g_speech, GREEN, {})],
+        'overlay': [('key', g_layers, GREEN, {})],
     }
     list_glyph = {
         'run-automation': (g_play, {}), 'switch-scene': (g_scene, {}), 'toggle-source': (g_eye, {}),
         'mute-input': (g_mic, {}), 'counter': (g_counter_list, {}), 'play-sound': (g_sound, {}), 'light-preset': (g_bulb, {}),
+        'tts': (g_speech, {}), 'overlay': (g_layers, {}),
     }
     for name, states in actions.items():
         g, kw = list_glyph[name]

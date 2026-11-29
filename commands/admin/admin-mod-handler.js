@@ -6,8 +6,9 @@ import {
 import pool from '../../utils/db.js';
 import logger from '../../utils/logger.js';
 import {
-    logInfraction, sendModerationDm, protectedRoleFor, getModerationSettings, describeMinutes,
+    logInfraction, sendModerationDm, protectedRoleFor, getModerationSettings, describeMinutes, postPublicAction,
 } from '../../core/moderation-manager.js';
+import { caseRef } from '../../core/infraction-cases.js';
 import { MessageContextAdapter } from '../../core/message-context-adapter.js';
 import { parseTimeToSeconds, parseTimeToMs as parseDuration } from '../../utils/timeParser.js';
 import { isProtectedFromBanCommands } from '../../utils/owner-protection.js';
@@ -146,6 +147,8 @@ export async function handleBan(interaction) {
                 : `Successfully banned ${targetUser.tag}.`);
 
         await interaction.editReply({ embeds: [replyEmbed] });
+        // The public line (Moderation page, off by default); the confirmation above stays private.
+        await postPublicAction(interaction, 'ban', targetUser, reason, { durationText: duration ? describeMinutes(duration.minutes) : '' });
 
     } catch (error) {
         logger.error('[Ban Command] Error', { error: error.message, code: error.code, stack: error.stack });
@@ -237,6 +240,7 @@ export async function handleUnban(interaction) {
             .setDescription(`Successfully unbanned ${targetUser.tag}.`);
 
         await interaction.editReply({ embeds: [replyEmbed] });
+        await postPublicAction(interaction, 'unban', targetUser, reason);
 
     } catch (error) {
         logger.error('[Unban Command] Error', { error: error.message, stack: error.stack });
@@ -287,6 +291,7 @@ export async function handleKick(interaction) {
             .setDescription(`Successfully kicked ${targetUser.tag}.`);
 
         await interaction.editReply({ embeds: [replyEmbed] });
+        await postPublicAction(interaction, 'kick', targetUser, reason);
 
     } catch (error) {
         logger.error('[Kick Command] Error', { error: error.message, stack: error.stack });
@@ -359,6 +364,7 @@ export async function handleMute(interaction) {
             .setDescription(`Successfully muted ${targetUser.tag} for ${durationText}. Reason: ${reason || 'No reason given'}`);
 
         await interaction.editReply({ embeds: [replyEmbed] });
+        await postPublicAction(interaction, 'mute', targetUser, reason, { durationText });
 
     } catch (error) {
         logger.error('[Mute Command] Error', { error: error.message, stack: error.stack });
@@ -443,6 +449,7 @@ export async function handleWarn(interaction) {
         .setDescription(`Successfully warned ${targetUser.tag} for: ${reason}`);
 
     await interaction.editReply({ embeds: [replyEmbed] });
+    await postPublicAction(interaction, 'warn', targetUser, reason);
 }
 
 export async function handleClearInfractions(interaction) {
@@ -481,7 +488,7 @@ export async function handleHistory(interaction) {
     const targetUser = interaction.options.getUser('user');
 
     const [infractions] = await pool.execute(
-        'SELECT id, moderator_id, type, reason, created_at FROM infractions WHERE guild_id = ? AND user_id = ? ORDER BY created_at DESC LIMIT 10',
+        'SELECT id, case_number, moderator_id, type, reason, created_at FROM infractions WHERE guild_id = ? AND user_id = ? ORDER BY created_at DESC, id DESC LIMIT 10',
         [interaction.guild.id, targetUser.id]
     );
 
@@ -493,7 +500,7 @@ export async function handleHistory(interaction) {
         .setColor(themeColor(interaction.guildId, 'primary'))
         .setAuthor({ name: `Moderation History for ${targetUser.tag}`, iconURL: targetUser.displayAvatarURL() })
         .setDescription(infractions.map(inf =>
-            `**Case #${inf.id} | ${inf.type}** - <t:${Math.floor(new Date(inf.created_at).getTime() / 1000)}:R>\n` +
+            `**${caseRef(inf)} | ${inf.type}** - <t:${Math.floor(new Date(inf.created_at).getTime() / 1000)}:R>\n` +
             `**Moderator:** <@${inf.moderator_id}>\n` +
             `**Reason:** ${inf.reason}`
         ).join('\n\n'));

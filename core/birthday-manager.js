@@ -4,7 +4,8 @@ import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
 import configCache from '../utils/configCache.js';
 import {
-  validateBirthday, computeAge, dateIn, isoDate, birthdaysOn, nextBirthdayDate, BIRTHDAY_ZONE,
+  validateBirthday, computeAge, dateInZone, isoDate, birthdayZone, candidateDates, birthdaysDue,
+  upcomingCardsDue, daysUntilBirthday, signingLine, CARD_LEAD_DAYS,
 } from './birthday-helpers.js';
 import { themeColor } from './guild-theme.js';
 import { awardAchievement } from './achievement-hooks.js';
@@ -93,57 +94,83 @@ class BirthdayManager {
   }
 
   /**
-   * Check for birthdays today and announce them
-   * Supports multi-bot system - filters guilds by bot assignment
+   * The time zone each of these servers' birthdays follow (guild_settings.timezone, else New York).
+   * @returns {Promise<(guildId: string) => string>}
+   */
+  async zonesFor(guildIds) {
+    const ids = [...new Set(guildIds.map(String))];
+    const zones = new Map();
+    if (ids.length) {
+      const [rows] = await pool.query('SELECT guild_id, timezone FROM guild_settings WHERE guild_id IN (?)', [ids]);
+      for (const r of rows) zones.set(String(r.guild_id), birthdayZone(r.timezone));
+    }
+    return (guildId) => zones.get(String(guildId)) ?? birthdayZone(null);
+  }
+
+  /** The servers among `guildIds` with birthdays on (and, with `cards`, birthday cards not turned off). */
+  async enabledGuilds(guildIds, { cards = false } = {}) {
+    const ids = [...new Set(guildIds.map(String))];
+    if (!ids.length) return new Set();
+    const [rows] = await pool.query(
+      `SELECT guild_id FROM birthday_config WHERE enabled = 1 ${cards ? 'AND (cards_enabled IS NULL OR cards_enabled <> 0)' : ''} AND guild_id IN (?)`,
+      [ids]);
+    return new Set(rows.map(r => String(r.guild_id)));
+  }
+
+  /** SQL narrowing user_birthdays (alias ub) to the guilds this client serves; pushes its params. */
+  guildFilterFor(client, params) {
+    if (client.isDefaultBot) {
+      // Default bot handles guilds NOT assigned to any custom bot (COLLATE: the two tables differ).
+      return `AND ub.guild_id COLLATE utf8mb4_unicode_ci NOT IN (SELECT guild_id COLLATE utf8mb4_unicode_ci FROM guild_bot_mapping)`;
+    }
+    if (client.botId) {
+      params.push(client.botId);
+      return `AND ub.guild_id COLLATE utf8mb4_unicode_ci IN (SELECT guild_id COLLATE utf8mb4_unicode_ci FROM guild_bot_mapping WHERE bot_id = ?)`;
+    }
+    return '';
+  }
+
+  /**
+   * Announce the birthdays that are today in their own server's time zone and not yet announced for
+   * that date. Runs every 15 minutes (jobs/birthday-scheduler.js), so each server's announcements land
+   * at its local midnight (every real zone is a whole quarter-hour off UTC). A failed announcement is
+   * tried again an hour later, not every run.
    * @param {Client} client - The bot client to use (default or custom bot)
    */
-  async checkBirthdays(client = this.client) {
-    // The date in New York, where the daily run fires at midnight. The server clock is UTC, so
-    // between 00:00 and 05:00 UTC (a restart, say) its own date is already tomorrow's.
-    const today = dateIn(BIRTHDAY_ZONE);
-    const { month, day } = today;
-    const todayIso = isoDate(today);
-    const matches = birthdaysOn(today);
-
+  async checkBirthdays(client = this.client, now = new Date()) {
     const botInfo = client.isDefaultBot ? 'default bot' : `custom bot ${client.botId}`;
-    logger.info(`[BirthdayManager] Checking birthdays for ${month}/${day} (${botInfo})`);
-
     try {
-      // Build guild filter based on bot assignment to prevent race conditions
-      let guildFilter = '';
-      const params = [...matches.flatMap(d => [d.month, d.day]), todayIso];
-
-      if (client.isDefaultBot) {
-        // Default bot handles guilds NOT assigned to any custom bot
-        // Use COLLATE to prevent collation mismatch between tables
-        guildFilter = `AND guild_id COLLATE utf8mb4_unicode_ci NOT IN (SELECT guild_id COLLATE utf8mb4_unicode_ci FROM guild_bot_mapping)`;
-      } else if (client.botId) {
-        // Custom bot only handles its assigned guilds
-        guildFilter = `AND guild_id COLLATE utf8mb4_unicode_ci IN (SELECT guild_id COLLATE utf8mb4_unicode_ci FROM guild_bot_mapping WHERE bot_id = ?)`;
-        params.push(client.botId);
-      }
-
-      const [birthdays] = await pool.execute(
-        `SELECT user_id, guild_id FROM user_birthdays
-          WHERE (${matches.map(() => '(month = ? AND day = ?)').join(' OR ')})
-            AND (last_announced IS NULL OR last_announced < ?) ${guildFilter}`,
+      const dates = candidateDates(now, 0, 0);
+      const params = dates.flatMap(d => [d.month, d.day]);
+      const guildFilter = this.guildFilterFor(client, params);
+      const [rows] = await pool.execute(
+        `SELECT ub.user_id, ub.guild_id, ub.month, ub.day, ub.year,
+                DATE_FORMAT(ub.last_announced, '%Y-%m-%d') AS last_announced
+           FROM user_birthdays ub
+          WHERE (${dates.map(() => '(ub.month = ? AND ub.day = ?)').join(' OR ')}) ${guildFilter}`,
         params
       );
+      if (!rows.length) return;
 
-      if (birthdays.length === 0) {
-        logger.info(`[BirthdayManager] No birthdays today for ${botInfo}`);
-        return;
+      const enabled = await this.enabledGuilds(rows.map(r => r.guild_id));
+      const live = rows.filter(r => enabled.has(String(r.guild_id)));
+      if (!live.length) return;
+      const due = birthdaysDue(live, await this.zonesFor(live.map(r => r.guild_id)), now);
+      if (!due.length) return;
+
+      this.retryAfter ??= new Map();
+      logger.info(`[BirthdayManager] ${due.length} birthday(s) due for ${botInfo}`);
+      for (const row of due) {
+        const key = `${row.guild_id}:${row.user_id}:${row.dayIso}`;
+        if ((this.retryAfter.get(key) ?? 0) > now.getTime()) continue;
+        const guildClient = global.botManager?.getClientForGuild(row.guild_id) || client;
+        const posted = await this.announceBirthday(row.user_id, row.guild_id, guildClient, row.dayIso, row.today, row.year ?? null);
+        if (posted) this.retryAfter.delete(key);
+        else this.retryAfter.set(key, now.getTime() + 60 * 60 * 1000);
       }
-
-      logger.info(`[BirthdayManager] Found ${birthdays.length} birthdays today for ${botInfo}`);
-
-      for (const { user_id, guild_id } of birthdays) {
-        // Get the correct bot client for this guild
-        const guildClient = global.botManager?.getClientForGuild(guild_id) || client;
-        await this.announceBirthday(user_id, guild_id, guildClient, todayIso);
-      }
+      for (const [key, at] of this.retryAfter) if (at < now.getTime() - 2 * 24 * 60 * 60 * 1000) this.retryAfter.delete(key);
     } catch (error) {
-      logger.error(`[BirthdayManager] Error checking birthdays: ${error.message}`);
+      logger.error(`[BirthdayManager] Error checking birthdays (${botInfo}): ${error.message}`);
     }
   }
 
@@ -153,18 +180,24 @@ class BirthdayManager {
    * @param {string} guildId - The guild ID
    * @param {Client} guildClient - The bot client for this guild (supports multi-bot)
    */
-  async announceBirthday(userId, guildId, guildClient = this.client, dayIso = isoDate(dateIn(BIRTHDAY_ZONE))) {
+  async announceBirthday(userId, guildId, guildClient = this.client, dayIso = null, today = null, birthYear = undefined) {
     try {
+      // The server's own local date, unless the caller (checkBirthdays) already worked it out.
+      if (!today || !dayIso) {
+        const zoneOf = await this.zonesFor([guildId]);
+        today = dateInZone(zoneOf(guildId));
+        dayIso = isoDate(today);
+      }
       const guild = await guildClient.guilds.fetch(guildId).catch(() => null);
       if (!guild) {
         logger.warn(`[BirthdayManager] Guild ${guildId} not found`);
-        return;
+        return false;
       }
 
       const member = await guild.members.fetch(userId).catch(() => null);
       if (!member) {
         logger.warn(`[BirthdayManager] Member ${userId} not found in guild ${guildId}`);
-        return;
+        return false;
       }
 
       // Get birthday config (cached - 60s TTL)
@@ -179,7 +212,7 @@ class BirthdayManager {
 
       if (!config.enabled) {
         logger.info(`[BirthdayManager] Birthdays disabled for guild ${guildId}`);
-        return;
+        return false;
       }
 
       let channelId = config.announcement_channel_id;
@@ -187,24 +220,29 @@ class BirthdayManager {
       // If no announcement channel is configured, do NOT post anywhere
       if (!channelId) {
         logger.info(`[BirthdayManager] No announcement channel configured for guild ${guildId} — skipping`);
-        return;
+        return false;
       }
 
 
       const channel = await guild.channels.fetch(channelId).catch(() => null);
       if (!channel || !channel.isTextBased()) {
         logger.warn(`[BirthdayManager] Invalid channel ${channelId} for guild ${guildId}`);
-        return;
+        return false;
       }
 
-      // Look up the (optional) birth year to show age on the card.
+      // The (optional) birth year shows the age, counted from the server's local year: a 31 December
+      // birthday is not a year older because UTC has already reached 1 January.
       let age = null;
       try {
-        const [yrRows] = await pool.execute(
-          'SELECT year FROM user_birthdays WHERE user_id = ? AND guild_id = ?',
-          [userId, guildId]
-        );
-        age = computeAge(yrRows[0]?.year ?? null, new Date());
+        let year = birthYear;
+        if (year === undefined) {
+          const [yrRows] = await pool.execute(
+            'SELECT year FROM user_birthdays WHERE user_id = ? AND guild_id = ?',
+            [userId, guildId]
+          );
+          year = yrRows[0]?.year ?? null;
+        }
+        age = computeAge(year ?? null, new Date(today.year, 6, 1));
       } catch { /* age is optional — ignore lookup failure */ }
 
       // Create birthday embed
@@ -235,7 +273,7 @@ class BirthdayManager {
         }
       }
 
-      // Mark as announced for this (New York) day to prevent duplicates on restart
+      // Mark as announced for this server-local day to prevent duplicates on restart
       await pool.execute(
         'UPDATE user_birthdays SET last_announced = ?, birthday_role_given_at = IF(?, NOW(), birthday_role_given_at) WHERE user_id = ? AND guild_id = ?',
         [dayIso, roleGiven ? 1 : 0, userId, guildId]
@@ -247,59 +285,48 @@ class BirthdayManager {
 
       // Post the birthday card if one exists
       await this.postBirthdayCard(userId, guildId, channel, guildClient);
+      return true;
     } catch (error) {
       logger.error(`[BirthdayManager] Error announcing birthday: ${error.message}`);
+      return false;
     }
   }
 
   /**
-   * Create birthday cards for upcoming birthdays (14 days out)
+   * Open a birthday card for each birthday 1 to 14 days away, counted on its server's local date, and
+   * hide the card channel from that person until the card is delivered. Runs every 15 minutes with
+   * checkBirthdays; a card already open for the birthday is left alone.
    */
-  async createUpcomingCards(client) {
+  async createUpcomingCards(client, now = new Date()) {
     try {
       const baseUrl = (process.env.DASHBOARD_URL || 'https://certifriedmultitool.com').replace(/\/$/, '');
 
-      // Check all birthdays within the next 14 days (not just exactly 14 days out)
-      // This catches missed days from restarts, new bot installs, etc.
-      const today = new Date();
-      const datesToCheck = [];
-      for (let d = 1; d <= 14; d++) {
-        const check = new Date(today);
-        check.setDate(check.getDate() + d);
-        // 28 February in a common year also stands for the 29th.
-        datesToCheck.push(...birthdaysOn({ year: check.getFullYear(), month: check.getMonth() + 1, day: check.getDate() }));
-      }
-
-      // Build WHERE clause for all dates in the range
-      const dateConditions = datesToCheck.map(() => '(ub.month = ? AND ub.day = ?)').join(' OR ');
-      const dateParams = datesToCheck.flatMap(d => [d.month, d.day]);
-
-      // Build guild filter
-      let guildFilter = '';
-      const params = [...dateParams];
-      if (client.isDefaultBot) {
-        guildFilter = `AND ub.guild_id COLLATE utf8mb4_unicode_ci NOT IN (SELECT guild_id COLLATE utf8mb4_unicode_ci FROM guild_bot_mapping)`;
-      } else if (client.botId) {
-        guildFilter = `AND ub.guild_id COLLATE utf8mb4_unicode_ci IN (SELECT guild_id COLLATE utf8mb4_unicode_ci FROM guild_bot_mapping WHERE bot_id = ?)`;
-        params.push(client.botId);
-      }
-
-      const [upcoming] = await pool.execute(
+      // Every date that is 1 to 14 days ahead somewhere on earth; upcomingCardsDue decides per server.
+      const dates = candidateDates(now, 1, CARD_LEAD_DAYS);
+      const params = dates.flatMap(d => [d.month, d.day]);
+      const guildFilter = this.guildFilterFor(client, params);
+      const [rows] = await pool.execute(
         `SELECT ub.user_id, ub.guild_id, ub.month, ub.day FROM user_birthdays ub
-         WHERE (${dateConditions}) ${guildFilter}`,
+         WHERE (${dates.map(() => '(ub.month = ? AND ub.day = ?)').join(' OR ')}) ${guildFilter}`,
         params
       );
+      if (!rows.length) return;
+      const withCards = await this.enabledGuilds(rows.map(r => r.guild_id), { cards: true });
+      const live = rows.filter(r => withCards.has(String(r.guild_id)));
+      if (!live.length) return;
+      const upcoming = upcomingCardsDue(live, await this.zonesFor(live.map(r => r.guild_id)), now);
 
       for (const birthday of upcoming) {
-        // Check if card already exists for this year
+        // A card already open for this birthday. Only a recent one counts: a card that was never
+        // delivered (they left, say) must not block next year's card, nor be delivered in its place.
         const [existing] = await pool.execute(
-          'SELECT id FROM birthday_cards WHERE guild_id = ? AND user_id = ? AND birthday_month = ? AND birthday_day = ? AND is_posted = 0',
-          [birthday.guild_id, birthday.user_id, birthday.month, birthday.day]
+          'SELECT id FROM birthday_cards WHERE guild_id = ? AND user_id = ? AND birthday_month = ? AND birthday_day = ? AND is_posted = 0 AND created_at >= NOW() - INTERVAL ? DAY',
+          [birthday.guild_id, birthday.user_id, birthday.month, birthday.day, CARD_LEAD_DAYS + 2]
         );
 
         if (existing.length > 0) continue; // Already created
 
-        // Check if guild has birthday config enabled
+        // The server's birthday settings (enabled with cards on: checked above)
         const config = await configCache.get('birthday_config', birthday.guild_id, async () => {
           const [rows] = await pool.execute('SELECT * FROM birthday_config WHERE guild_id = ?', [birthday.guild_id]);
           return rows[0] || { enabled: false, announcement_channel_id: null, card_channel_id: null, birthday_role_id: null, cards_enabled: 0 };
@@ -352,7 +379,7 @@ class BirthdayManager {
         const cardUrl = `${baseUrl}/card/${shareToken}`;
         const embed = new EmbedBuilder()
           .setTitle(`🎂 ${member.displayName}'s Birthday is Coming Up!`)
-          .setDescription(`**${member.displayName}**'s birthday is in 14 days!\n\nSign their digital birthday card before the big day:`)
+          .setDescription(`${signingLine(member.displayName, birthday.daysUntil)}\n\nSign their digital birthday card before the big day:`)
           .setColor('#FF69B4')
           .setThumbnail(member.user.displayAvatarURL({ size: 256 }))
           .setFooter({ text: `${guild.name} • Birthday Cards` })
@@ -499,6 +526,8 @@ class BirthdayManager {
     }
 
     try {
+      const [before] = await pool.execute(
+        'SELECT month, day FROM user_birthdays WHERE user_id = ? AND guild_id = ?', [userId, guildId]);
       await pool.execute(
         `INSERT INTO user_birthdays (user_id, guild_id, month, day, year)
          VALUES (?, ?, ?, ?, ?)
@@ -506,12 +535,53 @@ class BirthdayManager {
         [userId, guildId, month, day, year ?? null]
       );
 
+      // A moved birthday closes the card opened for the old date (the next pass opens one for the new
+      // date if it is within 14 days). Changing only the year keeps it.
+      if (before[0] && (Number(before[0].month) !== month || Number(before[0].day) !== day)) {
+        await this.closeOpenCards(guildId, userId, { keep: { month, day } });
+      }
+
       logger.info(`[BirthdayManager] Set birthday for user ${userId} in guild ${guildId}: ${month}/${day}${year ? '/' + year : ''}`);
       return true;
     } catch (error) {
       logger.error(`[BirthdayManager] Error setting birthday: ${error.message}`);
       throw error;
     }
+  }
+
+  /**
+   * Close the birthday cards the bot opened for this member and has not delivered (those with a "sign
+   * the card" post; cards imported on the dashboard or made on the website are left alone), except one
+   * for `keep`'s date. Each one's post is deleted, the member gets the card channel back (only the
+   * configured card channel is ever hidden), and the card goes (its signatures cascade).
+   * @returns {Promise<number>} cards closed
+   */
+  async closeOpenCards(guildId, userId, { keep = null } = {}) {
+    const [cards] = await pool.execute(
+      `SELECT id, birthday_month, birthday_day, signing_channel_id, signing_message_id FROM birthday_cards
+        WHERE guild_id = ? AND user_id = ? AND is_posted = 0 AND signing_message_id IS NOT NULL`,
+      [guildId, userId]);
+    const stale = cards.filter(c => !(keep && Number(c.birthday_month) === keep.month && Number(c.birthday_day) === keep.day));
+    if (!stale.length) return 0;
+
+    const [[config]] = await pool.execute('SELECT card_channel_id FROM birthday_config WHERE guild_id = ?', [guildId]);
+    const client = global.botManager?.getClientForGuild?.(guildId) || this.client;
+    const guild = client?.guilds?.cache?.get(guildId) ?? null;
+    for (const card of stale) {
+      if (guild && card.signing_channel_id) {
+        const channel = await guild.channels.fetch(card.signing_channel_id).catch(() => null);
+        if (channel) {
+          const post = await channel.messages?.fetch(card.signing_message_id).catch(() => null);
+          await post?.delete().catch(() => {});
+          if (config?.card_channel_id && card.signing_channel_id === config.card_channel_id) {
+            await channel.permissionOverwrites?.delete(userId, 'Birthday removed or changed: card closed, channel access restored').catch(() => {});
+          }
+        }
+      }
+      await pool.execute('DELETE FROM birthday_cards WHERE id = ?', [card.id]);
+    }
+    logger.info(`[BirthdayManager] Closed ${stale.length} open card(s) for user ${userId} in guild ${guildId}`);
+    return stale.length;
   }
 
   /**
@@ -545,12 +615,9 @@ class BirthdayManager {
       // caller says so instead of claiming a removal that never happened.
       if (result.affectedRows === 0) return false;
 
-      // An unposted card is scaffolding for a birthday that no longer exists. Drop it
-      // (signatures cascade) so nobody signs a card that will never be delivered.
-      await pool.execute(
-        'DELETE FROM birthday_cards WHERE guild_id = ? AND user_id = ? AND is_posted = 0',
-        [guildId, userId]
-      );
+      // The card the bot opened is scaffolding for a birthday that no longer exists: close it so nobody
+      // signs a card that will never be delivered, and they can see the card channel again.
+      await this.closeOpenCards(guildId, userId);
 
       logger.info(`[BirthdayManager] Removed birthday for user ${userId} in guild ${guildId}`);
       return true;
@@ -565,38 +632,30 @@ class BirthdayManager {
    */
   async getUpcomingBirthdays(guildId, days = 7) {
     try {
-      const now = new Date();
-      // Compare date-to-date, never date-to-timestamp. `new Date(y, m, d)` is midnight, so a
-      // birthday that IS today would otherwise test as already past and roll to next year —
-      // making it show up as "in 364 days" instead of "Today!".
-      const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+      // Counted on the server's local date, the one its announcements use.
+      const today = dateInZone((await this.zonesFor([guildId]))(guildId));
       const upcomingBirthdays = [];
 
-      // `year` is optional (nobody is forced to reveal their age), but it must be SELECTed —
-      // it was previously dropped here, so the year could never be displayed downstream even
-      // for the members who had set one.
+      // `year` is optional (nobody is forced to reveal their age), but it must be SELECTed so it can
+      // be shown for the members who set one.
       const [allBirthdays] = await pool.execute(
         'SELECT user_id, month, day, year FROM user_birthdays WHERE guild_id = ?',
         [guildId]
       );
 
       for (const birthday of allBirthdays) {
-        // This year's, or next year's once it has passed; 29 February is kept on the 28th in
-        // years without one (new Date(y, 1, 29) would roll over to 1 March).
-        const birthdayDate = nextBirthdayDate(birthday.month, birthday.day, today);
-
-        const daysUntil = Math.round((birthdayDate.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
-
+        const daysUntil = daysUntilBirthday(birthday.month, birthday.day, today);
         if (daysUntil <= days) {
           const year = birthday.year ?? null;
+          // The age they turn ON that birthday, which may fall next year.
+          const upcomingYear = birthday.month > today.month || (birthday.month === today.month && birthday.day >= today.day)
+            ? today.year : today.year + 1;
           upcomingBirthdays.push({
             userId: birthday.user_id,
             month: birthday.month,
             day: birthday.day,
             year,
-            // The age they are turning ON that birthday — which is in birthdayDate's year,
-            // not necessarily the current one.
-            turningAge: year ? birthdayDate.getFullYear() - year : null,
+            turningAge: year ? upcomingYear - year : null,
             daysUntil
           });
         }

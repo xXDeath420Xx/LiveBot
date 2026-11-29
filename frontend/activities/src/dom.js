@@ -56,6 +56,7 @@ const ICONS = {
     pause: [['path', { d: 'M7 5h3.5v14H7zM13.5 5H17v14h-3.5z', fill: 'currentColor', stroke: 'none' }]],
     next: [['path', { d: 'M5 5.5v13l9.5-6.5z', fill: 'currentColor', stroke: 'none' }], ['path', { d: 'M17.5 5.5v13' }]],
     fullscreen: [['path', { d: 'M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5' }]],
+    exitFullscreen: [['path', { d: 'M9 4v5H4M15 4v5h5M20 15h-5v5M4 15h5v5' }]],
     volume: [['path', { d: 'M4 9.5h3.5L12 5.5v13l-4.5-4H4z', fill: 'currentColor', stroke: 'none' }], ['path', { d: 'M15.5 9a4.5 4.5 0 0 1 0 6M18 6.5a8 8 0 0 1 0 11' }]],
     film: [['rect', { x: '3.5', y: '5', width: '17', height: '14', rx: '2' }], ['path', { d: 'M3.5 9.5h17M3.5 14.5h17M8 5v14M16 5v14' }]],
     sprout: [['path', { d: 'M12 20v-8' }], ['path', { d: 'M12 12c0-4-2.8-6.5-7-6.5 0 4 2.8 6.5 7 6.5zM12 10.5c0-3.6 2.7-6 6.8-6 0 3.6-2.7 6-6.8 6z' }]],

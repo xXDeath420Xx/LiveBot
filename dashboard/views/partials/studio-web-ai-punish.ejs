@@ -1,0 +1,8 @@
+<%# What the chat guard does with one kind of catch (studio-web-chat-guard.ejs). Locals: k (settings path), id (prefix), actions (labels), warnLabel (null: no reminder line). %>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="<%= id %>-act">What happens</label><p class="cf-row-desc">Like your chat filters. Time-outs never reach you or your moderators.</p></div>
+                <div class="cf-row-control"><select id="<%= id %>-act" data-k="<%= k %>.action"><% Object.entries(actions).forEach(([v, l]) => { if (v === 'warn' && !warnLabel) return; %><option value="<%= v %>"><%= l %></option><% }) %></select></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="<%= id %>-sec">Time-out length</label><p class="cf-row-desc">Kick counts whole minutes; YouTube at most a day.</p></div>
+                <div class="cf-row-control"><div class="cf-input-unit"><input id="<%= id %>-sec" type="number" min="1" max="1209600" data-k="<%= k %>.seconds"><span class="cf-unit">seconds</span></div></div></div>
+<% if (warnLabel) { %>            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="<%= id %>-msg"><%= warnLabel %></label><p class="cf-row-desc"><code>{user}</code> is the viewer's name. Twitch and Kick only.</p></div>
+                <div class="cf-row-control"><input id="<%= id %>-msg" maxlength="200" data-k="<%= k %>.message"></div></div>
+<% } %>

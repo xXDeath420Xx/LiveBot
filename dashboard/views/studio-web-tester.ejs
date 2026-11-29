@@ -1,0 +1,44 @@
+<%#
+  GET /studio/web/tester (dashboard/routes/studio-web-moderation.js), signed in. Wave B unified tester (gap #40): type a message
+  and who sent it; the page lists what would happen, in order: chat filters, moderation commands, the participation gate,
+  commands, keyword responders, automations and feature bans. Nothing is sent, saved or changed. /js/studio-web/tester.js.
+%>
+<!DOCTYPE html>
+<html data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>" lang="en">
+<head>
+<%- include('partials/site-head', { title: 'Message tester · Studio Web · CertiFried', description: 'See which filter, command, keyword and automation would answer a chat message.', noindex: true }) %>
+    <link rel="stylesheet" href="/css/cf-settings.css">
+    <link rel="stylesheet" href="/css/studio-web.css">
+</head>
+<%- include('partials/studio-web-page-open', { current: 'tester', swTitle: 'Message tester',
+
+    swSub: 'Type a chat message and who sent it, and see what CertiFried would do with it. Nothing is sent to chat and nothing changes.' }) %>
+
+    <form id="swt-form" novalidate>
+    <section class="cf-section" aria-labelledby="swt-title">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="swt-title">Message</h2></div></header>
+        <div class="cf-rows">
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="swt-text">Message</label></div>
+                <div class="cf-row-control"><input type="text" id="swt-text" maxlength="500" placeholder="!sr never gonna give you up"></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="swt-plat">Where</label></div>
+                <div class="cf-row-control"><select id="swt-plat"><option value="twitch">Twitch</option><option value="kick">Kick</option><option value="youtube">YouTube</option></select></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="swt-role">Sent by</label></div>
+                <div class="cf-row-control sw-inline-tools"><select id="swt-role"><option value="viewer">A viewer</option><option value="sub">A subscriber</option><option value="vip">A VIP</option><option value="trusted">A trusted viewer</option><option value="mod">A moderator</option></select>
+                    <input type="text" id="swt-user" maxlength="40" placeholder="user name (optional)" aria-label="User name"></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="swt-age">Account age</label><p class="cf-row-desc">For the participation gate. Empty: unknown.</p></div>
+                <div class="cf-row-control sw-inline-tools"><span class="cf-input-unit"><input id="swt-age" type="number" min="0" max="10000"><span class="cf-unit">days</span></span>
+                    <span class="cf-input-unit"><input id="swt-watch" type="number" min="0" max="1000000" aria-label="Watch time in minutes"><span class="cf-unit">min watched</span></span></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="swt-emotes">Emotes in it</label></div>
+                <div class="cf-row-control sw-inline-tools"><span class="cf-input-unit"><input id="swt-emotes" type="number" min="0" max="200" value="0"><span class="cf-unit">emotes</span></span>
+                    <label><input type="checkbox" id="swt-me"> a /me message</label></div></div>
+        </div>
+        <div class="cf-section-foot"><span class="cf-status-line" id="swt-status" role="status" aria-live="polite"></span><button type="submit" class="btn btn-primary">Test</button></div>
+    </section>
+    </form>
+
+    <section class="cf-section" aria-labelledby="swt-r-title">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="swt-r-title">What would happen</h2></div></header>
+        <div class="cf-rows" id="swt-out"><div class="cf-state cf-state--compact"><p class="cf-state-title">Not tested yet.</p></div></div>
+    </section>
+
+<%- include('partials/studio-web-page-close', { swScript: 'tester.js' }) %>

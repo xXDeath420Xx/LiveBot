@@ -7,6 +7,9 @@ import http from 'node:http';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
 import { createStudioToolsRouter, STATS_RANGES } from '../dashboard/routes/studio-web-tools.js';
+// Wave G giveaway modes (services/certifried-bot/giveaway.js): the new rule fields at their defaults.
+const WG = Object.freeze({ mode: 'keyword', activeMinutes: 10, dropInactive: false, numberMax: 100, claimSeconds: 0, vipLuck: 1, regularLuck: 1, regularHours: 10 });
+
 
 /*
  * Studio Web part 2 (2026-11-22): the routes behind Chat filters, Giveaways, Stats, Stream labels and Tip links
@@ -152,7 +155,7 @@ test('giveaways: open is checked, close and draw, and the reasons when nobody ca
     assert.equal((await req(a, 'POST', '/stream/bot/api/giveaways/900000001/open', { title: '', keyword: 'join' })).status, 400);
     const o = await req(a, 'POST', '/stream/bot/api/giveaways/900000001/open', { title: 'Prize', keyword: '!Join', rules: { subLuck: 4 } });
     assert.equal(o.status, 200, JSON.stringify(o.body));
-    assert.deepEqual(gw.calls[0], ['open', 31, { title: 'Prize', keyword: 'join', rules: { eligible: 'everyone', subLuck: 4, skipWinnersDays: 0, followersOnly: false, minFollowDays: 0 } }], 'the tokes_channels row, never an id from the request');
+    assert.deepEqual(gw.calls[0], ['open', 31, { title: 'Prize', keyword: 'join', rules: { eligible: 'everyone', subLuck: 4, skipWinnersDays: 0, followersOnly: false, minFollowDays: 0, ...WG } }], 'the tokes_channels row, never an id from the request');
     assert.equal((await req(a, 'POST', '/stream/bot/api/giveaways/900000001/1/close')).status, 200);
     assert.equal((await req(a, 'POST', '/stream/bot/api/giveaways/900000001/9/close')).status, 404);
     const d = await req(a, 'POST', '/stream/bot/api/giveaways/900000001/1/draw', {});

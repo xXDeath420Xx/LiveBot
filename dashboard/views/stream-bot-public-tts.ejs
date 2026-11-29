@@ -1,0 +1,92 @@
+<%#
+  GET /stream/bot/page/:key/tts (dashboard/routes/studio-web-tts.js), public, no sign-in: a streamer's text to speech guide (Wave F,
+  gap #13). Read-only; no viewer data, no tokens. Shown only while the public channel page and text to speech are on. Lists the
+  enabled voices (with prebuilt previews and their licence credits) and sound bites, what each source needs, the limits and how to
+  write voice tags and sound bites. YouTube never costs or earns points, and the page says so when a YouTube channel is linked.
+  Locals: view { name, pageUrl, base, currency, voices[], sounds[], s (ttsPlus settings), youtubeLinked, kickLinked }.
+%>
+<% const S = view.s.sources; const fmt = (n) => Number(n).toLocaleString('en-US'); const cmd = S.chat.command; %>
+<!DOCTYPE html>
+<html data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>" lang="en">
+<head>
+<%- include('partials/site-head', { title: view.name + ' · Text to speech · CertiFried', description: 'How to send text to speech on ' + view.name + '\'s stream, with the voices and sound bites.', noindex: true }) %>
+    <link rel="stylesheet" href="/css/cf-settings.css">
+    <link rel="stylesheet" href="/css/studio-web.css">
+    <link rel="stylesheet" href="/css/studio-web-tts.css">
+</head>
+<body class="cfs-body cf-site">
+<%- include('partials/site-header', { user: locals.user || null }) %>
+<main id="main-content" class="cf-main" tabindex="-1">
+<div class="cf-page sw-page">
+    <div class="cf-page-head">
+        <div>
+            <h1 class="cf-page-title"><%= view.name %>: text to speech</h1>
+            <p class="cf-page-sub">Your message is read aloud on stream with one of the voices below. Nothing here costs money: chat messages use loyalty points, which you earn by watching and chatting<% if (view.kickLinked) { %> on Twitch and Kick<% } else { %> on Twitch<% } %>.</p>
+            <p class="swb-links"><a href="<%= view.pageUrl %>">Chat commands and stream info</a></p>
+        </div>
+    </div>
+
+    <% if (view.youtubeLinked) { %><p class="sw-pun-note">On YouTube, text to speech <%= S.youtube.on ? 'is free and never earns or costs points' : 'is off' %>.</p><% } %>
+
+    <section class="cf-section" aria-labelledby="pt-how">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="pt-how">How to send a message</h2></div></header>
+        <ul class="tts-guide-list">
+            <% if (S.chat.on) { %><li>In chat: <code>!<%= cmd %> your message</code>. It costs <%= fmt(S.chat.cost) %> <%= view.currency %><% if (S.chat.premiumCost > S.chat.cost) { %>, or <%= fmt(S.chat.premiumCost) %> with a featured voice or a sound bite<% } %>. If it is not read, you get them back.</li><% } %>
+            <% if (view.youtubeLinked && S.youtube.on) { %><li>In YouTube chat: <code>!<%= cmd %> your message</code>, free.</li><% } %>
+            <% if (S.bits.on) { %><li>Cheer at least <%= fmt(S.bits.min) %> Bits with a message<% if (S.bits.premiumMin > S.bits.min) { %>; featured voices and sound bites from <%= fmt(S.bits.premiumMin) %> Bits<% } %>.</li><% } %>
+            <% if (S.tips.on) { %><li>Tips of at least <%= S.tips.min %><% if (S.tips.premiumMin > S.tips.min) { %> (featured voices and sound bites from <%= S.tips.premiumMin %>)<% } %>, in the tip's currency.</li><% } %>
+            <% if (S.resub.on) { %><li>Resub messages from <%= S.resub.minMonths %> month<%= S.resub.minMonths === 1 ? '' : 's' %><% if (S.resub.premiumMonths > S.resub.minMonths) { %>; featured voices and sound bites from <%= S.resub.premiumMonths %> months<% } %>.</li><% } %>
+            <% if (S.kicks.on && view.kickLinked) { %><li>KICKs on Kick with a message, from <%= fmt(S.kicks.min) %><% if (S.kicks.premiumMin > S.kicks.min) { %>; featured from <%= fmt(S.kicks.premiumMin) %><% } %>.</li><% } %>
+            <% if (S.points.on && (S.points.rewards.length || S.points.premiumRewards.length)) { %><li>Channel point rewards: <%= S.points.rewards.concat(S.points.premiumRewards).map((r) => r.title || 'a reward').join(', ') %><% if (S.points.premiumRewards.length) { %> (<%= S.points.premiumRewards.map((r) => r.title || 'a reward').join(', ') %> allow<%= S.points.premiumRewards.length === 1 ? 's' : '' %> featured voices and sound bites)<% } %>.</li><% } %>
+            <% if (view.s.review.approval !== 'none') { %><li>A moderator checks messages before they are read.</li><% } else if (view.s.review.holdSec) { %><li>Messages wait <%= view.s.review.holdSec %> seconds before they are read, so moderators can skip one.</li><% } %>
+            <% if (view.s.viewerVoice.on) { %><li>Save your own voice with <code>!<%= view.s.viewerVoice.command %> name</code>; <code>!<%= view.s.viewerVoice.command %> off</code> goes back to the default.</li><% } %>
+        </ul>
+    </section>
+
+    <section class="cf-section" aria-labelledby="pt-tags">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="pt-tags">Voices and sound bites in a message</h2>
+            <p class="cf-section-desc">Write a voice's tag with a colon to switch voice, and a sound bite's tag in round brackets. Example: <code><%= view.voices[0] ? view.voices[0].tag : 'amy' %>: hello there<% if (view.sounds[0]) { %> (<%= view.sounds[0].tag %>)<% } %><% if (view.voices[1]) { %> <%= view.voices[1].tag %>: and goodbye<% } %></code></p></div></header>
+        <ul class="tts-guide-list">
+            <li>At most <%= view.s.caps.voices %> voice change<%= view.s.caps.voices === 1 ? '' : 's' %>, <%= view.s.caps.sounds %> sound bite<%= view.s.caps.sounds === 1 ? '' : 's' %> and <%= view.s.caps.chars %> characters per message; a message stops after <%= view.s.caps.seconds %> seconds.</li>
+            <li>Links are read as "a link" and rude words are bleeped.</li>
+        </ul>
+    </section>
+
+    <section class="cf-section" aria-labelledby="pt-voices">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="pt-voices">Voices</h2></div></header>
+        <% if (!view.voices.length) { %><div class="cf-state cf-state--compact"><p class="cf-state-title">No voices are switched on.</p></div><% } else { %>
+        <div class="tts-guide-grid">
+            <% view.voices.forEach((v) => { %>
+            <article class="tts-guide-card">
+                <h3><code><%= v.tag %></code></h3>
+                <p><%= v.label %><%= v.isDefault ? ' · default' : '' %><%= v.premium ? ' · featured' : '' %></p>
+                <audio controls preload="none" src="<%= view.base %>/voice/<%= encodeURIComponent(v.id) %>"></audio>
+            </article>
+            <% }) %>
+        </div>
+        <% } %>
+    </section>
+
+    <% if (view.sounds.length) { %>
+    <section class="cf-section" aria-labelledby="pt-sounds">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="pt-sounds">Sound bites</h2></div></header>
+        <div class="tts-guide-grid">
+            <% view.sounds.forEach((x) => { %>
+            <article class="tts-guide-card">
+                <h3><code>(<%= x.tag %>)</code></h3>
+                <audio controls preload="none" src="<%= view.base %>/sound/<%= encodeURIComponent(x.id) %>"></audio>
+            </article>
+            <% }) %>
+        </div>
+    </section>
+    <% } %>
+
+    <% const credits = view.voices.filter((v) => ['attribution', 'noncommercial', 'restricted'].includes(v.licence.kind)); %>
+    <% if (credits.length) { %>
+    <p class="tts-credits">Voice models: <%= credits.map((v) => `${v.label} (${v.licence.text})`).join('; ') %>. Voices made with Piper and Kokoro, run on CertiFried's own server.</p>
+    <% } %>
+</div>
+</main>
+<%- include('partials/site-footer') %>
+</body>
+</html>

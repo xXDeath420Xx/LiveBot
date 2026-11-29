@@ -1,0 +1,15 @@
+/*
+ * Studio Web Wave E pages: AI replies and the spoiler and backseat guard (views/studio-web-ai-chat.ejs, studio-web-chat-guard.ejs).
+ * Kit classes and --cf-* tokens only, so Dark, Light and Sand all render.
+ */
+.ai-links { margin: 0 0 var(--cf-4); font-size: var(--cf-text-sm); color: var(--cf-text-2); }
+.ai-checks { display: flex; flex-wrap: wrap; gap: var(--cf-4); }
+.ai-check { display: inline-flex; align-items: center; gap: var(--cf-2); font-size: var(--cf-text-sm); color: var(--cf-text); }
+.ai-check input:disabled + * , .ai-check:has(input:disabled) { color: var(--cf-text-3); }
+.ai-models { margin: 0; padding: 0; list-style: none; display: grid; gap: var(--cf-1); font-size: var(--cf-text-sm); color: var(--cf-text-2); }
+.ai-game .cf-row-text input { width: 100%; }
+.ai-game .cf-row-control { display: grid; gap: var(--cf-2); justify-items: start; }
+.ai-game .cf-row-control textarea { width: 100%; }
+@media (max-width: 640px) {
+    .ai-checks { gap: var(--cf-3); }
+}

@@ -1,0 +1,82 @@
+<%#
+  GET /studio/web/moderation (dashboard/routes/studio-web-moderation.js), signed in. Wave B live tools: Lockdown, Sweep, the
+  AutoMod queue, unban requests, pings from moderators and shared-ban matches. /js/studio-web/moderation.js reads and acts through
+  /stream/bot/api/moderation/*. Settings are on /studio/web/mod-settings.
+%>
+<!DOCTYPE html>
+<html data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>" lang="en">
+<head>
+<%- include('partials/site-head', { title: 'Moderation · Studio Web · CertiFried', description: 'Lockdown, sweep, held AutoMod messages, unban requests and mod pings.', noindex: true }) %>
+    <link rel="stylesheet" href="/css/cf-settings.css">
+    <link rel="stylesheet" href="/css/studio-web.css">
+</head>
+<%- include('partials/studio-web-page-open', { current: 'moderation', swTitle: 'Moderation',
+
+    swSub: 'The tools for a rough moment in chat: lock chat down, sweep a phrase away, answer what AutoMod held back and what banned viewers asked. How each one behaves is set on Moderation settings.' }) %>
+
+    <p class="swb-links"><a href="/studio/web/mod-settings">Moderation settings</a> · <a href="/studio/web/chat-history">Chat history and log</a> · <a href="/studio/web/tester">Message tester</a></p>
+
+    <section class="cf-section" aria-labelledby="swm-ping-title" id="swm-pings-box" hidden>
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="swm-ping-title">Pings from your moderators</h2>
+            <p class="cf-section-desc">Moderators type <code>!ping message</code> in chat. Pings never show on stream.</p></div></header>
+        <div class="cf-rows" id="swm-pings"></div>
+    </section>
+
+    <section class="cf-section" aria-labelledby="swm-lock-title">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="swm-lock-title">Lockdown</h2>
+            <p class="cf-section-desc">Switches on the protections you chose (followers-only, slow mode, Shield Mode, a stricter AutoMod on Twitch; holding back first-time chatters on Kick and YouTube) and switches them back off once chat is quiet. Moderators can type <code>!lockdown</code> and <code>!lockdown off</code>.</p></div>
+            <div class="cf-section-actions"><span class="cf-pill" id="swm-lock-pill">Off</span></div></header>
+        <div class="cf-rows">
+            <div class="cf-row"><div class="cf-row-text"><p class="cf-row-label" id="swm-lock-state">Loading…</p><p class="cf-row-desc" id="swm-lock-desc"></p></div>
+                <div class="cf-row-control"><button type="button" class="btn btn-primary" id="swm-lock-btn" disabled>Start a lockdown</button></div></div>
+        </div>
+        <p class="cf-status-line sw-pun-note" id="swm-lock-warn" role="status" hidden></p>
+    </section>
+
+    <section class="cf-section" aria-labelledby="swm-sweep-title">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="swm-sweep-title">Sweep</h2>
+            <p class="cf-section-desc">Remove, or time out, everyone who just said something. Preview first; a sweep with timeouts can be undone. Moderators can type <code>!sweep phrase</code>. Moderators and you are never swept.</p></div></header>
+        <div class="cf-rows">
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="swm-pattern">Phrase</label><p class="cf-row-desc">Matches anywhere in a message, ignoring case and look-alike letters.</p></div>
+                <div class="cf-row-control"><input type="text" id="swm-pattern" maxlength="200" placeholder="free followers"></div></div>
+            <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="swm-regex">Treat it as a pattern</label><p class="cf-row-desc">A regular expression, such as <code>b[i1]gfollows?</code>. Patterns that could run away are refused.</p></div>
+                <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="swm-regex"></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="swm-look">Look back</label></div>
+                <div class="cf-row-control"><div class="cf-input-unit"><input id="swm-look" type="number" min="5" max="600" value="60"><span class="cf-unit">seconds</span></div></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="swm-action">Do</label></div>
+                <div class="cf-row-control sw-inline-tools"><select id="swm-action"><option value="delete">Remove the messages</option><option value="timeout">Time the viewers out</option></select>
+                    <span class="cf-input-unit" id="swm-secs-box"><input id="swm-secs" type="number" min="1" max="1209600" value="60" aria-label="Timeout length in seconds"><span class="cf-unit">seconds</span></span></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="swm-keep">Keep sweeping new messages for</label><p class="cf-row-desc">0 sweeps only what was already said.</p></div>
+                <div class="cf-row-control"><div class="cf-input-unit"><input id="swm-keep" type="number" min="0" max="600" value="0"><span class="cf-unit">seconds</span></div></div></div>
+            <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="swm-block">Also add it to Twitch blocked terms for a while</label><p class="cf-row-desc">Removed again by itself after the minutes on Moderation settings. Phrases only, Twitch only.</p></div>
+                <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="swm-block"></div></div>
+        </div>
+        <div class="cf-section-foot"><span class="cf-status-line" id="swm-sweep-status" role="status" aria-live="polite"></span>
+            <button type="button" class="btn btn-secondary" id="swm-preview">Preview</button><button type="button" class="btn btn-primary" id="swm-run">Sweep</button></div>
+        <div class="cf-rows" id="swm-preview-list" hidden></div>
+        <div class="cf-rows" id="swm-active" hidden></div>
+    </section>
+
+    <section class="cf-section" aria-labelledby="swm-held-title">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="swm-held-title">Held by AutoMod <span class="muted" id="swm-held-count"></span></h2>
+            <p class="cf-section-desc">Twitch only. Messages Twitch's AutoMod held back wait here for a few minutes. Allow puts one in chat; Deny keeps it hidden.</p></div>
+            <div class="cf-section-actions"><button type="button" class="btn btn-secondary btn-sm" id="swm-held-refresh">Refresh</button></div></header>
+        <p class="cf-status-line sw-pun-note" id="swm-held-note" role="status" hidden><span id="swm-held-note-text"></span> <a href="/stream/bot/connections">Open Connections</a></p>
+        <div class="cf-rows" id="swm-held"><div class="cf-state cf-state--compact"><p class="cf-state-title">Loading…</p></div></div>
+    </section>
+
+    <section class="cf-section" aria-labelledby="swm-unban-title">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="swm-unban-title">Unban requests</h2>
+            <p class="cf-section-desc">Twitch only. Banned viewers can ask to be unbanned; approve or deny here, with an optional note they will see.</p></div>
+            <div class="cf-section-actions"><select id="swm-unban-status" aria-label="Which requests"><option value="pending">Waiting</option><option value="approved">Approved</option><option value="denied">Denied</option></select></div></header>
+        <p class="cf-status-line sw-pun-note" id="swm-unban-note" role="status" hidden><span id="swm-unban-note-text"></span> <a href="/stream/bot/connections">Open Connections</a></p>
+        <div class="cf-rows" id="swm-unban"><div class="cf-state cf-state--compact"><p class="cf-state-title">Loading…</p></div></div>
+    </section>
+
+    <section class="cf-section" aria-labelledby="swm-match-title" id="swm-match-box" hidden>
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="swm-match-title">Shared ban list: viewers to review</h2>
+            <p class="cf-section-desc">They are on the shared list from another channel and chatted in yours. Nothing happens until you choose.</p></div></header>
+        <div class="cf-rows" id="swm-matches"></div>
+    </section>
+
+<%- include('partials/studio-web-page-close', { swScript: 'moderation.js' }) %>

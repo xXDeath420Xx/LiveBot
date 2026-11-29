@@ -6,7 +6,7 @@ import configCache from '../utils/configCache.js';
 import { safeJsonArray } from '../utils/safeJson.js';
 import { isProtectedFromBanCommands } from '../utils/owner-protection.js';
 import { logAutomodAction } from './log-manager.js';
-import { protectionHold } from './protection-exempt.js';
+import { protectionHold, isIgnoredChannel } from './protection-exempt.js';
 import { actOrReport } from './manual-action.js';
 import { effectiveContent } from '../utils/message-effective-content.js';
 import {
@@ -270,6 +270,10 @@ class AdvancedAutomodManager {
             const isOwner = message.member.id === message.guild.ownerId;
             if (isAdmin || isOwner) return false;
         }
+
+        // The server's protection ignore list (channels and categories, core/protection-exempt.js): no pattern,
+        // spam or emoji-wall check there, and the message is not added to the member's spam tracking.
+        if (await isIgnoredChannel(message.channel)) return false;
 
         const exempt = await this.getExemptions(message.guild.id);
         if (exempt.channels.includes(message.channel.id)) return false;

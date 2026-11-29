@@ -38,6 +38,10 @@ import { youtubeExport, youtubeDelete, youtubeAccountExport, youtubeAccountDelet
 import { createTimerStore } from './timers.js';
 import { platformAccountsExport, platformAccountsDelete } from './platform-accounts-privacy.js';
 import { highlightsExport } from '../highlights/privacy.js';
+import { moderationExport, moderationDelete } from './moderation/privacy.js';
+import { effectsExport, effectsDelete } from './effects/privacy.js';
+import { ttsExport, ttsDelete } from './tts/privacy.js';
+import { economyExport } from './economy/privacy.js';
 
 export function createStreamBotPrivacy({ store, db, rowLimit = 1000, soundsDir = null, timersTable = null, mediaDir = null, encryption = null, fetchImpl = undefined, signInTables = null } = {}) {
     // H-820: platform sign-ins live in shared real tables; throwaway test tables only when a test names them.
@@ -102,6 +106,14 @@ export function createStreamBotPrivacy({ store, db, rowLimit = 1000, soundsDir =
         for (const [name, rows] of Object.entries((await extrasExport(db, { accounts, prefix: store.prefix })).tables)) tables[name] = { total: rows.length, rows };
         // Wave 4 (migration 484): the groups a streamer put them in.
         for (const [name, rows] of Object.entries((await wave4Export(db, { accounts, prefix: store.prefix })).tables)) tables[name] = { total: rows.length, rows };
+        // Wave B (migration 505): their lines in streamers' chat histories and shared-ban rows about them.
+        for (const [name, rows] of Object.entries((await moderationExport(db, { accounts, prefix: store.prefix })).tables)) tables[name] = { total: rows.length, rows };
+        // Wave C (migration 506): the effects they asked for on streamers' Effect boards.
+        for (const [name, rows] of Object.entries((await effectsExport(db, { accounts, prefix: store.prefix })).tables)) tables[name] = { total: rows.length, rows };
+        // Wave F (migration 509): the text to speech voices they saved and their TTS requests.
+        for (const [name, rows] of Object.entries((await ttsExport(db, { accounts, prefix: store.prefix })).tables)) tables[name] = { total: rows.length, rows };
+        // Wave G (migration 510): their held bets, inventory, loyalty tiers and season pass XP (deleted with their viewer records).
+        for (const [name, rows] of Object.entries((await economyExport(db, { accounts, prefix: store.prefix })).tables)) tables[name] = { total: rows.length, rows };
         return { tables, note: `Stream bot data keyed to your Twitch or Kick account in every streamer's channel, and other people's events that name you (without who wrote them) (the newest ${rowLimit} rows per table).` };
     }
     async function deleteForAccounts(accounts) {
@@ -109,6 +121,9 @@ export function createStreamBotPrivacy({ store, db, rowLimit = 1000, soundsDir =
         await withRedaction(accounts, deleted, async () => {
             Object.assign(deleted, await store.deleteViewer(accounts));
             for (const [t, n] of Object.entries(await wave4Delete(db, { accounts, prefix: store.prefix }))) deleted[t] = (deleted[t] || 0) + n;   // group memberships (migration 484)
+            for (const [t, n] of Object.entries(await moderationDelete(db, { accounts, prefix: store.prefix }))) deleted[t] = (deleted[t] || 0) + n;   // chat history, shared bans (migration 505)
+            for (const [t, n] of Object.entries(await effectsDelete(db, { accounts, prefix: store.prefix }))) deleted[t] = (deleted[t] || 0) + n;   // Effect board requests (migration 506)
+            for (const [t, n] of Object.entries(await ttsDelete(db, { accounts, prefix: store.prefix }))) deleted[t] = (deleted[t] || 0) + n;   // saved TTS voices and requests (migration 509)
             for (const [t, n] of Object.entries(await viewersDelete(db, { accounts, prefix: store.prefix }))) deleted[t] = (deleted[t] || 0) + n;   // viewer records (migration 464)
             for (const [t, n] of Object.entries(await communityDelete(db, { accounts, prefix: store.prefix }))) deleted[t] = (deleted[t] || 0) + n;   // community (migration 475)
             for (const [t, n] of Object.entries(await extrasDelete(db, { accounts, prefix: store.prefix }))) deleted[t] = (deleted[t] || 0) + n;   // extra currencies (migration 483)
@@ -131,6 +146,14 @@ export function createStreamBotPrivacy({ store, db, rowLimit = 1000, soundsDir =
             const viewerRecords = (await viewersExport(db, { profileId: own?.profile?.id || null, accounts: await viewerAccounts(userId), prefix: store.prefix, rowLimit })).tables;
             // Community (migration 475): quotes, store, media share; as the streamer and as a viewer.
             Object.assign(viewerRecords, (await communityExport(db, { profileId: own?.profile?.id || null, accounts: await viewerAccounts(userId), prefix: store.prefix, rowLimit })).tables);
+            // Wave B (migration 505): moderation log, chat history and shared bans; as the streamer and as a viewer.
+            Object.assign(viewerRecords, (await moderationExport(db, { profileId: own?.profile?.id || null, accounts: await viewerAccounts(userId), prefix: store.prefix })).tables);
+            // Wave C (migration 506): Effect board requests; as the streamer and as a viewer.
+            Object.assign(viewerRecords, (await effectsExport(db, { profileId: own?.profile?.id || null, accounts: await viewerAccounts(userId), prefix: store.prefix })).tables);
+            // Wave F (migration 509): saved TTS voices and TTS requests; as the streamer and as a viewer.
+            Object.assign(viewerRecords, (await ttsExport(db, { profileId: own?.profile?.id || null, accounts: await viewerAccounts(userId), prefix: store.prefix })).tables);
+            // Wave G (migration 510): inventories, tiers, season pass XP and held bets; as the streamer and as a viewer.
+            Object.assign(viewerRecords, (await economyExport(db, { profileId: own?.profile?.id || null, accounts: await viewerAccounts(userId), prefix: store.prefix })).tables);
             // H-820: Twitch and Kick sign-ins (multicast "Connect") and the destinations made from them, with or without a profile.
             const signInRows = signIns && db ? await platformAccountsExport(db, userId, signIns).catch(() => ({})) : {};
             const youtubeSignIn = store.prefix === 'stream_bot_' ? await youtubeAccountExport(db, userId).catch(() => []) : [];
@@ -201,6 +224,9 @@ export function createStreamBotPrivacy({ store, db, rowLimit = 1000, soundsDir =
                 const viewer = await store.deleteViewer(accounts);
                 for (const [t, n] of Object.entries(await viewersDelete(db, { accounts, prefix: store.prefix }))) deleted[t] = (deleted[t] || 0) + n;   // their viewer records
                 for (const [t, n] of Object.entries(await communityDelete(db, { accounts, prefix: store.prefix }))) deleted[t] = (deleted[t] || 0) + n;   // their redemptions and media requests
+                for (const [t, n] of Object.entries(await moderationDelete(db, { accounts, prefix: store.prefix }))) deleted[t] = (deleted[t] || 0) + n;   // their chat history lines, shared bans (migration 505)
+                for (const [t, n] of Object.entries(await effectsDelete(db, { accounts, prefix: store.prefix }))) deleted[t] = (deleted[t] || 0) + n;   // their Effect board requests (migration 506)
+                for (const [t, n] of Object.entries(await ttsDelete(db, { accounts, prefix: store.prefix }))) deleted[t] = (deleted[t] || 0) + n;   // their saved TTS voices and requests (migration 509)
                 for (const [t, n] of Object.entries(viewer)) deleted[t] = (deleted[t] || 0) + n;
                 // Song requests (migration 457): the streamer's stream plays in music_play_log; a viewer's likes and identity on requests.
                 const music = await musicDelete(db, { profileId: own?.id || null, accounts, prefix: store.prefix, ...(store.prefix === 'stream_bot_' ? {} : { playLogTable: `${store.prefix}play_log` }) });

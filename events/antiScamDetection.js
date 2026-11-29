@@ -6,6 +6,7 @@
 
 import { EmbedBuilder } from 'discord.js';
 import logger from '../utils/logger.js';
+import { isIgnoredChannel } from '../core/protection-exempt.js';
 
 // Scam patterns - these are flagged for review
 const SCAM_PATTERNS = [
@@ -54,6 +55,14 @@ export default {
         // Ignore bots, DMs, and system messages
         if (message.author.bot || !message.guild || message.system) return;
 
+        // Check message content
+        const content = message.content;
+        if (!content || content.length < 10) return;
+
+        // Channels and categories on the protection ignore list (core/protection-exempt.js): a scam report quoting
+        // the scam is not flagged.
+        if (await isIgnoredChannel(message.channel)) return;
+
         // Check for bypass roles
         const member = message.member || await message.guild.members.fetch(message.author.id).catch(() => null);
         if (member) {
@@ -62,10 +71,6 @@ export default {
             );
             if (hasBypassRole) return;
         }
-
-        // Check message content
-        const content = message.content;
-        if (!content || content.length < 10) return;
 
         // Check for scam patterns
         let matchedPattern = null;

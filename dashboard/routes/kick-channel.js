@@ -11,7 +11,7 @@ import { mountChannelCommandRoutes, commandsPageData } from './channel-bot-comma
 import { resolveOwnedChannel } from '../../services/certifried-bot/defender/owned-channel.js';
 import { invalidateChannelCache } from '../../services/certifried-bot/command-registry.js';
 import { clearAutoResponderCache } from '../../services/certifried-bot/auto-responder.js';
-import { clearKickAutomodCache } from '../../services/certifried-bot/kick-automod.js';
+import { clearKickAutomodCache, cleanAddons } from '../../services/certifried-bot/kick-automod.js';
 import { dailyActivity } from '../../services/certifried-bot/defender/enforcement-log.js';
 import { clearGiveawayCache, giveaways } from '../../services/certifried-bot/giveaway.js';
 import { chatTrend } from '../../services/certifried-bot/chat-stats.js';
@@ -96,6 +96,10 @@ router.patch('/kick/api/channel/:channelId', requireKickAuth, async (req, res) =
                 if (!st.ok) return res.status(409).json({ error: `Not saved: ${st.message} Sign in to Kick again (Connections) or choose "Delete the message" for every rule.`, href: st.href });
             }
             features_enabled.automod.punish = pun.value;
+            // Wave B filter add-ons: every value checked (filter-addons.js / kick-automod.js cleanAddons).
+            const add = cleanAddons(features_enabled.automod, {});
+            if (add.errors.length) return res.status(400).json({ error: add.errors[0] });
+            Object.assign(features_enabled.automod, add.value);
         }
         const feats = features_enabled != null ? JSON.stringify(features_enabled) : null;
         await pool.execute(

@@ -1,6 +1,9 @@
 # Loki ruler alerts (tenant "fake" = auth disabled). Routed by the logging Alertmanager to #server-alerts
 # through the "CertiFried Logs" webhook. Thresholds are deliberately loose: Prometheus already covers
 # pm2 restarts, mail queue size and health; these watch what only the logs show.
+# Every rule that matches a bot line by its tag also has != "[NewError]": jobs/new-error-alert.js re-logs a new warning or
+# error as "[NewError] <signature> <message>", so the tag text is in that copy too, without the original's Context
+# fields. Matching the copy fired rules twice and with empty labels ("Go-live posts are slow on ", 2026-11-29).
 groups:
   - name: logs
     interval: 1m
@@ -108,7 +111,7 @@ groups:
         # core/feeds/feed-health.js logs "[FeedHealth] Source down: <label>" once per outage of a feed source
         # (an X account, Bluesky Jetstream, YouTube WebSub, the Kick webhook / fast lane, a TikTok profile).
         expr: |
-          sum by (source) (count_over_time({job="pm2", app="CertiFriedUtility"} |= "[FeedHealth] Source down" | regexp `"source":"(?P<source>[^"]+)"` [10m])) > 0
+          sum by (source) (count_over_time({job="pm2", app="CertiFriedUtility"} |= "[FeedHealth] Source down" != "[NewError]" | regexp `"source":"(?P<source>[^"]+)"` | source != "" [10m])) > 0
         for: 0m
         labels:
           severity: warning
@@ -121,7 +124,7 @@ groups:
         # (message_logs + revisions + attachments, data + index) are at or over 20 GB. They have no time limit since
         # migration 488, so this is the safety net against a flood filling the disk.
         expr: |
-          sum(count_over_time({job="pm2", app="CertiFriedUtility"} |= "[StorageWatch] Message store over limit" [1d])) > 0
+          sum(count_over_time({job="pm2", app="CertiFriedUtility"} |= "[StorageWatch] Message store over limit" != "[NewError]" [1d])) > 0
         for: 0m
         labels:
           severity: warning
@@ -134,7 +137,7 @@ groups:
         # job="restore-drill") log "[RestoreDrill] FAILED: <reason>" when the newest backup could not be restored into
         # cert_restore_drill and checked against production (missing grant, disk, broken dump, row counts off).
         expr: |
-          sum(count_over_time({job=~"pm2|restore-drill"} |= "[RestoreDrill] FAILED" [1h])) > 0
+          sum(count_over_time({job=~"pm2|restore-drill"} |= "[RestoreDrill] FAILED" != "[NewError]" [1h])) > 0
         for: 0m
         labels:
           severity: critical
@@ -193,7 +196,8 @@ groups:
       - alert: NewErrorType
         # jobs/new-error-alert.js logs "[NewError] <signature> <message>" once per signature that is brand new at error
         # level, or new at all within 2 h of a deploy (newest prod-* tag). At most 3 lines per 10 min plus one
-        # "suppressed" line, and no per-signature grouping here, so a flood is one alert.
+        # "suppressed" line, and no per-signature grouping here, so a flood is one alert. Lines that have their own rule
+        # in this file (new-error-alert.js DEDICATED_ALERT_PREFIXES: GoLiveSpeed, FeedHealth down, ...) are not re-logged.
         expr: |
           sum(count_over_time({job="pm2", owner="certifried"} |= "[NewError]" [10m])) > 0
         for: 0m
@@ -207,9 +211,12 @@ groups:
         # jobs/go-live-speed-watch.js logs "[GoLiveSpeed] p95 over threshold: <platform> ..." every 5 minutes while a
         # platform's p95 (stream start -> our Discord post) over the last 30 minutes is over its limit, with >= 3 posts.
         # Limits (core/insights/insights-logic.js GO_LIVE_P95_THRESHOLD_MS): Twitch 2 min, Kick 3 min, Rumble 10 min,
-        # YouTube 15 min, TikTok 15 min, any other platform 10 min.
+        # YouTube 15 min, TikTok 15 min, any other platform 10 min. Posts the re-announcement cooldown held back
+        # (feed_latency_ledger note 'cooldown', log field delay="cooldown") are not in that p95 (2026-11-23), nor are
+        # catch-up posts for streams live before we could announce them (note 'catchup', delay="catchup", 2026-11-29).
+        # Only the job's own line counts: not its [NewError] copy, which has no platform field.
         expr: |
-          sum by (platform) (count_over_time({job="pm2", app="CertiFriedUtility"} |= "[GoLiveSpeed] p95 over threshold" | regexp `"platform":"(?P<platform>[^"]+)"` [10m])) > 0
+          sum by (platform) (count_over_time({job="pm2", app="CertiFriedUtility"} |= "[GoLiveSpeed] p95 over threshold" != "[NewError]" | regexp `"platform":"(?P<platform>[^"]+)"` | platform != "" [10m])) > 0
         for: 0m
         labels:
           severity: warning
@@ -222,7 +229,7 @@ groups:
         # scripts/ci/check-deps.mjs every Monday 05:40 UTC, and logs one error line per package with high or critical
         # advisories ("[DepAudit] High or critical vulnerabilities in ...") or when the dependency check fails.
         expr: |
-          sum(count_over_time({job="pm2", app="CertiFriedUtility"} |~ `\[DepAudit\] (High or critical vulnerabilities|Dependency check failed)` [2h])) > 0
+          sum(count_over_time({job="pm2", app="CertiFriedUtility"} |~ `\[DepAudit\] (High or critical vulnerabilities|Dependency check failed)` != "[NewError]" [2h])) > 0
         for: 0m
         labels:
           severity: warning
@@ -233,7 +240,7 @@ groups:
       - alert: InteractionsSlow
         # core/perf/perf-metrics.js: interactions answered after 2.5 s (Discord drops answers after 3 s)
         expr: |
-          sum(sum_over_time({job="pm2", app="CertiFriedUtility"} |= "[PerfMetrics] minute" | regexp `"slow_acks":(?P<slow>[0-9]+)` | unwrap slow | __error__="" [15m])) > 20
+          sum(sum_over_time({job="pm2", app="CertiFriedUtility"} |= "[PerfMetrics] minute" != "[NewError]" | regexp `"slow_acks":(?P<slow>[0-9]+)` | unwrap slow | __error__="" [15m])) > 20
         for: 0m
         labels:
           severity: warning
@@ -245,7 +252,7 @@ groups:
         # utils/gemini-client.js logs "[GeminiBudget] cap reached" once a month (UTC) when the paid Google AI key's
         # estimated spend reaches GEMINI_PAID_MONTHLY_CAP_USD (default $20). Paid keys stay off until the month ends.
         expr: |
-          sum(count_over_time({job="pm2", owner="certifried"} |= "[GeminiBudget] cap reached" [1h])) > 0
+          sum(count_over_time({job="pm2", owner="certifried"} |= "[GeminiBudget] cap reached" != "[NewError]" [1h])) > 0
         for: 0m
         labels:
           severity: warning

@@ -37,7 +37,7 @@ export async function postModNote(guild, { kind = 'warning', title, description,
 
         const channel = await guild.channels.fetch(channelId).catch(() => null);
         if (!channel || !channel.isTextBased()) {
-            logger.warn('[ModLogNotes] Mod log channel missing or not text-based', { guildId: guild.id, channelId });
+            logger.debug('[ModLogNotes] Mod log channel missing or not text-based', { guildId: guild.id, channelId });
             return false;
         }
 

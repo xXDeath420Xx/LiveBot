@@ -1,8 +1,117 @@
-import { EmbedBuilder, PermissionsBitField } from 'discord.js';
+import { EmbedBuilder, PermissionsBitField, ActionRowBuilder, ButtonBuilder, ButtonStyle } from 'discord.js';
 import pool from '../../utils/db.js';
 import logger from '../../utils/logger.js';
-import { closeTicket } from '../../core/ticket-manager.js';
+import { closeTicket, claimArchiveClose, releaseArchiveClose, ticketStaffContext } from '../../core/ticket-manager.js';
 import { themeColor } from '../../core/guild-theme.js';
+import { closePath, isTicketStaff, needsCloseConfirm, ticketButtonId } from '../../core/ticket-rules.js';
+
+/**
+ * Who may close: the member who opened it, any of the ticket's staff roles (the panel's support roles and
+ * the default panel's), or an Administrator.
+ */
+export function canCloseTicket(member, ticket, staffRoleIds) {
+    if (!member) return false;
+    if (ticket.user_id === member.id) return true;
+    if (isTicketStaff(member, staffRoleIds)) return true;
+    return !!member.permissions?.has?.(PermissionsBitField.Flags.Administrator);
+}
+
+/**
+ * Tell the person who pressed a ticket button that something went wrong, whatever state the interaction
+ * is in: a deferred reply still "thinking…" is removed and the message sent privately instead; an
+ * interaction already answered (or updated, like the "Are you sure?" prompt) gets a private follow-up;
+ * only one not yet acknowledged gets a reply (which is what used to be tried, and failed silently, every time).
+ */
+export async function reportTicketButtonError(interaction, content) {
+    const privately = { content, ephemeral: true };
+    if (interaction.deferred && !interaction.replied) {
+        await interaction.deleteReply().catch(() => {});
+        return interaction.followUp(privately).catch(() => {});
+    }
+    if (interaction.replied || interaction.deferred) return interaction.followUp(privately).catch(() => {});
+    return interaction.reply(privately).catch(() => {});
+}
+
+/**
+ * Close the ticket from a button press: the Close button itself, or "Close" on the "Are you sure?"
+ * prompt (`fromConfirm`, an ephemeral message, so the notice goes to the channel instead).
+ * The interaction is acknowledged first (Discord allows 3 seconds), and only then, on the archive path,
+ * is the row closed: a second press is told it lost instead of announcing a second close, and a press
+ * that could not be acknowledged leaves the ticket untouched. Anything that fails between closing the
+ * row and closeTicket opens it again.
+ * @param {{ fromConfirm?: boolean, db?: { execute: Function } }} [opts]  db: tests pass a fake
+ */
+export async function runTicketClose(interaction, ticket, config, { fromConfirm = false, db = pool } = {}) {
+    const archive = closePath(config) === 'archive';
+
+    if (fromConfirm) await interaction.update({ content: 'Closing the ticket…', components: [] });
+    else await interaction.deferReply();
+
+    let claimed = false;
+    try {
+        if (archive) {
+            claimed = await claimArchiveClose(ticket.id, interaction.user.id, db);
+            if (!claimed) {
+                const content = 'This ticket has already been closed.';
+                if (fromConfirm) {
+                    await interaction.editReply({ content, components: [] }).catch(() => {});
+                } else {
+                    // The public "thinking" reply goes; the loser is told privately.
+                    await interaction.deleteReply().catch(() => {});
+                    await interaction.followUp({ content, ephemeral: true }).catch(() => {});
+                }
+                return;
+            }
+        }
+
+        const closingEmbed = new EmbedBuilder()
+            .setColor(themeColor(interaction.guildId, 'danger'))
+            .setDescription(`🔒 Ticket closed by ${interaction.user}. Generating transcript and archiving...`);
+        if (fromConfirm) await interaction.channel.send({ embeds: [closingEmbed], allowedMentions: { parse: [] } }).catch(() => {});
+        else await interaction.editReply({ embeds: [closingEmbed] });
+    } catch (error) {
+        if (claimed) await releaseArchiveClose(ticket.id, interaction.user.id, db);
+        throw error;
+    }
+
+    // Close the ticket using ticket-manager
+    const result = await closeTicket(
+        interaction.client,
+        interaction.guild,
+        interaction.channel,
+        ticket,
+        interaction.user,
+        config,
+        null,
+        { preClaimed: archive, db }
+    );
+
+    if (result.success && result.warning) {
+        // Closed, but part of the archive did not happen (the move to the closed category): say what to fix.
+        await interaction.followUp({ content: result.warning, ephemeral: true }).catch(() => {});
+    }
+
+    if (!result.success) {
+        if (result.alreadyClosed) {
+            await interaction.followUp({ content: 'This ticket has already been closed.', ephemeral: true }).catch(() => {});
+            return;
+        }
+        logger.error('[Close Ticket Error]', result.error);
+        if (result.path === 'archive') {
+            // The panel keeps closed tickets: never delete the channel to clean up a failed archive.
+            await interaction.followUp({ content: 'Closing failed part-way. The channel was kept; check it and try again.', ephemeral: true }).catch(() => {});
+            return;
+        }
+        await interaction.followUp({
+            content: 'An error occurred while closing the ticket. The channel will be deleted in 10 seconds.',
+            ephemeral: true
+        });
+
+        setTimeout(async () => {
+            await interaction.channel.delete('Ticket close failed but channel cleanup needed.').catch(() => {});
+        }, 10000);
+    }
+}
 
 /**
  * Handle ticket close button clicks
@@ -11,7 +120,6 @@ import { themeColor } from '../../core/guild-theme.js';
 export async function handleTicketClose(interaction) {
     try {
         const guildId = interaction.guild.id;
-        const userId = interaction.user.id;
         const channelId = interaction.channel.id;
 
         // Get ticket from database
@@ -38,32 +146,11 @@ export async function handleTicketClose(interaction) {
             return;
         }
 
-        // Get panel config (try new system first, fallback to old)
-        let config = null;
-        if (ticket.panel_id) {
-            const [panels] = await pool.execute(
-                "SELECT * FROM ticket_panels WHERE panel_id = ? AND guild_id = ?",
-                [ticket.panel_id, guildId]
-            );
-            config = panels.length > 0 ? panels[0] : null;
-        }
+        // Panel config (ticket_panels), else the one-panel setup (ticket_config), and the staff roles.
+        const { panel, guildConfig, staffRoleIds } = await ticketStaffContext(ticket);
+        const config = panel || guildConfig;
 
-        // Fallback to old ticket_config
-        if (!config) {
-            const [configs] = await pool.execute(
-                "SELECT support_role_id FROM ticket_config WHERE guild_id = ?",
-                [guildId]
-            );
-            config = configs.length > 0 ? configs[0] : null;
-        }
-        const member = interaction.member;
-
-        // Check if user is ticket owner or support staff
-        const isTicketOwner = ticket.user_id === userId;
-        const isSupportStaff = config && member.roles.cache.has(config.support_role_id);
-        const isAdmin = member.permissions.has(PermissionsBitField.Flags.Administrator);
-
-        if (!isTicketOwner && !isSupportStaff && !isAdmin) {
+        if (!canCloseTicket(interaction.member, ticket, staffRoleIds)) {
             await interaction.reply({
                 content: 'You do not have permission to close this ticket.',
                 ephemeral: true
@@ -71,43 +158,21 @@ export async function handleTicketClose(interaction) {
             return;
         }
 
-        await interaction.deferReply();
-
-        // Send closing message
-        const closingEmbed = new EmbedBuilder()
-            .setColor(themeColor(interaction.guildId, 'danger'))
-            .setDescription(`🔒 Ticket closed by ${interaction.user}. Generating transcript and archiving...`);
-
-        await interaction.editReply({ embeds: [closingEmbed] });
-
-        // Close the ticket using ticket-manager
-        const result = await closeTicket(
-            interaction.client,
-            interaction.guild,
-            interaction.channel,
-            ticket,
-            interaction.user,
-            config
-        );
-
-        if (!result.success) {
-            logger.error('[Close Ticket Error]', result.error);
-            await interaction.followUp({
-                content: 'An error occurred while closing the ticket. The channel will be deleted in 10 seconds.',
-                ephemeral: true
-            });
-
-            setTimeout(async () => {
-                await interaction.channel.delete('Ticket close failed but channel cleanup needed.').catch(() => {});
-            }, 10000);
+        // Two-step close (panel confirm_close): ask first, the answer comes back to ticket_controls.js.
+        if (needsCloseConfirm(panel)) {
+            const row = new ActionRowBuilder().addComponents(
+                new ButtonBuilder().setCustomId(ticketButtonId('cfm', ticket.id)).setLabel('Close').setStyle(ButtonStyle.Danger),
+                new ButtonBuilder().setCustomId(ticketButtonId('cxl', ticket.id)).setLabel('Cancel').setStyle(ButtonStyle.Secondary),
+            );
+            await interaction.reply({ content: 'Are you sure you want to close this ticket?', components: [row], ephemeral: true });
+            return;
         }
+
+        await runTicketClose(interaction, ticket, config);
 
     } catch (error) {
         logger.error('[Ticket Close Button Error]', error);
-        await interaction.reply({
-            content: 'An error occurred while closing the ticket.',
-            ephemeral: true
-        }).catch(() => {});
+        await reportTicketButtonError(interaction, 'An error occurred while closing the ticket.');
     }
 }
 

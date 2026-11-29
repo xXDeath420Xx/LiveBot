@@ -17,6 +17,7 @@
  *                                                               moderator:read:followers (`followGate` in the GET); refused (409) without it
  *     POST /stream/bot/api/giveaways/:channelId/:id/close       stop entries
  *     POST /stream/bot/api/giveaways/:channelId/:id/draw        { announce }  pick a winner (again); announce posts it in chat as you
+ *     Wave G modes (rules.mode keyword | chatters | number, dropInactive, claimSeconds, vipLuck, regularLuck): the same routes
  *   Stats and labels (the stream bot's event log; core/stream-bot/session.js)
  *     GET  /stream/bot/api/stats                                ?range=stream|7d|30d|90d&tz=   counts, tips, leaders, per day, streams
  *                                                               countedSince: [{ platform, since }] for each linked platform whose
@@ -164,7 +165,8 @@ export function createStudioToolsRouter({ getSb = getStreamBot, db = realPool, g
         const roles = { mod: role === 'mod', vip: role === 'vip', sub: role === 'sub' };
         if (!text.trim()) return res.json({ ok: true, result: 'empty', message: 'Type a message to try.' });
         if (isExempt(roles, am.exempt, 'twitch')) return res.json({ ok: true, result: 'exempt', message: 'Allowed: the filters skip this role.' });
-        const hit = evaluateMessage(text, am);
+        // Wave B add-ons: this channel's own clips pass; the emote count and /me are unknown for a typed message.
+        const hit = evaluateMessage(text, am, { channel: String(owned.name || '').toLowerCase(), emotes: 0 });
         const p = hit ? decidePunishment({ rule: hit.rule, punish: am.punish, roles, exempt: am.exempt, platform: 'twitch', priorOffences: req.body?.repeat === true ? 1 : 0 }) : null;
         const extra = p?.action === 'timeout' ? ` The viewer is ${punishText(p)}.` : '';
         return res.json({ ok: true, result: hit ? 'removed' : 'allowed', rule: hit?.rule || null, punishment: p ? { action: p.action, seconds: p.seconds } : null,
@@ -196,7 +198,11 @@ export function createStudioToolsRouter({ getSb = getStreamBot, db = realPool, g
         const r = await G.open(owned.id, v.value, req.user.id);
         if (!r.ok) return res.status(409).json({ ok: false, error: r.error, message: 'A giveaway is already open on this channel. Close it first.' });
         logger.info(`${LOG} giveaway opened`, { channelRow: owned.id, id: r.id, rules: v.value.rules });
-        return res.json({ ok: true, id: r.id, current: await G.detail(owned.id, r.id), message: `Open. Viewers type !${v.value.keyword} to enter (the chat bot picks it up within a few seconds).` });
+        const cur = await G.detail(owned.id, r.id);
+        const how = v.value.rules.mode === 'chatters' ? `Open. Nobody needs to type anything: Draw picks from who chatted in the last ${v.value.rules.activeMinutes} minutes.`
+            : v.value.rules.mode === 'number' ? `Open. The secret number is ${cur?.rules?.secret} (1 to ${v.value.rules.numberMax}); the first viewer to type it in chat wins. Only you see it here.`
+                : `Open. Viewers type !${v.value.keyword} to enter (the chat bot picks it up within a few seconds).`;
+        return res.json({ ok: true, id: r.id, current: cur, message: how });
     }));
 
     router.post('/stream/bot/api/giveaways/:channelId/:id/close', needApi, drawLimiter, route(async (req, res, { sb }) => {
@@ -214,7 +220,8 @@ export function createStudioToolsRouter({ getSb = getStreamBot, db = realPool, g
         const id = /^\d{1,10}$/.test(String(req.params.id)) ? Number(req.params.id) : null;
         const r = id ? await G.draw(owned.id, id) : { ok: false, error: 'not_found' };
         if (!r.ok) {
-            const msg = { not_found: 'That giveaway does not exist.', no_entries: 'Nobody has entered yet.', everyone_won: 'Everyone who entered has already won.' }[r.error] || 'Could not draw.';
+            const msg = { not_found: 'That giveaway does not exist.', no_entries: 'Nobody has entered yet.', everyone_won: 'Everyone who entered has already won.',
+                nobody_active: 'Nobody who entered has chatted recently enough (the "only active viewers" rule).', nobody_chatting: 'Nobody eligible has chatted in the window yet.' }[r.error] || 'Could not draw.';
             return res.status(r.error === 'not_found' ? 404 : 409).json({ ok: false, error: r.error, message: msg });
         }
         let announced = null;
@@ -222,13 +229,13 @@ export function createStudioToolsRouter({ getSb = getStreamBot, db = realPool, g
             const g = await G.get(owned.id, id);
             try {
                 const tools = createLiveTools({ store: sb.store, helix: sb.helix, kick: sb.kick, streamInfo: sb.streamInfo, sendChat: (m) => sb.io.sendChat(m) });
-                await tools.say(profile, { platform: 'twitch', text: `@${r.winner.name} won the giveaway: ${g?.title || 'the prize'}. Congratulations!` });
+                await tools.say(profile, { platform: 'twitch', text: `@${r.winner.name} won the giveaway: ${g?.title || 'the prize'}. ${r.claimSeconds ? `Say something in chat within ${r.claimSeconds} seconds to claim it!` : 'Congratulations!'}` });
                 announced = true;
             } catch (err) { announced = false; logger.warn(`${LOG} winner announcement failed`, { error: err?.message }); }
         }
         logger.info(`${LOG} giveaway drawn`, { channelRow: owned.id, id, entries: r.entries });
         return res.json({ ok: true, winner: r.winner, announced, current: await G.detail(owned.id, id),
-            message: `Winner: ${r.winner.name}.${announced === false ? ' It could not be posted in chat (Reconnect Twitch on Connections lets CertiFried send chat as you).' : ''}` });
+            message: `Winner: ${r.winner.name}.${r.claimSeconds ? ` They have ${r.claimSeconds} seconds to say something in chat, or it is drawn again.` : ''}${r.skipped ? ` ${r.skipped} entrant(s) who had not chatted recently were skipped.` : ''}${announced === false ? ' It could not be posted in chat (Reconnect Twitch on Connections lets CertiFried send chat as you).' : ''}` });
     }));
 
     // ── stats ──

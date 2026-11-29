@@ -1,10 +1,12 @@
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
-import { EmbedBuilder } from 'discord.js';
+import { EmbedBuilder, escapeMarkdown } from 'discord.js';
 import { logFeatureEvent, userLabel } from './feature-log.js';
 import { contextFromReason, guildTrust } from './global-ban-confidence.js';
 import configCache from '../utils/configCache.js';
 import { themeColor } from './guild-theme.js';
+import { insertInfraction, caseTitle } from './infraction-cases.js';
+import { MessageContextAdapter } from './message-context-adapter.js';
 
 /** Server-log titles for the infraction types that have a moderation.* log action. */
 const FEATURE_LOG_TITLES = {
@@ -46,16 +48,15 @@ export async function logInfraction(interaction, user, type, reason, durationMin
     return false;
   }
 
-  // 1. The record itself. If this fails nothing else is meaningful (no case id, nothing to
-  //    escalate on), so say so loudly and tell the caller.
-  let caseId = null;
+  // 1. The record itself, with the server's next case number (core/infraction-cases.js). If this fails
+  //    nothing else is meaningful (no case, nothing to escalate on), so say so loudly and tell the caller.
+  let caseNumber = null;
   try {
     const expiresAt = durationMinutes ? new Date(Date.now() + durationMinutes * 60000) : null;
-    const inserted = await pool.execute(
-      'INSERT INTO infractions (guild_id, user_id, moderator_id, type, reason, duration_minutes, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
-      [guildId, user.id, interaction.user.id, type, reason, durationMinutes, expiresAt]
-    );
-    caseId = inserted?.[0]?.insertId ?? null;
+    const inserted = await insertInfraction({
+      guildId, userId: user.id, moderatorId: interaction.user.id, type, reason, durationMinutes, expiresAt,
+    });
+    caseNumber = inserted.caseNumber;
   } catch (error) {
     logger.error('[ModerationManager] FAILED to record infraction — nothing was saved, no mod-log posted, no escalation checked', {
       guildId,
@@ -71,7 +72,7 @@ export async function logInfraction(interaction, user, type, reason, durationMin
 
   // 2. Mod-log post. A missing or broken log channel must not stop escalation below — it used to
   //    `return` here, so guilds without a mod-log channel never escalated at all.
-  const modLogChannelId = await postModLog(interaction, user, type, reason, durationMinutes);
+  const modLogChannelId = await postModLog(interaction, user, type, reason, durationMinutes, caseNumber);
 
   // Server log (core/feature-log.js), skipped when it would land in the mod-log channel just posted to.
   if (FEATURE_LOG_TITLES[type]) {
@@ -88,7 +89,7 @@ export async function logInfraction(interaction, user, type, reason, durationMin
         fields: [
           ['Member', userLabel(user)],
           ['Moderator', userLabel(interaction.user)],
-          ['Case', caseId ? `#${caseId}` : null],
+          ['Case', caseNumber ? String(caseNumber) : null],
           ['Duration', durationMinutes ? `${durationMinutes} minutes` : null],
           ['Reason', reason || 'No reason given', false],
         ],
@@ -203,6 +204,8 @@ export function normaliseModerationSettings(row) {
     defaultBanMinutes: positiveInt(r.default_ban_minutes, MOD_DEFAULT_BAN_MAX),
     // The Moderation page's mute role: given for as long as a member is timed out (core/mute-role.js).
     mutedRoleId: /^\d{17,20}$/.test(String(r.muted_role_id ?? '')) ? String(r.muted_role_id) : null,
+    // Moderation page, "Announce actions in the channel" (migration 518): off unless the server turned it on.
+    publicActionReply: !!Number(r.public_action_reply || 0),
   };
 }
 
@@ -336,11 +339,82 @@ export async function sendModerationDm(guild, user, action, details = {}) {
   }
 }
 
+// ── The public line (Moderation page, public_action_reply; migration 518) ─────────────────────────────
+// Dyno answered a ban in the channel for everyone: "name was banned. | reason". With the switch on, the
+// bot's ban, kick, unban, timeout and warn commands post that line too; the moderator's own confirmation
+// stays private as before.
+
+/** The verb each command's line uses. 'mute' is a Discord timeout. */
+export const PUBLIC_ACTION_VERB = Object.freeze({
+  ban: 'banned', kick: 'kicked', unban: 'unbanned', mute: 'timed out', warn: 'warned',
+});
+
+const PUBLIC_ESCAPE = Object.freeze({ heading: true, bulletedList: true, numberedList: true, maskedLink: true });
+
 /**
- * Post the infraction to the guild's mod-log channel, if one is configured.
+ * The moderator's reason as one plain line for everyone to read: line breaks become spaces (so it cannot start a
+ * heading, list or quote), markdown and masked links are escaped, and web addresses are left as typed so they still
+ * work as links.
+ */
+export function plainReason(reason) {
+  const line = String(reason || '').replace(/\s+/g, ' ').trim();
+  // Split off the addresses first; an opening [ is escaped by hand because a masked link's [text]( is then cut in two.
+  return line.split(/(https?:\/\/\S+)/i)
+    .map((part, i) => (i % 2 ? part : escapeMarkdown(part, PUBLIC_ESCAPE).replace(/(?<!\\)\[/g, '\\[')))
+    .join('');
+}
+
+/**
+ * "**name** was banned. Reason" (pure). The name is the member's username and the reason the moderator's text, both
+ * with markdown escaped (plainReason). `durationText` (a timeout or temporary ban) goes after the verb.
+ */
+export function publicActionLine(action, user, reason, { durationText = '' } = {}) {
+  const verb = PUBLIC_ACTION_VERB[action] || 'actioned';
+  const raw = String(user?.username || user?.tag || user?.globalName || user?.id || 'Someone');
+  const name = escapeMarkdown(raw, PUBLIC_ESCAPE).slice(0, 100);
+  const length = durationText ? ` for ${durationText}` : '';
+  const why = plainReason(reason);
+  return `**${name}** was ${verb}${length}.${why ? ` ${why}` : ''}`.slice(0, 2000);
+}
+
+/**
+ * A text command typed in chat already answers in the channel for everyone (core/message-context-adapter.js),
+ * so a second, public line would only repeat it; the slash command, and a chat command whose answer goes by
+ * DM, answer privately and get the line.
+ */
+export function answersInPublic(interaction) {
+  return interaction instanceof MessageContextAdapter && !interaction._meta?.privateDm;
+}
+
+/**
+ * Post the public line in the channel the command was used in, when the server switched it on. Call it after
+ * the action succeeded. Mentions in the reason never ping. Never throws.
+ * @returns {Promise<boolean>} true when it posted
+ */
+export async function postPublicAction(interaction, action, user, reason, opts = {}) {
+  const guild = interaction?.guild;
+  try {
+    if (!guild || !user || !PUBLIC_ACTION_VERB[action] || answersInPublic(interaction)) return false;
+    const { publicActionReply } = await getModerationSettings(guild.id);
+    if (!publicActionReply) return false;
+    const channel = interaction.channel;
+    if (!channel || typeof channel.send !== 'function') return false;
+    await channel.send({ content: publicActionLine(action, user, reason, opts), allowedMentions: { parse: [] } });
+    return true;
+  } catch (error) {
+    logger.warn(`[ModerationManager] Could not post the public ${action} line: ${error.message}`, {
+      guildId: guild?.id, channelId: interaction?.channelId,
+    });
+    return false;
+  }
+}
+
+/**
+ * Post the infraction to the guild's mod-log channel, if one is configured. The title is
+ * "Case 12 | Ban | name" (core/infraction-cases.js caseTitle).
  * @returns {Promise<string|undefined>} the channel id it posted to, if it posted
  */
-async function postModLog(interaction, user, type, reason, durationMinutes) {
+async function postModLog(interaction, user, type, reason, durationMinutes, caseNumber = null) {
   const guildId = interaction.guild?.id;
   try {
     // Get mod log channel
@@ -358,7 +432,7 @@ async function postModLog(interaction, user, type, reason, durationMinutes) {
     // Fetch the log channel
     const logChannel = await interaction.guild.channels.fetch(config.mod_log_channel_id).catch(() => null);
     if (!logChannel || !logChannel.isTextBased()) {
-      logger.warn('[ModerationManager] Mod log channel not found or not text-based', {
+      logger.debug('[ModerationManager] Mod log channel not found or not text-based', {
         guildId,
         channelId: config.mod_log_channel_id
       });
@@ -377,7 +451,7 @@ async function postModLog(interaction, user, type, reason, durationMinutes) {
     const logEmbed = new EmbedBuilder()
       .setColor(color)
       .setAuthor({ name: 'Moderation Log' })
-      .setTitle(`${type.charAt(0).toUpperCase() + type.slice(1)} Issued`)
+      .setTitle(caseTitle(caseNumber, type, user.tag || user.username))
       .addFields(
         { name: 'User', value: `${user.tag} (${user.id})`, inline: false },
         { name: 'Moderator', value: `${interaction.user.tag} (${interaction.user.id})`, inline: false },

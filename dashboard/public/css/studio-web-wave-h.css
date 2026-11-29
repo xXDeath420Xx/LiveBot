@@ -1,0 +1,15 @@
+/* Studio Web Wave H: editors and activity, own commands, prize keys, the prize page. Design tokens only (cf-ui.css). */
+.swe-areas { display: flex; flex-wrap: wrap; gap: var(--cf-2) var(--cf-4); align-items: center; }
+.swe-change { color: var(--cf-text-2); font-size: var(--cf-text-sm); max-width: 48ch; overflow-wrap: anywhere; }
+.swh-cmd-opts { display: flex; flex-wrap: wrap; gap: var(--cf-2); align-items: center; }
+.swh-cmd-opts select, .swh-cmd-opts input { max-width: 14rem; }
+.swh-vars { display: grid; grid-template-columns: minmax(10rem, max-content) 1fr; gap: var(--cf-1) var(--cf-4); font-size: var(--cf-text-sm); margin: 0; padding: var(--cf-3) var(--cf-5); }
+.swh-vars dt { font-family: var(--cf-font-mono, monospace); color: var(--cf-text); overflow-wrap: anywhere; }
+.swh-vars dd { margin: 0; color: var(--cf-text-2); }
+.swh-new { color: var(--cf-accent-text, var(--cf-text)); font-weight: 600; }
+.swh-keys { width: 100%; min-height: 8rem; font-family: var(--cf-font-mono, monospace); }
+.swh-pad, .prz-pad { padding: 0 var(--cf-5); }
+.prz-page { max-width: 46rem; }
+.prz-key { display: flex; gap: var(--cf-2); width: 100%; }
+.prz-key input { flex: 1; min-width: 0; font-family: var(--cf-font-mono, monospace); font-size: var(--cf-text-lg, 1.125rem); }
+@media (max-width: 640px) { .swh-vars { grid-template-columns: 1fr; } }

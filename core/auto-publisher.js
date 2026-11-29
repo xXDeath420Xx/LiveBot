@@ -1,13 +1,27 @@
 import { ChannelType, MessageType } from 'discord.js';
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
-import { logFeatureEvent, userLabel } from './feature-log.js';
+import { logFeatureEvent as featureLog, userLabel } from './feature-log.js';
+import { shouldPublishIn, channelIdsForDb, configFromRow } from './auto-publisher-rules.js';
+
+// guild id -> last "unreadable channel list" warning (ms): one warning an hour per server, not one per message.
+const unreadableWarned = new Map();
+function warnUnreadable(guildId) {
+  const now = Date.now();
+  if (now - (unreadableWarned.get(guildId) || 0) < 3600000) return;
+  unreadableWarned.set(guildId, now);
+  logger.warn('[AutoPublisher] The saved channel list cannot be read, so nothing is published until it is set again (/alerts autopublish add-channel or all-channels, or the dashboard)', { guildId });
+}
 
 /**
- * Handles automatic publishing/crossposting of messages in announcement channels
+ * Handles automatic publishing/crossposting of messages in announcement channels.
+ * auto_publisher_config.channel_ids (migration 516) limits it to chosen channels; NULL = every announcement
+ * channel (core/auto-publisher-rules.js).
  * @param {Message} message - The Discord message object
+ * @param {object} [deps] - for tests: loadConfig(guildId) and logFeatureEvent(...) in place of the database and the
+ *   feature log (the calls below keep the name, so tests/log-actions.test.js still sees their action keys)
  */
-export async function handleAutoPublisher(message) {
+export async function handleAutoPublisher(message, { loadConfig = getAutoPublisherConfig, logFeatureEvent = featureLog } = {}) {
   // Only act on announcement channels
   if (message.channel.type !== ChannelType.GuildAnnouncement) {
     return;
@@ -29,13 +43,12 @@ export async function handleAutoPublisher(message) {
   let crosspostAttempted = false;
 
   try {
-    const [rows] = await pool.execute(
-      'SELECT is_enabled FROM auto_publisher_config WHERE guild_id = ?',
-      [guildId]
-    );
-    const config = rows[0];
+    const config = await loadConfig(guildId, { throwOnError: true });
+    // A saved list that cannot be read publishes nothing (fails closed) and says so in the log.
+    if (config?.is_enabled && config.channel_ids_unreadable) warnUnreadable(guildId);
 
-    if (config && config.is_enabled) {
+    // Chosen channels only: a message in any other announcement channel is left alone.
+    if (config && config.is_enabled && shouldPublishIn(config.channel_ids, message.channel.id)) {
       crosspostAttempted = true;
       await message.crosspost();
       logger.info(`[AutoPublisher] Automatically published message ${message.id} in channel ${message.channel.id}`, {
@@ -84,6 +97,50 @@ export async function handleAutoPublisher(message) {
 }
 
 /**
+ * The guild's auto-publish settings: { is_enabled, channel_ids, channel_ids_unreadable } where channel_ids is an
+ * array of chosen announcement channel ids ([] when the saved value cannot be read: nothing is published), or
+ * null for every announcement channel. A guild with no row is off (core/auto-publisher-rules.js configFromRow).
+ * SELECT * so the bot keeps publishing (everywhere) on a database that has not run migration 516 yet.
+ * @param {string} guildId
+ * @param {{ throwOnError?: boolean }} [opts] - throw a failed read instead of returning null
+ * @returns {Promise<{ is_enabled: boolean, channel_ids: string[]|null, channel_ids_unreadable: boolean }|null>}
+ *   null when the read failed
+ */
+export async function getAutoPublisherConfig(guildId, { throwOnError = false } = {}) {
+  try {
+    const [rows] = await pool.execute('SELECT * FROM auto_publisher_config WHERE guild_id = ?', [guildId]);
+    return configFromRow(rows[0]);
+  } catch (error) {
+    if (throwOnError) throw error;
+    logger.error(`[AutoPublisher] Failed to read auto-publisher config: ${error.message}`, { guildId });
+    return null;
+  }
+}
+
+/**
+ * Save which announcement channels are published: an array of ids (already checked against the guild by the
+ * caller), or null for every announcement channel (callers pass null only for an explicit "every channel").
+ * Leaves is_enabled as it is (a guild with no row gets one that is still off).
+ * @returns {Promise<boolean>} - Success status
+ */
+export async function setAutoPublisherChannels(guildId, channelIds) {
+  try {
+    const value = channelIdsForDb(channelIds);
+    await pool.execute(
+      'INSERT INTO auto_publisher_config (guild_id, is_enabled, channel_ids) VALUES (?, 0, ?) ON DUPLICATE KEY UPDATE channel_ids = VALUES(channel_ids)',
+      [guildId, value]
+    );
+    logger.info(`[AutoPublisher] Set auto-publisher channels for guild ${guildId}`, { guildId, channels: value ? JSON.parse(value).length : 'all' });
+    return true;
+  } catch (error) {
+    logger.error(error.code === 'ER_BAD_FIELD_ERROR'
+      ? '[AutoPublisher] Cannot save channels: migration 516_auto_publisher_channels.js has not run on this database'
+      : `[AutoPublisher] Failed to set auto-publisher channels: ${error.message}`, { guildId });
+    return false;
+  }
+}
+
+/**
  * Enable auto-publisher for a guild
  * @param {string} guildId - The guild ID
  * @returns {Promise<boolean>} - Success status
@@ -127,21 +184,15 @@ export async function disableAutoPublisher(guildId) {
  * @returns {Promise<boolean>} - Whether auto-publisher is enabled
  */
 export async function getAutoPublisherStatus(guildId) {
-  try {
-    const [rows] = await pool.execute(
-      'SELECT is_enabled FROM auto_publisher_config WHERE guild_id = ?',
-      [guildId]
-    );
-    return rows[0]?.is_enabled === 1 || false;
-  } catch (error) {
-    logger.error(`[AutoPublisher] Failed to get auto-publisher status: ${error.message}`, { guildId });
-    return false;
-  }
+  const config = await getAutoPublisherConfig(guildId);
+  return Boolean(config?.is_enabled);
 }
 
 export default {
   handleAutoPublisher,
   enableAutoPublisher,
   disableAutoPublisher,
-  getAutoPublisherStatus
+  getAutoPublisherStatus,
+  getAutoPublisherConfig,
+  setAutoPublisherChannels
 };

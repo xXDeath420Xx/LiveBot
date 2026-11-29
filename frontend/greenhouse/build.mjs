@@ -10,6 +10,13 @@
 //                                                 config.css, Geist-Variable.woff2, Geist-OFL.txt, and
 //                                                 dist/PANEL-BUILD.txt (sizes, hash, URLs)
 //   node frontend/greenhouse/build.mjs --check    only check an existing dist/panel/
+//   node frontend/greenhouse/build.mjs --panel --with-tts   dist/panel-tts/ + dist/greenhouse-panel-tts.zip: the panel with
+//                                                 CertiFried text to speech (Wave F, gap #70; src/panel-tts-entry.js,
+//                                                 styles/tts.css). OFF by default: the plain --panel build is unchanged.
+//   node frontend/greenhouse/build.mjs --panel --with-board   dist/panel-board/ + dist/greenhouse-panel-board.zip: the panel with
+//                                                 the CertiFried leaderboard and "My card" (Wave H, gap #60; src/panel-board-entry.js,
+//                                                 styles/board.css). OFF by default. --with-tts --with-board together:
+//                                                 dist/panel-tts-board/ + dist/greenhouse-panel-tts-board.zip (src/panel-tts-board-entry.js).
 //   node frontend/greenhouse/build.mjs --activity dist/activity/: the Discord Activity's copy (activity host mode,
 //                                                 docs/activities.md): src/activity-entry.js, assets under assets/
 //                                                 (relative), served at /activity/greenhouse/ by
@@ -103,9 +110,9 @@ ${light.join('\n')}
 
 // ------------------------------------------------------------------ bundles
 
-async function bundleJs(target, { minify }) {
+async function bundleJs(target, { minify, entry = null }) {
     const out = await esbuild.build({
-        entryPoints: [path.join(SRC, target === 'web' ? 'web-entry.js' : target === 'activity' ? 'activity-entry.js' : 'main.js')],
+        entryPoints: [path.join(SRC, entry || (target === 'web' ? 'web-entry.js' : target === 'activity' ? 'activity-entry.js' : 'main.js'))],
         bundle: true,
         write: false,
         format: 'iife',
@@ -122,8 +129,9 @@ async function bundleJs(target, { minify }) {
     return out.outputFiles[0].text;
 }
 
-async function bundleCss({ minify, web = false, activity = false }) {
-    const extraFiles = web || activity ? ['styles/fonts-web.css', 'styles/web.css', ...(activity ? ['styles/activity.css'] : [])] : [];
+async function bundleCss({ minify, web = false, activity = false, tts = false, board = false }) {
+    const extraFiles = web || activity ? ['styles/fonts-web.css', 'styles/web.css', ...(activity ? ['styles/activity.css'] : [])]
+        : [...(tts ? ['styles/tts.css'] : []), ...(board ? ['styles/board.css'] : [])];
     const extra = extraFiles.map(f => fs.readFileSync(path.join(SRC, f), 'utf8')).join('');
     let appCss = fs.readFileSync(path.join(SRC, 'styles/app.css'), 'utf8');
     // The Activity uses the website's wide layout: its [data-target="web"] rules apply to the activity target too.
@@ -175,8 +183,17 @@ export function buildActivity({ outDir = path.join(HERE, 'dist/activity') } = {}
 }
 
 /** Twitch panel build: dist/panel/ (readable) and the zip to upload. */
-export async function buildPanel({ outDir = path.join(HERE, 'dist/panel'), zipPath = path.join(HERE, 'dist/greenhouse-panel.zip') } = {}) {
-    const [js, css] = await Promise.all([bundleJs('panel', { minify: false }), bundleCss({ minify: false })]);
+/** The gated panel variants: '' (the plain panel under review), 'tts', 'board', 'tts-board'. */
+export function panelVariant({ withTts = false, withBoard = false } = {}) {
+    return [withTts ? 'tts' : null, withBoard ? 'board' : null].filter(Boolean).join('-');
+}
+
+export async function buildPanel({ outDir = null, zipPath = null, withTts = false, withBoard = false } = {}) {
+    const variant = panelVariant({ withTts, withBoard });
+    outDir ||= path.join(HERE, variant ? `dist/panel-${variant}` : 'dist/panel');
+    zipPath ||= path.join(HERE, variant ? `dist/greenhouse-panel-${variant}.zip` : 'dist/greenhouse-panel.zip');
+    const entry = withBoard ? (withTts ? 'panel-tts-board-entry.js' : 'panel-board-entry.js') : (withTts ? 'panel-tts-entry.js' : null);
+    const [js, css] = await Promise.all([bundleJs('panel', { minify: false, entry }), bundleCss({ minify: false, tts: withTts, board: withBoard })]);
     fs.rmSync(outDir, { recursive: true, force: true });
     fs.mkdirSync(outDir, { recursive: true });
     fs.writeFileSync(path.join(outDir, 'panel.js'), js);
@@ -195,7 +212,7 @@ export async function buildPanel({ outDir = path.join(HERE, 'dist/panel'), zipPa
     execFileSync('zip', ['-q', '-X', '-j', zipPath, ...files.map(f => path.join(outDir, f))]);
     const zipBytes = fs.statSync(zipPath).size;
     const sizes = Object.fromEntries(files.map(f => [f, fs.statSync(path.join(outDir, f)).size]));
-    fs.writeFileSync(path.join(path.dirname(zipPath), 'PANEL-BUILD.txt'), [
+    fs.writeFileSync(path.join(path.dirname(zipPath), variant ? `PANEL-${variant.toUpperCase()}-BUILD.txt` : 'PANEL-BUILD.txt'), [
         `Greenhouse Tycoon Twitch panel, built ${new Date().toISOString()}`,
         `Zip: ${path.basename(zipPath)} (${zipBytes} bytes), content hash ${contentHash}`,
         `Files: ${files.map(f => `${f} (${sizes[f]} B)`).join(', ')}`,
@@ -205,6 +222,8 @@ export async function buildPanel({ outDir = path.join(HERE, 'dist/panel'), zipPa
         '  https://extension-files.twitch.tv/helper/v1/twitch-ext.min.js  (Twitch helper, first script)',
         '  https://certifriedmultitool.com/gh-api/api/v2/*                 (game API)',
         '  wss://certifriedmultitool.com/gh-api/ws                         (live update hints)',
+        ...(withTts ? ['  https://certifriedmultitool.com/stream/bot/api/ext/tts/*        (CertiFried text to speech: loyalty points only, never Bits)'] : []),
+        ...(withBoard ? ['  https://certifriedmultitool.com/stream/bot/api/ext/board/*      (CertiFried leaderboard and viewer card: loyalty points and watch time, never Bits)'] : []),
         'Fonts: Geist-Variable.woff2 is in the package (SIL Open Font License 1.1, Geist-OFL.txt); no font is fetched.',
         ''
     ].join('\n'));
@@ -296,7 +315,7 @@ async function cli() {
         console.log(`activity: ${path.relative(process.cwd(), a.outDir)}  js ${a.jsBytes} B (minified), css ${a.cssBytes} B`);
     }
     if (only === 'panel' || only === 'both') {
-        const p = await buildPanel();
+        const p = await buildPanel({ withTts: args.has('--with-tts'), withBoard: args.has('--with-board') });
         console.log(`panel: ${path.relative(process.cwd(), p.outDir)}  ${Object.entries(p.sizes).map(([f, n]) => `${f} ${n} B`).join(', ')}`);
         console.log(`zip:   ${path.relative(process.cwd(), p.zipPath)} ${p.zipBytes} B; all package checks pass`);
     }

@@ -70,6 +70,10 @@
 }
 
 /* a label only screen readers read */
+/* The hidden attribute wins over the Studio Web kit's own display rules, like cf-settings.css does for cf-* (the Following page's
+   four counts showed "0" while it loaded because .sw-kpis is a grid). */
+[hidden]:is([class*="sw-"]) { display: none !important; }
+
 .sw-sr { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
 
 /* ── Activity and chat (views/studio-web/live.ejs) ── */
@@ -185,3 +189,23 @@
 .sw-pun-note[hidden] { display: none; }
 .sw-pun-foot { margin: var(--cf-3) 0 0; }
 .sw-gate-note { margin: var(--cf-1, 4px) 0 0; }
+
+/* Wave B moderation (studio-web-moderation.js routes): the live page's ping strip, the chat history focus line. */
+.sw-mod-alerts { display: grid; gap: var(--cf-2); margin: 0 0 var(--cf-4); }
+.sw-mod-alerts[hidden] { display: none; }
+.sw-mod-ping {
+    display: flex; flex-wrap: wrap; align-items: center; gap: var(--cf-2) var(--cf-3); padding: var(--cf-3) var(--cf-4);
+    border: 1px solid var(--cf-border-strong); border-left: 4px solid var(--cf-danger); border-radius: var(--cf-radius);
+    background: var(--cf-surface); color: var(--cf-text); font-size: var(--cf-text-sm); animation: sw-ping-in 1.2s ease-in-out 3;
+}
+.sw-mod-ping strong { font-weight: 600; }
+.sw-mod-ping span { flex: 1 1 12rem; overflow-wrap: anywhere; color: var(--cf-text-2); }
+.sw-mod-strip { display: block; padding: 6px var(--cf-4); border: 1px solid var(--cf-border); border-left: 3px solid var(--cf-warning, var(--cf-info)); border-radius: var(--cf-radius); background: var(--cf-surface); color: var(--cf-text); font-size: var(--cf-text-sm); text-decoration: none; }
+.sw-mod-strip:hover { border-color: var(--cf-border-strong); }
+@keyframes sw-ping-in { 0%, 100% { background: var(--cf-surface); } 50% { background: var(--cf-surface-2); } }
+@media (prefers-reduced-motion: reduce) { .sw-mod-ping { animation: none; } }
+.cf-row.is-focus { box-shadow: inset 3px 0 0 var(--cf-info); }
+
+/* Wave H (#54): the banner while an editor works on another streamer's channel (views/partials/studio-web-shell-open.ejs). */
+.sw-editing { display: flex; flex-wrap: wrap; gap: var(--cf-3); align-items: center; margin: 0 0 var(--cf-4); padding: var(--cf-3) var(--cf-4);
+    border: 1px solid var(--cf-border); border-left: 3px solid var(--cf-accent-line); border-radius: var(--cf-radius); background: var(--cf-surface); color: var(--cf-text); }

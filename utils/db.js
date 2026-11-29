@@ -26,6 +26,9 @@ const TRANSIENT_ERROR_CODES = [
 // Create database connection pool
 const pool = mysql.createPool({
   host: process.env.DB_HOST,
+  // DB_PORT was ignored, so a test pointed at a throwaway server on another port reached the one on 3306 instead.
+  // Unset (production's .env has none) or empty means 3306, mysql2's own default, so nothing changes there.
+  port: Number(process.env.DB_PORT) || 3306,
   user: process.env.DB_USER,
   password: process.env.DB_PASSWORD,
   database: process.env.DB_NAME,

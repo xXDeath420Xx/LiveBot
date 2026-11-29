@@ -64,7 +64,7 @@ async function resolveCampChannel(client, guildId) {
 
     const channel = await client.channels.fetch(campId).catch(() => null);
     if (!channel || !isVoiceChannelType(channel.type)) {
-        logger.warn(`[VoiceCamp] Camp channel ${campId} for guild ${guildId} is missing or not a voice channel`);
+        logger.debug(`[VoiceCamp] Camp channel ${campId} for guild ${guildId} is missing or not a voice channel`);
         return null;
     }
 

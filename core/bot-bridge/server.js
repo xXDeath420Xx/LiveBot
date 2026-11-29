@@ -9,8 +9,8 @@
  *   GET  /v1/guilds?bot=ID              every cached guild of one bot as GUILD_CREATE-shaped payloads (raw.js)
  *   GET  /v1/guild?bot=ID&guild=ID[&members=1]   one guild; members=1 adds every cached member + online presences
  *   POST /v1/rpc {method, args}         whitelisted actions (RPC below): add/remove/re-login a bot, guild mapping,
- *                                       command deploy, and named manager methods (Fourthwall, global bans, polls,
- *                                       giveaways, reaction-role panels)
+ *                                       command deploy, named manager methods (Fourthwall, global bans, polls,
+ *                                       giveaways, reaction-role panels), and a permission-drift re-check
  *
  * Deltas: while at least one consumer has its heartbeat key in Redis (cf:bridge:consumer:*), gateway events that
  * change what a consumer caches (channels, threads, roles, emojis, members, the guild itself, joins and leaves) are
@@ -90,6 +90,18 @@ export function rpcHandlers(botManager) {
             const m = c?.[manager] || (manager === 'pollsManager' ? global.pollsManager : null);
             if (!m || typeof m[method] !== 'function') return { ok: false, error: `${manager} not on this bot` };
             return { ok: true, result: toWire(await m[method](...args)) };
+        },
+        // Re-run the permission-drift check for one server with notify: false (core/perm-drift-recheck.js): it stores
+        // the new state for the overview banner and never posts or DMs. Runs only where the server's bot has its session.
+        'permDrift.check': async ({ guildId, botId } = {}) => {
+            if (!/^\d{17,20}$/.test(String(guildId || ''))) return { ok: false, error: 'bad guild id' };
+            const c = (botId ? botManager.getClient(botId) : null)
+                || (typeof botManager.getLocalClientForGuild === 'function' ? botManager.getLocalClientForGuild(guildId) : botManager.getClientForGuild(guildId));
+            const guild = c && !c.isRemote ? c.guilds.cache.get(guildId) : null;
+            if (!guild?.members?.me) return { ok: false, error: 'no bot in this process serves that server' };
+            const { checkGuild } = await import('../perm-drift.js');
+            const state = await checkGuild(guild, { notify: false });
+            return state ? { ok: true, state } : { ok: false, error: 'check did not run' };
         },
     };
 }

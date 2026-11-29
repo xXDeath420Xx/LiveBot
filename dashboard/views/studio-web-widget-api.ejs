@@ -1,0 +1,75 @@
+<%#
+  GET /studio/web/widget-api (dashboard/routes/studio-web-media.js), signed in. Wave D (gap #59): the custom widget JavaScript API
+  (window.CertiFried inside a Custom widget's sandboxed frame, core/stream-bot/wave4b/widgets.js) and the "Run a function in a custom
+  widget" step. Locals: api (WIDGET_API: methods and events; tests/wave-d-widget-api.test.js keeps this page in step with it).
+%>
+<!DOCTYPE html>
+<html data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>" lang="en">
+<head>
+<%- include('partials/site-head', { title: 'Widget API · Studio Web · CertiFried', description: 'What your own overlay code can use.', noindex: true }) %>
+    <link rel="stylesheet" href="/css/cf-settings.css">
+    <link rel="stylesheet" href="/css/studio-web.css">
+    <link rel="stylesheet" href="/css/studio-web-media.css">
+</head>
+<%- include('partials/studio-web-page-open', { current: 'widgetapi', swTitle: 'Widget API',
+    swSub: 'What your own HTML, CSS and JavaScript can use in a Custom widget overlay, and how automations call into it.' }) %>
+
+    <p class="mw-links"><a href="/stream/bot/overlays">Overlays (add a Custom widget)</a> · <a href="/stream/bot/automations">Automations ("Run a function in a custom widget")</a></p>
+
+    <section class="cf-section" aria-labelledby="wa-how-title">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="wa-how-title">How it runs</h2></div></header>
+        <div class="mw-doc">
+            <p>A Custom widget is its own OBS browser source with its own address, 1920 × 1080. Your code runs walled off: it cannot reach the internet, CertiFried's pages or your account, and it can load pictures only from your uploaded media and chat emotes. Everything it gets arrives through <code>window.CertiFried</code>.</p>
+            <p>Each widget can take events, chat and channel values; tick them in the widget's settings. Fields you add there (<code>name = value</code>, one per line) let you change text and colours without editing the code.</p>
+        </div>
+    </section>
+
+    <section class="cf-section" aria-labelledby="wa-methods-title">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="wa-methods-title">Methods</h2></div></header>
+        <dl class="mw-api" id="wa-methods">
+            <div data-api="on"><dt><code>CertiFried.on(name, function (data) { … })</code></dt><dd>Run your function each time something arrives. The names are listed under Events.</dd></div>
+            <div data-api="off"><dt><code>CertiFried.off(name, fn)</code></dt><dd>Stop running a function you gave to <code>on</code>.</dd></div>
+            <div data-api="field"><dt><code>CertiFried.field('title')</code></dt><dd>A field's value from the widget's settings, as text ('' when it is not set).</dd></div>
+            <div data-api="fields"><dt><code>CertiFried.fields</code></dt><dd>Every field, as an object.</dd></div>
+            <div data-api="value"><dt><code>CertiFried.value('deaths')</code></dt><dd>A channel value (the ones counters and <code>{sdb:get:…}</code> use), when the widget takes channel values.</dd></div>
+            <div data-api="media"><dt><code>CertiFried.media('logo.png')</code></dt><dd>The address of one of your uploads by its name, for an <code>&lt;img&gt;</code> or <code>&lt;video&gt;</code>.</dd></div>
+            <div data-api="handle"><dt><code>CertiFried.handle('flash', function (value) { … })</code></dt><dd>A function automations can call by name with the step "Run a function in a custom widget". The value is text (up to 500 characters; it may use variables such as <code>{user.name}</code>). Names use letters, numbers and _.</dd></div>
+        </dl>
+    </section>
+
+    <section class="cf-section" aria-labelledby="wa-events-title">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="wa-events-title">Events</h2></div></header>
+        <dl class="mw-api" id="wa-events">
+            <div data-api="ready"><dt><code>ready</code></dt><dd>The widget is connected; fields, values and media names are filled in.</dd></div>
+            <div data-api="event"><dt><code>event</code></dt><dd>A stream event: <code>{ type, platform, text, user: { name, login, roles }, amount, currency, message, tier, months, count, reward, viewers, at }</code>.</dd></div>
+            <div data-api="chat"><dt><code>chat</code></dt><dd>A chat line: <code>{ id, platform, name, login, color, roles, text, parts }</code>; parts are text and emote pictures.</dd></div>
+            <div data-api="chat_remove"><dt><code>chat_remove</code></dt><dd>A line was deleted (<code>{ id }</code>), a viewer's lines were cleared (<code>{ platform, userId }</code>) or chat was cleared (<code>{ all: true }</code>).</dd></div>
+            <div data-api="variable"><dt><code>variable</code></dt><dd>A channel value changed: <code>{ key, value }</code>.</dd></div>
+            <div data-api="alert"><dt><code>alert</code></dt><dd>Only in an alert box with its own code: each alert as data (<code>{ id, key, title, name, detail, message, media, amount, durationMs }</code>).</dd></div>
+            <div data-api="alert_end"><dt><code>alert_end</code></dt><dd>Only in an alert box with its own code: that alert's time is up (<code>{ id }</code>).</dd></div>
+            <div data-api="goal"><dt><code>goal</code></dt><dd>A goal overlay moved: <code>{ id, title, current, target, tiers: [{ at, label, reached }] }</code>. Needs "events" ticked.</dd></div>
+            <div data-api="call"><dt><code>call</code></dt><dd>An automation called a function: <code>{ name, value }</code>. <code>handle</code> is the easier way to answer one.</dd></div>
+        </dl>
+    </section>
+
+    <section class="cf-section" aria-labelledby="wa-example-title">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="wa-example-title">Example</h2>
+            <p class="cf-section-desc">A banner an automation can flash with any text, and a running goal line. Paste it into a Custom widget's JavaScript box.</p></div>
+            <div class="cf-section-actions"><button type="button" class="btn btn-secondary btn-sm" data-copy="wa-example">Copy</button></div></header>
+        <textarea class="mw-code" id="wa-example" rows="14" readonly spellcheck="false">var banner = document.createElement('div');
+banner.style.cssText = 'position:absolute;left:50%;top:80px;transform:translateX(-50%);font:700 48px Segoe UI;color:#fff;text-shadow:0 2px 8px #000';
+document.body.appendChild(banner);
+
+CertiFried.handle('flash', function (text) {
+  banner.textContent = text;
+  setTimeout(function () { banner.textContent = ''; }, 5000);
+});
+
+CertiFried.on('goal', function (g) {
+  var next = g.tiers.filter(function (t) { return !t.reached; })[0];
+  banner.textContent = g.title + ': ' + g.current + ' / ' + g.target + (next ? ' (next: ' + next.label + ')' : '');
+});</textarea>
+        <div class="mw-doc"><p>Then add the step "Run a function in a custom widget" to any automation, pick the widget, type <code>flash</code> as the function and <code>{user.name} just followed</code> as the value.</p></div>
+    </section>
+
+<%- include('partials/studio-web-page-close', { swScript: 'widget-api.js' }) %>

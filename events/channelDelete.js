@@ -5,6 +5,7 @@ import { themeColor } from '../core/guild-theme.js';
 import { shouldIgnoreGuild } from '../utils/custom-bot-check.js';
 import { waitForEntry } from '../utils/audit-log-correlator.js';
 import { onChannelDelete as autoRoleCategoryChannelDelete } from '../core/auto-role-categories.js';
+import { markTicketChannelGone } from '../core/ticket-manager.js';
 
 export default {
   name: Events.ChannelDelete,
@@ -17,6 +18,10 @@ export default {
       // registered and no sibling channel still derives the same role name, drop
       // the role (which cascades through guildRoleDelete to clean the panel).
       autoRoleCategoryChannelDelete(channel).catch(() => {});
+
+      // A ticket channel deleted by hand (or by the staff Delete button): close its ticket row, so the
+      // member is not held at their open-ticket limit by a ticket nobody can reach (migration 514).
+      if (channel.type !== ChannelType.GuildCategory) markTicketChannelGone(channel.id).catch(() => {});
 
       // Correlator first; direct audit log fetch is now a fallback.
       let entry = await waitForEntry(guild.id, AuditLogEvent.ChannelDelete, channel.id, 1000);

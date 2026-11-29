@@ -34,6 +34,8 @@ export const ACTOR_COLUMN = /(^|_)(moderator|moderator_id|moderator_user_id|mod_
 export const NOT_PERSON_COLUMNS = Object.freeze(new Set([
     'max_per_user', 'max_playlists_per_user', 'active_users', 'unique_users', 'total_banned', 'quests_claimed',
     'bot_user_id', 'imported_from', 'evolution_from', 'evolution_to', 'ships_to', 'cooldown_user', 'converted_users',
+    'restock_to',   // Wave G (migration 510): a store item's stock level to refill to
+    'max_open_per_user',   // migration 514: a ticket panel's open-ticket limit, a number
 ]));
 
 const D = (columns, extra = {}) => ({ action: 'delete', columns, ...extra });
@@ -243,6 +245,28 @@ export const TABLE_MAP = Object.freeze({
 
     // ── other modules ──────────────────────────────────────────────────────────────────────────
     stream_bot_channels: M('streambot', ['platform_user_id']),
+    // Wave B (migration 505; core/stream-bot/moderation/privacy.js): chat history lines, the moderation log, the shared ban list.
+    stream_bot_chat_log: M('streambot', ['user_id']),
+    stream_bot_mod_log: M('streambot', ['target_id']),
+    stream_bot_shared_bans: M('streambot', ['user_id']),
+    stream_bot_shared_ban_matches: M('streambot', ['user_id']),
+    // Wave C (migration 506; core/stream-bot/effects/privacy.js): Effect board requests, by the viewer's platform account.
+    stream_bot_effect_requests: M('streambot', ['user_id', 'viewer_id']),
+    // Wave F (migration 509; core/stream-bot/tts/privacy.js): saved TTS voices and TTS requests, by the viewer's platform account.
+    stream_bot_tts_voices: M('streambot', ['user_id']),
+    stream_bot_tts_requests: M('streambot', ['user_id', 'viewer_id']),
+    // Wave G (migration 510; core/stream-bot/economy/privacy.js): held bets, inventories, tier grants and season pass XP, by viewer
+    // record (FK cascade on stream_bot_viewers deletes them with the viewer's records).
+    // Wave H (migration 511): an editor's access to another streamer's Studio Web, by their Discord id (deleted on /privacy delete;
+    // the streamer's activity log keeps the editor's name on the changes they made, as staff records do).
+    stream_bot_editors: D(['user_id'], { label: 'Studio Web editor access a streamer gave you' }),
+    stream_bot_activity_log: N(['target'], 'the name of the command, setting or automation that changed; the actor columns record who changed it, like staff records'),
+    // Wave H: a giveaway winner's prize key row, by the winner's platform account (core/platform-account-privacy.js; the key is never exported).
+    tokes_giveaway_prize_keys: M('platform', ['winner_user_id']),
+    stream_bot_point_holds: M('streambot', ['viewer_id']),
+    stream_bot_inventory: M('streambot', ['viewer_id']),
+    stream_bot_tier_grants: M('streambot', ['viewer_id']),
+    stream_bot_pass_progress: M('streambot', ['viewer_id']),
     stream_bot_currency_balances: M('streambot', ['viewer_id']),
     stream_bot_event_people: M('streambot', ['platform_user_id']),
     stream_bot_group_members: M('streambot', ['viewer_id']),

@@ -10,6 +10,9 @@ const CALLS = new Set([
     'heart:scan', 'heart:probe', 'heart:choose', 'heart:forget', 'heart:reconnect', 'heart:settings',
     'midi:settings', 'midi:list', 'gamepad:settings', 'gamepad:list', 'mouse:settings', 'files:pick', 'files:save', 'files:remove', 'triggers:save', 'triggers:run',
     'apps:settings', 'apps:secret', 'apps:check', 'apps:forget', 'obs:raw',
+    'games:saveServer', 'games:removeServer', 'games:test', 'games:settings', 'games:showScript',
+    'tools:settings', 'tools:saveDevice', 'tools:removeDevice', 'tools:testDevice', 'tools:ollama', 'tools:promptTest', 'tools:installLoupedeck',
+    'mcp:settings', 'mcp:tool', 'mcp:token', 'mcp:check',
     'voicemeeter:settings', 'voicemeeter:detect', 'streamdeck:settings', 'streamdeck:token', 'streamdeck:install',
     'app:settings', 'app:checkUpdates', 'app:installUpdate', 'app:openLogs', 'app:openPage', 'app:registerLinks', 'app:quit',
 ]);

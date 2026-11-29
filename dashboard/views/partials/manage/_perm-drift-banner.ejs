@@ -3,6 +3,8 @@
   guild_feature_config security_drift; loaded by services/manage-sections.js LOADERS.overview as permDrift).
   Nothing renders when the last check found no problem or none has run yet. Problem texts are written for
   Discord, so markdown and mentions are turned into plain text here (output is escaped).
+  Saves re-check the server a few seconds later; "Re-check now" runs one at once (POST perm-drift/recheck,
+  dashboard/routes/perm-drift-recheck.js, at most once per 30 s per server). Neither posts in the server.
 %>
 <% const pd = locals.permDrift; %>
 <% if (pd && pd.problems && pd.problems.length) {
@@ -12,6 +14,13 @@
        .replace(/<#(\d+)>/g, 'channel $1')
        .replace(/<@&(\d+)>/g, 'role $1');
      const when = pd.checkedAt ? new Date(pd.checkedAt) : null;
+     const ago = (d) => {
+       const s = Math.max(0, Math.round((Date.now() - d.getTime()) / 1000));
+       if (s < 45) return 'just now';
+       const m = Math.round(s / 60); if (m < 60) return m + ' minute' + (m === 1 ? '' : 's') + ' ago';
+       const h = Math.round(m / 60); if (h < 36) return h + ' hour' + (h === 1 ? '' : 's') + ' ago';
+       const dd = Math.round(h / 24); return dd + ' day' + (dd === 1 ? '' : 's') + ' ago';
+     };
      const shown = pd.problems.slice(0, 6);
 %>
 <div class="cf-notice is-warn cf-drift" role="status" aria-labelledby="cf-drift-title">
@@ -25,13 +34,59 @@
             <% }); %>
         </ul>
         <% if (pd.total > shown.length) { %><p><%= pd.total - shown.length %> more not shown.</p><% } %>
-        <p class="cf-drift-meta">Checked <% if (when && !isNaN(when)) { %><time datetime="<%= when.toISOString() %>"><%= when.toISOString().slice(0, 16).replace('T', ' ') %> UTC</time><% } else { %>recently<% } %>; checked again every day. Settings: <a href="/manage/<%= guild.id %>?page=security">Join gate and anti-nuke</a>.</p>
+        <p class="cf-drift-meta">Checked <% if (when && !isNaN(when)) { %><time class="cf-drift-when" datetime="<%= when.toISOString() %>" title="<%= when.toISOString().slice(0, 16).replace('T', ' ') %> UTC"><%= ago(when) %></time><% } else { %>recently<% } %>; checked again after you save a setting, and every day. Settings: <a href="/manage/<%= guild.id %>?page=security">Join gate and anti-nuke</a>.</p>
+        <p class="cf-drift-actions">
+            <button type="button" class="btn btn-sm btn-secondary cf-drift-recheck" data-url="/manage/<%= guild.id %>/perm-drift/recheck">Re-check now</button>
+            <span class="cf-drift-status" role="status" aria-live="polite"></span>
+        </p>
     </div>
 </div>
+<script>
+(function () {
+    var box = document.querySelector('.cf-drift');
+    if (!box || box.dataset.wired) return;
+    box.dataset.wired = '1';
+    var btn = box.querySelector('.cf-drift-recheck');
+    var status = box.querySelector('.cf-drift-status');
+    var when = box.querySelector('.cf-drift-when');
+    function ago(iso) {
+        var s = Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / 1000));
+        if (s < 45) return 'just now';
+        var m = Math.round(s / 60); if (m < 60) return m + ' minute' + (m === 1 ? '' : 's') + ' ago';
+        var h = Math.round(m / 60); if (h < 36) return h + ' hour' + (h === 1 ? '' : 's') + ' ago';
+        var d = Math.round(h / 24); return d + ' day' + (d === 1 ? '' : 's') + ' ago';
+    }
+    if (when) setInterval(function () { when.textContent = ago(when.getAttribute('datetime')); }, 30000);
+    btn.addEventListener('click', function () {
+        btn.disabled = true;
+        status.textContent = 'Checking…';
+        fetch(btn.dataset.url, { method: 'POST', headers: { 'Accept': 'application/json' }, credentials: 'same-origin' })
+            .then(function (r) { return r.json().catch(function () { return { ok: false, error: 'Unexpected answer (' + r.status + ').' }; }); })
+            .then(function (j) {
+                if (!j.ok) {
+                    status.textContent = j.error || 'The check did not run.';
+                    setTimeout(function () { btn.disabled = false; }, (j.retryAfter || 5) * 1000);
+                    return;
+                }
+                if (!j.total) {
+                    box.className = 'cf-notice is-ok cf-drift';
+                    var icon = box.querySelector('i'); if (icon) icon.className = 'fas fa-circle-check';
+                    box.querySelector('.cf-notice-body').textContent = 'Re-checked just now: everything the enabled features need is in place.';
+                    return;
+                }
+                status.textContent = 'Checked just now: ' + j.total + ' still to fix. Reloading…';
+                location.reload();
+            })
+            .catch(function () { status.textContent = 'Could not reach the dashboard. Try again.'; btn.disabled = false; });
+    });
+})();
+</script>
 <style>
     .cf-drift-list { margin: 4px 0 6px; padding-left: 1.1em; }
     .cf-drift-list li + li { margin-top: 3px; }
     .cf-drift-fix { display: block; color: var(--cf-text-3, var(--cf-text-2)); }
     .cf-drift-meta { color: var(--cf-text-3, var(--cf-text-2)); }
+    .cf-drift-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 6px; }
+    .cf-drift-status { color: var(--cf-text-3, var(--cf-text-2)); }
 </style>
 <% } %>

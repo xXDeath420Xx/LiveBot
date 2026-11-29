@@ -400,6 +400,8 @@ export function createHub({
         desktopOnline,
         /** Phase 2: handlers for Studio's state, event and request frames (each optional; welcome lists those set). */
         use(h = {}) { handlers = { ...handlers, ...h }; return this; },
+        /** Wave C: the handler in place now (a module that adds Studio requests chains to it). */
+        handler(name) { return typeof handlers[name] === 'function' ? handlers[name] : null; },
         hasDevice(profileId, target, capability = null) { return devicesFor(profileId, target, capability).length > 0; },
         /** H-758: call fn once with the dispatch's final answer (see the header). Returns off() to stop waiting. */
         onAck(id, fn) {

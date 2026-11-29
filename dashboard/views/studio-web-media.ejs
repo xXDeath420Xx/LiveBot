@@ -1,0 +1,87 @@
+<%#
+  GET /studio/web/media (dashboard/routes/studio-web-media.js), signed in. Wave D (gaps #29, #55, #37): GIFs from chat (!gif, GIPHY,
+  rated G), the word vote that feeds the Top words overlay, and !gameinfo (the category's Steam store line). Nothing here earns or
+  costs points. /js/studio-web/media.js uses /stream/bot/api/media*.
+%>
+<!DOCTYPE html>
+<html data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>" lang="en">
+<head>
+<%- include('partials/site-head', { title: 'GIFs and word votes · Studio Web · CertiFried', description: 'GIFs from chat, the word vote and game info.', noindex: true }) %>
+    <link rel="stylesheet" href="/css/cf-settings.css">
+    <link rel="stylesheet" href="/css/studio-web.css">
+    <link rel="stylesheet" href="/css/studio-web-media.css">
+</head>
+<%- include('partials/studio-web-page-open', { current: 'chatmedia', swTitle: 'GIFs and word votes',
+    swSub: 'Let chat put a GIF on stream, run a live word vote, and answer !gameinfo. These show on their own overlays, made on the Overlays page.' }) %>
+
+    <p class="mw-links"><a href="/stream/bot/overlays">Overlays (GIFs from chat, Top words, Weather and time, Steam achievements, Social links, Emote rain, Away screen player)</a></p>
+
+    <section class="cf-section" aria-labelledby="mw-words-title">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="mw-words-title">Word vote</h2>
+            <p class="cf-section-desc">While it is open, the first word (or number) of each chat line counts, on Twitch, Kick and YouTube. The Top words overlay ranks them live. Mods can type <code>!<span id="mw-w-cmd-show">words</span> start</code>, <code>stop</code> or <code>clear</code>.</p></div>
+            <div class="cf-section-actions"><span class="cf-pill" id="mw-w-pill">…</span></div></header>
+        <div class="cf-rows" id="mw-w-live"></div>
+        <div class="cf-rows">
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="mw-w-secs">Ends by itself after</label><p class="cf-row-desc">0 keeps it open until you stop it.</p></div>
+                <div class="cf-row-control"><div class="cf-input-unit"><input id="mw-w-secs" type="number" min="0" max="3600" value="0"><span class="cf-unit">seconds</span></div></div></div>
+        </div>
+        <div class="cf-section-foot"><span class="cf-status-line" id="mw-w-status" role="status" aria-live="polite"></span>
+            <button type="button" class="btn btn-secondary" id="mw-w-clear">Clear</button>
+            <button type="button" class="btn btn-secondary" id="mw-w-stop">Stop</button>
+            <button type="button" class="btn btn-primary" id="mw-w-start">Start the vote</button></div>
+    </section>
+
+    <form id="mw-form" novalidate>
+    <section class="cf-section" aria-labelledby="mw-wset-title">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="mw-wset-title">Word vote rules</h2></div></header>
+        <div class="cf-rows">
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="mw-w-cmd">Mods' command</label></div>
+                <div class="cf-row-control"><div class="cf-input-unit"><span class="cf-unit">!</span><input id="mw-w-cmd" maxlength="20"></div></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="mw-w-mode">Counts</label></div>
+                <div class="cf-row-control"><select id="mw-w-mode"><option value="words">Words</option><option value="numbers">Numbers</option></select></div></div>
+            <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="mw-w-one">One vote per viewer</label><p class="cf-row-desc">A new word replaces their last one.</p></div><div class="cf-row-control"><input type="checkbox" id="mw-w-one"></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="mw-w-min">Shortest word</label></div>
+                <div class="cf-row-control"><div class="cf-input-unit"><input id="mw-w-min" type="number" min="1" max="10"><span class="cf-unit">letters</span></div></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="mw-w-ignore">Never count</label><p class="cf-row-desc">Words separated by spaces or commas. Common words such as "the" and "lol" are left out already.</p></div>
+                <div class="cf-row-control"><input id="mw-w-ignore" maxlength="500" spellcheck="false"></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="mw-w-auto">A vote mods start ends after</label><p class="cf-row-desc">When they type no time. 0: when stopped.</p></div>
+                <div class="cf-row-control"><div class="cf-input-unit"><input id="mw-w-auto" type="number" min="0" max="3600"><span class="cf-unit">seconds</span></div></div></div>
+        </div>
+    </section>
+
+    <section class="cf-section" aria-labelledby="mw-gif-title">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="mw-gif-title">GIFs from chat</h2>
+            <p class="cf-section-desc">Viewers type <code>!<span id="mw-g-cmd-show">gif</span> happy dance</code> and a GIF from GIPHY shows on your GIFs overlay. Rated G only.</p></div>
+            <div class="cf-section-actions"><span class="cf-pill" id="mw-g-pill">…</span></div></header>
+        <div class="cf-rows">
+            <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="mw-g-on">Turn on !gif</label></div><div class="cf-row-control"><input type="checkbox" id="mw-g-on"></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="mw-g-cmd">Command</label></div>
+                <div class="cf-row-control"><div class="cf-input-unit"><span class="cf-unit">!</span><input id="mw-g-cmd" maxlength="20"></div></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="mw-g-who">Who can use it</label></div>
+                <div class="cf-row-control"><select id="mw-g-who"><% Object.entries(who).forEach(([v, l]) => { %><option value="<%= v %>"><%= l %></option><% }) %></select></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="mw-g-ucool">Each viewer waits</label><p class="cf-row-desc">Mods do not wait.</p></div>
+                <div class="cf-row-control"><div class="cf-input-unit"><input id="mw-g-ucool" type="number" min="0" max="3600"><span class="cf-unit">seconds</span></div></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="mw-g-cool">Between any two GIFs</label></div>
+                <div class="cf-row-control"><div class="cf-input-unit"><input id="mw-g-cool" type="number" min="0" max="600"><span class="cf-unit">seconds</span></div></div></div>
+            <fieldset class="cf-row"><div class="cf-row-text"><legend class="cf-row-label">Chat from</legend></div>
+                <div class="cf-row-control mw-checks"><label class="mw-check"><input type="checkbox" name="mw-g-pl" value="twitch"> Twitch</label><label class="mw-check"><input type="checkbox" name="mw-g-pl" value="kick"> Kick</label><label class="mw-check"><input type="checkbox" name="mw-g-pl" value="youtube"> YouTube</label></div></fieldset>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="mw-g-blocked">Words never searched</label><p class="cf-row-desc">Separated by spaces or commas. Swear words and slurs are refused already.</p></div>
+                <div class="cf-row-control"><input id="mw-g-blocked" maxlength="500" spellcheck="false"></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="mw-g-try">Try it</label><p class="cf-row-desc">Shows a GIF on your open GIFs overlays now.</p></div>
+                <div class="cf-row-control"><input id="mw-g-try" maxlength="60" placeholder="happy dance"> <button type="button" class="btn btn-secondary btn-sm" id="mw-g-try-go">Show a GIF</button></div></div>
+        </div>
+    </section>
+
+    <section class="cf-section" aria-labelledby="mw-gi-title">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="mw-gi-title">Game info</h2>
+            <p class="cf-section-desc">A viewer types <code>!<span id="mw-gi-cmd-show">gameinfo</span></code> and the bot answers with your category's name, a short description and its Steam store link. Twitch and Kick.</p></div></header>
+        <div class="cf-rows">
+            <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="mw-gi-on">Turn on</label></div><div class="cf-row-control"><input type="checkbox" id="mw-gi-on"></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="mw-gi-cmd">Command</label></div>
+                <div class="cf-row-control"><div class="cf-input-unit"><span class="cf-unit">!</span><input id="mw-gi-cmd" maxlength="20"></div></div></div>
+        </div>
+        <div class="cf-section-foot"><span class="cf-status-line" id="mw-save-status" role="status" aria-live="polite"></span><button type="submit" class="btn btn-primary">Save</button></div>
+    </section>
+    </form>
+
+<%- include('partials/studio-web-page-close', { swScript: 'media.js' }) %>

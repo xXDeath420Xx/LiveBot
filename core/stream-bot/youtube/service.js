@@ -465,6 +465,45 @@ export function createYouTubeService({
         }
     }
 
+    // Wave C (gap #36): native YouTube polls. One open poll per channel is remembered here (memory only); polls award nothing.
+    const polls = new Map();   // key(profileId, channelId) -> { id, question, at }
+    async function createPoll({ profileId, channelId = null, question, options }) {
+        const ch = channelId ? liveChannel(profileId, channelId) : [...channels.values()].find((c) => c.profileId === Number(profileId) && c.live && c.chatId) || null;
+        if (!ch) return { ok: false, error: 'not live on YouTube (a poll needs a live chat)' };
+        const opts = (options || []).map((o) => String(o).trim()).filter(Boolean);
+        if (opts.length < 2 || opts.length > 4) return { ok: false, error: 'a YouTube poll has 2 to 4 choices' };
+        const a = quota.allow('liveChatMessages.poll');
+        if (!a.ok) return { ok: false, error: a.reason === 'critical' ? ERRORS.quotaGuardCritical : ERRORS.quotaGuardExhausted };
+        const tok = await tokenFor(ch, { write: true });
+        if (!tok) return { ok: false, error: ch.error };
+        try {
+            const r = await api.createPoll(tok.accessToken, ch.chatId, String(question || '').trim(), opts, ch.profileId);
+            if (r.id) polls.set(key(ch.profileId, ch.channelId), { id: r.id, question: String(question || '').slice(0, 100), at: now() });
+            return { ok: true, id: r.id, channelId: ch.channelId };
+        } catch (err) {
+            return { ok: false, error: /preconditionCheckFailed|active poll/i.test(`${err?.reason} ${err?.message}`) ? 'a poll is already open in this chat; close it first' : say(err) };
+        }
+    }
+    async function closePoll({ profileId, channelId = null }) {
+        const entry = [...polls.entries()].find(([k]) => (channelId ? k === key(profileId, channelId) : k.startsWith(`${Number(profileId)}:`)));
+        if (!entry) return { ok: false, error: 'there is no open YouTube poll that CertiFried started' };
+        const [k, p] = entry;
+        const ch = channels.get(k);
+        if (!ch) { polls.delete(k); return { ok: false, error: 'that YouTube channel is no longer linked' }; }
+        const a = quota.allow('liveChatMessages.transition');
+        if (!a.ok) return { ok: false, error: a.reason === 'critical' ? ERRORS.quotaGuardCritical : ERRORS.quotaGuardExhausted };
+        const tok = await tokenFor(ch, { write: true });
+        if (!tok) return { ok: false, error: ch.error };
+        try {
+            await api.closePoll(tok.accessToken, p.id, ch.profileId);
+            polls.delete(k);
+            return { ok: true, id: p.id };
+        } catch (err) {
+            return { ok: false, error: say(err) };
+        }
+    }
+    const openPoll = (profileId) => { for (const [k, p] of polls) if (k.startsWith(`${Number(profileId)}:`)) return { ...p }; return null; };
+
     function streamInfo({ profileId, channelId }) {
         const ch = channels.get(key(profileId, channelId));
         if (!ch) return null;
@@ -491,7 +530,7 @@ export function createYouTubeService({
     }
 
     return {
-        tick, hint, checkNow, sendChat, deleteMessage, moderate, streamInfo, status, broadcastFor, reload,
+        tick, hint, checkNow, sendChat, deleteMessage, moderate, streamInfo, status, broadcastFor, reload, createPoll, closePoll, openPoll,
         start() {
             if (timer) return;
             quota.load?.().catch?.(() => {});

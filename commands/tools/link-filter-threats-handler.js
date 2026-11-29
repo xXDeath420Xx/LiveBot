@@ -171,7 +171,7 @@ export async function execute(interaction) {
             }
             const out = await addIgnored(guild, kind, channel.id, interaction.user.id);
             return reply(interaction, out.ok
-                ? `<#${channel.id}> ${kind === 'category' ? '(and every channel in it, including new ones)' : ''} is now ignored by phishing, link, invite, image and message-threat checks.`
+                ? `<#${channel.id}> ${kind === 'category' ? '(and every channel in it, including new ones)' : ''} is now ignored by every automatic message protection (spam, AutoMod, filtered words, links, invites, images, AI moderation and the rest). Messages there do not count towards anyone's spam history.`
                 : out.error);
         }
         case 'flagged': {

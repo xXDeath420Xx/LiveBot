@@ -7,6 +7,7 @@ import { EmbedBuilder } from 'discord.js';
 import logger from '../utils/logger.js';
 import pool from '../utils/db.js';
 import { themeColor } from '../core/guild-theme.js';
+import { isIgnoredChannel } from '../core/protection-exempt.js';
 
 // Minimum account age in days
 const MIN_ACCOUNT_AGE_DAYS = 7;
@@ -25,6 +26,9 @@ export default {
         const isMarketplace = MARKETPLACE_KEYWORDS.some(keyword => channelName.includes(keyword));
 
         if (!isMarketplace) return;
+
+        // Channels and categories on the protection ignore list (core/protection-exempt.js).
+        if (await isIgnoredChannel(message.channel)) return;
 
         // Check if filter is enabled for this guild
         const [settings] = await pool.execute(

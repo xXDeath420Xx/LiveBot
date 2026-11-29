@@ -95,7 +95,7 @@ export async function handleStaffLiveForward(message) {
 
     const dest = await message.client.channels.fetch(match.live_channel_id).catch(() => null);
     if (!dest?.isTextBased()) {
-      logger.warn('[StaffLiveForward] destination channel missing', { guildId: message.guild.id, channel: match.live_channel_id });
+      logger.debug('[StaffLiveForward] destination channel missing', { guildId: message.guild.id, channel: match.live_channel_id });
       return false;
     }
 

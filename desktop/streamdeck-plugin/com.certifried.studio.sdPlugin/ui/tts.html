@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <title>Text to speech</title>
+    <link rel="stylesheet" href="pi.css">
+</head>
+<body>
+    <form id="settings">
+    <div class="row"><label for="action">On press</label><select id="action" data-setting="action" data-default="skip"><option value="skip">Skip the message playing</option><option value="pause">Pause</option><option value="resume">Resume</option><option value="mute">Mute</option><option value="unmute">Unmute</option><option value="clear">Clear the queue</option><option value="replay">Replay the last message</option><option value="volume">Set the volume</option></select></div>
+    <div class="row"><label for="value">Volume (0 to 100)</label><input id="value" type="number" min="0" max="100" data-setting="value" data-default="80" placeholder="80"></div>
+    <p class="hint">The volume is used only by "Set the volume". Needs CertiFried Studio 0.2.23 or later.</p>
+    </form>
+    <div id="connection"></div>
+    <script src="pi.js"></script>
+</body>
+</html>

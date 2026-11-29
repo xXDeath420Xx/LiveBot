@@ -270,6 +270,39 @@ test('losing VOD protection mid-song pauses the player at once, and it resumes w
     assert.equal(await music.service.player.gateChanged(profile.id), 'resumed');
 });
 
+test('a pause from the streamer holds through an OBS source reload, a ready report and VOD protection returning; only resume plays', async () => {
+    const P = music.service.player;
+    assert.equal(await P.pause(profile.id), 'paused');
+    const at = P.nowPlaying(profile.id).positionMs;
+    // OBS reloads the browser source: the old page goes, a new one says hello and then ready
+    const fresh = overlay();
+    P.attachOverlay(profile.id, 'kh-test', fresh);
+    await settle(music);
+    await P.report(profile.id, { event: 'ready' });
+    hub.studio = { vodSafe: false, reason: 'Track check failed' };
+    await P.gateChanged(profile.id);
+    hub.studio = { vodSafe: true, vodTrack: 2 };
+    assert.equal(await P.gateChanged(profile.id), 'unchanged');
+    await settle(music);
+    assert.equal(fresh.last('play'), undefined, 'nothing plays while the streamer has it paused');
+    assert.equal(fresh.last('idle').reason, 'paused');
+    assert.equal(P.nowPlaying(profile.id).paused, true);
+    // a second pause is harmless
+    assert.equal(await P.pause(profile.id), 'already');
+    assert.equal(await P.resume(profile.id), 'resumed');
+    const play = fresh.last('play');
+    assert.ok(play, 'the reloaded page gets the whole song back');
+    assert.equal(play.startMs, at, 'from where it was paused');
+    assert.equal(P.nowPlaying(profile.id).paused, false);
+    // with the page loaded, the next pause and resume are plain pause / resume
+    assert.equal(await P.pause(profile.id), 'paused');
+    const plays = fresh.sent.filter((x) => x[0] === 'play').length;
+    assert.equal(await P.resume(profile.id), 'resumed');
+    assert.ok(fresh.last('resume'));
+    assert.equal(fresh.sent.filter((x) => x[0] === 'play').length, plays, 'no second play frame');
+    player1 = fresh;
+});
+
 // ── requests ──
 
 test('approval (explicit or unrated), limits, duplicates, length, bans and allowed sources', async () => {

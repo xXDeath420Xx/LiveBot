@@ -13,9 +13,13 @@
  * title-case the words. "aniimo-codes" and "aniimo" both resolve to role "Aniimo",
  * so a `-codes` channel reuses the base game's role.
  */
-import { PermissionFlagsBits } from 'discord.js';
+import { PermissionFlagsBits, EmbedBuilder } from 'discord.js';
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
+import { applyPanelEmbedExtras } from './reaction-role-embed.js';
+
+/** A plain embed object plus the panel's author/link/footer, fitted to Discord's 6000 characters. */
+const panelEmbedWithExtras = (base, panel) => applyPanelEmbedExtras(new EmbedBuilder(base), panel);
 
 const LOG = '[AutoRoleCat]';
 const LEADING_EMOJI = /^(?:[\p{Emoji_Presentation}\p{Extended_Pictographic}\u200d\ufe0f]+)[\s_-]*/u;
@@ -93,7 +97,7 @@ async function appendToReactionPanel(client, guildId, panelId, roleId, emoji, la
         // and add the emoji reaction so clicks assign the role via the live
         // reaction-role manager without any manual re-sync.
         const [[panel]] = await pool.query(
-            'SELECT channel_id, message_id, panel_name, embed_color FROM reaction_role_panels WHERE id = ?',
+            'SELECT * FROM reaction_role_panels WHERE id = ?',
             [panelId]);
         if (!panel?.channel_id || !panel?.message_id) return;
         const [maps] = await pool.query(
@@ -109,11 +113,13 @@ async function appendToReactionPanel(client, guildId, panelId, roleId, emoji, la
         } else if (typeof panel.embed_color === 'number') {
             color = panel.embed_color;
         }
-        const embed = {
+        const embedBase = {
             title: titleByName[panel.panel_name] || panel.panel_name || 'Pick a role',
             description: maps.map(m => `${m.emoji_id}  ${m.label}`).join('\n') || '*(no roles yet)*',
             color,
         };
+        // The panel's author, title link and footer (migration 515), kept inside Discord's limits.
+        const embed = panelEmbedWithExtras(embedBase, panel);
         const channel = await client?.channels?.fetch(panel.channel_id).catch(() => null);
         if (!channel) { logger.warn(`${LOG} panel channel ${panel.channel_id} unreachable`); return; }
         const msg = await channel.messages.fetch(panel.message_id).catch(() => null);
@@ -165,7 +171,7 @@ async function removeFromReactionPanel(client, panelId, roleId) {
     logger.info(`${LOG} DB row removed for role ${roleId} on panel ${panelId}`);
     try {
         const [[panel]] = await pool.query(
-            'SELECT channel_id, message_id, panel_name, embed_color FROM reaction_role_panels WHERE id = ?',
+            'SELECT * FROM reaction_role_panels WHERE id = ?',
             [panelId]);
         if (!panel?.channel_id || !panel?.message_id) return;
         const [maps] = await pool.query(
@@ -179,11 +185,13 @@ async function removeFromReactionPanel(client, panelId, roleId) {
         } else if (typeof panel.embed_color === 'number') {
             color = panel.embed_color;
         }
-        const embed = {
+        const embedBase = {
             title: titleByName[panel.panel_name] || panel.panel_name || 'Pick a role',
             description: maps.map(m => `${m.emoji_id}  ${m.label}`).join('\n') || '*(no roles yet)*',
             color,
         };
+        // The panel's author, title link and footer (migration 515), kept inside Discord's limits.
+        const embed = panelEmbedWithExtras(embedBase, panel);
         const ch = await client?.channels?.fetch(panel.channel_id).catch(() => null);
         if (!ch) return;
         const msg = await ch.messages.fetch(panel.message_id).catch(() => null);

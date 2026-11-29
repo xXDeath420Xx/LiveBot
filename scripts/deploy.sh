@@ -24,6 +24,17 @@
 #                                                  a second train started meanwhile exits at once)
 #   scripts/deploy.sh prod-migrate [--dry-run]    apply (or list) production's pending .js migrations above
 #                                                  CF_STAGING_MIGRATE_AFTER (promote refuses while any are pending)
+#   scripts/deploy.sh land [SHA]                  for a commit already pushed to Forgejo main (from a worktree):
+#                                                  pull --ff-only, CI, staging, promote, under the train lock (waits
+#                                                  for a running train). Lands main's newest commit, which contains SHA.
+#                                                  The supported agent path: docs/agent-deploy.md
+#   scripts/deploy.sh doctor                      tree cleanliness, lock holders + ages, train state, CI for HEAD and
+#                                                  production, pending production migrations (read-only)
+#   scripts/deploy.sh quiet                       is production in a quiet window right now (the check promote waits
+#                                                  for)? Prints quiet / not quiet, exits 0 / 1 (read-only, no waiting)
+# Tree guard (2026-11-23): ship (in $PROD), staging, promote, train and land refuse while the production tree has
+#        tracked changes, a merge/rebase/cherry-pick in progress or is off main. Change $PROD only through deploy.sh
+#        (git pull --ff-only); edit in a worktree. Untracked runtime files (data/, logs/ ...) are fine.
 # Locks: promote/rollback/prod-migrate create $LOCKDIR/LOCK.prod-switch atomically (noclobber = O_EXCL, under a flock
 #        guard; a lock whose deploy.sh pid is gone is cleared). Staging deploys queue on $STATE/staging.lock (flock,
 #        freed when the holder dies; holder in $STATE/staging.owner). Trains: $STATE/train.lock.
@@ -31,7 +42,11 @@
 #      CF_DEPLOY_STAGING_WAIT (s, default 1800): how long a staging deploy waits in the queue.
 #      CF_DEPLOY_RESTAGE=1: stage again although the commit already passed staging.
 #      CF_DEPLOY_ALLOW_PENDING_MIGRATIONS=1: promote although production has unapplied migrations (owner only).
-#      CF_TRAIN_ROUNDS (default 4): how often a train starts over when main moves while it waits.
+#      CF_TRAIN_ROUNDS (default 12): how often a train (or land) re-targets main's newest commit when main moves.
+#      CF_TRAIN_MAX_WAIT (s, default 1500): a train/land gives up waiting for CI + the staging queue after this (the
+#        next cron train carries on); its promote waits CF_TRAIN_QUIET_WAIT (s, default 600) for the quiet window.
+#      CF_LAND_WAIT (s, default 2700): how long land waits for a running train to release the train lock.
+#      CF_LOCK_STALE_MIN (default 45): status/doctor flag a lock holder older than this as STALE (report only).
 #      CF_STAGING_MIGRATE_AFTER (default 477): staging applies unrecorded .js migrations numbered above this.
 #      CF_DEPLOY_CI_TIMEOUT (s, default 3600: the DB job adds ~10 min and the runner runs one job at a time), CF_DEPLOY_QUIET_TIMEOUT (s, default 7200; promote waits for quiet).
 set -Eeuo pipefail
@@ -88,26 +103,30 @@ ci_state() { # success|failure|cancelled|running|none, from the "CI / ..." commi
           elif all($s[]; .status=="success") then "success" else "running" end'
 }
 wait_ci() {
-    local sha="$1" t0 st d use="$1"; t0=$(date +%s)
+    local sha="$1" t0 st own d use="$1" was=""; t0=$(date +%s)
     while :; do
-        st="$(ci_state "$use")"
+        own="$(ci_state "$sha")"; st="$own"; use="$sha"
         # Forgejo cancels a commit's runs when the next push arrives, or makes none at all (2026-11-21: 3a40adc,
-        # b6e1236, 1b27a80). Then wait on the newest later main commit that contains this one and has runs.
-        if { [ "$st" = cancelled ] || { [ "$st" = none ] && [ $(( $(date +%s) - t0 )) -ge 180 ]; }; } && [ "$use" = "$sha" ]; then
+        # b6e1236, 1b27a80). Then follow the NEWEST later main commit that contains this one and has a run that is not
+        # cancelled, picked again on every poll: the run followed may itself be superseded (2026-11-23: 7ebc8ca followed
+        # fc8289a's queued run, which f13cd74 superseded, and waited until the 3600 s timeout).
+        if [ "$own" = cancelled ] || { [ "$own" = none ] && [ $(( $(date +%s) - t0 )) -ge 180 ]; }; then
             g fetch -q origin main 2>/dev/null || true
             for d in $(g rev-list --ancestry-path "$sha..origin/main" 2>/dev/null); do
-                case "$(ci_state "$d")" in none|cancelled) continue ;; esac
-                { use="$d"; log "CI for ${sha:0:7} is $st (superseded by a newer push); using the run of ${d:0:7}, which contains it"; break; }
+                st="$(ci_state "$d")"
+                case "$st" in none|cancelled) continue ;; esac
+                use="$d"; break
             done
-            st="$(ci_state "$use")"
+            [ "$use" != "$sha" ] || st="$own"
+            [ "$use" = "$sha" ] || [ "$use" = "$was" ] || log "CI for ${sha:0:7} is $own (superseded by a newer push); using the run of ${use:0:7}, which contains it"
+            was="$use"
         fi
         case "$st" in
-            cancelled) use="$sha" ;;   # that later run was cancelled too: look again next round
-            success) log "CI green for ${sha:0:7}${use:+$([ "$use" != "$sha" ] && echo " (run of ${use:0:7})")}"; return 0 ;;
-            failure) die "CI FAILED for ${sha:0:7}: https://git.certifriedmultitool.com/$REPO/actions" ;;
+            success) log "CI green for ${sha:0:7}$([ "$use" != "$sha" ] && echo " (run of ${use:0:7})")"; return 0 ;;
+            failure) die "CI FAILED for ${sha:0:7}$([ "$use" != "$sha" ] && echo " (run of ${use:0:7})"): https://git.certifriedmultitool.com/$REPO/actions" ;;
         esac
         [ $(( $(date +%s) - t0 )) -lt "${CF_DEPLOY_CI_TIMEOUT:-3600}" ] || die "CI did not finish for ${sha:0:7} (state $st)"
-        sleep 15
+        sleep "${CF_DEPLOY_CI_POLL:-15}"
     done
 }
 foreign_locks() { find "$LOCKDIR" -maxdepth 1 -name 'LOCK.*' ! -name 'LOCK.prod-switch' ! -name '*.guard' -printf '%f\n' 2>/dev/null; }
@@ -122,7 +141,7 @@ lock_create() {
     else
         pid="$(sed -n 's/.* pid \([0-9][0-9]*\) .*/\1/p' "$f" 2>/dev/null | head -1)"
         # (not `tr | grep -q`: under pipefail grep's early exit can SIGPIPE tr and make a live holder look dead)
-        cmd="$(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null || true)"
+        cmd="$(tr '\0' ' ' 2>/dev/null < "/proc/$pid/cmdline" || true)"
         if [ -n "$pid" ] && [[ "$cmd" != *deploy.sh* ]]; then
             log "clearing a stale $(basename "$f") (pid $pid is gone): $(head -c 200 "$f")"
             rm -f "$f"
@@ -137,6 +156,73 @@ take_prod_lock() {
     fl="$(foreign_locks)"; [ -z "$fl" ] || die "other agents hold locks: $(echo $fl) (see $LOCKDIR)"
     lock_create "$f" "deploy.sh $1 by $(whoami) pid $$ at $(date -u +%FT%TZ)" || die "LOCK.prod-switch already held: $(head -c 300 "$f")"
     trap 'rm -f "'"$f"'"' EXIT
+}
+# ---------------------------------------------------------------- tree guard + lock report (2026-11-23)
+# Two agents edited $PROD by hand on 2026-11-23 (uncommitted test edits; a patch applied onto a moved main that staged
+# a reversal of 97 paths). $PROD changes only through deploy.sh (git merge --ff-only); work happens in worktrees.
+# tree_problems [TREE]: one line per reason the tree is not a clean checkout of main (empty = clean). Untracked files
+# are never a problem here (runtime data lives in the tree: data/, logs/, temp_audio/ ...; see untracked_stray).
+tree_problems() {
+    local t="${1:-$PROD}" gd f b
+    git -C "$t" status --porcelain --untracked-files=no | sed 's/^/  changed: /'
+    gd="$(git -C "$t" rev-parse --absolute-git-dir)"
+    for f in MERGE_HEAD CHERRY_PICK_HEAD REVERT_HEAD rebase-merge rebase-apply; do
+        if [ -e "$gd/$f" ]; then echo "  in progress: $f (an unfinished merge/rebase/cherry-pick/am)"; fi
+    done
+    b="$(git -C "$t" branch --show-current)"
+    if [ "$b" != main ]; then echo "  not on branch main (${b:-detached HEAD at $(git -C "$t" rev-parse --short HEAD)})"; fi
+    return 0
+}
+# untracked_stray [TREE]: untracked, not ignored files outside the runtime directories (reported, never refused)
+untracked_stray() {
+    local t="${1:-$PROD}" re
+    re="^($(tr ' ' '\n' <<<"$RUNTIME_DIRS data" | sed 's/[.]/[.]/g' | paste -sd'|'))/"
+    git -C "$t" status --porcelain --untracked-files=normal | sed -n 's/^?? //p' | { grep -vE "$re" || true; }
+}
+# require_clean_tree WHAT: refuse WHAT while $PROD has tracked changes (names the files and the supported path)
+require_clean_tree() {
+    local p n; p="$(tree_problems "$PROD")"
+    [ -n "$p" ] || return 0
+    n="$(wc -l <<<"$p")"
+    die "$1 REFUSED: the production tree $PROD is not a clean checkout of main ($n problem(s)):
+$(head -n 40 <<<"$p")$([ "$n" -le 40 ] || echo "
+  ... and $((n - 40)) more")
+$PROD changes ONLY through deploy.sh (git pull --ff-only). Never edit, patch, stage or commit in it.
+Work in a worktree instead: git -C $PROD worktree add /home/death/scratch/NAME -b NAME origin/main,
+commit there, git push origin HEAD:main, then: $PROD/scripts/deploy.sh land SHA (docs/agent-deploy.md).
+Whoever made these changes moves them to a worktree and restores the files here:
+  git -C $PROD diff HEAD -- PATH > /tmp/NAME.patch; git -C $PROD restore --staged --worktree -- PATH"
+}
+age_min() { local m; m="$(stat -c %Y "$1" 2>/dev/null || date +%s)"; echo $(( ($(date +%s) - m) / 60 )); }
+stale_tag() { # $1 age in minutes
+    if [ "$1" -ge "${CF_LOCK_STALE_MIN:-45}" ]; then echo " STALE (older than ${CF_LOCK_STALE_MIN:-45} min; report only, not broken)"; fi
+    return 0
+}
+pid_is_deploy() { local c; c="$(tr '\0' ' ' 2>/dev/null < "/proc/$1/cmdline" || true)"; [[ "$c" == *deploy.sh* ]]; }
+owner_pid() { sed -n 's/.* pid \([0-9][0-9]*\) .*/\1/p' "$1" 2>/dev/null | head -1; }
+# lock_report: one line per lock that is held, with its holder and age (STALE past CF_LOCK_STALE_MIN). Never takes,
+# tests or breaks a lock (flock -n on train.lock would make a train starting that second skip).
+lock_report() {
+    local f a pid any=0
+    if [ -d "$STATE/agent-ship.lock" ]; then   # agents: mkdir, owner text in a file inside
+        a="$(age_min "$STATE/agent-ship.lock")"
+        echo "agent-ship.lock: $(cat "$STATE/agent-ship.lock"/* 2>/dev/null | tr '\n' ' ' | cut -c1-200) (${a} min)$(stale_tag "$a")"; any=1
+    fi
+    for f in "$STATE/train.owner" "$STATE/staging.owner"; do   # flock holders: live only while their pid runs
+        pid="$(owner_pid "$f")"
+        if [ -n "$pid" ] && pid_is_deploy "$pid"; then
+            a="$(age_min "$f")"
+            echo "$(basename "$f" .owner).lock: $(head -c 200 "$f" | tr -d '\n') (${a} min)$(stale_tag "$a")"; any=1
+        fi
+    done
+    for f in "$LOCKDIR"/LOCK.*; do
+        [ -e "$f" ] || continue
+        case "$f" in *.guard) continue ;; esac
+        a="$(age_min "$f")"
+        echo "$(basename "$f"): $(head -c 200 "$f" | tr '\n' ' ') (${a} min)$(stale_tag "$a")"; any=1
+    done
+    if [ $any = 0 ]; then echo "none held"; fi
+    return 0
 }
 # staging_locked [REF]: staging_deploy in the staging queue (flock on $STATE/staging.lock; the kernel frees it when the
 # holder exits, so a crashed deploy never blocks the queue). Three agents staging within 6 s (2026-11-22 07:21) now run
@@ -159,11 +245,14 @@ staging_locked() {
     flock -u "$fd"; exec {fd}>&-
     return $rc
 }
+quiet_now() { # one quiet-window check (owner not live), no waiting; read-only. wait_quiet and `deploy.sh quiet` use it
+    (cd "$TOOLKIT" && source lib.sh && source <(sed -n "/^cf_quiet() {/,/^}/p" 33-group-certifried.sh) && need_quiet && cf_quiet)
+}
 wait_quiet() {
     [ "${CF_DEPLOY_FORCE_QUIET:-0}" = 1 ] && { log "quiet window SKIPPED (CF_DEPLOY_FORCE_QUIET=1)"; return 0; }
     local t0; t0=$(date +%s)
-    until (cd "$TOOLKIT" && source lib.sh && source <(sed -n "/^cf_quiet() {/,/^}/p" 33-group-certifried.sh) && need_quiet && cf_quiet) >>"$LOG" 2>&1; do
-        [ $(( $(date +%s) - t0 )) -lt "${CF_DEPLOY_QUIET_TIMEOUT:-7200}" ] || die "no quiet window within ${CF_DEPLOY_QUIET_TIMEOUT:-7200}s"
+    until quiet_now >>"$LOG" 2>&1; do
+        [ $(( $(date +%s) - t0 )) -lt "${CF_DEPLOY_QUIET_TIMEOUT:-7200}" ] || die "no quiet window within ${CF_DEPLOY_QUIET_TIMEOUT:-7200}s (owner live?); nothing promoted${IN_TRAIN:+, the next train tries again}"
         log "not quiet (owner live?); waiting 5 min"; sleep 300
     done
     log "quiet window: OK"
@@ -465,9 +554,8 @@ prod_migrate() { # $1 optional --dry-run: production's pending .js migrations ab
 }
 promote() {
     local sha; sha="$(resolve "${1:-HEAD}")"
-    [ "$(g rev-parse HEAD)" = "$sha" ] || die "the production working copy is at $(g rev-parse --short HEAD), not ${sha:0:7}; production runs from $PROD, so commit there"
-    [ -z "$(g status --porcelain --untracked-files=no)" ] || die "tracked files have uncommitted changes in $PROD; ship them (or let their owner ship them) first:
-$(g status --short --untracked-files=no | head -20)"
+    [ "$(g rev-parse HEAD)" = "$sha" ] || die "the production working copy is at $(g rev-parse --short HEAD), not ${sha:0:7}; production runs from $PROD (push to Forgejo main, then scripts/deploy.sh land ${sha:0:7})"
+    require_clean_tree "promote"
     [ "$(ci_state "$sha")" = success ] || die "CI is not green for ${sha:0:7} ($(ci_state "$sha"))"
     [ -e "$STATE/staging-ok/$sha" ] || die "${sha:0:7} has not passed staging (scripts/deploy.sh staging ${sha:0:7})"
     check_prod_migrations
@@ -538,23 +626,46 @@ sync_main() {
     g merge -q --ff-only origin/main || die "could not fast-forward to Forgejo main $(g rev-parse --short origin/main) (an uncommitted change touches the same file?)"
     log "fast-forwarded the working copy to Forgejo main $(g rev-parse --short HEAD) (merged PRs)"
 }
+# ship_tree: the tree ship commits in. Run from a worktree of this repo (git worktree add, same .git), ship commits
+# THERE and pushes to Forgejo main without touching $PROD (2026-11-23: the supported agent path, docs/agent-deploy.md).
+# Run from anywhere else it is $PROD, which must be clean (require_clean_tree), so ship there only re-syncs.
+ship_tree() {
+    local top; top="$(git rev-parse --show-toplevel 2>/dev/null || true)"
+    if [ -n "$top" ] && [ "$top" != "$PROD" ] && [ "$(git -C "$top" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" = "$PROD/.git" ]; then
+        echo "$top"
+    else
+        echo "$PROD"
+    fi
+}
 ship() {
-    local msg="" all=0 paths=()
+    local msg="" all=0 paths=() t
     while [ $# -gt 0 ]; do case "$1" in -m) msg="$2"; shift ;; --all) all=1 ;; *) paths+=("$1") ;; esac; shift; done
     [ -n "$msg" ] || die "ship needs -m \"message\""
-    sync_main
-    if [ $all = 1 ]; then g add -A; else [ ${#paths[@]} -gt 0 ] || die "name the paths to commit (or --all)"; g add -- "${paths[@]}"; fi
-    g diff --cached --quiet && die "nothing staged"
-    (cd "$PROD" && CF_SCAN_ENV_ROOT="$PROD" bash scripts/internal-git/scan-check.sh) || die "secret gate failed; nothing committed (unstage with: git -C $PROD reset)"
-    g commit -q -m "$msg
+    t="$(ship_tree)"
+    if [ "$t" = "$PROD" ]; then
+        require_clean_tree "ship (in $PROD)"
+        sync_main
+    else
+        # a worktree: its branch must already contain Forgejo main (a fast-forward push; never a merge or force)
+        git -C "$t" fetch -q origin main || die "could not fetch from Forgejo"
+        git -C "$t" merge-base --is-ancestor origin/main HEAD || die "the worktree $t does not contain Forgejo main $(git -C "$t" rev-parse --short origin/main); rebase it first: git -C $t rebase origin/main"
+    fi
+    if [ $all = 1 ]; then git -C "$t" add -A; else [ ${#paths[@]} -gt 0 ] || die "name the paths to commit (or --all)"; (cd "$t" && git add -- "${paths[@]}"); fi
+    git -C "$t" diff --cached --quiet && die "nothing staged in $t"
+    (cd "$t" && CF_SCAN_ENV_ROOT="$PROD" bash scripts/internal-git/scan-check.sh) || die "secret gate failed; nothing committed (unstage with: git -C $t reset)"
+    git -C "$t" commit -q -m "$msg
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
-    local sha; sha="$(g rev-parse HEAD)"
-    g push -q origin HEAD:main || die "push to Forgejo failed (pull/rebase first: git -C $PROD pull --rebase origin main)"
-    log "shipped ${sha:0:7}: $msg"
+    local sha; sha="$(git -C "$t" rev-parse HEAD)"
+    git -C "$t" push -q origin HEAD:main || die "push to Forgejo failed (main moved? git -C $t pull --rebase origin main, then push and land)"
+    log "shipped ${sha:0:7} from $t: $msg"
     sleep 5; wait_ci "$sha"
     staging_locked "$sha" || die "staging smoke failed for ${sha:0:7}; do NOT promote"
-    log "ready to promote: scripts/deploy.sh promote ${sha:0:7} (or leave it to the next scripts/deploy.sh train)"
+    if [ "$t" = "$PROD" ]; then
+        log "ready to promote: scripts/deploy.sh promote ${sha:0:7} (or leave it to the next scripts/deploy.sh train)"
+    else
+        log "ready: $PROD/scripts/deploy.sh land ${sha:0:7} (or leave it to the next scripts/deploy.sh train)"
+    fi
 }
 
 # ---------------------------------------------------------------- train
@@ -562,38 +673,91 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
 # every bot on 2026-11-21/22). Production runs from the shared tree $PROD, so a train can only promote its HEAD: it
 # fast-forwards to Forgejo main, waits for that commit's CI (wait_ci follows a superseded run), stages it in the queue if
 # no staging run passed it, then runs promote (quiet window, migration guard, prod lock). When main moves on while it
-# waits, it starts over with the new HEAD (CF_TRAIN_ROUNDS times). If HEAD's CI failed it promotes nothing and names the
-# newest older commit that is green and staged (reachable only from a separate production checkout).
+# waits for CI, it re-targets the new HEAD at once (2026-11-23: a train waited an hour on 7ebc8ca's superseded run and
+# the next two trains skipped). Waiting is capped (CF_TRAIN_MAX_WAIT for CI + the staging queue, CF_TRAIN_QUIET_WAIT for
+# the quiet window), so a train never holds train.lock for an hour; one that runs out of time promotes nothing and the
+# next cron train carries on. Once HEAD's CI is green it is staged and promoted even if main moved meanwhile (it is still
+# green + staged; the newer commits go with the next train). If HEAD's CI failed (and main did not move past it) it
+# promotes nothing and names the newest older commit that is green and staged.
+# train_wait_ci HEAD DEADLINE -> 0 green, 1 failed, 2 main moved on (re-target), 3 out of time. Never waits on a run of a
+# commit that is no longer main's HEAD (Forgejo cancels superseded runs, or leaves them queued "pending").
+train_wait_ci() {
+    local head="$1" deadline="$2" st m
+    while :; do
+        st="$(ci_state "$head")"
+        [ "$st" = success ] && { log "CI green for ${head:0:7}"; return 0; }
+        g fetch -q origin main 2>/dev/null || true
+        m="$(g rev-parse origin/main)"
+        if [ "$m" != "$head" ]; then
+            log "train: main moved to ${m:0:7} while CI for ${head:0:7} was $st; re-targeting the newest commit"; return 2
+        fi
+        [ "$st" = failure ] && return 1
+        [ "$(date +%s)" -lt "$deadline" ] || { log "train: CI for ${head:0:7} still $st when the wait cap ran out"; return 3; }
+        sleep "${CF_DEPLOY_CI_POLL:-15}"
+    done
+}
+# train_run WHO: the rounds (train and land). Sets TRAIN_OUTCOME: promoted|current|gave-up. Dies on a failure.
+# (Called plainly, never as `train_run || ...`: that would switch set -e off inside it.)
+TRAIN_OUTCOME=""
+train_run() {
+    local who="$1" round head prev base n c rc left deadline
+    deadline=$(( $(date +%s) + ${CF_TRAIN_MAX_WAIT:-1500} ))
+    for round in $(seq 1 "${CF_TRAIN_ROUNDS:-12}"); do
+        require_clean_tree "$who"
+        sync_main
+        head="$(g rev-parse HEAD)"
+        [ "$head" = "$(g rev-parse origin/main)" ] || die "$who: the working copy has commits that are not on Forgejo main; push them from a worktree first"
+        prev="$(prod_tags | head -1)"; base=""; [ -z "$prev" ] || base="$(g rev-parse "$prev^{commit}")"
+        [ "$base" = "$head" ] && { log "$who: production ($prev) is already at main ${head:0:7}"; TRAIN_OUTCOME=current; return 0; }
+        n='?'; [ -z "$base" ] || n="$(g rev-list --count "$base..$head" 2>/dev/null || echo '?')"
+        log "$who: round $round: main ${head:0:7}, $n commit(s) since ${prev:-none}"
+        rc=0; train_wait_ci "$head" "$deadline" || rc=$?
+        case $rc in
+            1)  for c in $(g rev-list --first-parent --max-count=40 "$head"); do
+                    [ "$c" = "$base" ] && break
+                    if [ "$(ci_state "$c")" = success ] && [ -e "$STATE/staging-ok/$c" ]; then log "$who: newest green + staged older commit: ${c:0:7}"; break; fi
+                done
+                die "$who: CI FAILED for main ${head:0:7}; nothing promoted (fix forward: push a fix to main)" ;;
+            2)  continue ;;
+            3)  log "$who: gave up after ${CF_TRAIN_MAX_WAIT:-1500}s of waiting; nothing promoted (the next cron train carries on)"
+                TRAIN_OUTCOME=gave-up; return 0 ;;
+        esac
+        [ "$(g rev-parse origin/main)" = "$head" ] || log "$who: main moved on after CI went green; promoting ${head:0:7} now, the newer commits go with the next train"
+        left=$(( deadline - $(date +%s) )); [ "$left" -ge 300 ] || left=300
+        CF_DEPLOY_STAGING_WAIT="${CF_DEPLOY_STAGING_WAIT:-$left}" staging_locked "$head" || die "$who: staging failed for ${head:0:7}; nothing promoted"
+        IN_TRAIN=1 CF_DEPLOY_QUIET_TIMEOUT="${CF_DEPLOY_QUIET_TIMEOUT:-${CF_TRAIN_QUIET_WAIT:-600}}" promote "$head"
+        TRAIN_OUTCOME=promoted; return 0
+    done
+    die "$who: main kept moving for ${CF_TRAIN_ROUNDS:-12} rounds; try again later"
+}
 train() {
-    local fd round head prev base n c
+    local fd
     exec {fd}>>"$STATE/train.lock"
     flock -n "$fd" || { log "train: another train is running ($(head -c 200 "$STATE/train.owner" 2>/dev/null)); nothing to do"; return 0; }
     printf 'train pid %s at %s\n' "$$" "$(date -u +%FT%TZ)" > "$STATE/train.owner"
-    for round in $(seq 1 "${CF_TRAIN_ROUNDS:-4}"); do
-        sync_main
-        head="$(g rev-parse HEAD)"
-        [ "$head" = "$(g rev-parse origin/main)" ] || die "train: the working copy has commits that are not on Forgejo main; ship or remove them first"
-        prev="$(prod_tags | head -1)"; base=""; [ -z "$prev" ] || base="$(g rev-parse "$prev^{commit}")"
-        [ "$base" = "$head" ] && { log "train: production ($prev) is already at main ${head:0:7}"; return 0; }
-        n='?'; [ -z "$base" ] || n="$(g rev-list --count "$base..$head" 2>/dev/null || echo '?')"
-        log "train: round $round: main ${head:0:7}, $n commit(s) since ${prev:-none}"
-        if [ "$(ci_state "$head")" = failure ]; then
-            for c in $(g rev-list --first-parent --max-count=40 "$head"); do
-                [ "$c" = "$base" ] && break
-                if [ "$(ci_state "$c")" = success ] && [ -e "$STATE/staging-ok/$c" ]; then log "train: newest green + staged older commit: ${c:0:7}"; break; fi
-            done
-            die "train: CI FAILED for main ${head:0:7}; nothing promoted (fix forward with a ship)"
-        fi
-        wait_ci "$head"
-        g fetch -q origin main
-        [ "$(g rev-parse origin/main)" = "$head" ] || { log "train: main moved on while CI ran; next round"; continue; }
-        staging_locked "$head" || die "train: staging failed for ${head:0:7}; nothing promoted"
-        g fetch -q origin main
-        [ "$(g rev-parse origin/main)" = "$head" ] || { log "train: main moved on while staging ran; next round"; continue; }
-        promote "$head"
-        return $?
-    done
-    die "train: main kept moving for ${CF_TRAIN_ROUNDS:-4} rounds; try again later"
+    train_run train
+}
+# land [SHA] (2026-11-23): the agents' path for a commit already pushed to Forgejo main (from a worktree). Waits for a
+# running train (train.lock, up to CF_LAND_WAIT), then runs the train's rounds: pull --ff-only, CI, staging, promote.
+# Production runs main's HEAD, so it lands main's newest commit, which contains SHA. Done when SHA is in a prod-* tag.
+in_prod() { local t; t="$(prod_tags | head -1)"; [ -n "$t" ] && g merge-base --is-ancestor "$1" "$t^{commit}"; }
+land() {
+    local want="${1:-origin/main}" sha fd w="${CF_LAND_WAIT:-2700}"
+    require_clean_tree "land"
+    g fetch -q origin main || die "could not fetch from Forgejo"
+    sha="$(g rev-parse --verify -q "$want^{commit}")" || die "land: $want is not a known commit (push it to Forgejo main first)"
+    g merge-base --is-ancestor "$sha" origin/main || die "land: ${sha:0:7} is not on Forgejo main. From your worktree: git fetch origin && git rebase origin/main && git push origin HEAD:main, then land the pushed sha"
+    if in_prod "$sha"; then log "land: ${sha:0:7} is already in production ($(prod_tags | head -1))"; return 0; fi
+    exec {fd}>>"$STATE/train.lock"
+    if ! flock -n "$fd"; then
+        log "land: a train is running ($(head -c 200 "$STATE/train.owner" 2>/dev/null)); ${sha:0:7} waits up to ${w}s for it"
+        flock -w "$w" "$fd" || die "land: train.lock still held after ${w}s; ${sha:0:7} not landed (see scripts/deploy.sh doctor)"
+    fi
+    printf 'land %s pid %s at %s\n' "${sha:0:7}" "$$" "$(date -u +%FT%TZ)" > "$STATE/train.owner"
+    if in_prod "$sha"; then log "land: ${sha:0:7} went out with the train meanwhile ($(prod_tags | head -1))"; return 0; fi
+    train_run land
+    if in_prod "$sha"; then log "land: ${sha:0:7} is in production as $(prod_tags | head -1)"; return 0; fi
+    die "land: ${sha:0:7} is not in production yet ($TRAIN_OUTCOME); the next cron train carries on, or run land again"
 }
 
 status() {
@@ -602,27 +766,62 @@ status() {
     echo "CI for HEAD    : $(ci_state "$(g rev-parse HEAD)")"
     echo "staging        : $(git -C "$STAGING" rev-parse --short HEAD 2>/dev/null) ($(systemctl is-active cf-staging-bot.service))"
     echo "staging-ok HEAD: $([ -e "$STATE/staging-ok/$(g rev-parse HEAD)" ] && echo yes || echo no)"
-    echo "locks          : $(ls "$LOCKDIR" | grep '^LOCK\.' | grep -v '\.guard$' | tr '\n' ' ')"
-    echo "staging queue  : $(head -c 200 "$STATE/staging.owner" 2>/dev/null || true)"
+    lock_report | sed '1s/^/locks          : /; 2,$s/^/                 /'
     echo "cf-edge        : $(curl -fsS -m 5 http://127.0.0.1:3001/__edge/health 2>/dev/null | jq -c '{draining, bot: .pools.bot.up, web: .pools.web.up}' 2>/dev/null || echo 'not running (the dashboard owns :3001)')"
+}
+# doctor (2026-11-23): everything an agent needs before it ships or lands, read-only (takes, tests and breaks no lock).
+TRAIN_LOG=$PROD/logs/deploy-train.log
+doctor() {
+    local p s head ptag pend rc=0 tl
+    echo "== production tree ($PROD)"
+    p="$(tree_problems "$PROD")"
+    if [ -z "$p" ]; then echo "clean: on main at $(g rev-parse --short HEAD), no tracked changes"
+    else echo "NOT CLEAN (ship/staging/promote/train/land refuse until this is fixed):"; printf '%s\n' "$p" | head -n 40; fi
+    s="$(untracked_stray "$PROD")"
+    [ -z "$s" ] || { echo "untracked outside the runtime dirs ($(wc -l <<<"$s"), not refused; should not be here):"; head -n 10 <<<"$s" | sed 's/^/  /'; }
+    g fetch -q origin main 2>/dev/null || echo "(could not fetch from Forgejo)"
+    echo "Forgejo main: $(g rev-parse --short origin/main); tree is $(g rev-list --count HEAD..origin/main 2>/dev/null || echo '?') commit(s) behind"
+    echo "== locks (STALE after ${CF_LOCK_STALE_MIN:-45} min; report only)"
+    lock_report
+    echo "== train"
+    tl="$(head -c 200 "$STATE/train.owner" 2>/dev/null | tr -d '\n')"
+    if [ -n "$(owner_pid "$STATE/train.owner")" ] && pid_is_deploy "$(owner_pid "$STATE/train.owner")"; then echo "running: $tl"
+    else echo "idle (last: ${tl:-never})"; fi
+    [ -r "$TRAIN_LOG" ] && tail -n 6 "$TRAIN_LOG" | cut -c1-220 | sed 's/^/  /'
+    echo "== CI"
+    head="$(g rev-parse HEAD)"; ptag="$(prod_tags | head -1)"
+    echo "HEAD       ${head:0:7}: CI $(ci_state "$head"), staging $([ -e "$STATE/staging-ok/$head" ] && echo passed || echo 'not passed')"
+    if [ -n "$ptag" ]; then
+        s="$(g rev-parse "$ptag^{commit}")"
+        echo "production ${s:0:7} ($ptag): CI $(ci_state "$s"); $(g rev-list --count "$s..$head") commit(s) on HEAD not yet promoted"
+    else echo "production: no prod-* tag"; fi
+    echo "== production migrations (above ${CF_STAGING_MIGRATE_AFTER:-$STAGING_MIGRATE_AFTER_DEFAULT}, read-only dry run)"
+    pend="$(prod_pending_migrations)" || rc=$?
+    if [ $rc != 0 ]; then echo "could not check: $pend"
+    elif [ -z "$pend" ]; then echo "none pending"
+    else echo "PENDING (promote refuses until applied: scripts/deploy.sh prod-migrate):"; sed 's/^/  /' <<<"$pend"; fi
+    return 0
 }
 
 main() {
     local cmd="${1:-}"; shift || true
     case "$cmd" in
         ship) ship "$@" ;;
-        staging) staging_locked "$@" ;;
+        staging) require_clean_tree staging; staging_locked "$@" ;;
         promote) promote "$@" ;;
         rollback) rollback "$@" ;;
         train) train ;;
+        land) land "$@" ;;
         prod-migrate) prod_migrate "$@" ;;
         status) status ;;
+        doctor) doctor ;;
+        quiet) if quiet_now >>"$LOG" 2>&1; then echo "quiet"; else echo "not quiet (owner live?)"; return 1; fi ;;
         staging-migrate) # manual run / dry run on the staging DB only, with the node staging runs on
             local nv; nv="$(env_value /srv/staging/node-version.env CF_NODE_VERSION)"; nv="${nv:-v20.20.0}"
             case "${1:-}" in ''|--dry-run) ;; *) die "staging-migrate takes only --dry-run" ;; esac
             staging_migrate "/opt/nvm/versions/node/$nv/bin" "${1:-}" ;;
         ci) wait_ci "$(resolve "${1:-HEAD}")" ;;
-        *) sed -n '2,36p' "$0"; exit 1 ;;
+        *) sed -n '2,/^set -Eeuo pipefail$/p' "$0" | sed '$d'; exit 1 ;;
     esac
 }
 # Keep this the last line: bash reads a script while it runs, and a rollback rewrites this file mid-run.

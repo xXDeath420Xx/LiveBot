@@ -29,6 +29,7 @@ import crypto from 'node:crypto';
 import { createViewerStore } from '../viewers/store.js';
 import { withDefaults as viewerSettings } from '../viewers/settings.js';
 import { createCommunityStore } from '../community/store.js';
+import { createGroupStore } from '../wave4/groups.js';
 
 /** What an automation does (name, trigger, conditions, steps): compared to tell an untouched import from an edited one. */
 export function automationHash(a) {
@@ -183,6 +184,68 @@ export function createImportStore({ db, prefix = 'stream_bot_', channelTables = 
             }
             return out;
         },
+        /**
+         * Wave H (gap #24): viewer rows that carry a name and no account id (Nightbot, StreamElements, a loyalty CSV). Names are
+         * matched to viewer records already here (same platform); the rest go to resolveLogins(platform, logins) → Map(login →
+         * { id, name }) (Twitch: Helix users by login with the app token). Then importRows as for Firebot, so importing the same
+         * file again replaces what it added instead of adding it twice. → { created, updated, unchanged, notFound, matched }
+         */
+        async importViewersByLogin(profileId, rows, source, { resolveLogins = null } = {}) {
+            const vs = createViewerStore({ db, prefix });
+            if (!(await vs.available())) throw new Error('Viewer records are not switched on yet (the database update for them has not run)');
+            const V = T('viewers');
+            const out = { created: 0, updated: 0, unchanged: 0, notFound: 0, matched: 0 };
+            const byPlatform = new Map();
+            for (const r of rows || []) {
+                const p = ['twitch', 'kick', 'youtube'].includes(r.platform) ? r.platform : 'twitch';
+                if (!byPlatform.has(p)) byPlatform.set(p, []);
+                byPlatform.get(p).push(r);
+            }
+            for (const [p, list] of byPlatform) {
+                const ids = new Map();
+                const logins = [...new Set(list.map((r) => String(r.login || '').toLowerCase()).filter(Boolean))];
+                for (let i = 0; i < logins.length; i += 500) {
+                    const chunk = logins.slice(i, i + 500);
+                    for (const row of await q(`SELECT platform_user_id, login FROM ${V} WHERE profile_id = ? AND platform = ? AND login IN (${chunk.map(() => '?').join(', ')})`, [profileId, p, ...chunk])) {
+                        const l = String(row.login || '').toLowerCase();
+                        if (l && !ids.has(l)) ids.set(l, { id: String(row.platform_user_id), name: null });
+                    }
+                }
+                out.matched += ids.size;
+                const missing = logins.filter((l) => !ids.has(l));
+                if (missing.length && resolveLogins && p === 'twitch') {
+                    try {
+                        const found = await resolveLogins(p, missing);
+                        for (const [l, v] of found || []) if (v?.id) ids.set(String(l).toLowerCase(), { id: String(v.id), name: v.name || null });
+                    } catch { /* the rest count as not found */ }
+                }
+                const ready = [];
+                for (const r of list) {
+                    const hit = ids.get(String(r.login || '').toLowerCase());
+                    if (!hit) { out.notFound++; continue; }
+                    ready.push({ id: hit.id, login: r.login, name: r.name || hit.name || null, minutes: r.watchMinutes ?? undefined, points: p === 'youtube' ? undefined : (r.points ?? undefined) });
+                }
+                if (!ready.length) continue;
+                const res = await vs.importRows(profileId, p, ready, source);
+                out.created += res.created; out.updated += res.updated; out.unchanged += res.unchanged;
+            }
+            return out;
+        },
+        /** Wave H: put viewers (by name) in a viewer group, making a bare viewer record when needed. → { added, already, notFound } */
+        async addToGroup(profileId, group, rows, source, { resolveLogins = null } = {}) {
+            const gs = createGroupStore({ db, prefix });
+            if (!(await gs.available())) return { unavailable: true, added: 0, already: 0, notFound: 0 };
+            const r = await this.importViewersByLogin(profileId, (rows || []).map((x) => ({ platform: x.platform, login: x.login, name: x.name })), source, { resolveLogins });
+            const out = { added: 0, already: 0, notFound: r.notFound };
+            const V = T('viewers');
+            for (const x of rows || []) {
+                const row = (await q(`SELECT id FROM ${V} WHERE profile_id = ? AND platform = ? AND login = ? LIMIT 1`, [profileId, x.platform || 'twitch', String(x.login || '').toLowerCase()]))[0];
+                if (!row) continue;
+                const a = await gs.add(profileId, group, Number(row.id), `Imported from ${SOURCE_LABEL[source] || source}`);
+                if (a.added) out.added++; else if (a.error) { out.error = a.error; break; } else out.already++;
+            }
+            return out;
+        },
         /** Quotes (W2.8, migration 475): switched off, numbered after the ones there, never twice. → { created, existing, skipped } */
         async importQuotes(profileId, rows, source) {
             const cs = createCommunityStore({ db, prefix });
@@ -218,7 +281,7 @@ export function createImportStore({ db, prefix = 'stream_bot_', channelTables = 
  * { source, kind, sourceId, name, category, result: 'created'|'updated'|'already'|'skipped'|'failed', detail, links: [{ label, href }] }
  * refresh: an imported automation nobody has edited since (still off, unchanged) is rewritten to the current mapping.
  */
-export async function applyPlan({ store, importStore, profileId, plan, categories = null, meta = {}, channelPageHref = null, refresh = true } = {}) {
+export async function applyPlan({ store, importStore, profileId, plan, categories = null, meta = {}, channelPageHref = null, refresh = true, resolveLogins = null } = {}) {
     const want = (it) => !categories || categories.includes(it.category);
     const importId = await importStore.createImport(profileId, { sources: meta.sources || 'import', fileNames: meta.fileNames || null, categories: categories || [] });
     const results = [];
@@ -431,6 +494,22 @@ export async function applyPlan({ store, importStore, profileId, plan, categorie
                     const changed = r.created + r.updated;
                     const detail = `${r.created} new, ${r.updated} updated, ${r.unchanged} unchanged${r.skippedOld ? `, ${r.skippedOld} not seen for over 400 days left out` : ''}${note}`;
                     record(it, !changed ? 'already' : r.created ? 'created' : 'updated', detail, [{ label: 'Viewers', href: '/stream/bot/viewers' }]);
+                    break;
+                }
+                case 'viewer_records_login': {
+                    const r = await importStore.importViewersByLogin(profileId, t.rows, it.source, { resolveLogins });
+                    await importStore.upsertItem(profileId, { importId, source: it.source, kind: it.kind, sourceId: it.sourceId, name: it.name, status: it.status, targetKind: 'viewer_records', targetRef: `viewers:${t.rows.length}` });
+                    const changed = r.created + r.updated;
+                    const detail = `${r.created} new, ${r.updated} updated, ${r.unchanged} unchanged${r.notFound ? `, ${r.notFound} names not found` : ''}`;
+                    record(it, !changed ? 'already' : r.created ? 'created' : 'updated', detail, [{ label: 'Viewers', href: '/stream/bot/viewers' }]);
+                    break;
+                }
+                case 'viewer_group': {
+                    const r = await importStore.addToGroup(profileId, t.group, t.rows, it.source, { resolveLogins });
+                    if (r.unavailable) { record(it, 'skipped', 'Viewer groups start after the next CertiFried update: import again then'); break; }
+                    await importStore.upsertItem(profileId, { importId, source: it.source, kind: it.kind, sourceId: it.sourceId, name: it.name, status: it.status, targetKind: 'viewer_group', targetRef: `group:${t.group}` });
+                    const detail = `${r.added} added to "${t.group}"${r.already ? `, ${r.already} already in it` : ''}${r.notFound ? `, ${r.notFound} names not found` : ''}${r.error ? ` (stopped: ${r.error})` : ''}`;
+                    record(it, r.added ? 'created' : 'already', detail, [{ label: 'Viewer groups', href: '/stream/bot/groups' }]);
                     break;
                 }
                 case 'viewer_values': {

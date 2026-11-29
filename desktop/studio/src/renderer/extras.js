@@ -120,6 +120,15 @@
             f.push(field('Program file', input('name', { maxlength: '104', spellcheck: 'false', placeholder: 'eldenring.exe' })));
             f.push(field('When it', select('event', [['started', 'Starts'], ['stopped', 'Stops']], values.event)));
             hint = 'Studio checks which programs are running every 5 seconds while you have a trigger like this. It never starts or closes them.';
+        } else if (src === 'audio') {
+            const inputs = ((S.obs.snapshot && S.obs.snapshot.inputs) || []).map((i) => i.name);
+            f.push(field('OBS audio source', select('input', inputs.length ? inputs.map((n) => [n, n]) : [['', 'Connect OBS to list sources']], values.input)));
+            f.push(field('When it gets', select('direction', [['above', 'Louder than'], ['below', 'Quieter than']], values.direction)));
+            f.push(field('Level (dB, -60 to 0)', input('db', { type: 'number', min: '-60', max: '0', step: '1', placeholder: '-20' })));
+            f.push(field('For at least (ms)', input('holdMs', { type: 'number', min: '0', max: '10000', step: '50', placeholder: '200' })));
+            const lv = (X.audio && X.audio.levels) || [];
+            f.push(el('div', { class: 'field' }, el('span', { text: lv.length ? `Now: ${lv.map((l) => `${l.input} ${l.db} dB`).join(', ')}` : 'Levels show here once a trigger like this is saved' })));
+            hint = 'Talking into a microphone usually peaks around -20 to -10 dB; a shout or a loud game near -6 to 0. It runs once each time the level crosses the line and stays there; the wait below applies on top.';
         }
         box.replaceChildren(...f);
         $('tr-hint').textContent = hint;

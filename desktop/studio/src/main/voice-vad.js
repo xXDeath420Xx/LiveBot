@@ -30,15 +30,18 @@
  *     minSilenceMs 300   this much silence ends a segment (the main part of the delay before a command runs)
  *     padMs 200          audio kept before speech starts and after it ends, so first and last sounds are not cut
  *     maxSpeechMs 8000   a segment is cut here even if the talking goes on (long talk still gets checked, in pieces)
- *     minMeanProb 0.8    the voiced frames of a segment must average this; speech from Windows voices averaged 0.95 to
- *                        0.99, Windows' music jingles 0.6 to 0.82
+ *     minMeanProb 0.65   the voiced frames of a segment must average this; speech from Windows voices averaged 0.95 to
+ *                        0.99, Windows' music jingles 0.6 to 0.82. 0.2.27: was 0.8, tuned on Windows voices only; a real
+ *                        voice through a noise-removed microphone with a game behind it averaged under that and was
+ *                        dropped without a trace. Music that still gets through is only words for Whisper, which then
+ *                        has to match a command.
  */
 const FRAME = 512;
 const SR = 16000;
 const FRAME_MS = (FRAME / SR) * 1000;   // 32
 const CONTEXT = 64;                       // Silero v5/v6 expects the last 64 samples of the previous frame in front
 
-const DEFAULTS = Object.freeze({ threshold: 0.5, negThreshold: 0.35, minSpeechMs: 250, minSilenceMs: 300, padMs: 200, maxSpeechMs: 8000, minMeanProb: 0.8 });
+const DEFAULTS = Object.freeze({ threshold: 0.5, negThreshold: 0.35, minSpeechMs: 250, minSilenceMs: 300, padMs: 200, maxSpeechMs: 8000, minMeanProb: 0.65 });
 
 function createSileroVad({ modelPath, ort = null } = {}) {
     let session = null;

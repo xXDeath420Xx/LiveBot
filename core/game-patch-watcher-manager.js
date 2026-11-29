@@ -121,7 +121,7 @@ class GamePatchWatcherManager {
     }
     const channel = guild.channels.cache.get(row.channel_id);
     if (!channel || !channel.isTextBased()) {
-      logger.warn(`[GamePatchWatcher] channel ${row.channel_id} missing or non-text in ${guild.name}`);
+      logger.debug(`[GamePatchWatcher] channel ${row.channel_id} missing or non-text in ${guild.name}`);
       return;
     }
 

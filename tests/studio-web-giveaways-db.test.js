@@ -57,7 +57,8 @@ test('giveaways: rules, tickets, closing, a weighted draw, redraws and history',
     assert.equal(cur.entries, 2);
     assert.equal(cur.tickets, 4, 'the subscriber has 3');
     assert.equal(cur.subscribers, 1);
-    assert.deepEqual(cur.rules, { eligible: 'subscribers', subLuck: 3, skipWinnersDays: 0, followersOnly: false, minFollowDays: 0 });
+    assert.deepEqual(cur.rules, { eligible: 'subscribers', subLuck: 3, skipWinnersDays: 0, followersOnly: false, minFollowDays: 0,
+        mode: 'keyword', activeMinutes: 10, dropInactive: false, numberMax: 100, claimSeconds: 0, vipLuck: 1, regularLuck: 1, regularHours: 10 }, 'Wave G modes at their defaults');
     // close: no more entries, even though the lookup is still cached for a minute
     assert.equal((await G.close(CH, o.id)).ok, true);
     const cached = makeGiveaways({ pool, ttlMs: 60_000 });

@@ -93,7 +93,8 @@ test('folders, triggers and the file steps through the window calls; a trigger r
 
 test('voice never opens Windows\' default microphone without saying which one', () => {
     const audio = read('src', 'renderer', 'audio.js');
-    assert.match(audio, /if \(!req \|\| !req\.deviceId \|\| req\.deviceId === 'default'\) \{ bridge\.voiceState\('error', 'NoDeviceError'\); return; \}/);
+    // 0.2.27: the line also forgets the wanted device (no reopening) and closes any open microphone first
+    assert.match(audio, /if \(!req \|\| !req\.deviceId \|\| req\.deviceId === 'default'\) \{ want = null; await stopMic\(\); bridge\.voiceState\('error', 'NoDeviceError'\); return; \}/);
     assert.doesNotMatch(audio.replace(/\/\/.*$/gm, ''), /getUserMedia\(\{ audio: true/);
     const main = read('src', 'main', 'main.js');
     assert.match(main, /NoDeviceError: 'Pick the microphone/);
@@ -107,7 +108,8 @@ test('wiring: main, preload, window, help text and packaging carry 0.2.15', () =
     const main = read('src', 'main', 'main.js');
     assert.match(main, /createExtras\(/);
     assert.match(main, /\.\.\.extras\.handlers\(\)/);
-    assert.match(main, /obsContext: extras\.obsContext, extraCapabilities: \(\) => extras\.capabilities\(\)/);
+    // 0.2.22 adds the Games capabilities (games/index.js) after the 0.2.15 ones.
+    assert.match(main, /obsContext: extras\.obsContext, extraCapabilities: \(\) => \[\.\.\.extras\.capabilities\(\), \.\.\.games\.capabilities\(\), \.\.\.tools\.capabilities\(\)\]/);
     assert.match(main, /uio\.acquire\('ptt'\)/);
     assert.doesNotMatch(main, /uIOhook\.start\(\)|uIOhook\.stop\(\)/, 'only uio.js starts and stops the hook');
     assert.match(main, /extras\.ipc\(handle/);

@@ -171,7 +171,11 @@ function createWhisperVoice({ vad, recogniser, getSettings = () => ({}), onPhras
         const t = now();
         const vadInfo = { speechMs: r.speechMs, segmentMs: r.segmentMs ?? null, prob: r.prob };
         if (r.type === 'short' || r.type === 'unclear') {
-            if (r.type === 'unclear') vadInfo.reason = 'unclear';
+            if (r.type === 'unclear') {
+                vadInfo.reason = 'unclear';
+                // 0.2.27: speech-length sound dropped as "not clearly a voice" goes in Studio's log (numbers only, no words)
+                if (r.speechMs >= 500) log('info', 'speech dropped: not clearly a voice', { speechMs: r.speechMs, prob: r.prob });
+            }
             if (capturing) { try { capturing({ kind: 'short', vad: vadInfo }); } catch { /* ignore */ } return; }
             emit({ t, heard: null, phrase: null, confidence: null, threshold: null, outcome: 'short', automationId: null, vad: vadInfo, engine: null, asrMs: null, latencyMs: null });
             return;

@@ -40,26 +40,73 @@ export function requiresApplication(guild) {
     return !!guild?.features?.includes('MEMBER_VERIFICATION_MANUAL_APPROVAL');
 }
 
-/** Discord's own record of how a member got in. Null when unavailable (left, banned, API change). */
-export async function fetchJoinSource(guild, userId) {
+/** One members-search hit as the join source the logs use. */
+export function toJoinSource(hit) {
+    const type = hit.join_source_type ?? 0;
+    return {
+        type,
+        label: JOIN_SOURCE[type] || `Unknown (${type})`,
+        inviteCode: hit.source_invite_code || null,
+        inviterId: hit.inviter_id || null,
+        applicationId: hit.join_source_application_id || null,
+        channelId: hit.join_source_channel_id || null,
+    };
+}
+
+/**
+ * One members-search call, with WHY it gave nothing:
+ *   ok            { status: 'ok', source }
+ *   not_indexed   the member is not in Discord's search index yet. A brand-new member usually is not:
+ *                 the index lags the join by a few seconds (2026-11-23, Kreator's Kingdom: the search ran
+ *                 under a second after the join and came back empty; the same call minutes later had
+ *                 the invite code and inviter). Discord also answers 202 + code 110000 while a whole
+ *                 guild's index is being built.
+ *   forbidden     403 / 50013 / 50001: the bot cannot search members here.
+ *   error         anything else (network, an API change).
+ */
+export async function lookupJoinSource(guild, userId) {
     try {
         const res = await guild.client.rest.post(`/guilds/${guild.id}/members-search`, {
             body: { limit: 1, and_query: { user_id: { or_query: [userId] } } },
         });
+        if (res?.code === 110000 || res?.retry_after != null) return { status: 'not_indexed', source: null };
         const hit = res?.members?.find(m => m.member?.user?.id === userId);
-        if (!hit) return null;
-        const type = hit.join_source_type ?? 0;
-        return {
-            type,
-            label: JOIN_SOURCE[type] || `Unknown (${type})`,
-            inviteCode: hit.source_invite_code || null,
-            inviterId: hit.inviter_id || null,
-            applicationId: hit.join_source_application_id || null,
-        };
+        if (!hit) return { status: 'not_indexed', source: null };
+        return { status: 'ok', source: toJoinSource(hit) };
     } catch (err) {
-        logger.debug(`[JoinRequests] members-search failed in ${guild.id}: ${err.message}`);
-        return null;
+        const status = err?.status === 403 || err?.code === 50013 || err?.code === 50001 ? 'forbidden' : 'error';
+        return { status, source: null, error: err?.message || String(err) };
     }
+}
+
+/** Discord's own record of how a member got in. Null when unavailable (left, banned, not indexed yet, API change). */
+export async function fetchJoinSource(guild, userId) {
+    const r = await lookupJoinSource(guild, userId);
+    if (r.status !== 'ok' && r.status !== 'not_indexed') {
+        logger.debug(`[JoinRequests] members-search failed in ${guild.id}: ${r.error}`);
+    }
+    return r.source;
+}
+
+/** Waits between members-search attempts for a member who just joined: ~2 s, 8 s, 30 s after the first. */
+export const JOIN_SOURCE_RETRY_DELAYS_MS = Object.freeze([2_000, 8_000, 30_000]);
+const realSleep = ms => new Promise(resolve => { const t = setTimeout(resolve, ms); t.unref?.(); });
+
+/**
+ * members-search with backoff for a just-joined member. Retries only while the answer is "not indexed yet"
+ * or a transient error; a 403 stops at once. Resolves to { status, source, attempts }.
+ * `lookup` and `sleep` are injectable for tests.
+ */
+export async function fetchJoinSourceWithRetry(guild, userId, {
+    delays = JOIN_SOURCE_RETRY_DELAYS_MS, sleep = realSleep, lookup = lookupJoinSource,
+} = {}) {
+    let last = { status: 'error', source: null };
+    for (let attempt = 0; attempt <= delays.length; attempt++) {
+        if (attempt > 0) await sleep(delays[attempt - 1]);
+        last = await lookup(guild, userId);
+        if (last.status === 'ok' || last.status === 'forbidden') return { ...last, attempts: attempt + 1 };
+    }
+    return { ...last, attempts: delays.length + 1 };
 }
 
 /**

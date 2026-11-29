@@ -5,6 +5,9 @@ import { generateWelcomeCard } from '../utils/welcomeCard.js';
 import { accessibleAttachment, welcomeCardAltText } from '../utils/accessible-attachment.js';
 import { themeColor } from './guild-theme.js';
 import { capacityFor } from './reaction-role-bulk.js';
+import { buildPanelEmbed, applyPanelEmbedExtras, cleanPanelEmbedFields, nonDefaultEmbedFields, writablePanelEmbedFields } from './reaction-role-embed.js';
+
+export { buildPanelEmbed } from './reaction-role-embed.js';
 
 /**
  * Buttons into action rows: five to a row and five rows to a message, Discord's limits. Anything past
@@ -17,6 +20,19 @@ export function chunkButtons(items, perRow = 5, maxRows = 5) {
 }
 
 /**
+ * The value of a dropdown panel's "remove" option (reaction_role_panels.clear_option_label, migration 508):
+ * picking it takes off every role of the panel the member holds.
+ */
+export const CLEAR_VALUE = 'rr_clear';
+
+/** Roles a panel can hold: Discord's limit for its type, one less when its dropdown has a remove option. */
+export function panelCapacity(panel) {
+  const type = panel?.interaction_type || 'reaction';
+  const isSelect = type === 'select_menu' || type === 'select';
+  return capacityFor(type) - (isSelect && panel?.clear_option_label ? 1 : 0);
+}
+
+/**
  * What a pick in a panel's dropdown does. The menu is reset after every pick, so each pick starts
  * from nothing selected, and it works like the buttons: a picked role the member does not have is
  * added, one they already have is removed. In one-role-at-a-time mode a new role also removes the
@@ -26,6 +42,7 @@ export function chunkButtons(items, perRow = 5, maxRows = 5) {
 export function planSelectToggle({ panelMode, panelRoleIds, heldRoleIds, selected }) {
   const panel = new Set(panelRoleIds);
   const held = new Set(heldRoleIds);
+  if (selected.includes(CLEAR_VALUE)) return { add: [], remove: panelRoleIds.filter(id => held.has(id)) };
   const picked = [...new Set(selected)].filter(id => panel.has(id));
   if (panelMode === 'unique') {
     const pick = picked[0];
@@ -87,44 +104,82 @@ class ReactionRoleManager {
         .slice(0, 25)
         .map(f => ({ name: String(f.name).slice(0, 256), value: String(f.value).slice(0, 1024) }));
       if (fields.length) embed.addFields(fields);
-
-      let message;
-
-      // Send message based on interaction type
-      if (interactionType === 'button') {
-        const components = this.buildButtonComponents(roles);
-        message = await channel.send({ embeds: [embed], components });
-      } else if (interactionType === 'select_menu') {
-        // /manage roles create-panel posts with no roles yet; Discord rejects a select menu with
-        // zero options, so the menu is only attached once there is something to pick.
-        const components = roles.length ? this.buildSelectMenuComponents(roles, panelMode) : [];
-        message = await channel.send({ embeds: [embed], components });
-      } else {
-        // Traditional reaction-based
-        message = await channel.send({ embeds: [embed] });
-        for (const role of roles) {
-          await message.react(role.emoji).catch(() => {});
-        }
+      // Author, title link, footer and show_role_list (migration 515), under their column names, so a
+      // rebuilt panel can carry the original's whole embed and keep it on every later refresh. Only
+      // values that differ from the defaults are written (a plain panel saves the same SQL as before),
+      // and only into columns this database has — the message shows what the row will keep.
+      const { write: extras, unavailable } = await writablePanelEmbedFields(
+        pool, nonDefaultEmbedFields(cleanPanelEmbedFields(embedData).values));
+      if (unavailable.length) {
+        logger.warn(`[ReactionRoleManager] Migration 515 not applied; panel created without ${unavailable.join(', ')}`, { guildId });
       }
+      applyPanelEmbedExtras(embed, extras);
 
-      // Save panel to database
+      // The row (and its mappings) go in BEFORE the message is sent. Sent first, a failed insert
+      // left a live panel in the channel that no row knew about: buttons nobody could manage.
+      const extraCols = Object.keys(extras);
       const [panelResult] = await pool.execute(
         `INSERT INTO reaction_role_panels
-        (guild_id, channel_id, message_id, panel_name, description, embed_color, interaction_type, panel_mode)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-        [guildId, channelId, message.id, embedData?.title || panelName, embedData?.description || 'Select your roles below!', embedData?.color || '#5865F2', interactionType === 'select_menu' ? 'select_menu' : interactionType, panelMode]
+        (guild_id, channel_id, message_id, panel_name, description, embed_color, interaction_type, panel_mode${extraCols.map(c => `, ${c}`).join('')})
+        VALUES (?, ?, NULL, ?, ?, ?, ?, ?${extraCols.map(() => ', ?').join('')})`,
+        [guildId, channelId, embedData?.title || panelName, embedData?.description || 'Select your roles below!', embedData?.color || '#5865F2', interactionType === 'select_menu' ? 'select_menu' : interactionType, panelMode, ...extraCols.map(c => extras[c])]
       );
 
       const panelId = panelResult.insertId;
+      const dropRow = async () => {
+        await pool.execute('DELETE FROM reaction_role_mappings WHERE panel_id = ?', [panelId]).catch(() => {});
+        await pool.execute('DELETE FROM reaction_role_panels WHERE id = ?', [panelId]).catch(() => {});
+      };
 
-      // Save role mappings
-      for (const role of roles) {
-        const emojiId = role.emoji.includes(':') ? role.emoji.split(':')[2].replace('>', '') : role.emoji;
-        await pool.execute(
-          `INSERT INTO reaction_role_mappings (panel_id, role_id, emoji_id)
-          VALUES (?, ?, ?)`,
-          [panelId, role.roleId, emojiId]
-        );
+      let message;
+      let sendStarted = false;
+      try {
+        // Save role mappings
+        for (const role of roles) {
+          const emojiId = role.emoji.includes(':') ? role.emoji.split(':')[2].replace('>', '') : role.emoji;
+          await pool.execute(
+            `INSERT INTO reaction_role_mappings (panel_id, role_id, emoji_id)
+            VALUES (?, ?, ?)`,
+            [panelId, role.roleId, emojiId]
+          );
+        }
+
+        // Send message based on interaction type
+        sendStarted = true;
+        if (interactionType === 'button') {
+          const components = this.buildButtonComponents(roles);
+          message = await channel.send({ embeds: [embed], components });
+        } else if (interactionType === 'select_menu') {
+          // /manage roles create-panel posts with no roles yet; Discord rejects a select menu with
+          // zero options, so the menu is only attached once there is something to pick.
+          const components = roles.length ? this.buildSelectMenuComponents(roles, panelMode) : [];
+          message = await channel.send({ embeds: [embed], components });
+        } else {
+          // Traditional reaction-based
+          message = await channel.send({ embeds: [embed] });
+        }
+
+        await pool.execute('UPDATE reaction_role_panels SET message_id = ? WHERE id = ?', [message.id, panelId]);
+      } catch (error) {
+        // Nothing half-made is left behind: no row without a message, no message without a row.
+        // What cannot be undone is logged at error level with every id, for a hand clean-up.
+        if (message) {
+          await message.delete().catch(err => logger.error(
+            `[ReactionRoleManager] Rollback could not delete panel message ${message.id}; delete it by hand`,
+            { guildId, channelId, messageId: message.id, panelId, error: err.message }));
+        } else if (sendStarted) {
+          // A send that throws (a timeout, a dropped connection) may still have posted.
+          logger.error('[ReactionRoleManager] Panel send failed; Discord may still have posted it. Check the channel for an orphan panel',
+            { guildId, channelId, panelId, error: error.message });
+        }
+        await dropRow();
+        throw error;
+      }
+
+      if (interactionType !== 'button' && interactionType !== 'select_menu') {
+        for (const role of roles) {
+          await message.react(role.emoji).catch(() => {});
+        }
       }
 
       logger.info(`[ReactionRoleManager] Created ${interactionType} panel: ${panelName}`, {
@@ -133,7 +188,9 @@ class ReactionRoleManager {
         messageId: message.id
       });
 
-      return { panelId, messageId: message.id };
+      // `unsupported`: embed fields left out because this database lacks migration 515's columns;
+      // callers with someone to tell say so.
+      return { panelId, messageId: message.id, unsupported: unavailable };
     } catch (error) {
       logger.error(`[ReactionRoleManager] Failed to create panel: ${error.message}`, { guildId });
       return null;
@@ -381,6 +438,19 @@ class ReactionRoleManager {
       if (plan.add.length) lines.push(`Added **${plan.add.map(nameOf).join(', ')}**.`);
       if (plan.remove.length) lines.push(`Removed **${plan.remove.map(nameOf).join(', ')}**.`);
       for (const g of gated) lines.push(`You need to reach **level ${g.level}** for **${nameOf(g.id)}**.`);
+      // Time zone roles preset (core/timezone-roles.js): a picked zone role also saves the zone for /timezone.
+      if (plan.add.length) {
+        try {
+          const { syncZoneFromPanelPick } = await import('./timezone-roles.js');
+          const line = await syncZoneFromPanelPick({
+            panelId: panel.id, guildId: interaction.guild.id, userId: interaction.user.id, addedRoleIds: plan.add,
+          });
+          if (line) lines.push(line);
+        } catch (err) {
+          logger.warn(`[ReactionRoleManager] Time zone sync failed for panel ${panel.id}: ${err.message}`);
+        }
+      }
+      if (!lines.length && selectedRoles.includes(CLEAR_VALUE)) lines.push('You had no role from this panel.');
       await say(lines.length ? lines.join('\n') : 'Nothing changed.');
 
       logger.info(`[ReactionRoleManager] ${member.user.tag} selected ${selectedRoles.length} roles`, {
@@ -429,7 +499,7 @@ class ReactionRoleManager {
 
       // Same limit as the dashboard: 25 buttons or dropdown options, 20 reactions per message.
       const type = panel.interaction_type || 'reaction';
-      const capacity = capacityFor(type);
+      const capacity = panelCapacity(panel);
       const [[{ used }]] = await pool.execute('SELECT COUNT(*) AS used FROM reaction_role_mappings WHERE panel_id = ?', [panel.id]);
       if (Number(used) >= capacity) {
         return { success: false, error: `This panel is full. Discord allows ${capacity} roles on a ${type.replace('_', ' ')} panel.` };
@@ -830,14 +900,6 @@ class ReactionRoleManager {
  * @returns {Promise<{embeds: any[], components: any[], reactionEmojis: string[]}>}
  */
 export async function buildPanelMessage({ panel, mappings, guild }) {
-    const embed = new EmbedBuilder()
-        .setTitle(panel.panel_name)
-        .setColor(panel.embed_color || '#a78bfa');
-
-    if (panel.description) embed.setDescription(panel.description);
-    if (panel.thumbnail_url) embed.setThumbnail(panel.thumbnail_url);
-    if (panel.image_url) embed.setImage(panel.image_url);
-
     const interactionType = panel.interaction_type || 'reaction';
     const roles = [];
     let rolesText = '';
@@ -857,7 +919,9 @@ export async function buildPanelMessage({ panel, mappings, guild }) {
             ? `${mapping.emoji_id || '▪️'} — <@&${mapping.role_id}>\n`
             : `▪️ <@&${mapping.role_id}>\n`;
     }
-    if (rolesText) embed.addFields({ name: 'Available Roles', value: rolesText, inline: false });
+    // Title, colour, text, images, author, title link, footer and the "Available Roles" field (left
+    // out for a dropdown with a remove option, or when the panel turns it off): core/reaction-role-embed.js.
+    const embed = buildPanelEmbed(panel, rolesText);
 
     const styleMap = { primary: 1, secondary: 2, success: 3, danger: 4 };
     const components = [];
@@ -882,16 +946,20 @@ export async function buildPanelMessage({ panel, mappings, guild }) {
         }
 
     } else if (interactionType === 'select_menu' || interactionType === 'select') {
-        const options = roles.slice(0, 25).map(r => {
+        // A panel with a remove option (migration 508) keeps the 25th slot for it.
+        const clearLabel = panel.clear_option_label ? String(panel.clear_option_label).slice(0, 100) : null;
+        const options = roles.slice(0, clearLabel ? 24 : 25).map(r => {
             const opt = { label: r.label, value: r.roleId, description: r.description };
             if (r.emoji) opt.emoji = r.emoji;
             return opt;
         });
+        const roleOptionCount = options.length;
+        if (clearLabel) options.push({ label: clearLabel, value: CLEAR_VALUE, emoji: '✖️' });
         // placeholder_text / max_selections are stored per panel; fall back to the original
         // hard-coded behaviour when they're unset so existing panels render unchanged.
         const cap = panel.panel_mode === 'unique'
             ? 1
-            : Math.min(options.length, panel.max_selections > 0 ? panel.max_selections : options.length);
+            : Math.min(roleOptionCount, panel.max_selections > 0 ? panel.max_selections : roleOptionCount);
         const selectMenu = new StringSelectMenuBuilder()
             .setCustomId('rr_select')
             .setPlaceholder(panel.placeholder_text || 'Choose your roles')
@@ -979,7 +1047,15 @@ export async function postPanelMessage({ panel, mappings, botClient }) {
 
     const message = await channel.send({ embeds, components });
 
-    await pool.execute('UPDATE reaction_role_panels SET message_id = ? WHERE id = ?', [message.id, panel.id]);
+    try {
+        await pool.execute('UPDATE reaction_role_panels SET message_id = ? WHERE id = ?', [message.id, panel.id]);
+    } catch (error) {
+        // The message is live but no row knows it: take it down again, or say exactly where it is.
+        await message.delete().catch(err => logger.error(
+            `[Reaction Roles] Posted panel ${panel.id} as ${message.id} but could not record or delete it; delete it by hand`,
+            { guildId: panel.guild_id, channelId: channel.id, messageId: message.id, panelId: panel.id, error: err.message }));
+        throw error;
+    }
 
     for (const emoji of reactionEmojis) {
         await message.react(emoji).catch(err =>
@@ -988,6 +1064,33 @@ export async function postPanelMessage({ panel, mappings, botClient }) {
 
     logger.info(`[Reaction Roles] Panel ${panel.id} posted to ${channel.id} as message ${message.id}`);
     return { ok: true, message };
+}
+
+/**
+ * Post a panel that already has a row (the legacy /api/guilds/:id/reaction-roles/:panelId/post).
+ *
+ * That route used to call createReactionPanel, which INSERTs a second row for the same panel and
+ * records the message there; its own UPDATE of the original then hit the UNIQUE message_id and
+ * failed, leaving the live message tied to the duplicate and the original unposted. This posts the
+ * existing row through postPanelMessage, like the dashboard's own Post button.
+ *
+ * @returns {Promise<{ok: true, panel: object, mappings: object[], message: object}
+ *                  | {ok: false, status: number, error: string}>}
+ */
+export async function postStoredPanel({ guildId, panelId, botClient }) {
+    const [[panel]] = await pool.execute(
+        'SELECT * FROM reaction_role_panels WHERE id = ? AND guild_id = ?', [panelId, guildId]);
+    if (!panel) return { ok: false, status: 404, error: 'Reaction role panel not found' };
+    if (panel.message_id && panel.message_id !== 'PENDING') {
+        return { ok: false, status: 409, error: 'Panel already posted to Discord. Use Repost to post it again.' };
+    }
+    const [mappings] = await pool.execute(
+        'SELECT * FROM reaction_role_mappings WHERE panel_id = ? ORDER BY id ASC', [panel.id]);
+    if (!mappings.length) return { ok: false, status: 400, error: 'Cannot post panel without roles' };
+
+    const posted = await postPanelMessage({ panel, mappings, botClient });
+    if (!posted.ok) return { ok: false, status: 502, error: posted.error };
+    return { ok: true, panel: { ...panel, message_id: posted.message.id }, mappings, message: posted.message };
 }
 
 export default ReactionRoleManager;

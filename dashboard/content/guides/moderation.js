@@ -20,6 +20,7 @@ export default {
             text: [
                 'On the dashboard, open **Moderation & AutoMod**, then **Moderation**. Set the **Moderation log channel**, where every warning, timeout, kick and ban is posted, and the **Mute role**.',
                 'Under **Messages to members** you choose which actions send the member a DM and what it says.',
+                'Each action gets this server\'s next case number, counted from 1 in every server, and the log shows it as **Case 12 | Ban | name**. Turn on **Announce actions in the channel** to have ban, kick, unban, timeout and warn commands also post a short line where they were used, such as "**name** was banned. Spamming"; the moderator still gets the private confirmation.',
             ],
             image: 'moderation-page',
         },

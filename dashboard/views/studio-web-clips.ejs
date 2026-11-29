@@ -1,0 +1,97 @@
+<%#
+  GET /studio/web/clips (dashboard/routes/studio-web-media.js), signed in. Wave D (gaps #3 and #51): the clip browser (your Twitch
+  clips by date, featured, most watched or newest; a preview in Twitch's own player; play one on your Clip player overlay), shoutout
+  clips (!so plays a clip of that channel), automatic clips when chat floods with your emotes, and clips pasted in chat.
+  /js/studio-web/clips.js uses /stream/bot/api/media*.
+%>
+<!DOCTYPE html>
+<html data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>" lang="en">
+<head>
+<%- include('partials/site-head', { title: 'Clips · Studio Web · CertiFried', description: 'Browse your clips, play shoutout clips and clip the big moments.', noindex: true }) %>
+    <link rel="stylesheet" href="/css/cf-settings.css">
+    <link rel="stylesheet" href="/css/studio-web.css">
+    <link rel="stylesheet" href="/css/studio-web-media.css">
+</head>
+<%- include('partials/studio-web-page-open', { current: 'clips', swTitle: 'Clips',
+    swSub: 'Browse your Twitch clips, play a clip of every channel you shout out, and let chat clip the big moments.' }) %>
+
+    <p class="mw-links"><a href="/stream/bot/overlays">Overlays (add a Clip player)</a> · <a href="/stream/bot/automations">Automations ("CertiFried made a clip because chat flooded")</a></p>
+    <div class="cf-notice is-warn" id="cl-overlay-note" hidden><div class="cf-notice-body"><p class="cf-notice-title">No Clip player yet</p>
+        <p>Clips play on a Clip player overlay. Add one on the <a href="/stream/bot/overlays">Overlays</a> page and put it in OBS as a browser source.</p></div></div>
+
+    <section class="cf-section" aria-labelledby="cl-browse-title">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="cl-browse-title">Your clips</h2>
+            <p class="cf-section-desc">Read from Twitch when you look. Preview plays here only; Play on stream sends it to your open Clip players.</p></div></header>
+        <form id="cl-filter" class="mw-filters" novalidate>
+            <label class="mw-field"><span>From</span><input type="date" id="cl-from"></label>
+            <label class="mw-field"><span>To</span><input type="date" id="cl-to"></label>
+            <label class="mw-field"><span>Order</span><select id="cl-sort"><option value="views">Most watched</option><option value="newest">Newest</option></select></label>
+            <label class="mw-check"><input type="checkbox" id="cl-featured"> Featured only</label>
+            <button type="submit" class="btn btn-secondary btn-sm">Show</button>
+        </form>
+        <div class="mw-preview" id="cl-preview" hidden></div>
+        <div class="sw-table-wrap" id="cl-wrap" hidden>
+            <table class="sw-table">
+                <thead><tr><th scope="col">Clip</th><th scope="col">Views</th><th scope="col">Length</th><th scope="col">Made</th><th scope="col"><span class="sw-sr">Actions</span></th></tr></thead>
+                <tbody id="cl-rows"></tbody>
+            </table>
+        </div>
+        <div id="cl-state"></div>
+        <div class="cf-section-foot"><span class="cf-status-line" id="cl-status" role="status" aria-live="polite"></span><button type="button" class="btn btn-secondary btn-sm" id="cl-more" hidden>Show more</button></div>
+    </section>
+
+    <form id="cl-form" novalidate>
+    <section class="cf-section" aria-labelledby="cl-so-title">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="cl-so-title">Shoutout clips</h2>
+            <p class="cf-section-desc">When a mod types <code>!so name</code> on Twitch, a clip of that channel plays on your Clip players that have shoutouts on.</p></div></header>
+        <div class="cf-rows">
+            <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="cl-so-on">Play a clip with !so</label></div><div class="cf-row-control"><input type="checkbox" id="cl-so-on"></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="cl-so-pick">Which clip</label><p class="cf-row-desc">A second shoutout of the same channel picks another clip.</p></div>
+                <div class="cf-row-control"><select id="cl-so-pick"><% Object.entries(picks).forEach(([v, l]) => { %><option value="<%= v %>"><%= l %></option><% }) %></select></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="cl-so-days">From the last</label><p class="cf-row-desc">0 uses every clip. A channel with none in that time gets one from any time.</p></div>
+                <div class="cf-row-control"><div class="cf-input-unit"><input id="cl-so-days" type="number" min="0" max="3650"><span class="cf-unit">days</span></div></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="cl-so-max">Prefer clips up to</label></div>
+                <div class="cf-row-control"><div class="cf-input-unit"><input id="cl-so-max" type="number" min="5" max="60"><span class="cf-unit">seconds</span></div></div></div>
+            <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="cl-so-feat">Featured clips first</label><p class="cf-row-desc">The ones the channel marked as featured on Twitch.</p></div><div class="cf-row-control"><input type="checkbox" id="cl-so-feat"></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="cl-try">Try it</label><p class="cf-row-desc">Plays a clip of that channel now, as !so would. Nothing is said in chat.</p></div>
+                <div class="cf-row-control"><input id="cl-try" maxlength="25" spellcheck="false" placeholder="channel name"> <button type="button" class="btn btn-secondary btn-sm" id="cl-try-go">Play a clip</button></div></div>
+        </div>
+    </section>
+
+    <section class="cf-section" aria-labelledby="cl-auto-title">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="cl-auto-title">Automatic clips</h2>
+            <p class="cf-section-desc">When chat floods with your chosen emotes, CertiFried clips the moment on Twitch, posts the link in chat and replays it on your Clip players. Only while you are live.</p></div>
+            <div class="cf-section-actions"><span class="cf-pill" id="cl-auto-pill">…</span></div></header>
+        <div class="cf-notice is-warn" id="cl-auto-perm" hidden><div class="cf-notice-body"><p id="cl-auto-perm-text"></p><p><a class="btn btn-primary btn-sm" id="cl-auto-perm-link" href="/stream/bot/connections">Reconnect Twitch</a></p></div></div>
+        <div class="cf-rows">
+            <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="cl-ac-on">Clip when chat floods</label></div><div class="cf-row-control"><input type="checkbox" id="cl-ac-on"></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="cl-ac-emotes">Emotes to watch for</label><p class="cf-row-desc">Their names exactly as typed in chat, separated by spaces, such as PogChamp LUL KEKW. Up to 20.</p></div>
+                <div class="cf-row-control"><input id="cl-ac-emotes" maxlength="500" spellcheck="false"></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="cl-ac-count">Messages with one of them</label></div>
+                <div class="cf-row-control"><input id="cl-ac-count" type="number" min="3" max="200"></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="cl-ac-window">Within</label></div>
+                <div class="cf-row-control"><div class="cf-input-unit"><input id="cl-ac-window" type="number" min="3" max="60"><span class="cf-unit">seconds</span></div></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="cl-ac-people">From at least</label><p class="cf-row-desc">Different viewers, so one person spamming does not make a clip.</p></div>
+                <div class="cf-row-control"><div class="cf-input-unit"><input id="cl-ac-people" type="number" min="1" max="50"><span class="cf-unit">viewers</span></div></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="cl-ac-cool">Then wait at least</label><p class="cf-row-desc">3 minutes at the least.</p></div>
+                <div class="cf-row-control"><div class="cf-input-unit"><input id="cl-ac-cool" type="number" min="3" max="120"><span class="cf-unit">minutes</span></div></div></div>
+            <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="cl-ac-say">Post the link in chat</label></div><div class="cf-row-control"><input type="checkbox" id="cl-ac-say"></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="cl-ac-msg">Chat line</label><p class="cf-row-desc">{clip.url} is the link, {count} the messages that set it off.</p></div>
+                <div class="cf-row-control"><input id="cl-ac-msg" maxlength="200"></div></div>
+            <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="cl-ac-replay">Replay it on the Clip player</label><p class="cf-row-desc">About 20 seconds later, once Twitch has finished the clip.</p></div><div class="cf-row-control"><input type="checkbox" id="cl-ac-replay"></div></div>
+        </div>
+        <div class="cf-rows" id="cl-auto-list"></div>
+    </section>
+
+    <section class="cf-section" aria-labelledby="cl-paste-title">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="cl-paste-title">Clips pasted in chat</h2>
+            <p class="cf-section-desc">A link to one of your own clips posted in Twitch chat replays on your Clip players with replays on. One every 30 seconds at most.</p></div></header>
+        <div class="cf-rows">
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="cl-pasted">Who can do it</label></div>
+                <div class="cf-row-control"><select id="cl-pasted"><% Object.entries(pasted).forEach(([v, l]) => { %><option value="<%= v %>"><%= l %></option><% }) %></select></div></div>
+        </div>
+        <div class="cf-section-foot"><span class="cf-status-line" id="cl-save-status" role="status" aria-live="polite"></span><button type="submit" class="btn btn-primary">Save</button></div>
+    </section>
+    </form>
+
+<%- include('partials/studio-web-page-close', { swScript: 'clips.js' }) %>

@@ -8,7 +8,8 @@ import pool from '../../utils/db.js';
 import logger from '../../utils/logger.js';
 import { parsePermit, grantPermit, hasPermit, permitReply } from './link-permits.js';
 import { evaluateMessage, isExempt } from './kick-automod.js';
-import { punishFor, offences as liveOffences, punishText, twitchFilterTimeout } from './filter-punish.js';
+import { punishFor, offences as liveOffences, punishText, twitchFilterTimeout, mayTimeOut } from './filter-punish.js';
+import { countEmotes, slugsToResolve } from './filter-addons.js';
 
 // Cached bot token info (resolved once via token validation)
 let botTokenInfo = null;
@@ -164,29 +165,85 @@ export function twitchRoles(tags = {}) {
  *   - Who is skipped: features_enabled.automod.exempt (isExempt); without it moderators and VIPs, as before. The broadcaster always.
  *   - Emote-only messages are removed unless features_enabled.emote_filter is false (the old default), with the same exemptions.
  */
-export function twitchDecision({ message, tags = {}, features = null, channel = '', permitted = hasPermit } = {}) {
+export function twitchDecision({ message, tags = {}, features = null, channel = '', permitted = hasPermit, trustedPermit = false, clipOwners = {} } = {}) {
     const roles = twitchRoles(tags);
     const am = features?.automod && typeof features.automod === 'object' ? features.automod : null;
     const chan = String(channel || '').replace('#', '').toLowerCase();
-    const permitFor = (roles.mod || roles.broadcaster) ? parsePermit(message) : null;
+    // Wave B: a trusted viewer the streamer allowed !permit counts as a moderator for it (core/stream-bot/moderation/chat-hooks.js).
+    const permitFor = (roles.mod || roles.broadcaster || trustedPermit) ? parsePermit(message) : null;
     if (permitFor) return am?.links ? { action: 'permit', name: permitFor } : null;
     if (isExempt(roles, am?.exempt, 'twitch')) return null;
     if (am) {
-        let hit = evaluateMessage(message, am);
-        if (hit?.rule === 'links' && permitted(`twitch:${chan}`, tags.username || tags['display-name'])) hit = evaluateMessage(message, { ...am, links: false });
+        // Wave B add-ons read the live data: the emote count, a /me line, this channel (its own clips) and clip owners.
+        const ctx = { emotes: countEmotes({ twitchEmotes: tags.emotes, platform: 'twitch' }), action: tags['message-type'] === 'action', channel: chan, clipOwners };
+        let hit = evaluateMessage(message, am, ctx);
+        if (hit?.rule === 'links' && permitted(`twitch:${chan}`, tags.username || tags['display-name'])) hit = evaluateMessage(message, { ...am, links: false }, ctx);
         if (hit) return { action: 'delete', rule: hit.rule, reason: hit.reason, warn: am.warn !== false };
     }
     if (features?.emote_filter !== false && isEmoteOnlyMessage(message, tags.emotes)) return { action: 'delete', rule: 'emotes', reason: 'emote-only messages are not allowed', warn: false };
     return null;
 }
 
-export async function checkAutomod({ channel, tags, message, reply = null, timeout = twitchFilterTimeout, offenceLog = liveOffences }) {
+/** clips.twitch.tv slugs → channel login (GET /helix/clips with the app token), cached an hour. Wave B own-clip allowlist. */
+const clipOwnerCache = new Map();
+async function resolveClipOwners(slugs) {
+    const out = {};
+    const need = [];
+    for (const s of slugs) { const hit = clipOwnerCache.get(s); if (hit && hit.at > Date.now() - 3_600_000) { if (hit.login) out[s] = hit.login; } else need.push(s); }
+    if (!need.length) return out;
+    try {
+        const { getAccessToken } = await import('../../utils/platforms/twitch.js');
+        const token = await getAccessToken();
+        const res = await axios.get('https://api.twitch.tv/helix/clips', { headers: { 'Client-ID': process.env.TWITCH_CLIENT_ID, Authorization: `Bearer ${token}` },
+            params: new URLSearchParams(need.map((id) => ['id', id])), timeout: 4000 });
+        for (const c of res.data?.data || []) {
+            const login = String(c.broadcaster_name || '').toLowerCase();
+            if (/^[a-z0-9_]{1,25}$/.test(login)) { out[c.id] = login; clipOwnerCache.set(c.id, { at: Date.now(), login }); }
+        }
+        for (const s of need) if (!out[s]) clipOwnerCache.set(s, { at: Date.now(), login: null });
+        if (clipOwnerCache.size > 5000) clipOwnerCache.clear();
+    } catch (error) {
+        logger.debug(`[Automod] clip lookup failed: ${error.message}`);
+    }
+    return out;
+}
+
+/**
+ * Wave B double purge (features_enabled.automod.double_purge): after `purge_delay` seconds a second removal for laggy chat. With
+ * the streamer's grant allowing timeouts and a viewer who may be timed out, a 1-second timeout clears every line the viewer sent
+ * meanwhile; otherwise the same message is deleted again. Never throws.
+ */
+export function scheduleSecondPurge({ am, tags, roles, deleteAgain, purge, setTimer = (fn, ms) => setTimeout(fn, ms).unref?.() }) {
+    if (!am?.double_purge) return false;
+    const ms = Math.max(1, Math.min(10, Number(am.purge_delay) || 2)) * 1000;
+    setTimer(async () => {
+        try {
+            const canPurge = mayTimeOut(roles, am.exempt, 'twitch') && /^\d{1,20}$/.test(String(tags['user-id'] || ''));
+            const r = canPurge ? await purge() : { ok: false };
+            if (!r?.ok) await deleteAgain();
+        } catch { /* best effort */ }
+    }, ms);
+    return true;
+}
+
+export async function checkAutomod({ channel, tags, message, reply = null, timeout = twitchFilterTimeout, offenceLog = liveOffences, trusted = null }) {
     const cleanChannel = channel.replace('#', '').toLowerCase();
     const roles = twitchRoles(tags);
     // The broadcaster is never filtered, and a viewer's line is only read against the settings when there is something to do.
     if (roles.broadcaster && !parsePermit(message)) return false;
     const features = await getChannelFeatures(cleanChannel);
-    const d = twitchDecision({ message, tags, features, channel: cleanChannel });
+    const am0 = features?.automod && typeof features.automod === 'object' ? features.automod : null;
+    // Wave B: !permit from a trusted viewer (only looked up when the line is a !permit and the link filter is on).
+    let trustedPermit = false;
+    if (am0?.links && !roles.mod && parsePermit(message)) {
+        try {
+            const check = trusted || (await import('../../core/stream-bot/moderation/chat-hooks.js')).trustedFor;
+            trustedPermit = await check({ platform: 'twitch', channelId: tags['room-id'], userId: tags['user-id'], login: tags.username, command: 'permit' });
+        } catch { trustedPermit = false; }
+    }
+    const slugs = am0?.links && am0.clips_allow ? slugsToResolve(message) : [];
+    const clipOwners = slugs.length ? await resolveClipOwners(slugs) : {};
+    const d = twitchDecision({ message, tags, features, channel: cleanChannel, trustedPermit, clipOwners });
     if (!d) return false;
     const who = tags['display-name'] || tags.username;
     if (d.action === 'permit') {
@@ -206,6 +263,12 @@ export async function checkAutomod({ channel, tags, message, reply = null, timeo
         logger.debug(`[Automod] Deleted a message (${d.rule}) from ${who} in ${channel}`);
     } catch (error) {
         logger.warn(`[Automod] Failed to delete a message (${d.rule}) in ${channel}`, { error: error.response?.data || error.message });
+    }
+    // Wave B double purge: unless the viewer is being timed out anyway (a timeout already clears their lines).
+    if (p.action !== 'timeout') {
+        scheduleSecondPurge({ am, tags, roles,
+            deleteAgain: () => deleteMessage(tags['room-id'], tags.id).catch(() => {}),
+            purge: () => timeout({ broadcasterId: tags['room-id'], user: { id: tags['user-id'], login: tags.username, name: who }, seconds: 1, rule: d.rule, offence: p.offence, logger }) });
     }
     if (p.action === 'timeout') {
         const r = await timeout({ broadcasterId: tags['room-id'], user: { id: tags['user-id'], login: tags.username, name: who }, seconds: p.seconds, rule: d.rule, offence: p.offence, logger });

@@ -25,23 +25,31 @@ Never restart production apps by hand to "try" a change. Never kill processes by
 
 ## The workflow
 
+**Never edit, patch, stage or commit in `/home/death/CertiFriedUtility` itself** (2026-11-23). It changes
+only through `deploy.sh` (`git pull --ff-only`). Work in a git worktree, push to Forgejo main, then `land`.
+The full recipe is in [docs/agent-deploy.md](docs/agent-deploy.md).
+
 ```sh
-cd /home/death/CertiFriedUtility
-# 1. edit; run the tests that cover your change locally (see "Tests" below)
-# 2. commit YOUR files only, push, wait for CI, deploy to staging, smoke-check:
-scripts/deploy.sh ship -m "what and why" path/to/file1 path/to/file2
-# 3. when it says "ready to promote", and only then:
-scripts/deploy.sh promote            # waits for a quiet window, tags prod-YYYYMMDD-HHMMSS, restarts what changed
+P=/home/death/CertiFriedUtility
+$P/scripts/deploy.sh doctor          # clean tree? lock holders + ages, train, CI, pending migrations
+git -C $P worktree add /home/death/scratch/NAME -b NAME origin/main && cd /home/death/scratch/NAME
+# 1. edit; run the tests that cover your change (see "Tests" below); commit YOUR files
+# 2. take the ship lock (mkdir /home/death/cf-deploy/agent-ship.lock + an owner file), then:
+git fetch -q origin main && git rebase origin/main && git push origin HEAD:main
+# 3. production: pull --ff-only, wait for CI, staging, promote (quiet window, migration guard):
+$P/scripts/deploy.sh land "$(git rev-parse HEAD)"     # or leave it to the next train (every 30 min)
 # if production misbehaves after a promote:
-scripts/deploy.sh rollback           # back to the previous prod-* tag at once
-scripts/deploy.sh status             # where production, HEAD, CI and staging are
+$P/scripts/deploy.sh rollback        # back to the previous prod-* tag at once
+$P/scripts/deploy.sh status          # where production, HEAD, CI, staging and the locks are
 ```
 
-- `ship` runs the internal secret gate (`scripts/internal-git/scan-check.sh`) **before** committing.
-  A new finding stops it. Review it; if it is not a secret, add its `file rule` line to
+- `ship -m "msg" PATH...` run from inside a worktree commits there, runs the secret gate, pushes to
+  main, waits for CI and stages the commit. Then you `land` it. Run in the production tree, `ship` now
+  refuses whenever that tree has changes, just like `staging`, `promote`, `train` and `land` (the tree
+  guard).
+- The secret gate is `scripts/internal-git/scan-check.sh`. Run it in your worktree before you push;
+  CI runs it too. A new finding stops it. Review it; if it is not a secret, add its `file rule` line to
   `scripts/internal-git/scan-baseline.txt` in the same commit and say why in the message.
-- Commit only your own files. Other agents work in the same tree at the same time;
-  `ship --all` is only for when every change in the tree is yours.
 - `promote` refuses unless: the working copy HEAD is the commit, no tracked file has uncommitted
   changes, CI is green for it, staging passed it, and no other agent holds a `LOCK.*` file.
   It creates `state/LOCK.prod-switch` while it works and waits for the quiet window
@@ -50,13 +58,23 @@ scripts/deploy.sh status             # where production, HEAD, CI and staging ar
   cf-jellyfin-fed), runs `npm ci` first when a `package-lock.json` changed, then waits for
   `/api/health`: healthy, main bot + all custom bots connected (44 bots), DB ok.
 - `rollback` writes a forward commit on `main` that restores the previous tag's tree, restarts,
-  tags it `prod-...-rollback` and waits for health. Fix forward afterwards with a normal `ship`.
+  tags it `prod-...-rollback` and waits for health. Fix forward afterwards from a worktree, then `land`.
   Migrations are forward-only: a rollback across a migration rolls back the code only.
 - **Deploy train** (2026-11-22): `scripts/deploy.sh train` promotes Forgejo main's newest commit once its
   CI is green and staging passed it (it stages it in the queue if needed). One train promotes every ship
   since the last `prod-*` tag in a single restart, so you may simply `ship` and leave the promote to the
   next train. Only one train runs at a time (a second one exits at once). Production still runs from this
   shared tree, so a train can only promote HEAD; if HEAD's CI failed it promotes nothing.
+  Since 2026-11-23 a train (and `land`) that is waiting for CI switches to main's new HEAD as soon as
+  main moves, so it never waits on a superseded run. Its waits are capped: `CF_TRAIN_MAX_WAIT`, 1500 s,
+  for CI plus the staging queue, and `CF_TRAIN_QUIET_WAIT`, 600 s, for the quiet window. When a cap runs
+  out it promotes nothing and the next train carries on.
+- **Tree guard + doctor** (2026-11-23): `ship` (in this tree), `staging`, `promote`, `train` and `land`
+  refuse while this tree has tracked changes, an unfinished merge, rebase or cherry-pick, or is off
+  `main`; the refusal names the files. `scripts/deploy.sh doctor` prints the tree state, every lock
+  holder with its age, the train state, CI for HEAD and for production, and the pending production
+  migrations. `status` and `doctor` mark a holder older than 45 min as STALE. That is a report only:
+  nothing breaks a lock automatically.
 - **Locks**: `LOCK.prod-switch` is now created atomically (two promotes cannot both take it; a lock left
   by a killed deploy.sh is cleared). Staging deploys queue on `/home/death/cf-deploy/staging.lock`
   (`staging.owner` names the holder) instead of racing; a commit that already passed staging is not

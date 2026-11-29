@@ -124,7 +124,8 @@ function createEngineClient({
                     requests.delete(String(msg.id));
                     clearTimeout(r.timer);
                     if (msg.ok) r.resolve(msg.result ?? null);
-                    else r.reject(Object.assign(new Error(String(msg.error || 'request_failed')), { code: String(msg.error || 'request_failed') }));
+                    // 0.2.24: the server's plain-words message rides along (serverMessage) for the MCP tools; the error text stays the code.
+                    else r.reject(Object.assign(new Error(String(msg.error || 'request_failed')), { code: String(msg.error || 'request_failed'), serverMessage: typeof msg.message === 'string' ? msg.message.slice(0, 300) : null }));
                     break;
                 }
                 case 'sounds_changed':

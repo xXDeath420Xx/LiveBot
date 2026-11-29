@@ -9,15 +9,46 @@ import { getCommand, incrementCustomCommandUse } from './command-registry.js';
 import { processTemplate } from './template-processor.js';
 import { runAutoResponders } from './auto-responder.js';
 import { checkFirstChatter } from './first-chatter.js';
-import { tryEnterGiveaway, getActiveGiveaway, shouldTellGiveaway, refusalLine } from './giveaway.js';
+import { tryEnterGiveaway, getActiveGiveaway, shouldTellGiveaway, refusalLine, giveaways as liveGiveaways } from './giveaway.js';
 import { countMessage } from './chat-stats.js';
 import { runKickAutomod } from './kick-automod.js';
+import { trustedFor, gateFor } from '../../core/stream-bot/moderation/chat-hooks.js';
 import { resolveChannel } from './defender/channel-tokens.js';
 import { deleteMessage as kickDeleteMessage } from './defender/kick-moderation.js';
 import { enforcer } from './defender/index.js';
 import { resolveDefenderCommand, meetsMinRole, resolvePermissionContext } from './defender/commands/index.js';
 import { isGameSwitchedOff } from './game-switches.js';
 import { isOwnBotSync, ownBotReply } from '../../core/stream-bot/channel-basics/bot-accounts.js';
+import { EDIT_WORDS, runChatEdit, profileForChannelRow } from './command-edit.js';
+import { isExpired, whenAllows, createCrowdGate, styleText } from './command-options.js';
+import { renderCommandReply } from './command-reply.js';
+
+// Wave H (#45): "fires after N viewers type it" counts, in memory.
+const crowdGate = createCrowdGate();
+const sbOf = async () => (await import('../../core/stream-bot/index.js')).getStreamBot();
+/** Is the channel live? true / false, or null when it cannot be read (a live-only command then still answers). */
+async function liveState(platform, channelId) {
+    try { const i = await (await sbOf()).streamInfo.get({ profileId: null, platform, channelId: String(channelId) }); return i ? !!i.live : null; } catch { return null; }
+}
+/**
+ * Wave H (#45) reply styles. reply(text, { replyTo }) is the channel's sender (own bot first, then the shared bot); a threaded
+ * reply needs the viewer's message id. A whisper goes from the streamer's Twitch account (user:manage:whispers); when it cannot,
+ * the answer is an @mention in chat instead, so the viewer always gets it.
+ */
+function styledReply(style, { reply, platform, channelId, userId, username, messageId }) {
+    if (!style || style === 'plain' || typeof reply !== 'function') return reply;
+    return async (text) => {
+        if (style === 'reply' && messageId) return reply(text, { replyTo: String(messageId) });
+        if (style === 'whisper' && platform === 'twitch' && /^\d{1,20}$/.test(String(userId))) {
+            try {
+                const sb = await sbOf();
+                const [p] = await sb.store.profilesForChannel(platform, String(channelId));
+                if (p?.profileId && sb.basics?.tools) { await sb.basics.tools.whisper(p.profileId, String(userId), String(text)); return undefined; }
+            } catch (_) { /* fall back to a mention */ }
+        }
+        return reply(styleText('mention', text, username));
+    };
+}
 
 // Cooldown tracking (in memory; a restart clears them, which only ever lets a command through early).
 //   userCooldowns:    `${channelId}-${commandKey}-${userId}` -> last use  (each command's own cooldown)
@@ -199,7 +230,7 @@ export async function handleMessage(context) {
         userId,          // Platform user ID
         username,        // User display name
         message,         // Raw message text
-        messageId,       // Platform message id (Kick chat message UUID; for delete fallback)
+        messageId,       // Platform message id (Kick chat message UUID; Twitch tags.id): delete fallback, threaded replies
         isBroadcaster,   // Is user the channel owner
         isMod,           // Is user a moderator
         isVip = false,         // Is user a VIP (Twitch badge / Kick badge; giveaway rules and filter exemptions)
@@ -251,7 +282,7 @@ export async function handleMessage(context) {
     // token. No-op unless the channel has automod rules enabled.
     if (platform === 'kick') {
         const actioned = await runKickAutomod({
-            channelPk: channel.id, channelId, userId, messageId, message, username, isMod, isBroadcaster, isVip, isSubscriber, reply,
+            channelPk: channel.id, channelId, userId, messageId, message, username, isMod, isBroadcaster, isVip, isSubscriber, channelName, reply,
             deleteMessage: async (msgId) => {
                 const ch = await resolveChannel(channelId);
                 if (ch?.token) await kickDeleteMessage(msgId, ch.token);
@@ -275,6 +306,23 @@ export async function handleMessage(context) {
     }
 
     const prefix = channel.command_prefix || '!';
+
+    // Wave G giveaway modes (services/certifried-bot/giveaway.js): who chatted (in memory, for the chatters mode and !winner), the
+    // drawn winner claiming by saying anything, and the number mode's guesses. Runs for every line, commands too; never breaks chat.
+    try {
+        const roles = { broadcaster: !!isBroadcaster, mod: !!isMod, vip: !!isVip, sub: !!isSubscriber };
+        liveGiveaways.noteChat(channel.id, userId, username, roles);
+        const line = await liveGiveaways.onMessage(channel.id, userId, username, message, roles);
+        if (line && typeof reply === 'function') reply(line);
+    } catch (_) { /* giveaways must never break chat */ }
+
+    // Wave B (core/stream-bot/moderation): the participation gate holds back commands from accounts that are too new or have too
+    // little watch time here (the streamer's Studio Web Moderation page). Moderators, the broadcaster and the exempt groups pass.
+    if (message.startsWith(prefix) && !isBroadcaster && !isMod) {
+        const roles = [isVip ? 'vip' : null, isSubscriber ? 'subscriber' : null].filter(Boolean);
+        const g = await gateFor({ platform, channelId, userId, login: username, roles });
+        if (g?.blocked) return;
+    }
 
     // Check if message starts with prefix
     if (!message.startsWith(prefix)) {
@@ -307,6 +355,22 @@ export async function handleMessage(context) {
             logger.error('[KBD] defender command failed', { command: commandName, error: err.message });
         }
         return; // handled; do not fall through to games/custom commands
+    }
+
+    // Wave H (#44): !addcmd, !editcmd, !delcmd and !cmd on|off, through the same store as Studio Web (command-edit.js). Silent
+    // unless the streamer switched chat editing on (features_enabled.chat_cmd_edit); then moderators (or only the broadcaster).
+    if (EDIT_WORDS.includes(commandName)) {
+        try {
+            const line = await runChatEdit(commandName, args, { db: pool, channelRowId: channel.id, features: channelFeats, platform, userId, username,
+                isBroadcaster: !!isBroadcaster, isMod: !!isMod, profileId: await profileForChannelRow(pool, channel.id) });
+            if (line !== null) {
+                if (line && typeof reply === 'function') reply(line);
+                return;
+            }
+        } catch (err) {
+            logger.warn('[CommandHandler] chat command edit failed', { error: err.message });
+            return;
+        }
     }
 
     // Get command from registry (handles global config, channel overrides, and custom commands)
@@ -354,8 +418,19 @@ export async function handleMessage(context) {
     if (command.broadcasterOnly && !isBroadcaster) {
         return; // Broadcaster only command
     }
-    if (command.modOnly && !isBroadcaster && !isMod) {
+    // Wave B trusted viewers: a non-moderator the streamer trusts with this command (title, game) counts as a moderator for it.
+    const trusted = !isBroadcaster && !isMod && ['title', 'game'].includes(command.key) && args.length
+        ? await trustedFor({ platform, channelId, userId, login: username, command: command.key }) : false;
+    if (command.modOnly && !isBroadcaster && !isMod && !trusted) {
         return; // Mod only command
+    }
+
+    // Wave H (#45) options: an end date, live-only / offline-only, and "fires after N viewers type it".
+    const opts = command.options || null;
+    if (opts) {
+        if (isExpired(opts)) return;
+        if (opts.when && opts.when !== 'any' && !whenAllows(opts, await liveState(platform, channelId))) return;
+        if (opts.crowd?.count && !crowdGate.hit(`${channel.id}:${command.key}`, userId, opts.crowd)) return;
     }
 
     // Check cooldowns (bypass for mods/broadcasters)
@@ -387,8 +462,8 @@ export async function handleMessage(context) {
         args,
         rawMessage: message,
         isBroadcaster,
-        isMod,
-        reply,
+        isMod: isMod || trusted,
+        reply: styledReply(opts?.reply, { reply, platform, channelId, userId, username, messageId }),
         commandName,
         commandConfig: command
     };
@@ -396,8 +471,9 @@ export async function handleMessage(context) {
     try {
         if (command.isCustom) {
             // Handle custom command - just process template and reply
-            const response = processTemplate(command.response, cmdContext);
-            await reply(response);
+            // Wave H (#46): variable pack 2 ({{math:…}}, {{chatter}}, {{command:name}} …) around the classic {{variables}}.
+            const response = await renderCommandReply(command.response, cmdContext);
+            await cmdContext.reply(response);
 
             // Increment use count
             await incrementCustomCommandUse(command.customId);

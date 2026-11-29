@@ -99,4 +99,54 @@ export async function resolveYouTubeChannelId(input) {
   throw new Error("Couldn't read that channel's ID — make sure the URL/@handle is correct and the channel is public.");
 }
 
+/*
+ * The channel that owns a video (auto-track: a Discord "Streaming" status carries the live video's watch URL, not
+ * the channel). Only fields that describe the page's own video are read; the generic patterns above would also
+ * match channels in the recommendations.
+ */
+const VIDEO_ID_RE = /^[A-Za-z0-9_-]{11}$/;
+const WATCH_EXTRACT = [
+  /<meta itemprop="channelId" content="(UC[A-Za-z0-9_-]{22})"/,
+  /"videoDetails":\{[^{}]*?"channelId":"(UC[A-Za-z0-9_-]{22})"/,
+  /<span itemprop="author"[^>]*>\s*<link itemprop="url" href="https?:\/\/www\.youtube\.com\/channel\/(UC[A-Za-z0-9_-]{22})"/,
+];
+
+/** Pure: the owning channel id from a watch page's HTML, or null. */
+export function channelIdFromWatchHtml(html) {
+  const s = String(html ?? '');
+  for (const re of WATCH_EXTRACT) {
+    const m = s.match(re);
+    if (m) return m[1];
+  }
+  return null;
+}
+
+/**
+ * @returns {Promise<string|null>} the UC… id of the channel that owns `videoId`; null when it cannot be read.
+ * Uses the Data API (videos.list, 1 quota unit) when YOUTUBE_API_KEY is set, else the public watch page.
+ */
+export async function resolveYouTubeVideoChannelId(videoId, { key = process.env.YOUTUBE_API_KEY, fetchImpl = null } = {}) {
+  if (!VIDEO_ID_RE.test(String(videoId ?? ''))) return null;
+  if (key) {
+    try {
+      const url = `https://www.googleapis.com/youtube/v3/videos?part=snippet&id=${encodeURIComponent(videoId)}&key=${encodeURIComponent(key)}`;
+      const res = await (fetchImpl || globalThis.fetch)(url, { signal: AbortSignal.timeout(10_000) });
+      if (res.ok) {
+        const id = (await res.json())?.items?.[0]?.snippet?.channelId;
+        if (UC_RE.test(String(id ?? ''))) return id;
+      }
+    } catch { /* fall through to the watch page */ }
+  }
+  try {
+    const url = `https://www.youtube.com/watch?v=${encodeURIComponent(videoId)}`;
+    const res = fetchImpl
+      ? await fetchImpl(url, { headers: { 'User-Agent': UA, 'Accept-Language': 'en-US,en;q=0.9' }, signal: AbortSignal.timeout(12000) })
+      : await safeFetch(url);
+    if (!res.ok) return null;
+    return channelIdFromWatchHtml(await res.text());
+  } catch {
+    return null;
+  }
+}
+
 export default resolveYouTubeChannelId;

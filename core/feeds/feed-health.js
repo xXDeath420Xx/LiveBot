@@ -47,6 +47,7 @@ function entry(key, meta = {}) {
     if (meta.label) s.label = meta.label;
     if (meta.platform) s.platform = meta.platform;
     if (meta.downAfterMs) s.downAfterMs = meta.downAfterMs; // per-source override of DOWN_AFTER_MS
+    if (meta.servedBy) s.lastSource = String(meta.servedBy).slice(0, 16); // X: fxtwitter | x-web | rss | none (migration 507)
     return s;
 }
 
@@ -227,25 +228,29 @@ export async function tick(db = null, now = Date.now()) {
     await persist(list, db);
 }
 
+let lastSourceColumn = true;   // feed_source_health.last_source (migration 507); dropped from the write if missing
+
 async function persist(list, db) {
     if (!list.length) return;
     try {
         const conn = db || (await import('../../utils/db.js')).default;
         const rows = list.slice(0, 500);
-        const values = rows.map(() => '(?, ?, ?, ?, ?, ?, ?, ?, ?)').join(',');
+        const withSource = lastSourceColumn;
+        const values = rows.map(() => (withSource ? '(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)' : '(?, ?, ?, ?, ?, ?, ?, ?, ?)')).join(',');
         const args = rows.flatMap(s => [s.key.slice(0, 191), String(s.platform).slice(0, 16), String(s.label).slice(0, 191),
-            s.lastOk, s.lastFail, s.fails, s.lastError, s.down ? 1 : 0, s.downSince]);
+            s.lastOk, s.lastFail, s.fails, s.lastError, s.down ? 1 : 0, s.downSince, ...(withSource ? [s.lastSource ?? null] : [])]);
         await conn.execute(
-            `INSERT INTO feed_source_health (source_key, platform, label, last_ok_ms, last_fail_ms, consecutive_failures, last_error, is_down, down_since_ms)
+            `INSERT INTO feed_source_health (source_key, platform, label, last_ok_ms, last_fail_ms, consecutive_failures, last_error, is_down, down_since_ms${withSource ? ', last_source' : ''})
              VALUES ${values}
              ON DUPLICATE KEY UPDATE platform = VALUES(platform), label = VALUES(label), last_ok_ms = COALESCE(VALUES(last_ok_ms), last_ok_ms),
                last_fail_ms = COALESCE(VALUES(last_fail_ms), last_fail_ms), consecutive_failures = VALUES(consecutive_failures),
-               last_error = VALUES(last_error), is_down = VALUES(is_down), down_since_ms = VALUES(down_since_ms)`, args);
+               last_error = VALUES(last_error), is_down = VALUES(is_down), down_since_ms = VALUES(down_since_ms)${withSource ? ', last_source = COALESCE(VALUES(last_source), last_source)' : ''}`, args);
     } catch (err) {
+        if (err.code === 'ER_BAD_FIELD_ERROR' && lastSourceColumn) { lastSourceColumn = false; return persist(list, db); }
         if (err.code !== 'ER_NO_SUCH_TABLE') logger.debug(`[FeedHealth] persist failed: ${err.message}`);
     }
 }
 
 /** For tests. */
-export function _reset() { sources.clear(); stopFeedHealthMonitor(); healers.length = 0; healOpts = { ...HEAL_DEFAULTS }; }
+export function _reset() { sources.clear(); stopFeedHealthMonitor(); healers.length = 0; healOpts = { ...HEAL_DEFAULTS }; lastSourceColumn = true; }
 export function _setHealOptions(o) { healOpts = { ...HEAL_DEFAULTS, ...o }; }

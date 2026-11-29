@@ -2,6 +2,16 @@ import { SlashCommandBuilder, EmbedBuilder, PermissionFlagsBits, ChannelType } f
 import pool from '../../utils/db.js';
 import { displayNameFor } from '../../utils/display-name.js';
 import { themeColor } from '../../core/guild-theme.js';
+import { MAX_ROLES, resolveRoles, buildMemberPage, buildRoleInfo, inputNotes } from '../../core/role-tools.js';
+
+// Nothing usable was typed: say what was wrong (names that match nothing, names that fit several roles).
+function noRoleReply(parsed) {
+  return {
+    content: inputNotes(parsed) || "No role given. Use the role's name, ID or mention.",
+    allowedMentions: { parse: [], repliedUser: false },
+    ephemeral: true,
+  };
+}
 
 export default {
     category: 'info',
@@ -88,6 +98,34 @@ export default {
             .setName('peakhours')
             .setDescription('View peak activity times')
         )
+    )
+    // Role lookups (core/role-tools.js). Text options, so a role can be named without pinging it.
+    .addSubcommandGroup(group =>
+      group
+        .setName('role')
+        .setDescription('Look up a role and who has it')
+        .addSubcommand(subcommand =>
+          subcommand
+            .setName('info')
+            .setDescription('Colour, position, settings, member count and created date of one or more roles')
+            .addStringOption(option =>
+              option.setName('roles')
+                .setDescription('Role names, IDs or mentions, comma-separated (up to 5). Use the ID for a name with a comma')
+                .setRequired(true)
+                .setMaxLength(500)
+            )
+        )
+        .addSubcommand(subcommand =>
+          subcommand
+            .setName('members')
+            .setDescription('List the members who have any of the roles given')
+            .addStringOption(option =>
+              option.setName('roles')
+                .setDescription('Role names, IDs or mentions, comma-separated (up to 5). Use the ID for a name with a comma')
+                .setRequired(true)
+                .setMaxLength(500)
+            )
+        )
     ),
 
   async execute(interaction) {
@@ -103,6 +141,12 @@ export default {
       // Handle server lookup by ID
       if (!subcommandGroup && subcommand === 'lookup') {
         return await this.handleServerLookup(interaction);
+      }
+
+      if (subcommandGroup === 'role') {
+        return subcommand === 'info'
+          ? await this.handleRoleInfo(interaction)
+          : await this.handleRoleMembers(interaction);
       }
 
       // Handle stats subcommand group
@@ -201,6 +245,40 @@ export default {
     }
 
     return interaction.editReply({ embeds: [embed] });
+  },
+
+  // /server role info <roles>: each role's details, one embed per role, up to 5 (core/role-tools.js)
+  async handleRoleInfo(interaction) {
+    const guild = interaction.guild;
+    if (!guild) return interaction.reply({ content: 'Use this in a server.', ephemeral: true });
+    const parsed = resolveRoles(guild, interaction.options.getString('roles'));
+    if (!parsed.roles.length) return interaction.reply(noRoleReply(parsed));
+    await interaction.deferReply();
+    const view = await buildRoleInfo(guild, parsed.roles, { color: themeColor(interaction.guildId, 'primary') });
+    view.content = [
+      parsed.roles.length > MAX_ROLES ? `Showing the first ${MAX_ROLES} of ${parsed.roles.length} roles.` : '',
+      inputNotes(parsed),
+    ].filter(Boolean).join('\n');
+    return interaction.editReply(view);
+  },
+
+  // /server role members <roles>: everyone with any of the roles, paged with buttons (interactions/buttons/role_list_page.js)
+  async handleRoleMembers(interaction) {
+    const guild = interaction.guild;
+    if (!guild) return interaction.reply({ content: 'Use this in a server.', ephemeral: true });
+    const parsed = resolveRoles(guild, interaction.options.getString('roles'));
+    if (!parsed.roles.length) return interaction.reply(noRoleReply(parsed));
+    if (parsed.roles.length > MAX_ROLES) {
+      return interaction.reply({ content: `Up to ${MAX_ROLES} roles at a time.`, ephemeral: true });
+    }
+    await interaction.deferReply();
+    const view = await buildMemberPage(guild, parsed.roles, {
+      invokerId: interaction.user.id,
+      color: themeColor(interaction.guildId, 'primary'),
+    });
+    // Always set: names that matched nothing or several roles are reported even when the list is shown.
+    view.content = inputNotes(parsed);
+    return interaction.editReply(view);
   },
 
   // Server lookup handler - fetch any guild by ID

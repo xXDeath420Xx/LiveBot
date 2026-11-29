@@ -169,7 +169,12 @@ export function createBasicsRouter({ getSb = getStreamBot, db = realPool, bots =
                 points = { currency: w.currency, every: w.earn.minutes, per: w.earn.points, follow: w.earn.follow, sub: w.earn.sub, raid: w.earn.raid };
             }
             const view = buildPublicView({ profile, channels, commandSets, schedule, points, base: DASHBOARD_URL });
-            return res.render('stream-bot-public-page', { user: req.user || null, view });
+            // Wave C: a link to the public Effect board when the streamer lists it there (dashboard/routes/studio-web-effects.js).
+            const fx = profile.settings.effects?.board;
+            const effectsUrl = fx?.on && fx.publicBoard !== false ? `${DASHBOARD_URL}/stream/bot/page/${encodeURIComponent(String(req.params.key))}/effects` : null;
+            // Wave F: a link to the text to speech guide while TTS is on (dashboard/routes/studio-web-tts.js).
+            const ttsUrl = profile.settings.ttsPlus?.enabled === true ? `${DASHBOARD_URL}/stream/bot/page/${encodeURIComponent(String(req.params.key))}/tts` : null;
+            return res.render('stream-bot-public-page', { user: req.user || null, view, effectsUrl, ttsUrl });
         } catch (err) {
             logger.error(`${LOG} public page failed`, { error: err?.message });
             if (!res.headersSent) res.status(500).render('error-tailwind', { user: req.user || null, error: 'This page could not be loaded. Try again in a minute.' });

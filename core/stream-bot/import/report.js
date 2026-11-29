@@ -12,6 +12,7 @@ export const TARGET_LABEL = Object.freeze({
     channel_command: 'Channel command', automation: 'Stream bot automation', channel_timer: 'Kick timed message', variable: 'Counter (channel value)',
     reward_definition: 'Saved reward', viewer_values: 'Viewer values', bot_timer: 'Stream bot timer',
     pending_words: 'Banned words, saved but not applied',
+    viewer_records: 'Viewer records', viewer_records_login: 'Viewer records (matched by name)', viewer_group: 'Viewer group', quotes: 'Quotes',
 });
 const CAT_LABEL = Object.fromEntries(CATEGORIES.map((c) => [c.key, c.label]));
 

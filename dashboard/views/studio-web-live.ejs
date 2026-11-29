@@ -26,6 +26,7 @@
     </div>
 
     <div class="cf-notice" id="swl-msg" role="status" aria-live="polite" hidden><div class="cf-notice-body" id="swl-msg-text"></div></div>
+    <div class="sw-mod-alerts" id="swl-mod-alerts" hidden></div>
     <noscript><p class="sw-banner">This page needs JavaScript.</p></noscript>
 
     <% if (!panel) { %>
@@ -108,5 +109,6 @@
 <% if (!panel) { %><%- include('partials/site-footer') %><% } %>
 <script src="/js/csrf.js"></script>
 <script src="/js/studio-web/live.js" defer></script>
+<script src="/js/studio-web/mod-alerts.js" defer></script>
 </body>
 </html>

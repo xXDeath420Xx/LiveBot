@@ -7,8 +7,13 @@ import express from 'express';
 import pool from '../../../../utils/db.js';
 import logger from '../../../../utils/logger.js';
 import socketService from '../../../services/SocketService.js';
-import { refreshPanelMessage } from '../../../../core/reaction-role-manager.js';
+import { refreshPanelMessage, panelCapacity } from '../../../../core/reaction-role-manager.js';
+import {
+    applyTimezonePreset, presetStatus, dbStore as tzPresetStore,
+    ZONE_CATALOGUE, DEFAULT_ZONES, MAX_PRESET_ZONES, describeZone,
+} from '../../../../core/timezone-roles.js';
 import { parseMappingList, capacityFor, MAX_LABEL_LENGTH } from '../../../../core/reaction-role-bulk.js';
+import { preparePanelSave, isPanelColumnsUnknown } from '../../../../core/reaction-role-embed.js';
 
 const router = express.Router({ mergeParams: true });
 
@@ -117,26 +122,34 @@ router.post('/panels', async (req, res) => {
             }
         }
 
+        // Links are http(s) only (anything else is saved empty). Author, title link, footer and "list
+        // the roles" (migration 515) are written only when they differ from the defaults, so a plain
+        // panel inserts exactly the row it always did, and never into columns this database lacks.
+        const { images, embed: embedExtras, ignored, unsupported } = await preparePanelSave(pool, req.body, { create: true });
+        if (unsupported.length) logger.warn(`[API Reaction Roles Panels POST] Migration 515 not applied; not saved: ${unsupported.join(', ')}`, { guildId });
+        const extraCols = Object.keys(embedExtras);
+
         // message_id NULL = not posted yet. The column is UNIQUE, so the old 'PENDING' sentinel
         // allowed only one unposted panel across every server at a time.
         const [result] = await pool.execute(`
             INSERT INTO reaction_role_panels
                 (guild_id, channel_id, message_id, panel_name, description,
                  embed_color, thumbnail_url, image_url, panel_mode,
-                 interaction_type, max_selections, placeholder_text)
-            VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 interaction_type, max_selections, placeholder_text${extraCols.map(c => `, ${c}`).join('')})
+            VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?${extraCols.map(() => ', ?').join('')})
         `, [
             guildId,
             channel_id,
             resolvedName,
             description || null,
             resolvedColor,
-            thumbnail_url || null,
-            image_url || null,
+            images.thumbnail_url ?? null,
+            images.image_url ?? null,
             panel_mode || 'normal',
             interaction_type || 'button',
             resolvedMaxSel,
-            placeholder_text || 'Choose your roles'
+            placeholder_text || 'Choose your roles',
+            ...extraCols.map(c => embedExtras[c])
         ]);
 
         const panelId = result.insertId;
@@ -149,8 +162,12 @@ router.post('/panels', async (req, res) => {
             `, [panelId, mapping.role_id, mapping.emoji_id, mapping.label, mapping.button_style]);
         }
 
-        res.json({ success: true, message: 'Panel created', panelId });
+        // `ignored`: fields not saved as sent (a link that is not http(s), saved empty; or, in
+        // `unsupported` too, a value this database has no column for yet).
+        res.json({ success: true, message: 'Panel created', panelId, ...(ignored.length ? { ignored, unsupported } : {}) });
     } catch (error) {
+        // The embed columns could not be checked: nothing was written, and trying again is safe.
+        if (isPanelColumnsUnknown(error)) return res.status(503).json({ error: error.message, retryable: true });
         logger.error('[API Reaction Roles Panels POST] Error:', error);
         res.status(500).json({ error: 'Failed to create panel' });
     }
@@ -182,6 +199,12 @@ router.put('/panels/:panelId', async (req, res) => {
             'SELECT channel_id, message_id FROM reaction_role_panels WHERE id = ? AND guild_id = ?', [panelId, guildId]);
         if (!before) return res.status(404).json({ error: 'Panel not found' });
 
+        // Checked before anything is changed (the move below deletes a message), so a refused save
+        // leaves the panel exactly as it was. Links are http(s) only; anything else is saved empty
+        // and reported in `ignored`.
+        const { images, embed: embedWritable, ignored, unsupported } = await preparePanelSave(pool, req.body);
+        if (unsupported.length) logger.warn(`[API Reaction Roles Panels PUT] Migration 515 not applied; not saved: ${unsupported.join(', ')}`, { guildId, panelId });
+
         // Moving a posted panel to another channel: the old message has to go, or it stays live
         // in the old channel handing out roles from a panel that no longer exists there.
         let movedChannel = false;
@@ -204,12 +227,15 @@ router.put('/panels/:panelId', async (req, res) => {
         if (panel_name !== undefined || title !== undefined) set('panel_name', panel_name ?? title);
         if (description !== undefined) set('description', description || null);
         if (embed_color !== undefined || color !== undefined) set('embed_color', embed_color ?? color);
-        if (thumbnail_url !== undefined) set('thumbnail_url', thumbnail_url || null);
-        if (image_url !== undefined) set('image_url', image_url || null);
+        if (thumbnail_url !== undefined) set('thumbnail_url', images.thumbnail_url);
+        if (image_url !== undefined) set('image_url', images.image_url);
         if (panel_mode !== undefined) set('panel_mode', panel_mode);
         if (interaction_type !== undefined) set('interaction_type', interaction_type);
         if (max_selections !== undefined || max_roles !== undefined) set('max_selections', max_selections ?? max_roles);
         if (placeholder_text !== undefined) set('placeholder_text', placeholder_text);
+        // Author, title link, footer, "list the roles" (migration 515): only the keys sent, and only
+        // into columns this database has, so the rest of the edit is never lost to a missing column.
+        for (const [col, val] of Object.entries(embedWritable)) set(col, val);
         if (movedChannel) {
             set('channel_id', channel_id);
             // NULL, not 'PENDING' — the post endpoint treats both as unposted, and the view now does too.
@@ -253,8 +279,9 @@ router.put('/panels/:panelId', async (req, res) => {
             liveMessage = 'moved_needs_post';
         }
 
-        res.json({ success: true, message: 'Panel updated', liveMessage });
+        res.json({ success: true, message: 'Panel updated', liveMessage, ...(ignored.length ? { ignored, unsupported } : {}) });
     } catch (error) {
+        if (isPanelColumnsUnknown(error)) return res.status(503).json({ error: error.message, retryable: true });
         logger.error('[API Reaction Roles Panels PUT] Error:', error);
         res.status(500).json({ error: 'Failed to update panel' });
     }
@@ -403,7 +430,7 @@ router.post('/panels/:panelId/mappings', async (req, res) => {
             return res.status(409).json({ error: 'That role is already on this panel.' });
         }
 
-        const capacity = capacityFor(interactionType);
+        const capacity = panelCapacity(panel);
         if (mappings.length + 1 > capacity) {
             return res.status(400).json({ error: `This panel is full — Discord allows ${capacity} roles on a ${interactionType.replace('_', ' ')} panel.` });
         }
@@ -456,7 +483,7 @@ router.post('/panels/:panelId/mappings/bulk', async (req, res) => {
         });
 
         // Capacity is a panel-wide limit, so it's checked against what's already there.
-        const capacity = capacityFor(interactionType);
+        const capacity = panelCapacity(panel);
         const room = Math.max(0, capacity - mappings.length);
         const accepted = entries.slice(0, room);
         const overflow = entries.slice(room).map(e => ({
@@ -540,6 +567,67 @@ router.delete('/panels/:panelId/mappings/:mappingId', async (req, res) => {
     } catch (error) {
         logger.error('[API Reaction Roles Mappings DELETE] Error:', error);
         res.status(500).json({ error: 'Failed to remove that role' });
+    }
+});
+
+/* ───────────────────────── Time zone roles preset ─────────────────────────
+ * core/timezone-roles.js: one dropdown panel (one role at a time) with a role per time zone. The page
+ * shows the catalogue with live offsets, lets the admin edit the list before applying, and re-syncs an
+ * installed preset (missing roles recreated, list and offsets rewritten, a deleted message posted again).
+ */
+
+/** GET — installed state, the catalogue and the defaults. */
+router.get('/timezone-preset', async (req, res) => {
+    try {
+        const guild = req.guildObject;
+        if (!guild) return res.status(503).json({ error: 'The bot is not in this server right now.' });
+        const now = new Date();
+        res.json({
+            success: true,
+            max: MAX_PRESET_ZONES,
+            status: await presetStatus(guild, { now }),
+            catalogue: ZONE_CATALOGUE.map(z => ({ key: z.key, label: z.label, zone: z.zone, preset: !!z.preset, now: describeZone(z.zone, now) })),
+            defaults: DEFAULT_ZONES.map(z => z.key),
+        });
+    } catch (error) {
+        logger.error('[API Reaction Roles TZ preset GET] Error:', error);
+        res.status(500).json({ error: 'Could not load the time zone preset.' });
+    }
+});
+
+async function runPreset(req, res, { zones, channelId, placeAll = false }) {
+    const guild = req.guildObject;
+    if (!guild || !req.botClient) return res.status(503).json({ error: 'The bot is not in this server right now.' });
+    if (channelId && !/^\d{15,25}$/.test(String(channelId))) return res.status(400).json({ error: 'Pick a channel.' });
+    if (channelId && !guild.channels.cache.get(String(channelId))?.isTextBased?.()) {
+        return res.status(400).json({ error: 'That channel no longer exists, or I cannot see it.' });
+    }
+    const result = await applyTimezonePreset({ guild, channelId: channelId ? String(channelId) : undefined, zones, botClient: req.botClient, placeAll });
+    if (!result.ok) return res.status(400).json({ error: result.errors.join(' '), errors: result.errors });
+    socketService?.emitToGuild?.(req.params.guildId, 'reaction-roles:changed', { panelId: result.panelId });
+    res.json({ success: true, result, status: await presetStatus(guild) });
+}
+
+/** POST — apply (install, or update the zone list of an installed preset). Body: { channel_id, zones }. */
+router.post('/timezone-preset', async (req, res) => {
+    try {
+        const { channel_id: channelId, zones } = req.body || {};
+        await runPreset(req, res, { zones: Array.isArray(zones) ? zones : DEFAULT_ZONES.map(z => z.key), channelId });
+    } catch (error) {
+        logger.error('[API Reaction Roles TZ preset POST] Error:', error);
+        res.status(500).json({ error: `Could not apply the preset: ${error.message}` });
+    }
+});
+
+/** POST — re-sync an installed preset with its stored zone list; the roles go back under the bot. */
+router.post('/timezone-preset/resync', async (req, res) => {
+    try {
+        const zones = await tzPresetStore().getZones(req.params.guildId);
+        if (!zones.length) return res.status(404).json({ error: 'Time zone roles are not installed here.' });
+        await runPreset(req, res, { zones: zones.map(z => ({ label: z.label, zone: z.zone })), placeAll: true });
+    } catch (error) {
+        logger.error('[API Reaction Roles TZ preset resync] Error:', error);
+        res.status(500).json({ error: `Could not re-sync: ${error.message}` });
     }
 });
 

@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-    TWITCH_ADDED, KICK_ADDED, kickAddedEnabled, PLAN_LABELS, missingFrom, reconnectPrompt, permissionsBanner,
+    TWITCH_ADDED, KICK_ADDED, kickAddedEnabled, PLAN_LABELS, missingFrom, reconnectPrompt, permissionsBanner, serverItems,
 } from '../core/stream-bot/scope-plan.js';
 import { STREAM_BOT_SCOPES, FORBIDDEN_SCOPES, REAPPROVE, reapproveNeeded, coverage } from '../core/stream-bot/scopes.js';
 import { KICK_BASE_SCOPES, KICK_CHANNEL_BOT_SCOPES, kickScopesFor, KICK_SCOPE_LABELS, missingKickScopes } from '../core/stream-bot/kick-scopes.js';
@@ -133,6 +133,41 @@ test('bannerFor: reads the Stream bot grant and Kick sign-ins with a fake store 
     assert.equal(broken.show, false);
 });
 
+test('main dashboard: a server whose analytics or write grant lacks the new scopes gets its own Reconnect links; up to date or dead grants none', async () => {
+    const G = '100000000000000001';
+    const oldRead = 'moderator:read:followers user:read:chat';
+    const fullRead = [oldRead, ...TWITCH_ADDED.analytics].join(' ');
+    const oldWrite = 'channel:manage:broadcast moderator:manage:banned_users';
+    const fullWrite = [oldWrite, ...TWITCH_ADDED.write].join(' ');
+    const items = serverItems([{ broadcaster_twitch_username: 'maple', token_scopes: oldRead, tier_b_scopes: oldWrite, has_tier_b: 1 }], G);
+    assert.deepEqual(items.map((i) => i.href), [`/auth/twitch/broadcaster/${G}`, `/auth/twitch/broadcaster-write/${G}`]);
+    assert.deepEqual(items[0].enables, ['Full moderation history from Twitch']);
+    assert.deepEqual(items[1].enables, ['AutoMod level changes (Lockdown)', 'Mark or clear suspicious users']);
+    assert.match(items[0].label, /maple/);
+    assert.deepEqual(serverItems([{ token_scopes: fullRead, tier_b_scopes: fullWrite, has_tier_b: 1 }], G), [], 'up to date: nothing');
+    assert.deepEqual(serverItems([{ token_scopes: oldRead, tier_b_scopes: null, has_tier_b: 0 }], G).length, 1, 'no write grant: only analytics');
+    assert.deepEqual(serverItems([{ token_scopes: oldRead, broadcaster_token_status: 'needs_reauth', tier_b_scopes: oldWrite, has_tier_b: 1, tier_b_token_status: 'needs_reauth' }], G), [], 'dead grants: the analytics page already says reconnect');
+    assert.deepEqual(serverItems([{ token_scopes: oldRead }], 'x'), [], 'a bad guild id gives nothing');
+    // Two streamers on one server: one link per grant type.
+    assert.equal(serverItems([{ token_scopes: oldRead }, { token_scopes: oldRead }], G).length, 1);
+    // In the banner: one "Twitch" in the text even with several Twitch items.
+    const b = permissionsBanner({ server: items });
+    assert.equal(b.show, true);
+    assert.match(b.text, /^Reconnect Twitch to turn them on/);
+    // bannerFor with a guild: one more query, keyed by the guild; never a token column.
+    const sqls = [];
+    const db = { async query(sql, p) { sqls.push([sql, p]); return [[{ token_scopes: oldRead, has_tier_b: 0 }]]; } };
+    const store = { async getTwitchGrant() { return null; }, async listChannels() { return []; } };
+    const withGuild = await bannerFor({ store, db, profileId: 1, guildId: G });
+    assert.equal(withGuild.items.length, 1);
+    assert.deepEqual(sqls.map((s) => s[1]), [[G]]);
+    assert.doesNotMatch(sqls[0][0], /SELECT\s+\*|broadcaster_token\s*,|tier_b_token\s*,/i);
+    const none = await bannerFor({ store, db: { async query() { return [[]]; } }, profileId: 1 });
+    assert.equal(none.show, false, 'no grants anywhere: no banner');
+    // The route only passes a guild the user manages.
+    assert.match(read('dashboard/routes/stream-bot-permissions.js'), /managedGuilds\(req\.user\)\.some/);
+});
+
 test('graceful degrade: a feature whose scope the grant lacks gets the reconnect message, not a crash', async () => {
     const old = STREAM_BOT_SCOPES.filter((s) => !TWITCH_ADDED.streamBot.includes(s));
     const store = {
@@ -154,6 +189,9 @@ test('the banner script and its includes: same-origin links only, textContent on
     assert.match(js, /\/stream\/bot\/api\/permissions/);
     assert.match(read('dashboard/views/stream-bot/_foot.ejs'), /\/js\/scope-banner\.js/);
     assert.match(read('dashboard/views/partials/studio-web-shell-open.ejs'), /\/js\/scope-banner\.js/);
+    // The main dashboard: the servers list and both manage page styles (with the server id).
+    assert.match(read('dashboard/views/servers-tailwind.ejs'), /\/js\/scope-banner\.js/);
+    for (const f of ['dashboard/views/manage-tailwind.ejs', 'dashboard/views/manage-classic.ejs']) assert.match(read(f), /scope-banner\.js" data-guild="<%= guild\.id %>"/, f);
     assert.match(read('dashboard/server.js'), /routes\/stream-bot-permissions\.js/);
     // The route never sends to Discord or Twitch chat.
     assert.doesNotMatch(read('dashboard/routes/stream-bot-permissions.js'), /sendChat|\.send\(|webhook|channels\.cache/);

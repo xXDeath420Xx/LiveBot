@@ -64,6 +64,9 @@ export function createViewerService({
     const active = new Map();          // 'profileId:platform' -> Map(userId -> { at, id, login, name, roles })
     const lastSample = new Map();      // profileId -> status
     const botLogins = new Set(ignoreLogins.filter(Boolean).map((s) => String(s).toLowerCase()));
+    // Wave G (core/stream-bot/economy/loyalty.js): loyalty tier multipliers on watch-time points, and the season pass's XP.
+    let earnMultiplier = null;   // async (profileId, Map(personId → { watch, points })) → Map(personId → multiplier)
+    const watchHooks = [];       // (profileId, platform, rows, minutes) after each credited sample
     let timer = null;
     let first = null;
     let running = false;
@@ -252,7 +255,14 @@ export function createViewerService({
             const n = noRewards(ch.platform) || noRewards(o.row.platform) ? 0 : watchAward(s, o.beforeMinutes, minutes, o.row.roles.includes('subscriber'));
             if (n) awards.set(pid, (awards.get(pid) || 0) + n);
         }
+        if (earnMultiplier && awards.size) {
+            try {
+                const m = await earnMultiplier(profileId, totals);
+                for (const [pid, n] of awards) { const x = Number(m?.get(pid)) || 1; if (x !== 1) awards.set(pid, Math.max(0, Math.round(n * x))); }
+            } catch (err) { log('warn', 'tier multiplier failed', { error: err?.message }); }
+        }
         await vstore.addPointsBulk(profileId, awards);
+        for (const fn of watchHooks) { try { await fn(profileId, ch.platform, res.map((o) => o.row), minutes); } catch (err) { log('debug', 'watch hook failed', { error: err?.message }); } }
         let rankUps = 0;
         if (s.ranks.list.length) {
             const byPid = new Map(res.map((o) => [pidOf(o.row), o.row]));
@@ -451,6 +461,8 @@ export function createViewerService({
         status: (profileId) => lastSample.get(Number(profileId)) || null,
         currencyCommand: async (profileId) => currencyCommand(await settingsFor(profileId)),
         commands: { run },
+        setEarnMultiplier(fn) { earnMultiplier = typeof fn === 'function' ? fn : null; },
+        addWatchHook(fn) { if (typeof fn === 'function' && !watchHooks.includes(fn)) watchHooks.push(fn); },
         start() {
             if (timer) return;
             first = setTimeout(() => { tick().catch((err) => log('warn', 'sample failed', { error: err?.message })); }, 60_000);

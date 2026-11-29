@@ -143,6 +143,103 @@ export function translateStreamerbot(text, ctx = {}) {
     return { text: out, unsupported: [...unsupported], changes: [...changes] };
 }
 
+/*
+ * Nightbot $(name args) and StreamElements ${name args} (Wave H, gap #24). The stream bot template engine already reads
+ * $(user), $(urlfetch …), ${customapi.…} and similar spellings as aliases (core/custom-command-vars.js), but an import writes
+ * CertiFried's own tokens so the text reads the same as everything else on the page and can become a channel command.
+ * ctx: { countKey: 'count_<command>' } turns $(count) / ${count} into {sdb:incr:<key>} (the use count, kept as a channel value).
+ */
+const NB_SIMPLE = Object.freeze({
+    user: '{user.name}', touser: '{touser}', query: '{args}', querystring: '{query}', channel: '{channel.name}',
+    uptime: '{stream.uptime}', game: '{stream.category}', title: '{stream.title}', viewers: '{stream.viewers}',
+});
+const SE_SIMPLE = Object.freeze({
+    user: '{user.name}', 'user.name': '{user.name}', sender: '{user.name}', 'sender.name': '{user.name}', touser: '{touser}', channel: '{channel.name}',
+    'channel.name': '{channel.name}', uptime: '{stream.uptime}', game: '{stream.category}', title: '{stream.title}', 'channel.viewers': '{stream.viewers}',
+    '1:': '{args}', queryescape: '{query}', pathescape: '{query}',
+});
+
+/** Find `open … )` (Nightbot) or `open … }` (StreamElements) with nesting; returns [inner, endIndex] or null. */
+function readBalanced(src, start, openCh, closeCh) {
+    let depth = 0;
+    for (let k = start; k < src.length; k++) {
+        if (src[k] === openCh) depth++;
+        else if (src[k] === closeCh && --depth === 0) return [src.slice(start + 1, k), k + 1];
+    }
+    return null;
+}
+
+function nightbotToken(body, ctx, changes) {
+    const m = body.trim().match(/^([A-Za-z0-9_.]+)(?:\s+([\s\S]*))?$/);
+    if (!m) return null;
+    const name = m[1].toLowerCase();
+    const arg = (m[2] || '').trim();
+    if (!arg && Object.hasOwn(NB_SIMPLE, name)) {
+        if (name === 'touser') changes.add('$(touser) became {touser}: the first name typed after the command, or whoever used it');
+        return NB_SIMPLE[name];
+    }
+    if (/^[1-9]$/.test(name) && !arg) return `{arg${name}}`;
+    if (name === 'count' && !arg && ctx.countKey) {
+        changes.add(`$(count) became a channel counter ({sdb:incr:${ctx.countKey}}) that goes up by one each time the command runs`);
+        return `{sdb:incr:${ctx.countKey}}`;
+    }
+    if ((name === 'urlfetch' || name === 'customapi') && /^https:\/\/\S+$/i.test(arg) && !/[{}$]/.test(arg)) return `{api:${arg}}`;
+    return null;
+}
+
+function seToken(body, ctx, changes) {
+    const b = body.trim();
+    if (Object.hasOwn(SE_SIMPLE, b)) {
+        if (b === 'touser') changes.add('${touser} became {touser}: the first name typed after the command, or whoever used it');
+        return SE_SIMPLE[b];
+    }
+    const lower = b.toLowerCase();
+    if (/^[1-9]$/.test(b)) return `{arg${b}}`;
+    if (lower === 'count' && ctx.countKey) {
+        changes.add(`\${count} became a channel counter ({sdb:incr:${ctx.countKey}}) that goes up by one each time the command runs`);
+        return `{sdb:incr:${ctx.countKey}}`;
+    }
+    let m = b.match(/^random\.(\d{1,9})-(\d{1,9})$/);
+    if (m) return `{random:${m[1]}-${m[2]}}`;
+    m = b.match(/^random\.pick\s+([\s\S]+)$/);
+    if (m) {
+        const opts = [...m[1].matchAll(/'([^']*)'|"([^"]*)"|(\S+)/g)].map((x) => (x[1] ?? x[2] ?? x[3] ?? '').trim()).filter((o) => o && !/[|{}]/.test(o));
+        if (opts.length) return `{choice:${opts.join('|')}}`;
+        return null;
+    }
+    m = b.match(/^customapi\.(https:\/\/\S+)$/i);
+    if (m && !/[{}$]/.test(m[1])) return `{api:${m[1]}}`;
+    return null;
+}
+
+function translateWith(text, opener, openCh, closeCh, tokenFn, prefix, ctx) {
+    const src = String(text ?? '');
+    const unsupported = new Set();
+    const changes = new Set();
+    let out = '';
+    let i = 0;
+    while (i < src.length) {
+        if (src[i] === opener && src[i + 1] === openCh) {
+            const hit = readBalanced(src, i + 1, openCh, closeCh);
+            if (hit) {
+                const [inner, end] = hit;
+                const rep = tokenFn(inner, ctx, changes);
+                const whole = src.slice(i, end);
+                if (rep == null) { unsupported.add(`${prefix}${openCh}${inner.trim().split(/\s+/)[0]}${closeCh}`); out += whole; } else out += rep;
+                i = end;
+                continue;
+            }
+        }
+        out += src[i++];
+    }
+    return { text: out, unsupported: [...unsupported], changes: [...changes] };
+}
+
+/** Nightbot $(…) variables → CertiFried tokens. */
+export function translateNightbot(text, ctx = {}) { return translateWith(text, '$', '(', ')', nightbotToken, '$', ctx); }
+/** StreamElements ${…} variables → CertiFried tokens. */
+export function translateStreamElements(text, ctx = {}) { return translateWith(text, '$', '{', '}', seToken, '$', ctx); }
+
 /** A storage key for a name: lower case, [a-z0-9_.-], at most 64 characters. */
 export function slugKey(name) {
     const k = String(name ?? '').normalize('NFKD').replace(/[̀-ͯ]/g, '').toLowerCase().trim()
@@ -167,4 +264,4 @@ export function toChannelCommand(template) {
     return missing.length ? { ok: false, missing } : { ok: true, text };
 }
 
-export default { translateFirebot, translateStreamerbot, toChannelCommand, slugKey };
+export default { translateFirebot, translateStreamerbot, translateNightbot, translateStreamElements, toChannelCommand, slugKey };

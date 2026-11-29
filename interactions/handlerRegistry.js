@@ -12,6 +12,7 @@ import { handleSelfPromoFriend, handleSelfPromoFriendModal } from './buttons/sel
 import { handleTicketCreate } from './buttons/ticket_create.js';
 import { handleTicketClose } from './buttons/ticket_close.js';
 import { handleTicketFeedback, handleTicketFeedbackModal } from './buttons/ticket_feedback.js';
+import { handleTicketControlButton } from './buttons/ticket_controls.js';
 import { handleSuggestionUpvote } from './buttons/suggestion_upvote.js';
 import { handleSuggestionDownvote } from './buttons/suggestion_downvote.js';
 import { handleSuggestionReviewButton, handleSuggestionRejectModal } from './buttons/suggestion_review.js';
@@ -98,6 +99,7 @@ import { handleFourthwallSetupSubmit } from './modals/fourthwall_setup_submit.js
 import { handleBmcLinkSubmit } from './modals/bmc_link_submit.js';
 import { handleSetupButton, handleSetupSelect, handleSetupChannelSelect, handleSetupRoleSelect } from './setup-wizard-handler.js';
 import { handleFourthwallShopPage } from './buttons/fourthwall_shop_page.js';
+import { handleRoleListPage } from './buttons/role_list_page.js';
 import { handleFourthwallShopPick } from './select-menus/fourthwall_shop_pick.js';
 import { handleBirthdayMonthSelect } from './select-menus/birthday_month.js';
 import { handleBirthdayAdminUserSelect } from './select-menus/birthday_admin_user.js';
@@ -219,6 +221,9 @@ export const buttonHandlers = {
   'ticket_create': handleTicketCreate,
   'ticket_close_': handleTicketClose,
   'ticket_feedback_': handleTicketFeedback,
+  // Claim, the "Are you sure?" close prompt, and the staff controls of a closed ticket (Transcript / Reopen /
+  // Delete): tkt_<action>:<ticket id>, see core/ticket-rules.js and interactions/buttons/ticket_controls.js.
+  'tkt_': handleTicketControlButton,
 
   // Standalone form panels. The panel button opens an ephemeral STEPPER rather than a modal:
   // a modal caps a question at 45 characters of heading plus 100 of help text, which cannot show
@@ -327,6 +332,8 @@ export const buttonHandlers = {
   'cah_status:': handleCahStatus,
   'cah_judge:': handleCahJudge,
   'fw_shop_page:': handleFourthwallShopPage,
+  // /server role members pages (core/role-tools.js): rlist:<invoker>:<role ids>:<page>
+  'rlist:': handleRoleListPage,
 
   // Birthday admin entry button
   'bday:adminstart': handleBirthdayAdminStart,

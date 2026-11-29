@@ -13,6 +13,11 @@
  *   bridge-server.js  Phase 5: the Stream Deck plugin's connection, 127.0.0.1 only (off until turned on)
  *   extras.js         0.2.15: MIDI, game controllers, mouse buttons, files, programs starting and stopping, and the app
  *                     integrations (VTube Studio, Voicemod, Wave Link, Lumia Stream, T.I.T.S., OBSBOT); all off until turned on
+ *   tools.js          0.2.23 (Wave F): animated OBS moves and fades, questions on this PC, app windows and per-app volume,
+ *                     receipt printers and serial devices, reading text from OBS sources, live captions and chat translation
+ *                     (local pages on 127.0.0.1 only), the Loupedeck plugin's key file; all off until turned on
+ *   mcp.js            0.2.24 (Wave H): a local MCP server (127.0.0.1 only, its own token, a switch per tool) so AI agents on
+ *                     this PC can use CertiFried tools; each call goes to CertiFried as 'mcp.call' (mcp-server.js, mcp-tools.js)
  *   uio.js            0.2.15: the one uiohook shared by push to talk and the mouse triggers
  *   sandbox.js        tests: CF_STUDIO_DEVICE_SANDBOX points every device at 127.0.0.1 mocks (never the real LAN or USB)
  *
@@ -74,6 +79,11 @@ const { createVoicemeeter, fakeVoicemeeterBinding } = require('./voicemeeter');
 const { createBridgeServer, generateBridgeToken } = require('./bridge-server');
 const { SD_PLUGIN_FILE } = require('./site');
 const { createExtras } = require('./extras');
+const { createGames, scriptFile } = require('./games');
+const { createTools } = require('./tools');
+const { createMcp } = require('./mcp');
+const { shareRecogniser } = require('./captions');
+const { remoteHandlers } = require('./remote-control');
 const { createUio } = require('./uio');
 const SECURE_STORAGE_NOTICE = "Windows couldn't protect saved passwords on this PC, so you'll need to re-enter them each time the app starts.";
 const LOCAL_KEY_NOTE = "Saved with a key stored in your Windows profile, because Windows' own password protection isn't working on this PC right now. It switches over automatically once it works again.";
@@ -159,6 +169,9 @@ function uiState() {
         voicemeeter: vmView(),
         streamdeck: streamdeckView(),
         extras: extras ? extras.view() : null,
+        games: games ? games.view() : null,
+        tools: tools ? tools.view() : null,
+        mcp: mcp ? mcp.view() : null,
         activity: activity.slice(-150),
         logFile: log.file,
     };
@@ -436,6 +449,10 @@ let vmInfo = null;         // the last detect()
 let bridge = null;
 let bridgeError = null;
 let extras = null;          // 0.2.15 (extras.js)
+let games = null;           // 0.2.22 (games/): game servers, emulators, the game connector
+let tools = null;           // 0.2.23 (tools.js): Wave F desktop tools
+let mcp = null;             // 0.2.24 (mcp.js): the local MCP server for AI agents on this PC
+let captionsRecogniser = null;   // 0.2.23: Whisper shared with voice commands (captions.js shareRecogniser), set once Whisper exists
 const uio = createUio();
 
 /** What the engine is told: names and capabilities, never addresses, serials or tokens. */
@@ -561,6 +578,8 @@ function bridgeHandlers() {
         },
         'sounds.list': async () => ({ sounds: library.list().map((x) => x.name) }),
         'sound.play': async (p) => { const r = await router.run('sound.play', { sound: sdName(p?.sound), volume: Number.isFinite(Number(p?.volume)) ? Number(p.volume) : 100 }); need(r.ok, r.error, r.error); return {}; },
+        // 0.2.23 (Wave F, gap #69): TTS queue and overlay remote controls, passed to CertiFried as 'remote.control' (remote-control.js).
+        ...remoteHandlers({ engineCall }),
         'lights.presets': async () => ({ presets: ((await engineCall('lights.presets', {}))?.presets || []).map((x) => ({ id: x.id, name: x.name })) }),
         'lights.apply': async (p) => {
             const r = await engineCall('lights.apply', { presetId: String(p?.preset ?? p?.presetId ?? '') });
@@ -588,6 +607,7 @@ async function applyStreamdeck() {
             bridge = null;
         }
     }
+    tools?.refreshLoupedeck();
     reportState();
     pushState();
 }
@@ -675,6 +695,7 @@ const MIC_ERRORS = {
     OverconstrainedError: 'That microphone is not plugged in. Pick another one.',
     NotReadableError: 'Another program is using the microphone in a way that blocks it, or Windows could not open it.',
     NoDeviceError: 'Pick the microphone for voice commands in Studio, Voice.',
+    DeviceLost: 'The microphone went away (unplugged, or its app restarted). Studio reopens it as soon as it is back.',
 };
 
 /*
@@ -798,10 +819,16 @@ async function applyVoiceNow() {
         stopPtt();
         filePlay?.abort();
         filePlay = null;
-        if (audioWindow && !audioWindow.isDestroyed()) audioWindow.webContents.send('voice:stop');
         whisperVoice.stop();
         windowsVoice.stop();
-        lastLevel = 0;
+        // 0.2.23: live captions use the same microphone; it stays open for them while voice commands are off.
+        if (tools?.wantsMicrophone() && process.platform === 'win32') {
+            const deviceId = await resolveVoiceInput();
+            if (audioWindow && !audioWindow.isDestroyed()) audioWindow.webContents.send('voice:start', { deviceId });
+        } else {
+            if (audioWindow && !audioWindow.isDestroyed()) audioWindow.webContents.send('voice:stop');
+            lastLevel = 0;
+        }
     }
     pushState();
 }
@@ -1157,6 +1184,44 @@ function audioRequest(kind, payload, timeoutMs = 4000) {
 // ── main window and tray ─────────────────────────────────────────────────────────────────────
 const BG = { dark: '#0e0f11', light: '#f6f7f8', sand: '#faf6ef' };
 
+// ── 0.2.23: questions from automations (prompts.js) ──────────────────────────────────────────
+const promptWindows = new Map();   // webContents id -> { prompt, resolve }
+/** A small window on top of everything; resolves with what was picked or typed, or null (closed, or the time ran out). */
+function showPromptWindow(prompt) {
+    return new Promise((resolve) => {
+        const theme = config.get().app.theme;
+        const w = new BrowserWindow({
+            width: 460, height: prompt.kind === 'text' ? 300 : 260, resizable: false, minimizable: false, maximizable: false, alwaysOnTop: true, show: false,
+            title: prompt.title, backgroundColor: BG[theme] || BG.dark, icon: path.join(ASSETS, 'icon.png'), autoHideMenuBar: true,
+            webPreferences: { preload: path.join(__dirname, '..', 'preload', 'prompt-preload.js'), contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: false },
+        });
+        w.removeMenu();
+        w.setAlwaysOnTop(true, 'screen-saver');
+        const id = w.webContents.id;
+        let done = false;
+        const finish = (v) => {
+            if (done) return;
+            done = true;
+            promptWindows.delete(id);
+            clearTimeout(timer);
+            if (!w.isDestroyed()) w.destroy();
+            resolve(v);
+        };
+        const timer = setTimeout(() => finish(null), Math.max(1000, Number(prompt.timeoutMs) || 30000));
+        promptWindows.set(id, { prompt: { kind: prompt.kind, title: prompt.title, message: prompt.message, choices: prompt.choices || [], timeoutMs: prompt.timeoutMs, theme }, finish });
+        w.on('closed', () => finish(null));
+        w.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+        w.webContents.on('will-navigate', (e) => e.preventDefault());
+        w.loadFile(path.join(ROOT, 'src', 'renderer', 'prompt.html'));
+        w.once('ready-to-show', () => { w.show(); w.focus(); });
+        addActivity({ kind: 'info', title: `Question from an automation: ${String(prompt.message).slice(0, 80)}`, ok: true });
+    });
+}
+function registerPromptIpc() {
+    ipcMain.handle('prompt:get', (e) => promptWindows.get(e.sender.id)?.prompt || null);
+    ipcMain.on('prompt:answer', (e, value) => { const p = promptWindows.get(e.sender.id); if (p) p.finish(value == null ? null : String(value).slice(0, 200)); });
+}
+
 function createMainWindow({ show = true } = {}) {
     const theme = config.get().app.theme;
     mainWindow = new BrowserWindow({
@@ -1256,6 +1321,7 @@ function handle(channel, fn) {
 }
 
 function registerIpc() {
+    registerPromptIpc();
     handle('state:get', async () => ({ state: uiState(), pendingCode: pendingCode ? (() => { const c = pendingCode; pendingCode = null; return c; })() : null }));
 
     handle('pair', async ({ code, name }) => {
@@ -1499,6 +1565,18 @@ function registerIpc() {
         const r = await dialog.showOpenDialog(mainWindow, { title: 'Pick a folder Studio may use', properties: ['openDirectory'] });
         return r.canceled ? null : (r.filePaths[0] || null);
     } });
+    // 0.2.22: game servers, emulators and the game connector (games/index.js)
+    games.ipc(handle, { showFile: async (p) => { shell.showItemInFolder(p); } });
+    // 0.2.23: the Tools tab (tools.js), and the Loupedeck plugin shipped next to the Stream Deck one (resources\loupedeck).
+    tools.ipc(handle);
+    mcp.ipc(handle);   // 0.2.24: mcp:settings, mcp:tool, mcp:token, mcp:check
+    handle('tools:installLoupedeck', async () => {
+        const file = app.isPackaged ? path.join(process.resourcesPath, 'loupedeck', 'CertiFried.lplug4') : path.join(ROOT, '..', 'loupedeck-plugin', 'CertiFried.lplug4');
+        if (!fs.existsSync(file)) throw new Error('The Loupedeck plugin is not included in this copy of Studio. Download it from the download page.');
+        const err = await shell.openPath(file);
+        if (err) throw new Error('Windows could not open the plugin. Install Logi Options+ or Loupedeck first, then try again.');
+        return {};
+    });
     // 0.2.11: the list of programs automations may start (Settings, Programs it may run).
     handle('programs:pick', async () => {
         const r = await dialog.showOpenDialog(mainWindow, { title: 'Pick a program', properties: ['openFile'], filters: [{ name: 'Programs', extensions: ['exe', 'bat', 'cmd'] }] });
@@ -1560,6 +1638,7 @@ function registerIpc() {
         if (regenerate || !config.hasSecret('streamdeckToken')) {
             config.setSecret('streamdeckToken', generateBridgeToken());
             bridge?.dropClients();
+            tools?.refreshLoupedeck();
             if (regenerate) addActivity({ kind: 'info', title: 'New Stream Deck token: paste it into the plugin again', ok: true });
         }
         return { token: config.getSecret('streamdeckToken') };
@@ -1701,7 +1780,12 @@ function registerIpc() {
         if (!list) throw new Error('Connect Studio to CertiFried to fetch your voice commands.');
         return { phrases: list };
     });
-    ipcMain.on('voice:pcm', (e, buf) => { if (audioWindow && e.sender === audioWindow.webContents && buf) voice?.feed(Buffer.from(buf)); });
+    ipcMain.on('voice:pcm', (e, buf) => {
+        if (!audioWindow || e.sender !== audioWindow.webContents || !buf) return;
+        const b = Buffer.from(buf);
+        if (config.get().voice.enabled) voice?.feed(b);
+        tools?.feed(b);   // 0.2.23: live captions (only while they are on)
+    });
     ipcMain.on('voice:level', (e, level) => {
         if (!audioWindow || e.sender !== audioWindow.webContents) return;
         lastLevel = Math.max(0, Math.min(1, Number(level) || 0));
@@ -1709,9 +1793,11 @@ function registerIpc() {
     });
     ipcMain.on('voice:mic', (e, state, reason) => {
         if (!audioWindow || e.sender !== audioWindow.webContents) return;
+        const wasLost = micState === 'error';
         micState = state === 'on' ? 'on' : state === 'error' ? 'error' : 'off';
         micError = micState === 'error' ? (MIC_ERRORS[reason] || 'The microphone could not be opened.') : null;
-        if (micState === 'error') log.warn('microphone could not start', { reason });
+        if (micState === 'error') log.warn(reason === 'DeviceLost' ? 'microphone lost, reopening' : 'microphone could not start', { reason });
+        else if (micState === 'on' && wasLost) log.info('microphone reopened');
         pushState();
     });
 
@@ -1768,7 +1854,7 @@ app.whenReady().then(() => {
         session.defaultSession.setPermissionCheckHandler((_wc, permission, origin) => permission === 'media' && String(origin || '').startsWith('file://'));
         session.defaultSession.setPermissionRequestHandler((wc, permission, cb, details) => {
             const audioOnly = !details?.mediaTypes || details.mediaTypes.every((t) => t === 'audio');
-            cb(permission === 'media' && audioOnly && !!audioWindow && wc === audioWindow.webContents && !!config.get().voice.enabled);
+            cb(permission === 'media' && audioOnly && !!audioWindow && wc === audioWindow.webContents && (!!config.get().voice.enabled || !!tools?.wantsMicrophone()));
         });
     });
 
@@ -1815,6 +1901,34 @@ app.whenReady().then(() => {
         onSeen: (ev) => send('input-seen', ev),
         onChange: () => pushState(),
     });
+    // 0.2.22 (Wave C): game servers (RCON, Rust WebRCON, 7 Days to Die telnet), RetroArch and BizHawk, and the local game connector.
+    // Only menu reports and events from game mods go to CertiFried (engine.request), never a server, an address or a password.
+    games = createGames({
+        config, logger: log, onChange: () => pushState(),
+        request: (method, params) => (engine?.supports('request') ? engine.request(method, params, 10000) : Promise.reject(Object.assign(new Error('not connected'), { code: 'not_connected' }))),
+        scriptPath: scriptFile(ROOT).replace(`app.asar${path.sep}`, `app.asar.unpacked${path.sep}`),
+    });
+    // 0.2.23 (Wave F): the Tools tab. Only 'desktop.chat' (new chat lines while translation is on) is asked of CertiFried.
+    tools = createTools({
+        config, obs, logger: log, onChange: () => pushState(),
+        request: (method, params) => (engine?.supports('request') ? engine.request(method, params, 10000) : Promise.reject(Object.assign(new Error('not connected'), { code: 'not_connected' }))),
+        showPrompt: (p) => showPromptWindow(p),
+        onMicrophone: () => applyVoice(),
+        captionsRecogniser: {
+            start: (o) => (captionsRecogniser ? captionsRecogniser.start(o) : Promise.reject(Object.assign(new Error('Whisper is not ready yet'), { code: 'not_ready' }))),
+            stop: () => captionsRecogniser?.stop(),
+            transcribe: (a, b) => (captionsRecogniser ? captionsRecogniser.transcribe(a, b) : Promise.reject(Object.assign(new Error('not ready'), { code: 'not_ready' }))),
+            status: () => (captionsRecogniser ? captionsRecogniser.status() : { state: 'off' }),
+        },
+        captionsVad: createSileroVad({ modelPath: path.join(__dirname, '..', 'voice', 'silero_vad.onnx').replace(`app.asar${path.sep}`, `app.asar.unpacked${path.sep}`) }),
+        loupedeckFile: process.env.CF_STUDIO_USER_DATA ? path.join(userData, 'loupedeck', 'studio-bridge.json') : path.join(process.env.LOCALAPPDATA || userData, 'CertiFried', 'studio-bridge.json'),
+        bridgeInfo: () => (config.get().streamdeck.enabled && bridge && config.hasSecret('streamdeckToken') ? { port: config.get().streamdeck.port, token: config.getSecret('streamdeckToken') } : null),
+    });
+    // 0.2.24 (Wave H): AI tools for agents on this PC (Tools tab). Tool calls go to CertiFried as 'mcp.call' and 'mcp.tools'.
+    mcp = createMcp({
+        config, logger: log, onChange: () => pushState(), version: app.getVersion(),
+        request: (method, params) => (engine?.supports('request') ? engine.request(method, params, 15000) : Promise.reject(Object.assign(new Error('not connected'), { code: 'not_connected' }))),
+    });
     alertAudio = createAlertAudio({ obs, logger: log, getVod: async () => vodSafe.ensure('alert audio check'),
         getSaved: () => config.get().alertAudio, save: (v) => config.replace('alertAudio', v) });
     router = createRouter({ extra: {
@@ -1823,6 +1937,10 @@ app.whenReady().then(() => {
         ...voicemeeter.handlers(),
         // 0.2.15: midi.send, file.write, file.read_line and the app integrations (extras.js)
         ...extras.handlers(),
+        // 0.2.22: game.rcon, game.emulator and game.effect (games/index.js)
+        ...games.handlers(),
+        // 0.2.23: obs.tween, studio.prompt, app.window, app.volume, printer.print, serial.send, obs.ocr (tools.js)
+        ...tools.handlers(),
         // 0.2.7: add CertiFried overlays next to the sources they replace (hidden), show / hide for the switchover, and
         // close Firebot / Streamer.bot when the streamer ticks it (obs-sources.js).
         ...sourceHandlers(obs, { resolveOverlay }),
@@ -1849,7 +1967,7 @@ app.whenReady().then(() => {
             reportState();
             return { lights: found, lightsOn: !!s.lights.enabled, voicemeeter: vm ? (vm.running ? vm.type : vm.installed ? 'not_running' : 'not_installed') : 'off' };
         },
-    }, obsContext: extras.obsContext, extraCapabilities: () => extras.capabilities(), obs, sound, library, keys, screenshotDir: process.env.CF_STUDIO_USER_DATA ? path.join(userData, 'Screenshots') : path.join(app.getPath('pictures'), 'CertiFried Studio'), logger: log, defaultSoundMode: () => config.get().sound.defaultMode });
+    }, obsContext: extras.obsContext, extraCapabilities: () => [...extras.capabilities(), ...games.capabilities(), ...tools.capabilities()], obs, sound, library, keys, screenshotDir: process.env.CF_STUDIO_USER_DATA ? path.join(userData, 'Screenshots') : path.join(app.getPath('pictures'), 'CertiFried Studio'), logger: log, defaultSoundMode: () => config.get().sound.defaultMode });
     hotkeys = createHotkeys({ globalShortcut, onTrigger: triggerBinding, logger: log });
     const voiceDir = path.join(__dirname, '..', 'voice').replace(`app.asar${path.sep}`, `app.asar.unpacked${path.sep}`);
     const voiceStatus = (s) => { pushState(); if (s && s.state !== lastVoiceState) { lastVoiceState = s.state; reportState(); } };
@@ -1868,9 +1986,12 @@ app.whenReady().then(() => {
     const whisperBin = path.join(voiceDir, 'whisper');
     process.env.PATH = `${whisperBin};${process.env.PATH || ''}`;
     const whisperEngine = createWhisperEngine({ binDir: whisperBin, dataDir: path.join(userData, 'voice'), logger: log });
+    // 0.2.23: one Whisper for voice commands and live captions; neither stops it while the other still uses it.
+    const sharedWhisper = shareRecogniser(whisperEngine);
+    captionsRecogniser = sharedWhisper.user('captions');
     whisperVoice = createWhisperVoice({
         vad: createSileroVad({ modelPath: path.join(voiceDir, 'silero_vad.onnx') }),
-        recogniser: whisperEngine,
+        recogniser: sharedWhisper.user('voice'),
         getSettings: () => config.get().voice, logger: log,
         onPhrase: onVoicePhrase,
         onLog: onVoiceLog,
@@ -1962,6 +2083,9 @@ app.whenReady().then(() => {
     step('Voicemeeter', () => { if (config.get().voicemeeter.enabled) Promise.resolve(voicemeeter.configure({ enabled: true })).then(() => detectVoicemeeter()).catch(() => {}); });
     step('Stream Deck', () => { if (config.get().streamdeck.enabled) applyStreamdeck().catch(() => {}); });
     step('Wave 3 inputs and apps', () => { extras.start().catch((e) => log.warn('extras could not start', { error: e.message })); });
+    step('Games', () => { games.start().catch((e) => log.warn('games could not start', { error: e.message })); });
+    step('Tools', () => { tools.start().catch((e) => log.warn('tools could not start', { error: e.message })); });
+    step('AI tools', () => { if (config.get().mcp?.enabled) mcp.apply().catch(() => {}); });
     step('pairing links', () => { if (isInstalled && !app.isDefaultProtocolClient('certifried-studio')) app.setAsDefaultProtocolClient('certifried-studio'); });
     step('updates', () => { if (config.get().app.checkUpdates) updater.start(); else updater.stop(); });
     step('deep link', () => { const link = argvDeepLink(process.argv); if (link) handleDeepLink(link); });
@@ -2013,6 +2137,9 @@ app.on('will-quit', () => {
     try { voicemeeter?.close(); } catch { /* ignore */ }
     try { heartSender?.close(); heart?.close(); } catch { /* ignore */ }
     try { extras?.close(); } catch { /* ignore */ }
+    try { games?.close(); } catch { /* ignore */ }
+    try { tools?.close(); } catch { /* ignore */ }
+    try { mcp?.close(); } catch { /* ignore */ }
     try { bridge?.stop(); } catch { /* ignore */ }
     log?.info('CertiFried Studio closed');
 });

@@ -1,0 +1,132 @@
+<%#
+  GET /studio/web/ai-chat (dashboard/routes/studio-web-ai.js), signed in. Wave E, gap #4: AI replies in chat. /js/studio-web/ai-chat.js
+  binds every data-k="reply.…" control to the `aiChat` settings (GET and PUT /stream/bot/api/ai-chat) and runs the switch, the
+  "Try a question" box and the recent list. Off until switched on.
+%>
+<!DOCTYPE html>
+<html data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>" lang="en">
+<head>
+<%- include('partials/site-head', { title: 'AI replies · Studio Web · CertiFried', description: 'A helper that answers questions in your chat, with your channel facts and safety checks.', noindex: true }) %>
+    <link rel="stylesheet" href="/css/cf-settings.css">
+    <link rel="stylesheet" href="/css/studio-web.css">
+    <link rel="stylesheet" href="/css/studio-web-ai.css">
+</head>
+<%- include('partials/studio-web-page-open', { current: 'aichat', swTitle: 'AI replies',
+    swSub: 'A helper that answers viewers who mention it or type !ask. It knows what you tell it here, keeps answers short, and every answer passes your chat filters before it is posted.' }) %>
+
+    <p class="ai-links"><a href="/studio/web/chat-guard">Spoiler and backseat guard</a> · <a href="/studio/web/filters">Chat filters</a> · <a href="/studio/web/mod-settings">Feature bans</a></p>
+
+    <section class="cf-section" aria-labelledby="ai-state-t">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="ai-state-t">Right now</h2>
+            <p class="cf-section-desc">Moderators can type <code>!<span data-show="reply.modCommand">ai</span> pause 10</code>, <code>resume</code>, <code>off</code> or <code>on</code> in chat. This switch covers the replies and the chat guard.</p></div>
+            <div class="cf-section-actions"><span class="cf-pill" id="ai-pill">…</span></div></header>
+        <div class="cf-rows">
+            <div class="cf-row"><div class="cf-row-text"><p class="cf-row-label" id="ai-state-line">Loading…</p><p class="cf-row-desc" id="ai-counts"></p></div>
+                <div class="cf-row-control sw-inline-tools">
+                    <button type="button" class="btn btn-secondary btn-sm" id="ai-pause">Pause 15 minutes</button>
+                    <button type="button" class="btn btn-secondary btn-sm" id="ai-resume">Resume</button>
+                    <button type="button" class="btn btn-secondary btn-sm" id="ai-off">Switch off</button>
+                    <button type="button" class="btn btn-secondary btn-sm" id="ai-on">Switch on</button></div></div>
+            <div class="cf-row"><div class="cf-row-text"><p class="cf-row-label">Models</p><p class="cf-row-desc">Your own models are asked first, in this order. Gemini only answers when you allow it below and none of them did.</p></div>
+                <div class="cf-row-control"><ul class="ai-models" id="ai-models"></ul></div></div>
+        </div>
+        <div class="cf-section-foot"><span class="cf-status-line" id="ai-state-status" role="status" aria-live="polite"></span></div>
+    </section>
+
+    <form id="ai-form" novalidate hidden>
+    <section class="cf-section" aria-labelledby="ai-who-t">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="ai-who-t">The helper</h2></div></header>
+        <div class="cf-rows">
+            <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="ai-enabled">Turn on AI replies</label><p class="cf-row-desc">Off: nothing is asked and nothing is posted.</p></div>
+                <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="ai-enabled" data-k="reply.enabled"></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="ai-name">Name</label><p class="cf-row-desc">Viewers ask it with <code>@name</code>. Letters, numbers, spaces, dots, dashes or _.</p></div>
+                <div class="cf-row-control"><input id="ai-name" maxlength="<%= limits.name %>" data-k="reply.name" spellcheck="false"></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="ai-persona">Personality</label><p class="cf-row-desc">A sentence or two about how it talks. It always keeps answers short.</p></div>
+                <div class="cf-row-control"><textarea id="ai-persona" rows="2" maxlength="<%= limits.persona %>" data-k="reply.persona"></textarea></div></div>
+            <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="ai-mention">Answer @mentions</label><p class="cf-row-desc">Of its name, of the CertiFried bot, of your own bot account, and of the names below.</p></div>
+                <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="ai-mention" data-k="reply.mention"></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="ai-extra">Other names it answers to</label><p class="cf-row-desc">Up to five, separated by commas.</p></div>
+                <div class="cf-row-control"><input id="ai-extra" maxlength="140" data-k="reply.extraNames" data-list="1" spellcheck="false"></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="ai-cmd">Question command</label></div>
+                <div class="cf-row-control"><div class="cf-input-unit"><span class="cf-unit">!</span><input id="ai-cmd" maxlength="20" data-k="reply.command"></div></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="ai-who">Who can ask</label></div>
+                <div class="cf-row-control"><select id="ai-who" data-k="reply.who"><% Object.entries(who).forEach(([v, l]) => { %><option value="<%= v %>"><%= l %></option><% }) %></select></div></div>
+            <fieldset class="cf-row"><div class="cf-row-text"><legend class="cf-row-label">Answer on</legend><p class="cf-row-desc" id="ai-yt-note"></p></div>
+                <div class="cf-row-control ai-checks"><label class="ai-check"><input type="checkbox" data-k="reply.platforms.twitch"> Twitch</label><label class="ai-check"><input type="checkbox" data-k="reply.platforms.kick"> Kick</label><label class="ai-check"><input type="checkbox" data-k="reply.platforms.youtube" id="ai-yt"> YouTube</label></div></fieldset>
+            <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="ai-live">Only while live</label></div>
+                <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="ai-live" data-k="reply.liveOnly"></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="ai-modcmd">Mods' command</label><p class="cf-row-desc">Pause, resume, off and on. Moderators and you only.</p></div>
+                <div class="cf-row-control"><div class="cf-input-unit"><span class="cf-unit">!</span><input id="ai-modcmd" maxlength="20" data-k="reply.modCommand"></div></div></div>
+        </div>
+    </section>
+
+    <section class="cf-section" aria-labelledby="ai-lim-t">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="ai-lim-t">How often</h2><p class="cf-section-desc">Questions that come too soon are skipped quietly. Moderators skip the per-viewer wait.</p></div></header>
+        <div class="cf-rows">
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="ai-ucool">Each viewer waits</label></div>
+                <div class="cf-row-control"><div class="cf-input-unit"><input id="ai-ucool" type="number" min="<%= limits.userCooldownSec[0] %>" max="<%= limits.userCooldownSec[1] %>" data-k="reply.userCooldownSec"><span class="cf-unit">seconds</span></div></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="ai-gcool">Between any two answers</label></div>
+                <div class="cf-row-control"><div class="cf-input-unit"><input id="ai-gcool" type="number" min="<%= limits.globalCooldownSec[0] %>" max="<%= limits.globalCooldownSec[1] %>" data-k="reply.globalCooldownSec"><span class="cf-unit">seconds</span></div></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="ai-hour">At most</label></div>
+                <div class="cf-row-control"><div class="cf-input-unit"><input id="ai-hour" type="number" min="<%= limits.perHour[0] %>" max="<%= limits.perHour[1] %>" data-k="reply.perHour"><span class="cf-unit">answers an hour</span></div></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="ai-max">Longest answer</label></div>
+                <div class="cf-row-control"><div class="cf-input-unit"><input id="ai-max" type="number" min="<%= limits.maxChars[0] %>" max="<%= limits.maxChars[1] %>" data-k="reply.maxChars"><span class="cf-unit">characters</span></div></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="ai-ytgap">YouTube: between answers</label><p class="cf-row-desc">Each YouTube answer uses part of the daily YouTube allowance, so it has its own, stricter limits. Answers stop when the allowance is past 60%.</p></div>
+                <div class="cf-row-control"><div class="cf-input-unit"><input id="ai-ytgap" type="number" min="<%= limits.ytGapSec[0] %>" max="<%= limits.ytGapSec[1] %>" data-k="reply.youtube.gapSec"><span class="cf-unit">seconds</span></div></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="ai-ythour">YouTube: at most</label></div>
+                <div class="cf-row-control"><div class="cf-input-unit"><input id="ai-ythour" type="number" min="<%= limits.ytPerHour[0] %>" max="<%= limits.ytPerHour[1] %>" data-k="reply.youtube.perHour"><span class="cf-unit">answers an hour</span></div></div></div>
+        </div>
+    </section>
+
+    <section class="cf-section" aria-labelledby="ai-know-t">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="ai-know-t">What it knows</h2><p class="cf-section-desc">It answers from these facts. When something is not here, it says it does not know.</p></div></header>
+        <div class="cf-rows">
+            <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="ai-k-stream">Title, game and uptime</label></div>
+                <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="ai-k-stream" data-k="reply.knowledge.stream"></div></div>
+            <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="ai-k-sched">Your Twitch schedule</label><p class="cf-row-desc">The next five streams. Edit it on <a href="/studio/web/channel">Channel and schedule</a>.</p></div>
+                <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="ai-k-sched" data-k="reply.knowledge.schedule"></div></div>
+            <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="ai-k-cmd">Your chat commands</label><p class="cf-row-desc">The ones your public channel page would list; mods-only and hidden ones are left out.</p></div>
+                <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="ai-k-cmd" data-k="reply.knowledge.commands"></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="ai-rules">Channel rules</label></div>
+                <div class="cf-row-control"><textarea id="ai-rules" rows="4" maxlength="<%= limits.rules %>" data-k="reply.rules" placeholder="Be kind. No spoilers for story games. English in chat, please."></textarea></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="ai-faq">Questions and answers</label><p class="cf-row-desc">One question and its answer per paragraph (leave a blank line between them).</p></div>
+                <div class="cf-row-control"><textarea id="ai-faq" rows="8" maxlength="<%= limits.faq %>" data-k="reply.faq" placeholder="What PC do you have? A Ryzen 7 with an RTX 4070.&#10;&#10;Is this your first playthrough? Yes, totally blind."></textarea></div></div>
+        </div>
+    </section>
+
+    <section class="cf-section" aria-labelledby="ai-safe-t">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="ai-safe-t">Safety</h2>
+            <p class="cf-section-desc">Every answer is checked before it is posted: it never contains links, slurs or a leading command character, and it must pass your <a href="/studio/web/filters">chat filters</a> (banned words, caps, symbols and the rest, look-alike spellings included). An answer that fails is not posted.</p></div></header>
+        <div class="cf-rows">
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="ai-never">Never say</label><p class="cf-row-desc">Extra words or phrases, separated by commas. Look-alike spellings count too.</p></div>
+                <div class="cf-row-control"><textarea id="ai-never" rows="2" maxlength="3000" data-k="reply.neverSay" data-list="1" spellcheck="false"></textarea></div></div>
+            <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="ai-swear">Allow swearing</label><p class="cf-row-desc">Off: answers with swear words are not posted. Slurs are never allowed.</p></div>
+                <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="ai-swear" data-k="reply.allowSwearing"></div></div>
+            <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="ai-sayfb">Say something when an answer is held back</label></div>
+                <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="ai-sayfb" data-k="reply.sayFallback"></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="ai-fb">What it says then</label><p class="cf-row-desc">This line has to pass the same checks.</p></div>
+                <div class="cf-row-control"><input id="ai-fb" maxlength="<%= limits.fallback %>" data-k="reply.fallback"></div></div>
+            <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="ai-strip">Keep viewer names out</label><p class="cf-row-desc">The asker's name and any @mentions in the question are replaced with "someone" before a model sees it. Viewer IDs are never sent. Gemini never gets names, whatever this says.</p></div>
+                <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="ai-strip" data-k="reply.stripNames"></div></div>
+            <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="ai-cloud">Allow Gemini</label><p class="cf-row-desc">Only when none of CertiFried's own models answers. Google then receives the question (names removed) and only the facts above that it needs. Off: the question never leaves CertiFried's own hardware.</p></div>
+                <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="ai-cloud" data-k="reply.cloud"></div></div>
+        </div>
+        <div class="cf-section-foot"><span class="cf-status-line" id="ai-save-status" role="status" aria-live="polite"></span><button type="submit" class="btn btn-primary">Save</button></div>
+    </section>
+    </form>
+
+    <section class="cf-section" aria-labelledby="ai-try-t">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="ai-try-t">Try a question</h2><p class="cf-section-desc">Uses your saved settings, the real models and the same checks. Nothing is posted in chat.</p></div></header>
+        <div class="cf-rows">
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="ai-try">Question</label></div>
+                <div class="cf-row-control sw-inline-tools"><input id="ai-try" maxlength="300" placeholder="When is the next stream?"> <button type="button" class="btn btn-secondary btn-sm" id="ai-try-go">Ask</button></div></div>
+            <div class="cf-row" id="ai-try-out" hidden><div class="cf-row-text"><p class="cf-row-label" id="ai-try-said"></p><p class="cf-row-desc" id="ai-try-meta"></p></div></div>
+        </div>
+    </section>
+
+    <section class="cf-section" aria-labelledby="ai-rec-t">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="ai-rec-t">Recent answers</h2><p class="cf-section-desc">The last 30, kept in memory only: they are never written to the database, and a restart clears them.</p></div></header>
+        <div class="cf-rows" id="ai-recent"></div>
+    </section>
+
+<%- include('partials/studio-web-page-close', { swScript: 'ai-chat.js' }) %>

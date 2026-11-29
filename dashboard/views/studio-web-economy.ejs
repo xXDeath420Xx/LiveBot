@@ -1,0 +1,153 @@
+<%#
+  GET /studio/web/economy (dashboard/routes/studio-web-economy.js), signed in. Wave G: point games and the economy. The games,
+  point drops, the bet pool, store items' delivery (inventory, by hand) and refills, loyalty tiers, the free season pass, point
+  resets and account linking. Loyalty points only: they cannot be bought and have no cash value. /js/studio-web/economy.js reads
+  and saves through /stream/bot/api/economy*. Everything starts switched off.
+%>
+<!DOCTYPE html>
+<html data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>" lang="en">
+<head>
+<%- include('partials/site-head', { title: 'Points games and economy · Studio Web · CertiFried', description: 'Chat games, drops, an inventory, tiers and a free season pass on your loyalty points.', noindex: true }) %>
+    <link rel="stylesheet" href="/css/cf-settings.css">
+    <link rel="stylesheet" href="/css/studio-web.css">
+    <link rel="stylesheet" href="/css/studio-web-effects.css">
+    <link rel="stylesheet" href="/css/studio-web-economy.css">
+</head>
+<%- include('partials/studio-web-page-open', { current: 'economy', swTitle: 'Points games and economy',
+    swSub: 'Games, drops and rewards that run on your loyalty points. Points are a free tally for your community: nobody can buy them and they are worth nothing outside your channel. Everything here starts switched off.' }) %>
+
+    <p class="swb-links"><a href="/stream/bot/viewers">Loyalty points and viewers</a> · <a href="/stream/bot/community/store">Points store</a> · <a href="/studio/web/giveaways">Giveaways</a> · <a href="/stream/bot/community/games">Raffles and games</a> · <a href="/stream/bot/automations">Automations</a></p>
+    <p class="cf-status-line eco-note"><%= ytNote %></p>
+    <p class="cf-status-line is-warn" id="eco-migrate" role="status" hidden>Held bets, the inventory, tiers and the season pass start after the next CertiFried update (their database tables are not there yet). The settings below can already be saved.</p>
+
+    <section class="cf-section" aria-labelledby="eco-now-title">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="eco-now-title">Right now</h2>
+            <p class="cf-section-desc" id="eco-now-desc">Loading…</p></div></header>
+        <div class="cf-rows" id="eco-now"></div>
+        <div class="cf-section-foot eco-wrap">
+            <span class="cf-status-line" id="eco-now-status" role="status" aria-live="polite"></span>
+        </div>
+    </section>
+
+    <section class="cf-section" aria-labelledby="eco-cmd-title">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="eco-cmd-title">Chat commands</h2>
+            <p class="cf-section-desc" id="eco-cmd-desc">Each game answers through an automation with a chat trigger, so you can rename it, change its cooldown or who may use it. They are added switched off.</p></div>
+            <div class="cf-section-actions"><button type="button" class="btn btn-primary btn-sm" id="eco-seed">Add the chat commands</button></div></header>
+        <p class="cf-status-line eco-pad" id="eco-seed-status" role="status" aria-live="polite"></p>
+    </section>
+
+    <form id="eco-form" novalidate>
+    <section class="cf-section" aria-labelledby="eco-games-title">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="eco-games-title">Games</h2>
+            <p class="cf-section-desc">Games that put up points are Twitch and Kick only. Hangman, word scramble and trivia are free to play; on YouTube they win no points.</p></div></header>
+        <div class="fx-grid eco-games" id="eco-games"><div class="cf-state cf-state--compact"><p class="cf-state-title">Loading…</p></div></div>
+    </section>
+
+    <section class="cf-section" aria-labelledby="eco-drops-title">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="eco-drops-title">Point drops</h2>
+            <p class="cf-section-desc">While you are live, now and then a drop lands in chat: the first few to type its word get the points. The "A point drop landed in chat" trigger can show it on stream.</p></div>
+            <div class="cf-section-actions"><button type="button" class="btn btn-secondary btn-sm" id="eco-drop-now">Drop now</button></div></header>
+        <div class="cf-rows">
+            <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="eco-drops-on">Drops while live</label></div><div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="eco-drops-on"></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="eco-drops-amount">Points each</label></div><div class="cf-row-control"><input type="number" id="eco-drops-amount" min="1" max="1000000"></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="eco-drops-claimers">How many can claim</label></div><div class="cf-row-control"><input type="number" id="eco-drops-claimers" min="1" max="50"></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="eco-drops-claim">Time to claim</label></div><div class="cf-row-control"><div class="cf-input-unit"><input type="number" id="eco-drops-claim" min="10" max="300"><span class="cf-unit">s</span></div></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="eco-drops-min">Wait between drops</label><p class="cf-row-desc">A random wait between these two.</p></div>
+                <div class="cf-row-control sw-inline-tools"><span class="cf-input-unit"><input type="number" id="eco-drops-min" min="5" max="240" aria-label="Shortest wait in minutes"><span class="cf-unit">min</span></span>
+                    <span class="cf-input-unit"><input type="number" id="eco-drops-max" min="5" max="240" aria-label="Longest wait in minutes"><span class="cf-unit">min</span></span></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="eco-drops-words">Words to type</label><p class="cf-row-desc">One per line, letters only.</p></div><div class="cf-row-control"><textarea id="eco-drops-words" rows="3"></textarea></div></div>
+        </div>
+    </section>
+
+    <section class="cf-section" aria-labelledby="eco-tiers-title">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="eco-tiers-title">Loyalty tiers</h2>
+            <p class="cf-section-desc">Each tier earns watch-time points faster. Viewers reach a tier by hours watched or by points, or you give it to them (below, with !tier @name gold 30, or the "Give a loyalty tier" step). The highest multiplier that applies counts.</p></div>
+            <div class="cf-section-actions"><button type="button" class="btn btn-secondary btn-sm" id="eco-tier-add">Add a tier</button></div></header>
+        <div class="cf-rows" id="eco-tiers"></div>
+    </section>
+
+    <section class="cf-section" aria-labelledby="eco-pass-title">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="eco-pass-title">Season pass</h2>
+            <p class="cf-section-desc">Free for everyone: viewers earn XP by watching and chatting on Twitch and Kick, and each tier gives a badge, a store item into their inventory, or bonus points. It can never be bought.</p></div>
+            <div class="cf-section-actions"><button type="button" class="btn btn-secondary btn-sm" id="eco-pass-add">Add a pass tier</button></div></header>
+        <div class="cf-rows">
+            <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="eco-pass-on">Season pass on</label></div><div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="eco-pass-on"></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="eco-pass-name">Its name</label></div><div class="cf-row-control"><input id="eco-pass-name" maxlength="40"></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="eco-pass-days">A season lasts</label><p class="cf-row-desc">The next one starts by itself.</p></div><div class="cf-row-control"><div class="cf-input-unit"><input type="number" id="eco-pass-days" min="7" max="180"><span class="cf-unit">days</span></div></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="eco-pass-min">XP</label></div>
+                <div class="cf-row-control sw-inline-tools"><span class="cf-input-unit"><input type="number" id="eco-pass-min" min="0" max="100" aria-label="XP per minute watched"><span class="cf-unit">per minute</span></span>
+                    <span class="cf-input-unit"><input type="number" id="eco-pass-msg" min="0" max="100" aria-label="XP per chat message, at most one a minute"><span class="cf-unit">per message</span></span></div></div>
+        </div>
+        <div class="cf-rows" id="eco-pass-tiers"></div>
+        <div class="cf-section-foot eco-wrap">
+            <span class="cf-status-line" id="eco-season" role="status"></span>
+            <button type="button" class="btn btn-secondary" id="eco-new-season">Start a new season now</button>
+        </div>
+        <details class="cf-expand"><summary>Most XP this season</summary><ol class="sw-list" id="eco-pass-top"></ol></details>
+    </section>
+
+    <section class="cf-section" aria-labelledby="eco-other-title">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="eco-other-title">Trades, linking and resets</h2></div></header>
+        <div class="cf-rows">
+            <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="eco-trade-on">Trades</label><p class="cf-row-desc">Viewers give or sell inventory items to each other: !trade @name item 500, then the other types !trade accept.</p></div><div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="eco-trade-on"></div></div>
+            <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="eco-link-on">!link</label><p class="cf-row-desc">A viewer links their Twitch and Kick accounts themselves: !link kick:name on Twitch, then !link twitch:name on Kick within 10 minutes. Points move across once; nothing is counted twice. You can also link and unlink on the Viewers page.</p></div><div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="eco-link-on"></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="eco-reset-mode">Point reset</label><p class="cf-row-desc">Everyone's points go down to the share you keep. Never while points are held for a bet that is still open.</p></div>
+                <div class="cf-row-control sw-inline-tools"><select id="eco-reset-mode"><option value="off">Never</option><option value="monthly">On the 1st of each month</option><option value="season">When a season pass season ends</option></select>
+                    <span class="cf-input-unit"><input type="number" id="eco-reset-keep" min="0" max="90" aria-label="Percent of points to keep"><span class="cf-unit">% kept</span></span></div></div>
+        </div>
+    </section>
+
+    <div class="cf-section-foot eco-save">
+        <span class="cf-status-line" id="eco-save-status" role="status" aria-live="polite"></span>
+        <button type="submit" class="btn btn-primary">Save</button>
+    </div>
+    </form>
+
+    <section class="cf-section" aria-labelledby="eco-items-title">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="eco-items-title">Store items: delivery and refills</h2>
+            <p class="cf-section-desc">At once runs the item's automation when it is redeemed. Into the inventory keeps it for the viewer to !use later. By hand waits below until you mark it delivered. A refill puts the stock back up every few hours.</p></div></header>
+        <div class="cf-rows" id="eco-items"></div>
+    </section>
+
+    <section class="cf-section" aria-labelledby="eco-deliv-title">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="eco-deliv-title">Waiting to be delivered</h2>
+            <p class="cf-section-desc">Items set to "By hand". Refund gives the viewer their points back.</p></div></header>
+        <div class="cf-rows" id="eco-deliveries"></div>
+    </section>
+
+    <section class="cf-section" aria-labelledby="eco-grant-title">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="eco-grant-title">Tiers you gave</h2></div></header>
+        <div class="cf-rows">
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="eco-grant-login">Give a tier</label><p class="cf-row-desc">The viewer's name, the tier and for how many days (0: no end).</p></div>
+                <div class="cf-row-control sw-inline-tools"><input id="eco-grant-login" maxlength="40" placeholder="name" autocomplete="off">
+                    <select id="eco-grant-platform" aria-label="Platform"><option value="">Any</option><option value="twitch">Twitch</option><option value="kick">Kick</option></select>
+                    <select id="eco-grant-tier" aria-label="Tier"></select>
+                    <span class="cf-input-unit"><input type="number" id="eco-grant-days" min="0" max="3650" value="30" aria-label="Days"><span class="cf-unit">days</span></span>
+                    <button type="button" class="btn btn-secondary btn-sm" id="eco-grant">Give</button></div></div>
+        </div>
+        <div class="cf-rows" id="eco-grants"></div>
+        <p class="cf-status-line eco-pad" id="eco-grant-status" role="status" aria-live="polite"></p>
+    </section>
+
+    <section class="cf-section" aria-labelledby="eco-inv-title">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="eco-inv-title">Look up an inventory</h2></div></header>
+        <div class="cf-rows">
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="eco-inv-login">Viewer</label></div>
+                <div class="cf-row-control sw-inline-tools"><input id="eco-inv-login" maxlength="40" placeholder="name" autocomplete="off"><button type="button" class="btn btn-secondary btn-sm" id="eco-inv-go">Look up</button></div></div>
+        </div>
+        <ul class="sw-list eco-pad" id="eco-inv"></ul>
+    </section>
+
+    <section class="cf-section eco-danger" aria-labelledby="eco-reset-title">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="eco-reset-title">Reset everyone's points now</h2>
+            <p class="cf-section-desc">This cannot be undone. Each viewer's history shows the reset. Type RESET to confirm.</p></div></header>
+        <div class="cf-rows">
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="eco-reset-confirm">Confirm</label></div>
+                <div class="cf-row-control sw-inline-tools"><input id="eco-reset-confirm" maxlength="5" autocomplete="off" placeholder="RESET">
+                    <span class="cf-input-unit"><input type="number" id="eco-reset-now-keep" min="0" max="90" value="0" aria-label="Percent of points to keep"><span class="cf-unit">% kept</span></span>
+                    <button type="button" class="btn btn-danger btn-sm" id="eco-reset-now">Reset points</button></div></div>
+        </div>
+        <p class="cf-status-line eco-pad" id="eco-reset-status" role="status" aria-live="polite"></p>
+    </section>
+
+<%- include('partials/studio-web-page-close', { swScript: 'economy.js' }) %>

@@ -166,7 +166,7 @@ function missingSpawnPerms(channel) {
  */
 const permComplaints = new Map();
 async function reportMissingPerms(channel, missing) {
-  logger.warn(`[CatBot] ${channel.id} missing: ${missing.join(', ')}`);
+  logger.debug(`[CatBot] ${channel.id} missing: ${missing.join(', ')}`);
   if (missing.includes('Send Messages') || missing.includes('View Channel')) return;
 
   const last = permComplaints.get(channel.id) ?? 0;
@@ -203,7 +203,7 @@ export async function spawnCat(channelId, forcedType = null) {
     // Only a channel that Discord says no longer exists is permanent. Anything else
     // (rate limit, outage, a transient Missing Access) gets retried.
     if (fetchErr?.code === RESTJSONErrorCodes.UnknownChannel) {
-      logger.warn(`[CatBot] channel ${channelId} no longer exists; disabling`);
+      logger.info(`[CatBot] channel ${channelId} no longer exists; disabling`);
       await pool.execute('UPDATE catbot_channels SET enabled = 0 WHERE channel_id = ?', [channelId]);
       void logFeatureEvent(() => (client.guilds.cache.get(row.guild_id)), 'system.featureDisabled', () => ({
         title: '⛔ Feature Auto-Disabled',

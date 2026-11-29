@@ -2,7 +2,8 @@
  * The "CertiFried Media Share" OBS page (/stream/bot/overlay/mediashare/<key>; views/stream-bot/mediashare-overlay.ejs).
  *
  * Frames from …/events (SSE): hello { showCard, video }, video { videoId, positionMs, paused, title, requester }, sync
- * { positionMs, paused }, stop, speak { src, volume }, gone.
+ * { positionMs, paused }, stop, speak { src, volume } or (Wave F) { parts: [{ src }], volume, maxMs }, ttsctl { action, value },
+ * ttsstate { paused, muted, volume }, gone.
  *
  * Videos are always muted here: their sound plays in the VOD-safe CertiFried Music source, which the server keeps in step
  * with this page. The YouTube player is driven with postMessage (enablejsapi) so no script is loaded from YouTube.
@@ -74,17 +75,57 @@
         if (Math.abs(have - want) > 2.5) { post('seekTo', [want, true]); current.time = want; current.at = Date.now(); }
     }
 
-    function nextSpeech() {
-        if (speaking || !queue.length) return;
-        var item = queue.shift();
-        speaking = true;
-        speech.src = base + '/' + item.src;
-        speech.volume = Math.max(0, Math.min(1, (Number(item.volume) || 0) / 100));
-        var done = function () { speaking = false; setTimeout(nextSpeech, 300); };
-        speech.onended = done;
-        speech.onerror = done;
+    // Wave F (text to speech 2): a message can be several parts (voices and sound bites) read in order, with a time limit;
+    // the TTS controls pause, resume, skip, clear, mute and set the volume. Paused: the msg part pauses and nothing new
+    // starts. Muted: messages keep moving, silently.
+    var paused = false;
+    var muted = false;
+    var master = null;          // volume set from the TTS controls (0-100), over the message's own
+    var msg = null;             // the message being read: { parts, i, volume, timer }
+    var SRC = /^(tts\/[A-Za-z0-9_-]{1,20}|sound\/[0-9a-f]{16})$/;
+    function level(v) { var x = master != null ? master : v; return Math.max(0, Math.min(1, (Number(x) || 0) / 100)); }
+    function finish() {
+        if (msg && msg.timer) clearTimeout(msg.timer);
+        msg = null;
+        speaking = false;
+        speech.onended = null;
+        speech.onerror = null;
+        setTimeout(nextSpeech, 300);
+    }
+    function playPart() {
+        if (!msg) return;
+        if (msg.i >= msg.parts.length) { finish(); return; }
+        var part = msg.parts[msg.i++];
+        speech.src = base + '/' + part;
+        speech.volume = level(msg.volume);
+        speech.muted = muted;
+        speech.onended = function () { setTimeout(playPart, 120); };
+        speech.onerror = function () { setTimeout(playPart, 120); };
+        if (paused) return;
         var p = speech.play();
-        if (p && p.catch) p.catch(done);
+        if (p && p.catch) p.catch(function () { setTimeout(playPart, 120); });
+    }
+    function nextSpeech() {
+        if (speaking || paused || !queue.length) return;
+        var item = queue.shift();
+        var parts = item.parts ? item.parts.map(function (x) { return x && x.src; }) : [item.src];
+        parts = parts.filter(function (s) { return SRC.test(String(s || '')); });
+        if (!parts.length) { setTimeout(nextSpeech, 0); return; }
+        speaking = true;
+        msg = { parts: parts, i: 0, volume: item.volume, timer: null };
+        var limit = Number(item.maxMs) || 0;
+        if (limit > 0) msg.timer = setTimeout(function () { speech.pause(); finish(); }, limit);
+        playPart();
+    }
+    function control(d) {
+        var a = d && d.action;
+        if (a === 'pause') { paused = true; speech.pause(); }
+        else if (a === 'resume') { paused = false; if (msg) { var p = speech.play(); if (p && p.catch) p.catch(function () {}); } else nextSpeech(); }
+        else if (a === 'skip') { if (msg) { speech.pause(); finish(); } }
+        else if (a === 'clear') { queue.length = 0; if (msg) { speech.pause(); finish(); } }
+        else if (a === 'mute') { muted = true; speech.muted = true; }
+        else if (a === 'unmute') { muted = false; speech.muted = false; }
+        else if (a === 'volume') { master = Math.max(0, Math.min(100, Number(d.value) || 0)); speech.volume = level(msg ? msg.volume : 0); }
     }
 
     function connect() {
@@ -100,9 +141,16 @@
         es.addEventListener('stop', function () { stop(); });
         es.addEventListener('speak', function (e) {
             var d = JSON.parse(e.data || '{}');
-            if (!/^tts\/[A-Za-z0-9_-]{1,20}$/.test(String(d.src || ''))) return;
-            if (queue.length < 10) queue.push(d);
+            if (!(Array.isArray(d.parts) && d.parts.length) && !/^tts\/[A-Za-z0-9_-]{1,20}$/.test(String(d.src || ''))) return;
+            if (queue.length < 20) queue.push(d);
             nextSpeech();
+        });
+        es.addEventListener('ttsctl', function (e) { var d = {}; try { d = JSON.parse(e.data || '{}'); } catch (x) { return; } control(d); });
+        es.addEventListener('ttsstate', function (e) {
+            var d = {}; try { d = JSON.parse(e.data || '{}'); } catch (x) { return; }
+            paused = !!d.paused; muted = !!d.muted; speech.muted = muted;
+            if (d.volume != null) master = Math.max(0, Math.min(100, Number(d.volume) || 0));
+            if (!paused) nextSpeech();
         });
         es.addEventListener('gone', function () { try { es.close(); } catch (err) { /* closed */ } stop(); es = null; });
         es.onerror = function () {

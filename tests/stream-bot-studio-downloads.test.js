@@ -84,6 +84,24 @@ test('Studio 0.2.12: the voice graphics card pack is served by its exact name on
     }
 });
 
+test('Studio 0.2.23: the Loupedeck plugin is served by its exact name and listed with its version', async () => {
+    assert.equal(allowedFile('CertiFried-Loupedeck-0.2.23.lplug4').download, true);
+    for (const bad of ['CertiFried-Loupedeck-0.2.23.lplug4.exe', 'CertiFried-Loupedeck-../x.lplug4', 'certifried-loupedeck-0.2.23.lplug4', 'CertiFried-Loupedeck-0.2.lplug4', 'CertiFried.lplug4']) {
+        assert.equal(allowedFile(bad), null, bad);
+    }
+    const d = fs.mkdtempSync(path.join(os.tmpdir(), 'sbt-ld-'));
+    fs.writeFileSync(path.join(d, 'latest.yml'), 'version: 0.2.23\npath: CertiFried-Studio-Setup-0.2.23.exe\n');
+    fs.writeFileSync(path.join(d, 'CertiFried-Studio-Setup-0.2.23.exe'), 'setup');
+    let rel = await release(d);
+    assert.equal(rel.loupedeck, null, 'not published: not listed');
+    fs.writeFileSync(path.join(d, 'CertiFried-Loupedeck-0.2.22.lplug4'), 'old');
+    assert.equal((await release(d)).loupedeck, null, 'only the one with this version');
+    fs.writeFileSync(path.join(d, 'CertiFried-Loupedeck-0.2.23.lplug4'), 'plugin');
+    rel = await release(d);
+    assert.deepEqual([rel.loupedeck.file, rel.loupedeck.size, rel.loupedeck.sha256], ['CertiFried-Loupedeck-0.2.23.lplug4', 6, crypto.createHash('sha256').update('plugin').digest('hex')]);
+    fs.rmSync(d, { recursive: true, force: true });
+});
+
 test('an empty folder: the page says the download is not published yet, files are 404', async () => {
     assert.equal(await release(dir), null);
     const r = await fetch(`${base}/downloads/studio`);

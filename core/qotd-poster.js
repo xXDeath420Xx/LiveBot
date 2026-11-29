@@ -55,7 +55,7 @@ export async function postQOTD(client, channelConfig) {
         // Get the channel
         const channel = await client.channels.fetch(channelConfig.channel_id).catch(() => null);
         if (!channel) {
-            logger.warn('[QOTD] Channel not found', { channelId: channelConfig.channel_id });
+            logger.debug('[QOTD] Channel not found', { channelId: channelConfig.channel_id });
             return { success: false, error: 'Channel not found' };
         }
 

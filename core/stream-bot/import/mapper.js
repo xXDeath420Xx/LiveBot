@@ -40,7 +40,7 @@ import { COMMANDS as MUSIC_COMMANDS } from '../music/text.js';
 import { NAME_PREFIX as MUSIC_PREFIX } from '../music/seed.js';
 import { youtubeOnlyTrigger, dropRewardSteps } from '../youtube/policy.js';
 
-export const SOURCE_LABEL = Object.freeze({ firebot: 'Firebot', streamerbot: 'Streamer.bot' });
+export const SOURCE_LABEL = Object.freeze({ firebot: 'Firebot', streamerbot: 'Streamer.bot', nightbot: 'Nightbot', streamelements: 'StreamElements', pack: 'A pack' });
 
 // The overlay text and media steps (design doc §9) are registered when the stream bot starts; a command-line re-run or a
 // test validates imported steps without it, so register those two here (registerActionType leaves an existing type alone).
@@ -466,7 +466,27 @@ export function buildPlan(bundles, ctx = {}) {
         for (const h of b.hotkeys || []) {
             items.push({ category: 'hotkeys', source: b.source, kind: 'hotkey', sourceId: h.sourceId, name: h.name || h.keys, status: 'skipped', why: [gapInfo('trigger.hotkey').why], gaps: ['trigger.hotkey'], target: null });
         }
-        if (b.viewers?.count) {
+        // Wave H (gap #24): Nightbot regulars → the viewer group "regulars" (wave 4 groups; no special powers, automations use it).
+        if (b.regulars?.length) {
+            const rows = b.regulars.filter((r) => r.platform !== 'youtube');
+            const yt = b.regulars.length - rows.length;
+            const why = ['Regulars become the viewer group "regulars" (Viewer groups). A group gives nobody special powers: add an "In a group" condition to a command or automation to use it'];
+            if (yt) why.push(`${yt} YouTube regular${yt === 1 ? '' : 's'} left out: YouTube names cannot be matched to an account`);
+            items.push({ category: 'regulars', source: b.source, kind: 'regulars', sourceId: 'regulars', name: `${rows.length} regulars`, status: rows.length ? 'changed' : 'skipped',
+                why, gaps: [], target: rows.length ? { system: 'viewer_group', group: 'regulars', rows } : null });
+        }
+        if (b.viewers?.count && b.viewers.byLogin) {
+            const rows = b.viewers.rows || [];
+            if (ctx.wantViewers && rows.length) {
+                const why = [`Points and watch time go to Viewers. Importing the same file again replaces what the last import added instead of adding it twice`,
+                    ...(b.viewers.notes || []), 'YouTube viewers are given no points', 'Viewers can see and delete their records through /privacy'];
+                items.push({ category: 'viewers', source: b.source, kind: 'viewers', sourceId: 'viewers', name: `${rows.length} viewers`, status: 'changed',
+                    why, gaps: [], target: { system: 'viewer_records_login', rows } });
+            } else {
+                items.push({ category: 'viewers', source: b.source, kind: 'viewers', sourceId: 'viewers', name: `${b.viewers.count} viewers`, status: 'skipped',
+                    why: ['Not imported unless you tick Viewer stats'], gaps: [], target: null });
+            }
+        } else if (b.viewers?.count) {
             const rows = b.viewers.rows || [];
             if (ctx.wantViewers && rows.length) {
                 const why = b.source === 'firebot'

@@ -75,6 +75,7 @@
     "puppeteer": "^25.18.1",
     "puppeteer-extra": "^3.3.6",
     "puppeteer-extra-plugin-stealth": "^2.11.2",
+    "rettiwt-api": "7.2.0",
     "sharp": "^0.35.5",
     "tesseract.js": "^7.0.0",
     "tiktok-live-connector": "^2.5.0",

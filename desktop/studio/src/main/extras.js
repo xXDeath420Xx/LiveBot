@@ -20,7 +20,7 @@ const { createGamepad } = require('./gamepad');
 const { createMouse } = require('./mouse');
 const { validateFolder, resolveInFolder, createFiles, createFileWatch, MAX_FOLDERS } = require('./files');
 const { createProcessWatch } = require('./processes');
-const { validateTrigger, describeTrigger, createTriggerRunner, watchedNames, fileWatches, uses, MAX_TRIGGERS, triggerValues } = require('./triggers');
+const { validateTrigger, describeTrigger, createTriggerRunner, watchedNames, fileWatches, uses, MAX_TRIGGERS, triggerValues, audioInputs } = require('./triggers');
 const { runObsAction } = require('./obs-actions');
 const { createVtubeStudio } = require('./integrations/vtubestudio');
 const { createVoicemod, VOICEMOD_SECRET } = require('./integrations/voicemod');
@@ -64,6 +64,14 @@ function createExtras({ config, logger = null, helperPath = null, uio, obs, runA
     const listed = { midi: null, pads: [], apps: {} };
 
     const resolveFile = (folder, file) => resolveInFolder(folders(), folder, file);
+    // 0.2.23: OBS audio levels for 'audio' triggers. OBS sends meters only while such a trigger is on (obs.setMeters).
+    let lastLevels = [];
+    obs?.on?.('meters', (levels) => {
+        const at = Date.now();
+        const watched = new Set(audioInputs(s().triggers));
+        lastLevels = levels.filter((l) => watched.has(l.input));
+        for (const l of lastLevels) runner.handle('audio', { ...l, at });
+    });
 
     async function readLine(p = {}) {
         const r = await files.readLine(p);
@@ -76,6 +84,7 @@ function createExtras({ config, logger = null, helperPath = null, uio, obs, runA
         watch.refresh();
         procs.refresh();
         mouse.configure();
+        obs?.setMeters?.(audioInputs(s().triggers).length > 0);
     }
 
     const api = {
@@ -102,6 +111,7 @@ function createExtras({ config, logger = null, helperPath = null, uio, obs, runA
                 apps: Object.fromEntries(APPS.map((k) => [k, { label: APP_LABEL[k], ...apps[k].status(), port: appSettings(k)().port || DEFAULT_PORT[k] || null,
                     device: k === 'obsbot' ? Number(appSettings(k)().device || 0) : undefined, lists: listed.apps[k] || null }])),
                 allowRaw: !!st.obs?.allowRaw,
+                audio: { meters: !!obs?.meters, levels: lastLevels.slice(0, 20) },
             };
         },
         ipc(handle, { pickFolder } = {}) {

@@ -30,3 +30,31 @@ export function clientsForGuilds(clients, guildIds, mapping) {
     }
     return [...out];
 }
+
+/**
+ * Split one streamer's subscriptions by the bot that owns each server, the same split the scheduler's per-bot
+ * passes make in SQL (core/stream-manager.js loadStreamContext): a server in guild_bot_mapping belongs to that
+ * custom bot, any other server to the default bot. Used by the go-live push, which reads every server's
+ * subscriptions once and then lets each owner post to its own servers.
+ *
+ * A server whose mapped bot is not among `clients` lands in `unowned`, and nobody posts there. That is what
+ * the per-bot passes did too: the default bot's pass excludes every mapped server.
+ * @param {Array<object>} clients        botManager client objects ({ isDefaultBot, botId })
+ * @param {Array<{guild_id:string}>} subscriptions
+ * @param {Map<string,string>} mapping   guild id -> custom bot id
+ * @returns {{ byOwner: Map<object, object[]>, unowned: object[] }}
+ */
+export function subscriptionsByOwner(clients, subscriptions, mapping) {
+    const byBot = new Map(clients.filter(c => !c.isDefaultBot && c.botId != null).map(c => [String(c.botId), c]));
+    const def = clients.find(c => c.isDefaultBot) || null;
+    const byOwner = new Map();
+    const unowned = [];
+    for (const sub of subscriptions) {
+        const botId = mapping.get(String(sub.guild_id));
+        const owner = botId ? byBot.get(String(botId)) : def;
+        if (!owner) { unowned.push(sub); continue; }
+        if (!byOwner.has(owner)) byOwner.set(owner, []);
+        byOwner.get(owner).push(sub);
+    }
+    return { byOwner, unowned };
+}

@@ -184,7 +184,9 @@ export async function validatePlatformUser(platform, username) {
  * @param {number|null} teamSubscriptionId - team ID if the user is a team member
  * @returns {boolean} true if created successfully
  */
-export async function createStreamerAndSubscription(guildId, platform, platformUserId, canonicalUsername, discordUserId, channelId, teamSubscriptionId = null, { trackingOrigin = null } = {}) {
+// liveRoleId / deleteOnEnd / editOnEnd: set by auto-track's cross-platform sync (core/streamer-sync.js) so a synced
+// platform gets the mapping's live role and stream-end setting. Absent = the self-promo defaults below, as before.
+export async function createStreamerAndSubscription(guildId, platform, platformUserId, canonicalUsername, discordUserId, channelId, teamSubscriptionId = null, { trackingOrigin = null, liveRoleId = null, deleteOnEnd = null, editOnEnd = null } = {}) {
     let connection;
     try {
         connection = await pool.getConnection();
@@ -271,10 +273,15 @@ export async function createStreamerAndSubscription(guildId, platform, platformU
             await connection.query(
                 // Self-promo means the member posted their OWN link in the server, so this is a
                 // member subscription — unless it is a team row, which the roster governs instead.
-                `INSERT INTO subscriptions (guild_id, streamer_id, announcement_channel_id, delete_on_end, edit_on_end, team_subscription_id, tracking_origin)
-                 VALUES (?, ?, ?, ?, ?, ?, ?)`,
+                `INSERT INTO subscriptions (guild_id, streamer_id, announcement_channel_id, live_role_id, delete_on_end, edit_on_end, team_subscription_id, tracking_origin)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
                 // A caller that knows better (a member adding a FRIEND's stream) passes trackingOrigin.
-                [guildId, streamerId, channelId, teamSubscriptionId ? 0 : 1, teamSubscriptionId ? 0 : 1, teamSubscriptionId,
+                // A team row takes the team's settings, so the auto-track overrides only apply without a team.
+                [guildId, streamerId, channelId,
+                 teamSubscriptionId ? null : (liveRoleId || null),
+                 teamSubscriptionId ? 0 : (deleteOnEnd ?? 1),
+                 teamSubscriptionId ? 0 : (editOnEnd ?? 1),
+                 teamSubscriptionId,
                  trackingOrigin || (teamSubscriptionId ? 'external' : 'member')]
             );
         }

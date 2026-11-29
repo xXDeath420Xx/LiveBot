@@ -234,6 +234,62 @@
         <div class="cf-row-text"><label class="cf-row-label" for="am-words">Banned words and phrases</label><p class="cf-row-desc">Comma-separated. <code>*</code> is a wildcard, so <code>scam*</code> also matches "scammer".</p></div>
         <div class="cf-row-control"><textarea id="am-words" rows="3" maxlength="4000"></textarea></div>
       </div>
+      <div class="cf-row cf-row--switch">
+        <div class="cf-row-text"><label class="cf-row-label" for="am-x-lookalikes">Catch look-alike spellings</label><p class="cf-row-desc">Banned words also catch "fr3e", fullwidth, Cyrillic or fancy letters and hidden spaces.</p></div>
+        <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="am-x-lookalikes" data-am="lookalikes" <%= am.lookalikes ? 'checked' : '' %>></div>
+      </div>
+      <div class="cf-row cf-row--switch">
+        <div class="cf-row-text"><label class="cf-row-label" for="am-x-zalgo">Stacked characters (zalgo)</label><p class="cf-row-desc">Remove text with marks piled on letters.</p></div>
+        <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="am-x-zalgo" data-am="zalgo" <%= am.zalgo ? 'checked' : '' %>></div>
+      </div>
+      <div class="cf-row cf-row--sub">
+        <div class="cf-row-text"><label class="cf-row-label" for="am-x-zalgo_marks">Marks on one letter</label></div>
+        <div class="cf-row-control"><div class="cf-input-unit"><input id="am-x-zalgo_marks" type="number" min="2" max="20" value="<%= am.zalgo_marks || 3 %>" data-am="zalgo_marks"><span class="cf-unit">marks</span></div></div>
+      </div>
+      <div class="cf-row cf-row--switch">
+        <div class="cf-row-text"><label class="cf-row-label" for="am-x-emote_cap">Too many emotes</label><p class="cf-row-desc">Remove messages with more Kick emotes than the limit.</p></div>
+        <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="am-x-emote_cap" data-am="emote_cap" <%= am.emote_cap ? 'checked' : '' %>></div>
+      </div>
+      <div class="cf-row cf-row--sub">
+        <div class="cf-row-text"><label class="cf-row-label" for="am-x-emote_max">Emotes allowed</label></div>
+        <div class="cf-row-control"><div class="cf-input-unit"><input id="am-x-emote_max" type="number" min="1" max="100" value="<%= am.emote_max || 10 %>" data-am="emote_max"><span class="cf-unit">emotes</span></div></div>
+      </div>
+      <div class="cf-row cf-row--switch">
+        <div class="cf-row-text"><label class="cf-row-label" for="am-x-numbers">Number spam</label><p class="cf-row-desc">Remove messages that are mostly digits.</p></div>
+        <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="am-x-numbers" data-am="numbers" <%= am.numbers ? 'checked' : '' %>></div>
+      </div>
+      <div class="cf-row cf-row--sub">
+        <div class="cf-row-text"><label class="cf-row-label" for="am-x-numbers_pct">Digits limit</label></div>
+        <div class="cf-row-control"><div class="cf-input-unit"><input id="am-x-numbers_pct" type="number" min="30" max="100" value="<%= am.numbers_pct || 70 %>" data-am="numbers_pct"><span class="cf-unit">%</span></div></div>
+      </div>
+      <div class="cf-row cf-row--switch">
+        <div class="cf-row-text"><label class="cf-row-label" for="am-x-fake_removal">Pretend moderator messages</label><p class="cf-row-desc">Remove lines like "message deleted by a moderator" typed by viewers.</p></div>
+        <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="am-x-fake_removal" data-am="fake_removal" <%= am.fake_removal ? 'checked' : '' %>></div>
+      </div>
+      <div class="cf-row cf-row--switch">
+        <div class="cf-row-text"><label class="cf-row-label" for="am-x-stylised">Fancy lettering</label><p class="cf-row-desc">Remove messages written mostly in fancy Unicode letters.</p></div>
+        <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="am-x-stylised" data-am="stylised" <%= am.stylised ? 'checked' : '' %>></div>
+      </div>
+      <div class="cf-row cf-row--sub">
+        <div class="cf-row-text"><label class="cf-row-label" for="am-x-stylised_pct">Fancy letters limit</label></div>
+        <div class="cf-row-control"><div class="cf-input-unit"><input id="am-x-stylised_pct" type="number" min="20" max="100" value="<%= am.stylised_pct || 50 %>" data-am="stylised_pct"><span class="cf-unit">%</span></div></div>
+      </div>
+      <div class="cf-row cf-row--switch">
+        <div class="cf-row-text"><label class="cf-row-label" for="am-x-clips_allow">Let clip links through</label><p class="cf-row-desc">With Links on, clips of this channel (and the channels below) still pass.</p></div>
+        <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="am-x-clips_allow" data-am="clips_allow" <%= am.clips_allow ? 'checked' : '' %>></div>
+      </div>
+      <div class="cf-row cf-row--sub">
+        <div class="cf-row-text"><label class="cf-row-label" for="am-x-clip_channels">Approved clip channels</label><p class="cf-row-desc">Comma-separated channel names.</p></div>
+        <div class="cf-row-control"><input id="am-x-clip_channels" maxlength="2000" value="<%= am.clip_channels || '' %>" data-am="clip_channels"></div>
+      </div>
+      <div class="cf-row cf-row--switch">
+        <div class="cf-row-text"><label class="cf-row-label" for="am-x-double_purge">Second removal for laggy chat</label><p class="cf-row-desc">Kick has no purge, so the same message is removed again a few seconds later.</p></div>
+        <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="am-x-double_purge" data-am="double_purge" <%= am.double_purge ? 'checked' : '' %>></div>
+      </div>
+      <div class="cf-row cf-row--sub">
+        <div class="cf-row-text"><label class="cf-row-label" for="am-x-purge_delay">Second removal after</label></div>
+        <div class="cf-row-control"><div class="cf-input-unit"><input id="am-x-purge_delay" type="number" min="1" max="10" value="<%= am.purge_delay || 2 %>" data-am="purge_delay"><span class="cf-unit">seconds</span></div></div>
+      </div>
       <div class="cf-row cf-row--stack">
         <div class="cf-row-text"><p class="cf-row-label">What happens to the viewer</p><p class="cf-row-desc">The message is always removed. A rule can also time the viewer out, every time or only when they break a rule again soon after. Kick times out in whole minutes. You and your moderators are never timed out.</p>
           <% if (!(locals.kickTimeouts && kickTimeouts.ok)) { %><p class="kick-status is-warn" id="am-to-note"><%= (locals.kickTimeouts && kickTimeouts.message) || 'CertiFried cannot time viewers out on this channel yet.' %> <a href="<%= (locals.kickTimeouts && kickTimeouts.href) || '/stream/bot/connections' %>">Sign in to Kick again</a></p><% } %></div>
@@ -352,6 +408,10 @@
         words: $('am-words').value,
         ai_mode: $('am-ai').value,
         punish: collectPunish()
+      });
+      // Wave B filter add-ons (data-am="<automod key>").
+      document.querySelectorAll('[data-am]').forEach(function (n) {
+        f.automod[n.dataset.am] = n.type === 'checkbox' ? n.checked : n.type === 'number' ? Number(n.value) : n.value;
       });
       f.welcome_message = $('welcome-msg').value;
       f.thank_follow = $('thank-follow').value;

@@ -1,0 +1,219 @@
+<%#
+  GET /studio/web/tts (dashboard/routes/studio-web-tts.js), signed in. Wave F, gaps #13, #66, #67, #68, #69, #70: text to speech
+  in one place. /js/studio-web/tts.js binds every data-k="a.b.c" control to the `ttsPlus` settings (GET and PUT
+  /stream/bot/api/tts), draws the voice and sound-bite library, runs the controls (POST /stream/bot/api/tts/control), the
+  review queue, saved viewer voices, "Try a message" and the panel images. Everything is off until switched on.
+%>
+<!DOCTYPE html>
+<html data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>" lang="en">
+<head>
+<%- include('partials/site-head', { title: 'Text to speech · Studio Web · CertiFried', description: 'Who can send text to speech, what it takes, which voices and sound bites, and the live controls.', noindex: true }) %>
+    <link rel="stylesheet" href="/css/cf-settings.css">
+    <link rel="stylesheet" href="/css/studio-web.css">
+    <link rel="stylesheet" href="/css/studio-web-tts.css">
+</head>
+<%- include('partials/studio-web-page-open', { current: 'tts', swTitle: 'Text to speech',
+    swSub: 'Messages are read on the CertiFried Media Share source in OBS with the voices on CertiFried\'s own server. Choose where messages may come from, what each costs, the voices and sound bites viewers can use, and keep control while live.' }) %>
+
+    <p class="tts-links"><a href="/stream/bot/community/media">Media Share address and profanity mask</a> · <a href="/stream/bot/sounds">Sounds</a> · <a href="/studio/web/overlay-remote">Overlay remote</a> · <a href="/studio/web/mod-settings">Feature bans</a></p>
+
+    <section class="cf-section" aria-labelledby="tts-now-t">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="tts-now-t">Right now</h2>
+            <p class="cf-section-desc" id="tts-page-line">Loading…</p></div>
+            <div class="cf-section-actions"><span class="cf-pill" id="tts-pill">…</span></div></header>
+        <div class="cf-rows">
+            <div class="cf-row"><div class="cf-row-text"><p class="cf-row-label">Controls</p><p class="cf-row-desc">Moderators can do the same in chat with <code>!<span data-show="modCommand">ttsmod</span> pause</code>, <code>skip</code>, <code>mute</code>, <code>clear</code>, <code>replay</code>, <code>approve</code> or <code>reject</code>. Stream Deck buttons can do it through CertiFried Studio.</p></div>
+                <div class="cf-row-control sw-inline-tools tts-buttons">
+                    <button type="button" class="btn btn-secondary btn-sm" data-act="pause">Pause</button>
+                    <button type="button" class="btn btn-secondary btn-sm" data-act="resume">Resume</button>
+                    <button type="button" class="btn btn-secondary btn-sm" data-act="skip">Skip</button>
+                    <button type="button" class="btn btn-secondary btn-sm" data-act="mute">Mute</button>
+                    <button type="button" class="btn btn-secondary btn-sm" data-act="unmute">Unmute</button>
+                    <button type="button" class="btn btn-secondary btn-sm" data-act="replay">Replay last</button>
+                    <button type="button" class="btn btn-secondary btn-sm" data-act="clear">Clear waiting</button></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="tts-volume">Volume</label><p class="cf-row-desc">Changes the volume on the Media Share source at once.</p></div>
+                <div class="cf-row-control tts-volume"><input type="range" id="tts-volume" min="0" max="100" step="1"><output id="tts-volume-out" for="tts-volume"></output></div></div>
+        </div>
+        <h3 class="tts-sub">Waiting for a moderator</h3>
+        <div id="tts-review" class="tts-list"></div>
+        <h3 class="tts-sub">Waiting to be read</h3>
+        <div id="tts-waiting" class="tts-list"></div>
+        <h3 class="tts-sub">Read in the last ten minutes</h3>
+        <div id="tts-recent" class="tts-list"></div>
+        <div class="cf-section-foot"><span class="cf-status-line" id="tts-now-status" role="status" aria-live="polite"></span></div>
+    </section>
+
+    <p class="sw-pun-note" id="tts-conflict" hidden></p>
+
+    <form id="tts-form" novalidate hidden>
+    <section class="cf-section" aria-labelledby="tts-src-t">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="tts-src-t">Where messages come from</h2>
+            <p class="cf-section-desc">Each source has its own switch and minimum. Featured voices and sound bites can need more. Below a featured minimum the message is still read, in a standard voice and without sound bites.</p></div></header>
+        <div class="cf-rows">
+            <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="tts-on">Turn on text to speech</label><p class="cf-row-desc">Off: none of the sources below are read. The "Speak text on stream" step keeps working either way.</p></div>
+                <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="tts-on" data-k="enabled"></div></div>
+
+            <fieldset class="cf-row tts-source"><div class="cf-row-text"><legend class="cf-row-label">Chat command (loyalty points)</legend><p class="cf-row-desc">Twitch and Kick viewers type <code>!<span data-show="sources.chat.command">tts</span> message</code>. The points are held when the message is accepted and given back if it is not read.</p></div>
+                <div class="cf-row-control tts-grid">
+                    <label class="tts-check"><input type="checkbox" data-k="sources.chat.on"> On</label>
+                    <label>Command <span class="cf-input-unit"><span class="cf-unit">!</span><input maxlength="20" data-k="sources.chat.command" spellcheck="false"></span></label>
+                    <label>Costs <span class="cf-input-unit"><input type="number" min="0" data-k="sources.chat.cost"><span class="cf-unit">points</span></span></label>
+                    <label>With featured voices or sounds <span class="cf-input-unit"><input type="number" min="0" data-k="sources.chat.premiumCost"><span class="cf-unit">points</span></span></label>
+                    <label>Who <select data-k="sources.chat.who"><% Object.entries(who).forEach(([v, l]) => { %><option value="<%= v %>"><%= l %></option><% }) %></select></label>
+                    <label>Each viewer waits <span class="cf-input-unit"><input type="number" min="0" max="3600" data-k="sources.chat.cooldownSec"><span class="cf-unit">seconds</span></span></label>
+                </div></fieldset>
+
+            <fieldset class="cf-row tts-source"><div class="cf-row-text"><legend class="cf-row-label">YouTube chat</legend><p class="cf-row-desc" id="tts-yt-note">The same command in YouTube chat. It never costs or earns points on YouTube.</p></div>
+                <div class="cf-row-control tts-grid">
+                    <label class="tts-check"><input type="checkbox" data-k="sources.youtube.on"> On</label>
+                    <label class="tts-check"><input type="checkbox" data-k="sources.youtube.premium"> Allow featured voices and sounds</label>
+                    <label>Who <select data-k="sources.youtube.who"><% Object.entries(who).forEach(([v, l]) => { %><option value="<%= v %>"><%= l %></option><% }) %></select></label>
+                    <label>Each viewer waits <span class="cf-input-unit"><input type="number" min="0" max="3600" data-k="sources.youtube.cooldownSec"><span class="cf-unit">seconds</span></span></label>
+                </div></fieldset>
+
+            <fieldset class="cf-row tts-source"><div class="cf-row-text"><legend class="cf-row-label">Bits</legend><p class="cf-row-desc">The cheer's message, without the cheer words. <span class="tts-perm" data-perm="bits"></span></p></div>
+                <div class="cf-row-control tts-grid">
+                    <label class="tts-check"><input type="checkbox" data-k="sources.bits.on"> On</label>
+                    <label>At least <span class="cf-input-unit"><input type="number" min="1" data-k="sources.bits.min"><span class="cf-unit">Bits</span></span></label>
+                    <label>Featured from <span class="cf-input-unit"><input type="number" min="1" data-k="sources.bits.premiumMin"><span class="cf-unit">Bits</span></span></label>
+                </div></fieldset>
+
+            <fieldset class="cf-row tts-source"><div class="cf-row-text"><legend class="cf-row-label">Tips</legend><p class="cf-row-desc">Tips from the services on <a href="/stream/bot/connections">Connections</a>, in the tip's own currency. YouTube Super Chats are not read.</p></div>
+                <div class="cf-row-control tts-grid">
+                    <label class="tts-check"><input type="checkbox" data-k="sources.tips.on"> On</label>
+                    <label>At least <input type="number" min="0" step="0.01" data-k="sources.tips.min"></label>
+                    <label>Featured from <input type="number" min="0" step="0.01" data-k="sources.tips.premiumMin"></label>
+                </div></fieldset>
+
+            <fieldset class="cf-row tts-source"><div class="cf-row-text"><legend class="cf-row-label">Resub messages</legend><p class="cf-row-desc">The message a viewer shares with a resub, by how many months they have. <span class="tts-perm" data-perm="resub"></span></p></div>
+                <div class="cf-row-control tts-grid">
+                    <label class="tts-check"><input type="checkbox" data-k="sources.resub.on"> On</label>
+                    <label>At least <span class="cf-input-unit"><input type="number" min="1" data-k="sources.resub.minMonths"><span class="cf-unit">months</span></span></label>
+                    <label>Featured from <span class="cf-input-unit"><input type="number" min="1" data-k="sources.resub.premiumMonths"><span class="cf-unit">months</span></span></label>
+                </div></fieldset>
+
+            <fieldset class="cf-row tts-source"><div class="cf-row-text"><legend class="cf-row-label">KICKs (Kick)</legend><p class="cf-row-desc">A KICKs gift's message on Kick.</p></div>
+                <div class="cf-row-control tts-grid">
+                    <label class="tts-check"><input type="checkbox" data-k="sources.kicks.on"> On</label>
+                    <label>At least <span class="cf-input-unit"><input type="number" min="1" data-k="sources.kicks.min"><span class="cf-unit">KICKs</span></span></label>
+                    <label>Featured from <span class="cf-input-unit"><input type="number" min="1" data-k="sources.kicks.premiumMin"><span class="cf-unit">KICKs</span></span></label>
+                </div></fieldset>
+
+            <fieldset class="cf-row tts-source"><div class="cf-row-text"><legend class="cf-row-label">Channel points</legend><p class="cf-row-desc">Rewards that ask the viewer for text. Leave "skip the request queue" off on the reward: the redemption is then fulfilled when the message is read, and cancelled (points back) when it is turned down, cleared or fails. <span class="tts-perm" data-perm="points"></span></p></div>
+                <div class="cf-row-control tts-grid tts-grid--wide">
+                    <label class="tts-check"><input type="checkbox" data-k="sources.points.on"> On</label>
+                    <div class="tts-rewards"><p class="fx-muted">Standard rewards</p><div id="tts-rewards-std"></div></div>
+                    <div class="tts-rewards"><p class="fx-muted">Rewards that allow featured voices and sound bites</p><div id="tts-rewards-prem"></div></div>
+                    <p class="fx-muted" id="tts-rewards-note"></p>
+                </div></fieldset>
+
+            <fieldset class="cf-row tts-source"><div class="cf-row-text"><legend class="cf-row-label">Twitch extension panel (loyalty points)</legend><p class="cf-row-desc">Viewers pick a voice in the CertiFried panel under your stream and spend loyalty points. Never Bits. The panel part ships in the next version of the extension, after Twitch approves the one in review; until then nothing reaches this source.</p></div>
+                <div class="cf-row-control tts-grid">
+                    <label class="tts-check"><input type="checkbox" data-k="sources.extension.on"> On</label>
+                    <label>Costs <span class="cf-input-unit"><input type="number" min="0" data-k="sources.extension.cost"><span class="cf-unit">points</span></span></label>
+                    <label>With featured voices or sounds <span class="cf-input-unit"><input type="number" min="0" data-k="sources.extension.premiumCost"><span class="cf-unit">points</span></span></label>
+                </div></fieldset>
+        </div>
+    </section>
+
+    <section class="cf-section" aria-labelledby="tts-rev-t">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="tts-rev-t">Review before reading</h2>
+            <p class="cf-section-desc">A short hold gives moderators time to skip a message before anyone hears it. Skipping during the hold drops it quietly and gives back what it cost.</p></div></header>
+        <div class="cf-rows">
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="tts-hold">Hold each message</label></div>
+                <div class="cf-row-control"><div class="cf-input-unit"><input id="tts-hold" type="number" min="0" max="<%= limits.holdSec[1] %>" data-k="review.holdSec"><span class="cf-unit">seconds</span></div></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="tts-approval">Moderator approval</label><p class="cf-row-desc">Approved messages are read at once. Channel point messages stay in the reward queue until then.</p></div>
+                <div class="cf-row-control"><select id="tts-approval" data-k="review.approval"><% Object.entries(approval).forEach(([v, l]) => { %><option value="<%= v %>"><%= l %></option><% }) %></select></div></div>
+        </div>
+    </section>
+
+    <section class="cf-section" aria-labelledby="tts-cap-t">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="tts-cap-t">Limits per message</h2>
+            <p class="cf-section-desc">Tags past a limit are dropped from the message and not read.</p></div></header>
+        <div class="cf-rows">
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="tts-cv">Voice changes</label></div>
+                <div class="cf-row-control"><input id="tts-cv" type="number" min="<%= limits.capVoices[0] %>" max="<%= limits.capVoices[1] %>" data-k="caps.voices"></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="tts-cs">Sound bites</label></div>
+                <div class="cf-row-control"><input id="tts-cs" type="number" min="<%= limits.capSounds[0] %>" max="<%= limits.capSounds[1] %>" data-k="caps.sounds"></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="tts-cc">Characters</label></div>
+                <div class="cf-row-control"><input id="tts-cc" type="number" min="<%= limits.capChars[0] %>" max="<%= limits.capChars[1] %>" data-k="caps.chars"></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="tts-csec">Longest message</label><p class="cf-row-desc">The Media Share source stops a message after this long.</p></div>
+                <div class="cf-row-control"><div class="cf-input-unit"><input id="tts-csec" type="number" min="<%= limits.capSeconds[0] %>" max="<%= limits.capSeconds[1] %>" data-k="caps.seconds"><span class="cf-unit">seconds</span></div></div></div>
+        </div>
+    </section>
+
+    <section class="cf-section" aria-labelledby="tts-cmd-t">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="tts-cmd-t">Viewer voices and commands</h2></div></header>
+        <div class="cf-rows">
+            <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="tts-vv">Viewers can save a voice</label><p class="cf-row-desc"><code>!<span data-show="viewerVoice.command">voice</span> name</code> saves it, <code>!<span data-show="viewerVoice.command">voice</span> off</code> clears it, <code>!<span data-show="viewerVoice.command">voice</span>s</code> lists the voices. A voice tag in a message still wins.</p></div>
+                <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="tts-vv" data-k="viewerVoice.on"></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="tts-vvc">Voice command</label></div>
+                <div class="cf-row-control"><div class="cf-input-unit"><span class="cf-unit">!</span><input id="tts-vvc" maxlength="20" data-k="viewerVoice.command" spellcheck="false"></div></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="tts-mc">Moderators' command</label></div>
+                <div class="cf-row-control"><div class="cf-input-unit"><span class="cf-unit">!</span><input id="tts-mc" maxlength="20" data-k="modCommand" spellcheck="false"></div></div></div>
+            <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="tts-names">Say who sent it</label><p class="cf-row-desc">"Name says" before the message, in the default voice.</p></div>
+                <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="tts-names" data-k="readNames"></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="tts-block">Never read</label><p class="cf-row-desc">A message with any of these words is not read at all (the profanity mask on the Media Share page only bleeps). Separated by commas; * matches the rest of a word; look-alike spellings count.</p></div>
+                <div class="cf-row-control"><textarea id="tts-block" rows="2" maxlength="4000" data-k="blockWords" data-list="1" spellcheck="false"></textarea></div></div>
+        </div>
+    </section>
+
+    <section class="cf-section" aria-labelledby="tts-voices-t">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="tts-voices-t">Voices</h2>
+            <p class="cf-section-desc">The voices installed on CertiFried's server. Each shows its licence: voices marked non-commercial or with a research licence are off unless you switch them on, and are only right for channels that make no money from streaming. There are no celebrity or impersonation voices.</p></div></header>
+        <div class="cf-rows">
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="tts-default">Default voice</label><p class="cf-row-desc">Messages without a voice tag, from viewers who did not save one.</p></div>
+                <div class="cf-row-control"><select id="tts-default"></select></div></div>
+        </div>
+        <div class="tts-table-wrap"><table class="tts-table" id="tts-voices">
+            <caption class="visually-hidden">Voices</caption>
+            <thead><tr><th scope="col">Voice</th><th scope="col">Tag</th><th scope="col">Licence</th><th scope="col">Featured</th><th scope="col">On</th></tr></thead>
+            <tbody></tbody></table></div>
+    </section>
+
+    <section class="cf-section" aria-labelledby="tts-snd-t">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="tts-snd-t">Sound bites</h2>
+            <p class="cf-section-desc">Sounds from your <a href="/stream/bot/sounds">sound library</a>. Viewers write the tag in round brackets, such as <code>(airhorn)</code>. Only upload sounds you have the right to use.</p></div></header>
+        <div class="tts-table-wrap"><table class="tts-table" id="tts-sounds">
+            <caption class="visually-hidden">Sound bites</caption>
+            <thead><tr><th scope="col">Sound</th><th scope="col">Tag</th><th scope="col">On</th></tr></thead>
+            <tbody></tbody></table></div>
+        <div class="cf-section-foot"><span class="cf-status-line" id="tts-save-status" role="status" aria-live="polite"></span><button type="submit" class="btn btn-primary">Save</button></div>
+    </section>
+    </form>
+
+    <section class="cf-section" aria-labelledby="tts-try-t">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="tts-try-t">Try a message</h2><p class="cf-section-desc">Shows how a message would be split into voices and sound bites with your saved settings. "Read it" plays it on the Media Share source, free.</p></div></header>
+        <div class="cf-rows">
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="tts-try">Message</label></div>
+                <div class="cf-row-control"><textarea id="tts-try" rows="2" maxlength="600" placeholder="amy: hello there (airhorn) ryan: and goodbye"></textarea></div></div>
+        </div>
+        <ol class="tts-parts" id="tts-try-out"></ol>
+        <div class="cf-section-foot"><span class="cf-status-line" id="tts-try-status" role="status" aria-live="polite"></span>
+            <button type="button" class="btn btn-secondary" id="tts-try-btn">Check</button><button type="button" class="btn btn-primary" id="tts-read-btn">Read it</button></div>
+    </section>
+
+    <section class="cf-section" aria-labelledby="tts-guide-t">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="tts-guide-t">Guide for viewers</h2>
+            <p class="cf-section-desc" id="tts-guide-line">A public page lists your enabled voices with previews, the sound bites, what each source needs and how to write tags. It is shown while your public channel page is on.</p></div></header>
+        <div class="cf-rows">
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="tts-guide-url">Guide address</label></div>
+                <div class="cf-row-control"><div class="cf-input-unit"><input id="tts-guide-url" readonly><button type="button" class="btn btn-secondary btn-sm" data-copy="tts-guide-url">Copy</button></div></div></div>
+            <div class="cf-row"><div class="cf-row-text"><p class="cf-row-label">Twitch panel images</p><p class="cf-row-desc">320 × 100 pictures for the panels under your Twitch stream; link them to the guide address.</p></div>
+                <div class="cf-row-control tts-panels"><canvas id="tts-panel-a" width="320" height="100" aria-label="Panel image: Text to speech"></canvas><canvas id="tts-panel-b" width="320" height="100" aria-label="Panel image: Voices"></canvas>
+                    <div class="sw-inline-tools"><button type="button" class="btn btn-secondary btn-sm" id="tts-panel-a-dl">Download the first</button><button type="button" class="btn btn-secondary btn-sm" id="tts-panel-b-dl">Download the second</button></div></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="tts-status-url">Status widget</label><p class="cf-row-desc">A small browser source that shows whether text to speech is on, paused or muted, and how many messages wait. Uses the Media Share address with <code>/status</code> at the end.</p></div>
+                <div class="cf-row-control"><input id="tts-status-url" readonly placeholder="Open Media share once to get the address"></div></div>
+        </div>
+    </section>
+
+    <section class="cf-section" aria-labelledby="tts-vw-t">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="tts-vw-t">Saved viewer voices</h2><p class="cf-section-desc">Voices viewers saved with the voice command. Removed after a year without a change.</p></div></header>
+        <div class="cf-rows">
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="tts-vw-q">Find a viewer</label></div>
+                <div class="cf-row-control"><input id="tts-vw-q" maxlength="40" spellcheck="false"></div></div>
+        </div>
+        <div id="tts-vw" class="tts-list"></div>
+    </section>
+
+<%- include('partials/studio-web-page-close', { swScript: 'tts.js' }) %>

@@ -1,0 +1,5 @@
+{"_total":3,"status":200,"timers":[
+ {"_id":"6a0000000000000000000001","name":"socials","message":"Follow along on Bluesky: example.bsky.social","interval":"*/15 * * * *","lines":5,"enabled":true},
+ {"_id":"6a0000000000000000000002","name":"hourly","message":"Remember to stretch, $(channel) chat","interval":"0 * * * *","lines":0,"enabled":false},
+ {"_id":"6a0000000000000000000003","name":"odd","message":"Weekend only","interval":"0 12 * * 6","lines":0,"enabled":true}
+]}

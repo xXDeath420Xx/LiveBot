@@ -23,6 +23,8 @@
  *     .start(profileId) / .stop(profileId)         the dashboard's Play and Stop; a queued request starts it too
  *     .skip(profileId, reason) / .back / .pause / .resume / .restart / .setVolume(profileId, v) / .playPlaylist(profileId, id)
  *     .nowPlaying(profileId)  → { item, requestId, requester, startedAt, positionMs, paused, playlist } | null
+ *       (a pause from the streamer — .pause — holds through player reconnects and VOD protection returning; only
+ *        .resume, a skip or the page itself starting playback ends it)
  *     .history(profileId)     → items that played, newest first
  *     .status(profileId)      → { running, overlays, gate, current, held }
  *     .upstreamFor(profileId, playId) → the audio address behind a signed link (current or just-finished play only)
@@ -211,7 +213,10 @@ export function createPlayer({
                 const settings = await settingsOf(profileId);
                 client.send('hello', { card: settings.card !== false, volume: settings.volume });
                 const g = await gate(profileId);
-                if (s.current && g.ok) { s.current.paused = false; s.current.reportedAt = now(); sendPlay(profileId, s, s.current, position(s.current)); liveDo(s.current, 'resume'); }
+                // A pause from the streamer outlives the player reconnecting (an OBS source reload, a dropped SSE link):
+                // the new page gets nothing to play now and the whole song when they resume (2026-11-24).
+                if (s.current?.userPaused) { (s.current.cold ||= new Set()).add(keyHash); client.send('idle', { reason: 'paused' }); }
+                else if (s.current && g.ok) { s.current.paused = false; s.current.reportedAt = now(); sendPlay(profileId, s, s.current, position(s.current)); liveDo(s.current, 'resume'); }
                 else if (!s.current) await advance(profileId);
                 else client.send('idle', { reason: g.reason });
             });
@@ -228,7 +233,7 @@ export function createPlayer({
                 const cur = s.current;
                 const pos = Number.isFinite(Number(r.positionMs)) ? Math.max(0, Number(r.positionMs)) : null;
                 if (r.event === 'ready') {
-                    if (cur && (await gate(profileId)).ok) sendPlay(profileId, s, cur, position(cur));
+                    if (cur && !cur.userPaused && (await gate(profileId)).ok) sendPlay(profileId, s, cur, position(cur));
                     else if (!cur) await advance(profileId);
                     return 'ok';
                 }
@@ -238,6 +243,7 @@ export function createPlayer({
                         if (pos != null) cur.positionMs = pos;
                         cur.reportedAt = now();
                         cur.paused = false;
+                        if (r.event !== 'progress') { cur.userPaused = false; cur.cold = null; }
                         if (Number(r.durationMs) > 0 && !cur.item.durationMs) cur.item.durationMs = Math.round(Number(r.durationMs));
                         return 'ok';
                     case 'paused':
@@ -293,7 +299,9 @@ export function createPlayer({
                     return 'paused';
                 }
                 if (s.current && g.ok && s.current.paused && s.held) {
-                    s.held = null; s.current.paused = false; s.current.reportedAt = now();
+                    s.held = null;
+                    if (s.current.userPaused) return 'unchanged';
+                    s.current.paused = false; s.current.reportedAt = now();
                     sendPlay(profileId, s, s.current, position(s.current));
                     liveDo(s.current, 'resume');
                     return 'resumed';
@@ -352,7 +360,9 @@ export function createPlayer({
         pause(profileId) {
             const s = st(profileId);
             return serial(profileId, async () => {
-                if (!s.current || s.current.paused) return s.current ? 'already' : null;
+                if (!s.current) return null;
+                s.current.userPaused = true;
+                if (s.current.paused) return 'already';
                 s.current.positionMs = position(s.current);
                 s.current.paused = true;
                 s.current.reportedAt = now();
@@ -366,12 +376,21 @@ export function createPlayer({
             return serial(profileId, async () => {
                 s.running = true;
                 if (!s.current) return advance(profileId);
+                const cur = s.current;
+                const cold = cur.cold;
+                cur.userPaused = false;
+                cur.cold = null;
                 const g = await gate(profileId);
-                if (!g.ok) return 'held';
-                s.current.paused = false;
-                s.current.reportedAt = now();
-                broadcast(s, 'resume', { positionMs: s.current.positionMs });
-                liveDo(s.current, 'resume');
+                if (!g.ok) { s.held = g.reason; return 'held'; }
+                cur.paused = false;
+                cur.reportedAt = now();
+                for (const [kh, c] of s.overlays) {
+                    try {
+                        if (cold?.has(kh)) c.send('play', playFrame(profileId, s, cur, cur.positionMs, kh));
+                        else c.send('resume', { positionMs: cur.positionMs });
+                    } catch { /* removed on close */ }
+                }
+                liveDo(cur, 'resume');
                 return 'resumed';
             });
         },

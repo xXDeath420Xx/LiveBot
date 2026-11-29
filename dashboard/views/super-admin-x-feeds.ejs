@@ -1,0 +1,301 @@
+<!DOCTYPE html>
+<html data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>" lang="en">
+<head>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
+    <link rel="stylesheet" href="/css/super-admin-music.css?v=5">
+    <style>
+        .xf-grid { display: grid; gap: 0.9rem; grid-template-columns: repeat(auto-fill, minmax(min(100%, 24rem), 1fr)); margin-bottom: 1.5rem; }
+        .xf-card { background: var(--bg-card); border: 1px solid var(--border-color); border-radius: 14px; padding: 1rem; display: grid; gap: 0.7rem; align-content: start; }
+        .xf-card h2 { font-size: 0.98rem; margin: 0; color: var(--text-primary); }
+        .xf-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 0.6rem; }
+        .xf-badge { flex: none; font-size: 0.72rem; font-weight: 700; padding: 0.2rem 0.55rem; border-radius: 999px; white-space: nowrap; }
+        .xf-badge.good { color: var(--accent-green); background: color-mix(in srgb, var(--accent-green) 16%, transparent); }
+        .xf-badge.idle { color: var(--text-muted); background: color-mix(in srgb, var(--text-muted) 16%, transparent); }
+        .xf-badge.warn { color: #e0a93b; background: color-mix(in srgb, #e0a93b 16%, transparent); }
+        .xf-badge.bad { color: var(--accent-red, #e06565); background: color-mix(in srgb, var(--accent-red, #e06565) 16%, transparent); }
+        .xf-facts { display: grid; gap: 0.3rem; font-size: 0.82rem; color: var(--text-muted); margin: 0; }
+        .xf-facts div { display: flex; gap: 0.5rem; flex-wrap: wrap; }
+        .xf-facts dt { min-width: 8.5rem; color: var(--text-secondary); }
+        .xf-facts dd { margin: 0; }
+        .xf-alert { font-size: 0.84rem; padding: 0.6rem 0.75rem; border-radius: 10px; color: var(--accent-red, #e06565);
+            background: color-mix(in srgb, var(--accent-red, #e06565) 10%, transparent); border: 1px solid color-mix(in srgb, var(--accent-red, #e06565) 35%, transparent); }
+        .xf-switch { display: flex; align-items: center; gap: 0.6rem; font-size: 0.9rem; color: var(--text-primary); cursor: pointer; }
+        .xf-switch input { width: 1.1rem; height: 1.1rem; accent-color: var(--accent-purple); }
+        .xf-label { display: grid; gap: 0.25rem; font-size: 0.8rem; color: var(--text-secondary); }
+        .xf-input { font: inherit; font-size: 0.9rem; padding: 0.55rem 0.7rem; border-radius: 10px; min-width: 0;
+            background: var(--bg-input, var(--bg-elevated, rgba(255,255,255,0.04))); border: 1px solid var(--border-color); color: var(--text-primary); }
+        .xf-input:focus-visible, .xf-btn:focus-visible, .xf-switch input:focus-visible { outline: 2px solid var(--accent-purple); outline-offset: 1px; }
+        .xf-row { display: flex; gap: 0.5rem; flex-wrap: wrap; align-items: center; }
+        .xf-btn { font: inherit; font-size: 0.86rem; font-weight: 600; padding: 0.55rem 0.9rem; border-radius: 10px; cursor: pointer;
+            border: 1px solid var(--accent-purple); background: var(--accent-purple); color: #fff; white-space: nowrap; }
+        .xf-btn[disabled] { opacity: 0.5; cursor: default; }
+        .xf-btn.ghost { background: transparent; color: var(--text-secondary); border-color: var(--border-color); }
+        .xf-btn.danger { color: var(--accent-red, #e06565); border-color: color-mix(in srgb, var(--accent-red, #e06565) 45%, transparent); background: transparent; }
+        .xf-msg { font-size: 0.8rem; min-height: 1.1em; }
+        .xf-msg.ok { color: var(--accent-green); }
+        .xf-msg.err { color: var(--accent-red, #e06565); }
+        .xf-help { font-size: 0.8rem; color: var(--text-muted); line-height: 1.5; }
+        .xf-help ol { margin: 0.3rem 0 0; padding-left: 1.2rem; display: grid; gap: 0.25rem; }
+        .xf-help b { color: var(--text-secondary); }
+        .xf-help code { font-size: 0.78rem; }
+        .xf-table-wrap { overflow-x: auto; border: 1px solid var(--border-color); border-radius: 14px; background: var(--bg-card); }
+        .xf-table { width: 100%; border-collapse: collapse; font-size: 0.84rem; }
+        .xf-table th, .xf-table td { text-align: left; padding: 0.55rem 0.75rem; border-bottom: 1px solid var(--border-color); white-space: nowrap; }
+        .xf-table th { font-size: 0.74rem; text-transform: uppercase; letter-spacing: 0.04em; color: var(--text-muted); font-weight: 700; }
+        .xf-table td { color: var(--text-secondary); }
+        .xf-table tr:last-child td { border-bottom: 0; }
+        .xf-table td.err { white-space: normal; min-width: 14rem; color: var(--text-muted); }
+        .xf-section { font-size: 0.78rem; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; color: var(--text-muted); margin: 0.5rem 0 0.6rem; }
+        @media (max-width: 440px) { .xf-row .xf-btn { width: 100%; } }
+    </style>
+<%- include('partials/site-head', { title: 'X feeds · Owner console · CertiFried', noindex: true }) %>
+</head>
+<body>
+    <%- include('partials/site-header', { user }) %>
+
+    <main id="main-content" tabindex="-1">
+        <div class="container">
+            <%- include('partials/site/_owner-nav', { ownerActive: 'x-feeds' }) %>
+            <div class="page-header">
+                <div class="page-header-content">
+                    <div class="page-icon" aria-hidden="true"><i class="fab fa-x-twitter"></i></div>
+                    <div>
+                        <h1 class="page-title">X feeds</h1>
+                        <p class="page-subtitle">Which source serves each X account, and the fallback that reads X with your own account when FxTwitter fails.</p>
+                    </div>
+                </div>
+                <div class="controls">
+                    <button type="button" class="btn" id="refresh"><i class="fas fa-rotate-right" aria-hidden="true"></i> Refresh</button>
+                    <span class="updated" id="updated"></span>
+                </div>
+            </div>
+
+            <div id="error"></div>
+
+            <div class="xf-grid">
+                <section class="xf-card" aria-labelledby="fb-h">
+                    <div class="xf-top">
+                        <h2 id="fb-h">X fallback account</h2>
+                        <span class="xf-badge idle" id="fb-badge">Loading</span>
+                    </div>
+                    <div id="fb-alert" class="xf-alert" role="alert" hidden></div>
+                    <dl class="xf-facts" id="fb-facts"></dl>
+                    <label class="xf-switch"><input type="checkbox" id="fb-enabled" disabled> Use the X fallback account when FxTwitter fails</label>
+                    <div class="xf-row">
+                        <button type="button" class="xf-btn ghost" id="fb-test" disabled><i class="fas fa-vial" aria-hidden="true"></i> Test now</button>
+                        <span class="xf-msg" id="fb-test-msg" role="status"></span>
+                    </div>
+                    <p class="xf-help">Test now reads one post from an account a server follows, through the fallback, and reports OK or what went wrong. It works while the switch is off and counts towards the fallback&rsquo;s limits.</p>
+                </section>
+
+                <section class="xf-card" aria-labelledby="ck-h">
+                    <h2 id="ck-h">Session cookie</h2>
+                    <p class="xf-help" id="ck-state">The cookie is stored encrypted and never shown again, not even masked. Pasting a new one replaces it.</p>
+                    <label class="xf-label">auth_token
+                        <input type="password" class="xf-input" id="ck-auth" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="Paste the auth_token value">
+                    </label>
+                    <label class="xf-label">ct0
+                        <input type="password" class="xf-input" id="ck-ct0" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="Paste the ct0 value">
+                    </label>
+                    <label class="xf-label">twid
+                        <input type="password" class="xf-input" id="ck-twid" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="Paste the twid value (u%3D and digits)">
+                    </label>
+                    <p class="xf-help" id="ck-twid-only" hidden>A cookie is saved: to add only twid, leave auth_token and ct0 empty.</p>
+                    <div class="xf-row">
+                        <button type="button" class="xf-btn" id="ck-save">Save cookie</button>
+                        <button type="button" class="xf-btn danger" id="ck-clear" hidden>Remove cookie</button>
+                    </div>
+                    <div class="xf-msg" id="ck-msg" role="status"></div>
+                    <div class="xf-help">
+                        <b>How to get the two values</b>
+                        <ol>
+                            <li>Open a <b>private window</b> and log in to x.com with the fallback account (never your main one).</li>
+                            <li>Open DevTools (F12) &rarr; <b>Application</b> &rarr; <b>Cookies</b> &rarr; <code>https://x.com</code>.</li>
+                            <li>Copy the <b>Value</b> of <code>auth_token</code>, <code>ct0</code> and <code>twid</code> into the fields above, then Save.</li>
+                            <li>Close the private window <b>without logging out</b>: logging out ends the session and the cookie stops working.</li>
+                        </ol>
+                    </div>
+                </section>
+            </div>
+
+            <div class="xf-section">Accounts</div>
+            <div class="xf-table-wrap">
+                <table class="xf-table">
+                    <thead><tr><th scope="col">Account</th><th scope="col">Last served by</th><th scope="col">Last OK</th><th scope="col">Failures in a row</th><th scope="col">State</th><th scope="col">Last error</th></tr></thead>
+                    <tbody id="accounts"><tr><td colspan="6">Loading&hellip;</td></tr></tbody>
+                </table>
+            </div>
+        </div>
+    </main>
+    <%- include('partials/site-footer') %>
+
+    <script>
+    (function () {
+        'use strict';
+        const API = '/api/super-admin/x-feeds';
+        const CSRF = (document.querySelector('meta[name="csrf-token"]') || {}).content || '';
+        let loadedAt = 0;
+
+        function h(tag, attrs, ...kids) {
+            const el = document.createElement(tag);
+            for (const [k, v] of Object.entries(attrs || {})) {
+                if (v == null || v === false) continue;
+                if (k === 'class') el.className = v;
+                else el.setAttribute(k, String(v));
+            }
+            for (const kid of kids.flat(Infinity)) if (kid != null && kid !== false) el.append(kid instanceof Node ? kid : String(kid));
+            return el;
+        }
+        const $ = (id) => document.getElementById(id);
+        const fmt = new Intl.DateTimeFormat(undefined, { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+        function ago(ts) {
+            if (!ts) return 'never';
+            const s = Math.max(0, Math.round((Date.now() - new Date(ts).getTime()) / 1000));
+            if (s < 60) return s + 's ago';
+            if (s < 3600) return Math.round(s / 60) + 'm ago';
+            if (s < 172800) return Math.round(s / 3600) + 'h ago';
+            return Math.round(s / 86400) + 'd ago';
+        }
+        const when = (ts) => (ts ? h('span', { title: fmt.format(new Date(ts)) }, ago(ts)) : 'never');
+
+        // error classes -> plain words (the server never sends X's own messages)
+        const REASON = {
+            ok: 'OK',
+            fallback_not_configured: 'No cookie saved',
+            fallback_disabled: 'Switched off',
+            fallback_staging: 'Never used on staging',
+            fallback_session_invalid: 'X session expired: paste a new cookie',
+            fallback_account_locked: 'The X account is locked or suspended: paste a cookie from a working account',
+            fallback_cookie_unreadable: 'The saved cookie could not be decrypted: paste it again',
+            fallback_rate_limited: 'X rate limit: paused until X resets it',
+            fallback_rate_budget: 'Our own limit reached (20 per 15 minutes or 600 per day)',
+            fallback_cooldown: 'Every followed account was read in the last 3 minutes',
+            fallback_user_not_found: 'X does not know that account',
+            fallback_upstream_error: 'X did not answer properly (temporary)',
+            fallback_needs_twid: 'Paste the twid cookie too (nothing was sent to X)',
+            fallback_x_endpoint_gone: 'X changed its API (that address no longer exists): rettiwt-api needs an update',
+            fallback_not_tried: 'Fallback not tried',
+            no_tracked_account: 'No server follows an X account yet',
+            too_soon: 'Wait a few seconds between tests',
+        };
+        const SOURCE = { fxtwitter: 'FxTwitter', 'x-web': 'Fallback (X account)', rss: 'Mirror (RSS)', none: 'Skipped' };
+        const reason = (c) => REASON[c] || c || '';
+
+        async function api(url, payload) {
+            const opts = payload === undefined ? { credentials: 'same-origin', headers: { accept: 'application/json' } }
+                : { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json', accept: 'application/json', 'x-csrf-token': CSRF }, body: JSON.stringify(payload) };
+            const r = await fetch(url, opts);
+            if (!(r.headers.get('content-type') || '').includes('application/json')) throw new Error('Your session expired: reload the page to sign in again.');
+            const body = await r.json();
+            if (!r.ok && body.ok !== false) throw new Error(body.error || ('HTTP ' + r.status));
+            return { status: r.status, body };
+        }
+
+        async function load() {
+            try {
+                const { body } = await api(API);
+                loadedAt = Date.now();
+                $('error').replaceChildren();
+                render(body);
+            } catch (e) {
+                $('error').replaceChildren(h('div', { class: 'banner tone-down', role: 'alert' },
+                    h('div', { class: 'banner-icon' }, h('i', { class: 'fas fa-circle-xmark', 'aria-hidden': 'true' })),
+                    h('div', null, h('h2', null, 'Could not load X feeds'), h('p', null, e.message))));
+            }
+            tickUpdated();
+        }
+
+        function badgeFor(f) {
+            if (f.staging) return ['Staging: off', 'idle'];
+            if (!f.configured) return ['Not configured', 'idle'];
+            if (f.status === 'needs_new_cookie') return ['Session expired', 'bad'];
+            if (f.pausedUntil) return ['Paused', 'warn'];
+            if (!f.enabled) return ['Off', 'idle'];
+            if (f.status === 'ok') return ['On', 'good'];
+            return ['On (untested)', 'warn'];
+        }
+
+        function render(d) {
+            const f = d.fallback;
+            const [label, tone] = badgeFor(f);
+            $('fb-badge').textContent = label; $('fb-badge').className = 'xf-badge ' + tone;
+            const alert = $('fb-alert');
+            if (f.status === 'needs_new_cookie') { alert.hidden = false; alert.textContent = reason(f.lastError || 'fallback_session_invalid') + '. Nothing is sent to X until a new cookie is saved.'; }
+            else alert.hidden = true;
+            const facts = [
+                ['Cookie', f.configured ? h('span', null, 'saved on ', fmt.format(new Date(f.savedAt))) : 'not saved'],
+                ['Last OK', when(f.lastOkAt)],
+                ['Last error', f.lastError ? h('span', null, reason(f.lastError), ' ', h('span', { class: 'xf-msg' }, '(', ago(f.lastErrorAt), ')')) : 'none'],
+                ['Paused until', f.pausedUntil ? fmt.format(new Date(f.pausedUntil)) : null],
+                ['Last test', f.lastTestResult ? h('span', null, reason(f.lastTestResult), ' (', ago(f.lastTestAt), ')') : 'not run'],
+                ['Requests to X', f.budget.last15m + ' of ' + f.budget.perWindow + ' in 15 min, ' + f.budget.last24h + ' of ' + f.budget.perDay + ' today; one per account every ' + f.budget.perAccountMin + ' min'],
+            ].filter(([, v]) => v != null);
+            $('fb-facts').replaceChildren(...facts.map(([k, v]) => h('div', null, h('dt', null, k), h('dd', null, v))));
+            $('fb-enabled').checked = !!f.enabled;
+            $('fb-enabled').disabled = !f.configured || f.staging;
+            $('fb-test').disabled = !f.configured || f.staging;
+            $('ck-clear').hidden = !f.configured;
+            $('ck-twid-only').hidden = !f.configured;
+            $('ck-state').textContent = f.configured
+                ? 'A cookie is saved (on ' + fmt.format(new Date(f.savedAt)) + '). It is stored encrypted and never shown. Paste a new one to replace it.'
+                : 'No cookie saved. It is stored encrypted and never shown again, not even masked.';
+
+            const rows = (d.accounts || []).map(a => h('tr', null,
+                h('td', null, h('a', { href: 'https://x.com/' + encodeURIComponent(a.handle), target: '_blank', rel: 'noopener' }, '@' + a.handle)),
+                h('td', null, a.lastSource ? (SOURCE[a.lastSource] || a.lastSource) : 'not recorded yet'),
+                h('td', null, when(a.lastOkAt)),
+                h('td', null, String(a.failures)),
+                h('td', null, h('span', { class: 'xf-badge ' + (a.down ? 'bad' : a.failures ? 'warn' : 'good') }, a.down ? 'Down' : a.failures ? 'Failing' : 'OK')),
+                h('td', { class: 'err' }, a.lastError ? a.lastError.split('; ').map(p => (REASON[p] ? reason(p) : p)).join('; ') : '')));
+            $('accounts').replaceChildren(...(rows.length ? rows : [h('tr', null, h('td', { colspan: '6' }, 'No X account has been checked yet.'))]));
+        }
+
+        function say(id, text, cls) { const m = $(id); m.textContent = text || ''; m.className = 'xf-msg' + (cls ? ' ' + cls : ''); }
+
+        $('ck-save').addEventListener('click', async () => {
+            const a = $('ck-auth').value, c = $('ck-ct0').value, t = $('ck-twid').value;
+            const twidOnly = !a.trim() && !c.trim() && t.trim();
+            if (!twidOnly && (!a.trim() || !c.trim() || !t.trim())) { say('ck-msg', 'Paste all three values first.', 'err'); return; }
+            $('ck-save').disabled = true; say('ck-msg', 'Saving…');
+            try {
+                const { body } = await api(API + '/cookie', { auth_token: a, ct0: c, twid: t });
+                if (!body.ok) throw new Error(body.error || 'Could not save.');
+                $('ck-auth').value = ''; $('ck-ct0').value = ''; $('ck-twid').value = '';
+                say('ck-msg', 'Saved. Use Test now to check it, then turn the switch on.', 'ok');
+                load();
+            } catch (e) { say('ck-msg', e.message, 'err'); }
+            finally { $('ck-save').disabled = false; }
+        });
+
+        $('ck-clear').addEventListener('click', async () => {
+            if (!window.confirm('Remove the saved X cookie? The fallback switches off.')) return;
+            try { await api(API + '/cookie/clear', {}); say('ck-msg', 'Removed.', 'ok'); load(); }
+            catch (e) { say('ck-msg', e.message, 'err'); }
+        });
+
+        $('fb-enabled').addEventListener('change', async (ev) => {
+            const on = ev.target.checked;
+            ev.target.disabled = true;
+            try { await api(API + '/enabled', { enabled: on }); load(); }
+            catch (e) { ev.target.checked = !on; say('fb-test-msg', e.message, 'err'); ev.target.disabled = false; }
+        });
+
+        $('fb-test').addEventListener('click', async () => {
+            $('fb-test').disabled = true; say('fb-test-msg', 'Testing…');
+            try {
+                const { body } = await api(API + '/test', {});
+                say('fb-test-msg', body.ok ? 'OK: read @' + body.handle + ' through the fallback.' : reason(body.result) + (body.handle ? ' (@' + body.handle + ')' : ''), body.ok ? 'ok' : 'err');
+                load();
+            } catch (e) { say('fb-test-msg', e.message, 'err'); }
+            finally { $('fb-test').disabled = false; }
+        });
+
+        function tickUpdated() { $('updated').textContent = loadedAt ? 'Updated ' + ago(loadedAt) : ''; }
+        $('refresh').addEventListener('click', load);
+        setInterval(tickUpdated, 1000);
+        load();
+    })();
+    </script>
+</body>
+</html>

@@ -6,6 +6,10 @@
  *   follow age    GET /helix/channels/followers?broadcaster_id&user_id on the streamer's grant (moderator:read:followers)
  *   account age   GET /helix/users (app token)
  * Rows: migrations/503_wave_a_channel_basics.js. They start off in every channel (command-registry.js DEFAULT_KEYS).
+ * Wave G fun defaults pack (!8ball !lovemeter !vanish !winner !emotes; rows: migrations/510_wave_g_economy.js), also off:
+ *   vanish        a 1-second timeout of the viewer who asked, on the streamer's own grant (moderator:manage:banned_users)
+ *   winner        a random chatter of the last 15 minutes (the channel bot's own in-memory list, services/certifried-bot/giveaway.js)
+ *   emotes        GET /helix/chat/emotes?broadcaster_id (app token)
  */
 import { makeDefaultHandlers } from '../../../core/stream-bot/channel-basics/defaults.js';
 import { pageUrlFor } from '../../../core/stream-bot/channel-basics/public-page.js';
@@ -54,6 +58,23 @@ export const defaultHandlers = makeDefaultHandlers({
         return list.filter((c) => !c.modOnly).map((c) => `${prefix}${c.key}`).sort();
     },
     async pageUrl(platform, channelId) { return pageUrlFor((await sbOf()).store, platform, channelId, BASE); },
+    // Wave G fun defaults pack (!vanish, !winner, !emotes).
+    async timeoutUser({ profileId, channelId, userId, seconds, reason }) {
+        const sb = await sbOf();
+        await ownGrant(sb, profileId, channelId);
+        if (!sb.control?.twitch?.ban) throw new Error('CertiFried is still starting');
+        await sb.control.twitch.ban(profileId, { userId: String(userId), seconds, reason });
+        return { ok: true };
+    },
+    async recentChatters(channelRowId, minutes) { return (await import('../giveaway.js')).giveaways.recentChatters(channelRowId, minutes); },
+    async channelEmotes(platform, channelId) {
+        if (platform !== 'twitch' || !/^\d{1,20}$/.test(String(channelId))) return [];
+        const [{ default: axios }, { getAccessToken }] = await Promise.all([import('axios'), import('../../../utils/platforms/twitch.js')]);
+        const token = await getAccessToken();
+        const r = await axios.get('https://api.twitch.tv/helix/chat/emotes', { params: { broadcaster_id: String(channelId) }, timeout: 10_000,
+            headers: { 'Client-ID': process.env.TWITCH_CLIENT_ID, Authorization: `Bearer ${token}` } });
+        return (r.data?.data || []).map((e) => e.name).filter(Boolean);
+    },
 });
 
 export default defaultHandlers;

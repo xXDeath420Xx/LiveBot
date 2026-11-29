@@ -1,0 +1,247 @@
+<%# Time zone roles preset (core/timezone-roles.js). One dropdown panel, one role per zone, one role per
+    member. Talks to /api/guilds/:id/reaction-roles/timezone-preset (GET state, POST apply, POST resync).
+    Everything is built with createElement/textContent. Included by reaction-roles.ejs. %>
+<%
+const tzChannels = (channels || []).filter(c => c.type === 0 || c.type === 5 || c.type === 'GUILD_TEXT' || c.type === 'GUILD_ANNOUNCEMENT');
+%>
+<style>
+    .tzp-list { display: grid; gap: 2px; margin: var(--cf-2) 0 0; max-height: 26rem; overflow: auto; padding-right: 2px; }
+    .tzp-row { display: grid; grid-template-columns: auto minmax(0, 1.3fr) minmax(0, 1fr) minmax(0, 9rem); gap: var(--cf-2); align-items: center; padding: 4px 6px; border-radius: var(--cf-radius-sm); }
+    .tzp-row:hover { background: var(--cf-surface-2); }
+    .tzp-row > input[type=text] { width: 100%; min-width: 0; margin: 0; }
+    .tzp-zone { font-family: var(--cf-mono); font-size: var(--cf-text-xs); color: var(--cf-text-2); overflow-wrap: anywhere; }
+    .tzp-now { font-size: var(--cf-text-xs); color: var(--cf-text-3); text-align: right; }
+    .tzp-add { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr) auto; gap: var(--cf-2); margin-top: var(--cf-3); }
+    .tzp-add > input { width: 100%; min-width: 0; margin: 0; }
+    .tzp-head { display: flex; align-items: center; justify-content: space-between; gap: var(--cf-2); flex-wrap: wrap; }
+    .tzp-count.is-over { color: var(--cf-danger); font-weight: 600; }
+    .tzp-installed { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 15rem), 1fr)); gap: 2px var(--cf-4); margin: var(--cf-2) 0 0; padding: 0; list-style: none; font-size: var(--cf-text-sm); }
+    .tzp-installed small { color: var(--cf-text-3); }
+    @media (max-width: 640px) {
+        .tzp-row { grid-template-columns: auto minmax(0, 1fr); }
+        .tzp-row .tzp-zone, .tzp-row .tzp-now { grid-column: 2; text-align: left; }
+        .tzp-add { grid-template-columns: minmax(0, 1fr); }
+        .tzp-add > *, .tzpApply, .tzpResync { min-height: 44px; }
+    }
+</style>
+
+<section class="cf-section tzp-root" aria-labelledby="tzp-title">
+    <header class="cf-section-head">
+        <div>
+            <h2 class="cf-section-title" id="tzp-title">Time zone roles</h2>
+            <p class="cf-section-desc">
+                A dropdown where each member picks one time zone role. Picking one also saves the zone for
+                <code>/timezone</code>, and <code>/timezone set</code> gives the matching role.
+                Each option shows the zone's current UTC offset and local time.
+            </p>
+        </div>
+        <div class="cf-section-actions">
+            <span class="tzpPill cf-pill" hidden></span>
+            <button type="button" class="tzpResync btn btn-sm btn-secondary" hidden title="Recreate missing roles, put the roles back under the bot, refresh the times and repost a deleted panel">Re-sync</button>
+            <button type="button" class="tzpToggle btn btn-sm btn-primary">Add time zone roles</button>
+        </div>
+    </header>
+
+    <div class="cf-rows">
+        <div class="tzpSummary cf-row cf-row--stack" hidden>
+            <p class="tzpSummaryText cf-row-desc"></p>
+            <ul class="tzpInstalled tzp-installed"></ul>
+        </div>
+
+        <div class="tzpEditor cf-row cf-row--stack" hidden>
+            <div class="cf-fields">
+                <div class="tzpChannelField cf-field">
+                    <label id="tzp-channel-label">Channel</label>
+                    <select class="tzpChannel form-select" aria-labelledby="tzp-channel-label">
+                        <option value="">Select a channel</option>
+                        <% tzChannels.forEach(c => { %><option value="<%= c.id %>">#<%= c.name %></option><% }); %>
+                    </select>
+                    <span class="cf-field-hint">The panel is posted here once.</span>
+                </div>
+            </div>
+            <div class="tzp-head">
+                <span class="form-label">Zones <span class="cf-field-hint">(names become the role names; existing roles with the same name are reused)</span></span>
+                <span class="tzpCount tzp-count" aria-live="polite"></span>
+            </div>
+            <div class="tzpList tzp-list" role="group" aria-label="Time zones on the panel"></div>
+            <div class="tzp-add">
+                <input type="text" class="tzpNewLabel form-control" maxlength="80" placeholder="Name, e.g. Portugal" aria-label="New zone name">
+                <input type="text" class="tzpNewZone form-control" maxlength="64" placeholder="IANA zone, e.g. Europe/Lisbon" aria-label="New zone (IANA name)">
+                <button type="button" class="tzpAddZone btn btn-sm btn-secondary">Add zone</button>
+            </div>
+            <div class="cf-section-foot">
+                <span class="tzpStatus cf-status-line" role="status"></span>
+                <button type="button" class="tzpApply btn btn-primary">Create roles and post</button>
+            </div>
+        </div>
+    </div>
+</section>
+
+<script>
+(() => {
+    const GUILD = '<%= guild.id %>';
+    const API = `/api/guilds/${GUILD}/reaction-roles/timezone-preset`;
+    const root = document.querySelector('.tzp-root');
+    const $ = (name) => root.querySelector(`.${name}`);
+    let state = null;
+    let rows = []; // { key?, label, zone, now, on }
+
+    async function call(url, options = {}) {
+        const res = await fetch(url, { credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, ...options });
+        const body = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(body.error || `Request failed (${res.status})`);
+        return body;
+    }
+
+    function setStatus(text, ok = true) {
+        const el = $('tzpStatus');
+        el.textContent = text;
+        el.classList.toggle('is-bad', !ok);
+        el.classList.toggle('is-ok', ok && !!text);
+    }
+
+    function count() {
+        const n = rows.filter(r => r.on).length;
+        const el = $('tzpCount');
+        el.textContent = `${n} of ${state?.max ?? 24}`;
+        el.classList.toggle('is-over', n > (state?.max ?? 24));
+        $('tzpApply').disabled = n === 0 || n > (state?.max ?? 24);
+    }
+
+    function drawRows() {
+        const list = $('tzpList');
+        list.replaceChildren();
+        rows.forEach((r, i) => {
+            const row = document.createElement('div');
+            row.className = 'tzp-row';
+            const cb = document.createElement('input');
+            cb.type = 'checkbox'; cb.className = 'form-check-input'; cb.checked = r.on;
+            cb.setAttribute('aria-label', `Include ${r.label}`);
+            cb.addEventListener('change', () => { r.on = cb.checked; count(); });
+            const name = document.createElement('input');
+            name.type = 'text'; name.className = 'form-control form-control-sm'; name.value = r.label; name.maxLength = 80;
+            name.setAttribute('aria-label', `Name for ${r.zone}`);
+            name.addEventListener('input', () => { r.label = name.value; });
+            const zone = document.createElement('span'); zone.className = 'tzp-zone'; zone.textContent = r.zone;
+            const now = document.createElement('span'); now.className = 'tzp-now'; now.textContent = r.now || '';
+            row.append(cb, name, zone, now);
+            list.append(row);
+            void i;
+        });
+        count();
+    }
+
+    function drawState() {
+        const s = state.status;
+        const installed = !!s?.installed;
+        $('tzpToggle').textContent = installed ? 'Edit zones' : 'Add time zone roles';
+        $('tzpApply').textContent = installed ? 'Save zones' : 'Create roles and post';
+        $('tzpChannelField').hidden = installed && s.panelExists;
+        $('tzpResync').hidden = !installed;
+        const pill = $('tzpPill');
+        pill.hidden = false;
+        pill.classList.toggle('is-ok', installed && !!s.messageId);
+        pill.classList.toggle('is-warn', installed && !s.messageId);
+        pill.textContent = installed ? (s.messageId ? 'Installed' : 'Installed, not posted') : 'Not installed';
+        $('tzpSummary').hidden = !installed;
+        if (installed) {
+            const ch = s.channelId ? ($('tzpChannel').querySelector(`option[value="${s.channelId}"]`)?.textContent || 'a channel') : 'no channel';
+            const when = s.lastRefreshAt ? new Date(s.lastRefreshAt).toLocaleString() : 'not yet';
+            $('tzpSummaryText').textContent = `${s.zones.length} zones in ${ch}. Offsets and times last refreshed: ${when}.`;
+            const ul = $('tzpInstalled');
+            ul.replaceChildren();
+            for (const z of s.zones) {
+                const li = document.createElement('li');
+                li.textContent = z.role_name ? z.label : `${z.label} (role missing, Re-sync recreates it)`;
+                const small = document.createElement('small');
+                small.textContent = ` ${z.now}`;
+                li.append(small);
+                ul.append(li);
+            }
+        }
+        // Editor rows: an installed list first (in its order), then the rest of the catalogue unticked.
+        const chosen = installed ? s.zones.map(z => ({ label: z.label, zone: z.zone, now: z.now, on: true })) : [];
+        const seen = new Set(chosen.map(z => z.zone));
+        const defaults = new Set(state.defaults);
+        rows = [...chosen, ...state.catalogue.filter(c => !seen.has(c.zone)).map(c => ({
+            key: c.key, label: c.label, zone: c.zone, now: c.now, on: !installed && defaults.has(c.key),
+        }))];
+        drawRows();
+    }
+
+    async function load() {
+        try {
+            state = await call(API);
+            drawState();
+        } catch (err) {
+            $('tzpPill').hidden = false;
+            $('tzpPill').textContent = err.message;
+        }
+    }
+
+    function report(result) {
+        const made = result.created.length;
+        const reused = result.reused.length;
+        return `Done: ${made} role${made === 1 ? '' : 's'} created, ${reused} reused` +
+            (result.posted ? ', panel posted.' : ', panel updated.') +
+            (result.placement?.error ? ` The roles could not be moved under the bot (${result.placement.error}); they still work where they are.` : '');
+    }
+
+    $('tzpToggle').addEventListener('click', () => {
+        const ed = $('tzpEditor');
+        ed.hidden = !ed.hidden;
+        if (!ed.hidden) $('tzpList').querySelector('input')?.focus();
+    });
+
+    $('tzpAddZone').addEventListener('click', () => {
+        const label = $('tzpNewLabel').value.trim();
+        const zone = $('tzpNewZone').value.trim();
+        if (!label || !zone) { setStatus('Give the zone a name and an IANA zone such as Europe/Lisbon.', false); return; }
+        if (rows.some(r => r.zone === zone)) { setStatus(`${zone} is already in the list.`, false); return; }
+        rows.push({ label, zone, now: '', on: true });
+        $('tzpNewLabel').value = ''; $('tzpNewZone').value = '';
+        setStatus('');
+        drawRows();
+    });
+
+    $('tzpApply').addEventListener('click', async () => {
+        const zones = rows.filter(r => r.on).map(r => ({ label: r.label.trim(), zone: r.zone }));
+        const installed = state?.status?.installed && state.status.panelExists;
+        const channel = $('tzpChannel').value;
+        if (!installed && !channel) { setStatus('Pick the channel the panel goes in.', false); return; }
+        if (!confirm(installed ? 'Save these zones? Missing roles are created and the panel is updated.'
+            : `Create the missing roles and post the panel in ${$('tzpChannel').selectedOptions[0].textContent}?`)) return;
+        $('tzpApply').disabled = true;
+        setStatus('Working… creating roles can take a little while.');
+        try {
+            const body = await call(API, { method: 'POST', body: JSON.stringify({ channel_id: channel || null, zones }) });
+            state.status = body.status;
+            drawState();
+            setStatus(report(body.result));
+        } catch (err) {
+            setStatus(err.message, false);
+        } finally {
+            count();
+        }
+    });
+
+    $('tzpResync').addEventListener('click', async () => {
+        const btn = $('tzpResync');
+        btn.disabled = true;
+        setStatus('Re-syncing…');
+        $('tzpEditor').hidden = false;
+        try {
+            const body = await call(`${API}/resync`, { method: 'POST', body: '{}' });
+            state.status = body.status;
+            drawState();
+            setStatus(report(body.result));
+        } catch (err) {
+            setStatus(err.message, false);
+        } finally {
+            btn.disabled = false;
+        }
+    });
+
+    load();
+})();
+</script>

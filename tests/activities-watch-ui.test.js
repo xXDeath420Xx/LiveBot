@@ -17,6 +17,8 @@ import pool from '../utils/db.js';
  *   - Space still pauses after the volume slider was touched (the focused slider swallowed it);
  *   - clicking the picture plays/pauses (it did nothing);
  *   - full screen holds the controls (only the picture went full screen: no way to pause there).
+ * And framed the way Discord frames an Activity (owner report 2026-11-27): in a short call window the picture
+ * covered the controls, and full screen did nothing (the frame is not allowed the Fullscreen API).
  * Needs frontend/activities' own packages (hls.js) and puppeteer's Chrome; skipped without them.
  */
 
@@ -75,6 +77,12 @@ test('the host keeps control while a film plays: Space after the volume slider, 
     const srv = app.listen(0, '127.0.0.1');
     await new Promise((r) => srv.once('listening', r));
     const base = `http://127.0.0.1:${srv.address().port}/activity`;
+    // Discord's frame: another origin, and its iframe does not grant fullscreen.
+    const outer = express();
+    outer.get('/outer.html', (req, res) => res.type('html').send(`<!doctype html><html><head><style>html,body{margin:0;height:100%}iframe{border:0;width:100%;height:100%;display:block}</style></head><body><iframe id="f" allow="autoplay; encrypted-media"></iframe><script>document.getElementById('f').src = ${JSON.stringify(base)} + '/harness.html' + location.hash;</script></body></html>`));
+    const outerSrv = outer.listen(0, '127.0.0.1');
+    await new Promise((r) => outerSrv.once('listening', r));
+    const outerBase = `http://127.0.0.1:${outerSrv.address().port}`;
     const session = signSession({ user: HOST, instance: { instanceId: `i-100000000000000009-gc-${G}-${C}`, guildId: G, channelId: C }, cfg });
     const browser = await puppeteer.launch({ headless: true, args: ['--no-sandbox', '--autoplay-policy=no-user-gesture-required'] });
     const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -112,9 +120,40 @@ test('the host keeps control while a film plays: Space after the volume slider, 
         n = controls.length;
         await page.mouse.click(play.x + play.width / 2, play.y + play.height / 2);
         assert.ok(await until(async () => controls.length > n && await shownPaused()), 'Pause works in full screen');
+
+        // 4. Framed like Discord, in a short call window. The picture is given a film's size (a 1920x1080 poster:
+        //    the fake playlist has no picture) and must not cover the controls or push them out of the window.
+        const framed = await browser.newPage();
+        await framed.setViewport({ width: 780, height: 440 });
+        await framed.goto(`${outerBase}/outer.html#s=${encodeURIComponent(session)}&u=${encodeURIComponent(JSON.stringify(HOST))}`);
+        const frame = await (await framed.$('#f')).contentFrame();
+        await frame.waitForSelector('.controls .ctl:not([disabled])', { timeout: 20_000 });
+        await frame.evaluate(() => { const c = document.createElement('canvas'); c.width = 1920; c.height = 1080; document.querySelector('video').poster = c.toDataURL(); });
+        await frame.waitForFunction(() => document.querySelector('video').getBoundingClientRect().height > 0);
+        await sleep(300);
+        const reachable = () => frame.evaluate(() => [...document.querySelectorAll('.controls > button, .controls > input, .controls > select')]
+            .filter((e) => !e.hidden && e.getClientRects().length)
+            .map((e) => {
+                const b = e.getBoundingClientRect();
+                const top = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2);
+                return { name: e.getAttribute('aria-label'), ok: !!top && (top === e || e.contains(top)) && b.bottom <= innerHeight + 0.5 };
+            }));
+        for (const c of await reachable()) assert.ok(c.ok, `${c.name} can be clicked in a short framed window`);
+
+        // 5. Full screen there: the frame refuses the API, so the player fills the Activity window, controls included.
+        assert.equal(await frame.evaluate(() => document.fullscreenEnabled), false, 'the frame refuses real full screen');
+        await frame.click('.controls [aria-label="Full screen"]');
+        const filling = () => frame.evaluate(() => document.querySelector('.watch').classList.contains('filling'));
+        assert.ok(await until(filling), 'the player fills the Activity window');
+        assert.equal(await frame.evaluate(() => document.querySelector('.w-bar').getClientRects().length), 0, 'the bar steps aside');
+        for (const c of await reachable()) assert.ok(c.ok, `${c.name} can be clicked while the player fills the window`);
+        assert.ok(await frame.$('.controls [aria-label="Exit full screen"]'), 'the button says how to get back');
+        await framed.keyboard.press('Escape');
+        assert.ok(await until(async () => !(await filling())), 'Escape brings the bar and the panel back');
     } finally {
         await browser.close();
         srv.close();
+        outerSrv.close();
         fs.rmSync(tmp, { recursive: true, force: true });
     }
 });

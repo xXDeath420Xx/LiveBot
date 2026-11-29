@@ -10,7 +10,7 @@ import streamDeck, { SingletonAction } from '@elgato/streamdeck';
 import { createStudioClient } from './studio-client.js';
 import { createController, ACTIONS, PREFIX } from './controller.js';
 
-const VERSION = '0.2.6';
+const VERSION = '0.2.23';
 const logger = streamDeck.logger.createScope('CertiFried');
 const log = (level, msg) => { try { logger[level]?.(msg); } catch { /* ignore */ } };
 

@@ -13,7 +13,11 @@
  *     handlers():
  *       obsbot.preset   { preset 1-3, series: tiny | tail }   TriggerPreset
  *       obsbot.zoom     { zoom 0-100 }                         SetZoom
- *       obsbot.tracking { mode: off | normal | upper | closeup, series }   SetAiMode
+ *       obsbot.tracking { mode: off | normal | upper | closeup, series: tiny | tail | meet }   SetAiMode (Tiny, Tail);
+ *                       Meet cameras (Meet 2, Meet SE, Meet 4K; 0.2.26) use Meet/SetAutoFraming instead: 0 off, 1 single,
+ *                       2 group, and a second 1 while in single toggles close-up / upper body. The camera only reports
+ *                       0/1/2, so upper = group then single (single is always entered as upper body), closeup = group,
+ *                       single, single; meetStepMs apart (owner's Meet 2 and OBSBOT Center 2.0.16, 2026-11-24).
  *       obsbot.gimbal   { action: reset | up | down | left | right | stop, speed 1-100 }
  *       obsbot.power    { state: sleep | wake }                WakeSleep
  */
@@ -53,7 +57,7 @@ function decodeOsc(buf) {
 
 const AI = { off: 0, normal: 1, upper: 2, closeup: 3 };
 
-function createObsbot({ getSettings = () => ({}), dgram = dgramDefault, logger = null, timeoutMs = 1500 } = {}) {
+function createObsbot({ getSettings = () => ({}), dgram = dgramDefault, logger = null, timeoutMs = 1500, meetStepMs = 2000 } = {}) {
     let state = 'off';
     let detail = null;
     const settings = () => getSettings() || {};
@@ -80,6 +84,9 @@ function createObsbot({ getSettings = () => ({}), dgram = dgramDefault, logger =
     }
     const two = (address, v) => sendMsg(address, [{ t: 'i', v: device() }, { t: 'i', v }]);
     const series = (s) => (s === 'tail' ? '/OBSBOT/Camera/Tail' : '/OBSBOT/WebCam/Tiny');
+    const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+    const MEET = '/OBSBOT/WebCam/Meet/SetAutoFraming';
+    const MEET_STEPS = { off: [0], normal: [2], upper: [2, 1], closeup: [2, 1, 1] };
 
     const api = {
         async configure() { if (!settings().enabled) { state = 'off'; detail = null; } return api.status(); },
@@ -94,6 +101,7 @@ function createObsbot({ getSettings = () => ({}), dgram = dgramDefault, logger =
             'obsbot.preset': async (p = {}) => {
                 const n = Number(p.preset);
                 if (![1, 2, 3].includes(n)) throw fail('bad_params', 'preset must be 1, 2 or 3');
+                if (p.series === 'meet') throw fail('bad_params', 'Meet cameras have no preset positions; use AI tracking or zoom');
                 await two(`${series(p.series)}/TriggerPreset`, n - 1);
                 return { preset: n };
             },
@@ -105,6 +113,11 @@ function createObsbot({ getSettings = () => ({}), dgram = dgramDefault, logger =
             },
             'obsbot.tracking': async (p = {}) => {
                 if (!(p.mode in AI)) throw fail('bad_params', 'mode must be off, normal, upper or closeup');
+                if (p.series === 'meet') {
+                    const steps = MEET_STEPS[p.mode];
+                    for (let i = 0; i < steps.length; i++) { if (i) await pause(meetStepMs); await two(MEET, steps[i]); }
+                    return { tracking: p.mode, series: 'meet' };
+                }
                 await two(`${series(p.series)}/SetAiMode`, AI[p.mode]);
                 return { tracking: p.mode };
             },

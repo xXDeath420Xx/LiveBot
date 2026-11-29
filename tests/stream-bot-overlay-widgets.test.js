@@ -414,7 +414,9 @@ test('routes: widget Test, chat polls and the tip jar need a session; the plain-
     assert.match(src, /router\.post\('\/stream\/bot\/api\/overlays\/:id\/chat-poll', needApi,/);
     assert.match(src, /router\.post\('\/stream\/bot\/api\/overlays\/:id\/tipjar', needApi,/);
     assert.match(src, /router\.get\('\/stream\/bot\/overlay\/:type\/:key\/text\/:label', skipOther, fileLimiter,/);
-    assert.match(src, /req\.params\.type !== 'chat' && req\.params\.type !== 'emotewall'/, 'emote images for chat and the emote wall only');
+    // Wave D: one table says which overlay type may load which pictures (chat and the emote wall: every kind, as before).
+    assert.match(src, /chat: null, emotewall: null,/, 'emote images for chat and the emote wall');
+    assert.match(src, /if \(kinds === undefined \|\| \(kinds && !kinds\.includes\(String\(req\.params\.kind\)\)\)\) return res\.status\(404\)\.end\(\);/, 'every other type only its own kinds');
     assert.match(src, /ov\.service\.testWidget\(profile\.id, o\.id\)/);
     const edit = read('dashboard/views/stream-bot/overlay-edit.ejs');
     for (const id of ['sbo-cpoll-start', 'sbo-cpoll-end', 'sbo-jar-reset']) assert.ok(edit.includes(`id="${id}"`), id);

@@ -27,9 +27,12 @@
  * Studio Web hub (2026-11-22): `layout` places the profile's other overlays as boxes on one canvas (cleanLayout), and the alert
  * box may carry its own HTML, CSS and JavaScript (general.code, cleanAlertCode), run only in the sandboxed widget frame.
  * Tested in tests/studio-web-alerts-layout.test.js.
+ * Wave D (2026-11-23): clips, vods, emoterain, gif, weather, steam, topwords and socials (types-wave-d.js), and goal tiers (a goal's
+ * `tiers`, each running an automation when the goal reaches it). Tested in tests/wave-d-overlays.test.js.
  */
 import { TIP_SOURCES } from '../events.js';
 import { LEADERBOARD_DEFAULTS, WIDGET_DEFAULTS, WIDGET_CODE_LIMITS, cleanLeaderboard, cleanWidget, widgetBytes } from './types-wave4b.js';
+import { WAVE_D_DEFAULTS, WAVE_D_TYPES, cleanWaveD, cleanGoalTiers } from './types-wave-d.js';
 
 export const POSITIONS = Object.freeze(['top-left', 'top', 'top-right', 'left', 'center', 'right', 'bottom-left', 'bottom', 'bottom-right']);
 export const POSITION_LABEL = Object.freeze({
@@ -112,6 +115,23 @@ export const OVERLAY_TYPES = Object.freeze([
     // Studio Web hub (2026-11-22): several of your overlays placed on one 1920×1080 canvas, so OBS needs one browser source.
     { type: 'layout', label: 'Layout', sourceName: 'CertiFried Layout', capabilities: [], audio: true,
         description: 'Place your other overlays (alert box, goals, chat, labels and the rest) on one 1920 × 1080 canvas by dragging them, and add a single browser source to OBS.' },
+    // Wave D (types-wave-d.js; core/stream-bot/media).
+    { type: 'clips', label: 'Clip player', sourceName: 'CertiFried Clips', capabilities: [], audio: true,
+        description: 'Plays a clip of the channel you shout out with !so, replays clips CertiFried makes when chat goes wild, and can rotate your own clips between scenes.' },
+    { type: 'vods', label: 'Away screen player', sourceName: 'CertiFried Away Player', capabilities: [], audio: true,
+        description: 'Your highlights or past broadcasts back to back, for a be right back or away scene.' },
+    { type: 'emoterain', label: 'Emote rain', sourceName: 'CertiFried Emote Rain', capabilities: [], audio: false,
+        description: "Chat's emotes rain down the screen and burst when chat spams one, on raids or subs you pick, or from an automation." },
+    { type: 'gif', label: 'GIFs from chat', sourceName: 'CertiFried GIFs', capabilities: [], audio: false,
+        description: 'Shows the GIF a viewer finds with !gif for a few seconds. Rated G, with cooldowns you set.' },
+    { type: 'weather', label: 'Weather and time', sourceName: 'CertiFried Weather', capabilities: [], audio: false,
+        description: 'The weather right now at a place you pick, and the time there.' },
+    { type: 'steam', label: 'Steam achievements', sourceName: 'CertiFried Steam', capabilities: [], audio: false,
+        description: 'Achievement progress for the Steam game you are playing, and each new one as you unlock it.' },
+    { type: 'topwords', label: 'Top words', sourceName: 'CertiFried Top Words', capabilities: [], audio: false,
+        description: 'A live ranking of the words or numbers chat types while a word vote is open.' },
+    { type: 'socials', label: 'Social links', sourceName: 'CertiFried Socials', capabilities: [], audio: false,
+        description: "Your handles with each platform's icon, in a row or one at a time, in your font and colours." },
 ]);
 const TYPE = new Map(OVERLAY_TYPES.map((t) => [t.type, t]));
 export const overlayType = (t) => TYPE.get(t) || null;
@@ -364,7 +384,7 @@ const DEFAULTS = {
     events: () => ({ ...COMMON, position: 'top-right', width: 440, font: 'system', fontSize: 20, textColor: '#ffffff', accentColor: '#b4e04f', plate: 'soft', max: 5,
         types: ['follow', 'sub', 'resub', 'gift_sub', 'cheer', 'raid', 'tip'] }),
     goal: () => ({ ...COMMON, position: 'bottom', width: 720, font: 'system', fontSize: 22, textColor: '#ffffff', barColor: '#b4e04f', plate: 'soft',
-        title: 'Follower goal', metric: 'followers', target: 100, showNumbers: true }),
+        title: 'Follower goal', metric: 'followers', target: 100, showNumbers: true, tiers: [] }),
     counter: () => ({ ...COMMON, position: 'top-left', font: 'system', fontSize: 40, textColor: '#ffffff', accentColor: '#b4e04f', plate: 'none', key: 'deaths', label: 'Deaths' }),
     nowplaying: () => ({ ...COMMON, showArt: true, showRequester: true, width: 440, titleSize: 16, barColor: '#2fbf71', background: 'panel', showTimes: false }),
     canvas: () => ({ font: 'system', textColor: '#ffffff', fontSize: 56, plate: 'none' }),
@@ -395,6 +415,7 @@ const DEFAULTS = {
     clock: () => ({ ...COMMON, position: 'top-right', font: 'system', fontSize: 36, textColor: '#ffffff', plate: 'none', timeZone: '', hour12: false, showSeconds: false, showDate: false, label: '' }),
     leaderboard: LEADERBOARD_DEFAULTS,
     widget: WIDGET_DEFAULTS,
+    ...WAVE_D_DEFAULTS,
     scene: () => ({
         font: 'georgia', title: 'Starting soon', subtitle: '', subtitleMode: 'marquee', marqueeSec: 18,
         titleSize: 110, subtitleSize: 28, titleColor: '#ffffff', titleStyle: 'glow', glowColor: '#b4e04f', subtitleColor: '#f4f4f5', titleY: 70, subtitleY: 79,
@@ -658,10 +679,13 @@ export function withDefaults(type, raw, ids = {}, errors = null) {
         case 'goal': {
             const target = Number(r.target);
             if (r.target !== undefined && (!Number.isFinite(target) || target < 1)) errors?.push('Goal: the target must be 1 or more.');
+            const goalTarget = Number.isFinite(target) && target >= 1 ? Math.min(LIMITS.goalTarget[1], Math.round(target * 100) / 100) : d.target;
             return { ...cleanBox(r, d), ...textStyle(r, d), width: clampInt(r.width, LIMITS.width, d.width), barColor: color(r.barColor, d.barColor),
                 title: text(r.title, 80, d.title).trim() || d.title, metric: pick(r.metric, GOAL_METRICS, d.metric),
-                target: Number.isFinite(target) && target >= 1 ? Math.min(LIMITS.goalTarget[1], Math.round(target * 100) / 100) : d.target,
-                showNumbers: bool(r.showNumbers, d.showNumbers) };
+                target: goalTarget,
+                showNumbers: bool(r.showNumbers, d.showNumbers),
+                // Wave D (#59): marks on the bar, each running an automation when the goal reaches it (core/stream-bot/media)
+                tiers: cleanGoalTiers(r.tiers, goalTarget, { text, listOf }, ids, errors) };
         }
         case 'counter': {
             const key = String(r.key ?? d.key).trim().toLowerCase();
@@ -768,6 +792,7 @@ export function withDefaults(type, raw, ids = {}, errors = null) {
         case 'widget':
             return cleanWidget(r, d, { clampInt, pick, bool, color, text }, errors);
         default:
+            if (WAVE_D_TYPES.includes(type)) return cleanWaveD(type, r, d, { clampInt, pick, bool, color, text, cleanBox, textStyle, listOf }, ids, errors);
             return {};
     }
 }

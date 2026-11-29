@@ -58,6 +58,8 @@ export default {
             title: 'Publish announcement channels automatically',
             text: [
                 'On **Utilities**, turn on **Publish announcements automatically** and select **Save**. From then on, a message a member posts in an announcement channel is published, so servers that follow the channel get it too. You can do the same with `/alerts autopublish enable`, and check it with `/alerts autopublish status`.',
+                'Under **Channels**, **Every announcement channel** publishes all of them (the default). To publish only some, pick **Only these channels**, choose at least one channel and select **Save**, or add them one at a time with `/alerts autopublish add-channel`. Posts in the other announcement channels are then left alone. A chosen channel that is later deleted stays in the list as **deleted channel** until you deselect it.',
+                '`/alerts autopublish remove-channel` takes a channel off the list (use its `channel-id` option for one that was deleted). It will not remove the last chosen channel: to publish every announcement channel again, pick **Every announcement channel** or use `/alerts autopublish all-channels`; to stop publishing, turn the switch off or use `/alerts autopublish disable`. `/alerts autopublish channels` lists the chosen channels.',
             ],
         },
     ],

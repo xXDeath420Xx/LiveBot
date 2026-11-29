@@ -140,7 +140,7 @@
             const over = s.windows.m30.filter(r => r.over);
             const tw = d7.get('twitch');
             put('kpis',
-                kpi(fmtNum.format(all7), 'Go-live posts, 7 days', `${fmtNum.format(s.backlog)} backlog and ${fmtNum.format(s.withoutStart)} without a start time left out (30 days)`),
+                kpi(fmtNum.format(all7), 'Go-live posts, 7 days', `Left out (30 days): ${fmtNum.format(s.catchUp || 0)} catch-up (live before we could announce: added mid-stream or a restart), ${fmtNum.format(s.cooldownHeld || 0)} held by the re-announce cooldown, ${fmtNum.format(s.backlog)} backlog, ${fmtNum.format(s.withoutStart)} without a start time`),
                 tw ? kpi(dur(tw.p95), 'Twitch p95, 7 days', `p50 ${dur(tw.p50)}`) : null,
                 kpi(over.length ? over.map(r => pname(r.platform)).join(', ') : 'None', 'Over the limit now', 'p95 of the last 30 minutes'),
                 kpi(bytes(w.totalBytes), `Text written, ${w.days} days`, `${fmtNum.format(w.totalRows)} rows from ${fmtNum.format(w.servers)} servers`));

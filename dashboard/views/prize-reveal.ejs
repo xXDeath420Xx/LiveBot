@@ -1,0 +1,58 @@
+<%#
+  GET|POST /prize/:token (dashboard/routes/studio-web-wave-h.js). Wave H, gap #52: a giveaway winner's prize. Public; the winner proves
+  their Twitch or Kick account with the identity-only viewer sign-in (/privacy/viewer/<platform>?return=/prize/<token>) and then
+  presses Show my prize (a POST, so link previews never use it up). The key is shown once. Locals: token (null when the link is not
+  valid), prize { label, status, expired, winnerName, platform, revealedAt }, signedInAs [{ platform, name }], canTry, signInHref,
+  key (only on the one successful POST), label, error, csrfToken.
+%>
+<!DOCTYPE html>
+<html lang="en" data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>">
+<head>
+<%- include('partials/site-head', { title: 'Your prize · CertiFried', description: 'A giveaway prize, shown once to its winner.', noindex: true }) %>
+    <link rel="stylesheet" href="/css/cf-settings.css">
+    <link rel="stylesheet" href="/css/studio-web-wave-h.css">
+</head>
+<body class="cfs-body cf-site">
+<%- include('partials/site-header', { user: locals.user || null }) %>
+<main id="main-content" class="cf-main" tabindex="-1">
+<div class="cf-page prz-page">
+    <div class="cf-page-head"><div><h1 class="cf-page-title">Your prize</h1>
+        <p class="cf-page-sub">A giveaway prize, shown once and only to the account that won it.</p></div></div>
+    <% const _pl = { twitch: 'Twitch', kick: 'Kick' }; %>
+    <section class="cf-section">
+    <% if (!token || !prize) { %>
+        <header class="cf-section-head"><div><h2 class="cf-section-title">This link does not work</h2>
+            <p class="cf-section-desc">It may be mistyped, or the prize went back to the streamer because it was not opened in time. Ask the streamer.</p></div></header>
+    <% } else if (key) { %>
+        <header class="cf-section-head"><div><h2 class="cf-section-title"><%= label || prize.label %></h2>
+            <p class="cf-section-desc">Copy it now. CertiFried does not show it again, and nobody else can open this link.</p></div></header>
+        <div class="cf-rows"><div class="cf-row"><div class="cf-row-control prz-key">
+            <input type="text" id="prz-key" readonly value="<%= key %>" aria-label="Your prize">
+            <button type="button" class="btn btn-primary btn-sm" data-copy="prz-key">Copy</button>
+        </div></div></div>
+    <% } else if (prize.status === 'revealed') { %>
+        <header class="cf-section-head"><div><h2 class="cf-section-title">Already shown</h2>
+            <p class="cf-section-desc">This prize was opened already. CertiFried shows a prize only once. If that was not you, tell the streamer.</p></div></header>
+    <% } else if (prize.expired) { %>
+        <header class="cf-section-head"><div><h2 class="cf-section-title">This link has expired</h2>
+            <p class="cf-section-desc">The prize was not opened in time and went back to the streamer.</p></div></header>
+    <% } else { %>
+        <header class="cf-section-head"><div><h2 class="cf-section-title"><%= prize.winnerName %> won <%= prize.label %></h2>
+            <p class="cf-section-desc">To see it, sign in with <%= _pl[prize.platform] || prize.platform %> as <%= prize.winnerName %>. CertiFried only reads which account is yours and keeps nothing from the sign-in.</p></div></header>
+        <% if (error) { %><p class="cf-status-line is-bad prz-pad" role="alert"><%= error %></p><% } %>
+        <% if (signedInAs.length) { %><p class="cf-status-line prz-pad">Signed in as <%= signedInAs.map(function (a) { return (_pl[a.platform] || a.platform) + ' ' + a.name; }).join(', ') %>.</p><% } %>
+        <div class="cf-section-foot">
+            <% if (canTry) { %>
+            <form method="post" action="/prize/<%= token %>"><input type="hidden" name="_csrf" value="<%= locals.csrfToken || '' %>"><button type="submit" class="btn btn-primary">Show my prize</button></form>
+            <% } %>
+            <a class="btn <%= canTry ? 'btn-secondary' : 'btn-primary' %>" href="<%= signInHref %>">Sign in with <%= _pl[prize.platform] || prize.platform %></a>
+        </div>
+    <% } %>
+    </section>
+</div>
+</main>
+<%- include('partials/site-footer') %>
+<script src="/js/csrf.js"></script>
+<script src="/js/studio-web/common.js" defer></script>
+</body>
+</html>

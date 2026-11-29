@@ -131,7 +131,7 @@
         <% } %>
         <div class="cf-row">
             <div class="cf-row-text"><span class="cf-row-label">Twitch</span>
-                <p class="cf-row-desc">The Stream bot grant asks Twitch for the permissions in the table below and links your channel. It never asks for who you follow or for your earnings.</p></div>
+                <p class="cf-row-desc">The Stream bot grant asks Twitch for the permissions in the table below and links your channel. They include your Bits and subscriptions (for alerts and stats) and the channels you follow, which CertiFried reads only when you open the following list or follow-back check and does not store. No Twitch permission shows your payouts, so CertiFried never sees them.</p></div>
             <div class="cf-row-control"><div class="cf-inline">
                 <a class="btn btn-primary btn-sm" href="/auth/twitch/streambot"><%= grant ? 'Reconnect Twitch' : 'Connect Twitch' %></a>
                 <a class="btn btn-secondary btn-sm" href="/stream/connect/twitch?for=bot">Sign in without the grant</a>

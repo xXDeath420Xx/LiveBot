@@ -1,0 +1,97 @@
+<%#
+  GET /studio/web/chat-guard (dashboard/routes/studio-web-ai.js), signed in. Wave E, gap #22: the spoiler, backseat and harassment
+  guard. /js/studio-web/ai-chat.js binds every data-k="guard.…" control to the `aiChat` settings (GET and PUT /stream/bot/api/ai-chat),
+  draws the per-game spoiler lists and runs "Try a message". Off until switched on.
+%>
+<!DOCTYPE html>
+<html data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>" lang="en">
+<head>
+<%- include('partials/site-head', { title: 'Spoiler and backseat guard · Studio Web · CertiFried', description: 'Catch spoilers, backseating and harassment in chat and handle them like your chat filters.', noindex: true }) %>
+    <link rel="stylesheet" href="/css/cf-settings.css">
+    <link rel="stylesheet" href="/css/studio-web.css">
+    <link rel="stylesheet" href="/css/studio-web-ai.css">
+</head>
+<%- include('partials/studio-web-page-open', { current: 'chatguard', swTitle: 'Spoiler and backseat guard',
+    swSub: 'CertiFried\'s own language models read chat for spoilers about the game you are playing, for backseating and for harassment, and handle what they find the way your chat filters do.' }) %>
+
+    <p class="ai-links"><a href="/studio/web/ai-chat">AI replies</a> · <a href="/studio/web/chat-history">Moderation log</a> · <a href="/studio/web/filters">Chat filters</a></p>
+    <div class="cf-rows" id="ag-perms"></div>
+
+    <form id="ag-form" novalidate hidden>
+    <section class="cf-section" aria-labelledby="ag-on-t">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="ag-on-t">The guard</h2>
+            <p class="cf-section-desc">A model is asked only when a line looks like it could be a spoiler or an instruction, so most chat is never sent anywhere. These checks run only on CertiFried's own hardware, never on Gemini. You, your moderators and (by default) your VIPs are never touched.</p></div>
+            <div class="cf-section-actions"><span class="cf-pill" id="ag-pill">…</span></div></header>
+        <div class="cf-rows">
+            <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="ag-enabled">Turn on the guard</label></div>
+                <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="ag-enabled" data-k="guard.enabled"></div></div>
+            <fieldset class="cf-row"><div class="cf-row-text"><legend class="cf-row-label">Watch chat on</legend><p class="cf-row-desc" id="ag-yt-note"></p></div>
+                <div class="cf-row-control ai-checks"><label class="ai-check"><input type="checkbox" data-k="guard.platforms.twitch"> Twitch</label><label class="ai-check"><input type="checkbox" data-k="guard.platforms.kick"> Kick</label><label class="ai-check"><input type="checkbox" data-k="guard.platforms.youtube" id="ag-yt"> YouTube</label></div></fieldset>
+            <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="ag-live">Only while live</label></div>
+                <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="ag-live" data-k="guard.liveOnly"></div></div>
+            <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="ag-vip">Leave VIPs alone</label></div>
+                <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="ag-vip" data-k="guard.exempt.vip"></div></div>
+            <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="ag-sub">Leave subscribers and members alone</label></div>
+                <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="ag-sub" data-k="guard.exempt.sub"></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="ag-conf">Act when the model is at least</label><p class="cf-row-desc">Higher means fewer mistakes and more misses.</p></div>
+                <div class="cf-row-control"><div class="cf-input-unit"><input id="ag-conf" type="number" min="60" max="99" data-k="guard.minConfidence" data-pct="1"><span class="cf-unit">% sure</span></div></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="ag-pm">Check at most</label><p class="cf-row-desc">Lines past this in one minute are not checked.</p></div>
+                <div class="cf-row-control"><div class="cf-input-unit"><input id="ag-pm" type="number" min="<%= limits.perMinute[0] %>" max="<%= limits.perMinute[1] %>" data-k="guard.perMinute"><span class="cf-unit">lines a minute</span></div></div></div>
+        </div>
+    </section>
+
+    <section class="cf-section" aria-labelledby="ag-sp-t">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="ag-sp-t">Spoilers</h2><p class="cf-section-desc">The game is your stream's category right now. List what you do not want spoiled, one topic per line (a character, the ending, a boss). Questions and talk about what already happened on stream are left alone.</p></div></header>
+        <div class="cf-rows">
+            <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="ag-sp-on">Watch for spoilers</label></div>
+                <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="ag-sp-on" data-k="guard.spoilers.on"></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="ag-sp-any">For every game</label></div>
+                <div class="cf-row-control"><textarea id="ag-sp-any" rows="3" maxlength="<%= limits.topics %>" data-k="guard.spoilers.anyGame" placeholder="the ending&#10;who dies"></textarea></div></div>
+            <div id="ag-games"></div>
+            <div class="cf-row"><div class="cf-row-text"><p class="cf-row-desc">Up to <%= limits.games %> games. The name must match the category, such as Elden Ring.</p></div>
+                <div class="cf-row-control"><button type="button" class="btn btn-secondary btn-sm" id="ag-game-add">Add a game</button></div></div>
+            <%- include('partials/studio-web-ai-punish', { k: 'guard.spoilers', id: 'ag-sp', actions, warnLabel: 'Reminder line' }) %>
+        </div>
+    </section>
+
+    <section class="cf-section" aria-labelledby="ag-bs-t">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="ag-bs-t">Backseating</h2><p class="cf-section-desc">Telling you how to play when you did not ask: where to go, what to press, what you missed. Cheering and answers to your own questions are left alone.</p></div></header>
+        <div class="cf-rows">
+            <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="ag-bs-on">Watch for backseating</label></div>
+                <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="ag-bs-on" data-k="guard.backseat.on"></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="ag-bs-games">Only in these games</label><p class="cf-row-desc">Separated by commas. Empty: every game.</p></div>
+                <div class="cf-row-control"><input id="ag-bs-games" maxlength="2500" data-games="guard.backseat.games"></div></div>
+            <%- include('partials/studio-web-ai-punish', { k: 'guard.backseat', id: 'ag-bs', actions, warnLabel: 'Reminder line' }) %>
+        </div>
+    </section>
+
+    <section class="cf-section" aria-labelledby="ag-hs-t">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="ag-hs-t">Harassment</h2><p class="cf-section-desc">The same harassment and hate check CertiFried's AI moderation uses, acting in your chat right away instead of only flagging. Twitch and Kick.</p></div></header>
+        <div class="cf-rows">
+            <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="ag-hs-on">Act on harassment and hate</label></div>
+                <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="ag-hs-on" data-k="guard.harassment.on"></div></div>
+            <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="ag-hs-sex">Also sexual messages</label></div>
+                <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="ag-hs-sex" data-k="guard.harassment.sexual"></div></div>
+            <%- include('partials/studio-web-ai-punish', { k: 'guard.harassment', id: 'ag-hs', actions, warnLabel: null }) %>
+        </div>
+        <div class="cf-section-foot"><span class="cf-status-line" id="ag-save-status" role="status" aria-live="polite"></span><button type="submit" class="btn btn-primary">Save</button></div>
+    </section>
+    </form>
+
+    <section class="cf-section" aria-labelledby="ag-try-t">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="ag-try-t">Try a message</h2><p class="cf-section-desc">Every check runs on it, switched on or not, with your saved topics. Nothing is removed or posted.</p></div></header>
+        <div class="cf-rows">
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="ag-try">Chat message</label></div>
+                <div class="cf-row-control"><input id="ag-try" maxlength="500" placeholder="lol wait till you see who the final boss is"></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="ag-try-game">Game</label></div>
+                <div class="cf-row-control sw-inline-tools"><input id="ag-try-game" maxlength="80" placeholder="Elden Ring"> <button type="button" class="btn btn-secondary btn-sm" id="ag-try-go">Check</button></div></div>
+            <div class="cf-row" id="ag-try-out" hidden><div class="cf-row-text"><p class="cf-row-label" id="ag-try-said"></p><p class="cf-row-desc" id="ag-try-meta"></p></div></div>
+        </div>
+    </section>
+
+    <section class="cf-section" aria-labelledby="ag-rec-t">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="ag-rec-t">Recent actions</h2><p class="cf-section-desc">The last 30 since the last restart. Every action is also in the <a href="/studio/web/chat-history">moderation log</a> (90 days).</p></div></header>
+        <div class="cf-rows" id="ag-recent"></div>
+    </section>
+
+<%- include('partials/studio-web-page-close', { swScript: 'ai-chat.js' }) %>

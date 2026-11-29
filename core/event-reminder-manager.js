@@ -428,13 +428,13 @@ export async function announceStart(guildId, eventId, { client: fallback = null,
     const guild = client.guilds.cache.get(guildId);
     const channel = await guild.channels.fetch(config.announceChannelId).catch(() => null);
     if (!channel?.isTextBased?.()) {
-        logger.warn(`[EventReminders] Announcement channel ${config.announceChannelId} missing or not text`, { guildId });
+        logger.debug(`[EventReminders] Announcement channel ${config.announceChannelId} missing or not text`, { guildId });
         return false;
     }
     const me = guild.members.me;
     const perms = me ? channel.permissionsFor(me) : null;
     if (perms && !perms.has([PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.EmbedLinks])) {
-        logger.warn(`[EventReminders] Missing permissions to announce in ${channel.id}`, { guildId });
+        logger.debug(`[EventReminders] Missing permissions to announce in ${channel.id}`, { guildId });
         return false;
     }
 

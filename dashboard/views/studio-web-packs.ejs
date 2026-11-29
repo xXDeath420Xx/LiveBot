@@ -1,0 +1,76 @@
+<%#
+  GET /studio/web/packs (dashboard/routes/studio-web-packs.js), signed in. Wave H, gap #23: automation packs. Export automations,
+  overlays, timers, chat commands and channel point reward definitions as one signed file; import one after a preview that shows
+  name clashes and anything this server cannot run. Everything a pack adds is switched off. /js/studio-web/packs.js.
+%>
+<!DOCTYPE html>
+<html data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>" lang="en">
+<head>
+<%- include('partials/site-head', { title: 'Packs · Studio Web · CertiFried', description: 'Share a set of automations, overlays, timers and commands as one file.', noindex: true }) %>
+    <link rel="stylesheet" href="/css/cf-settings.css">
+    <link rel="stylesheet" href="/css/studio-web.css">
+</head>
+<%- include('partials/studio-web-page-open', { current: 'packs', swTitle: 'Packs',
+    swSub: 'Put automations, overlays, timers, chat commands and reward settings in one file to keep, share or move to another channel. A pack you import arrives switched off, so nothing runs until you turn it on.' }) %>
+
+    <section class="cf-section" aria-labelledby="swp-ex-title">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="swp-ex-title">Make a pack</h2>
+            <p class="cf-section-desc">Pick what goes in. Passwords, tokens, webhook keys, Discord channels, devices and uploaded pictures and sounds are left out. An automation a timer runs comes along with it.</p></div></header>
+        <div class="cf-rows" id="swp-catalog"><div id="swp-catalog-state"></div></div>
+        <div class="cf-rows">
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="swp-name">Pack name</label></div>
+                <div class="cf-row-control"><input type="text" id="swp-name" maxlength="80" autocomplete="off" placeholder="Stream starter set"></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="swp-desc">Description</label><p class="cf-row-desc">Optional. Shown when someone opens the pack.</p></div>
+                <div class="cf-row-control"><textarea id="swp-desc" rows="2" maxlength="300"></textarea></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="swp-pw">Password</label><p class="cf-row-desc">Optional, at least 6 characters. Without it nobody can open the pack, not even CertiFried.</p></div>
+                <div class="cf-row-control"><input type="password" id="swp-pw" maxlength="200" autocomplete="new-password"></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="swp-lock">Only my channel can open it</label><p class="cf-row-desc">For a backup. Another channel cannot import it.</p></div>
+                <div class="cf-row-control"><input type="checkbox" id="swp-lock"></div></div>
+        </div>
+        <div class="cf-section-foot">
+            <span class="cf-status-line" id="swp-ex-status" role="status" aria-live="polite"></span>
+            <button type="button" class="btn btn-primary btn-sm" id="swp-export">Download the pack</button>
+        </div>
+    </section>
+
+    <section class="cf-section" aria-labelledby="swp-im-title">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="swp-im-title">Import a pack</h2>
+            <p class="cf-section-desc">Nothing is added until you check the preview and press Import. Reward settings are saved for you to recreate from the Import page; nothing is created on Twitch or Kick here.</p></div></header>
+        <div class="cf-rows">
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="swp-file">Pack file</label></div>
+                <div class="cf-row-control"><input type="file" id="swp-file" accept=".json,application/json"></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="swp-file-pw">Pack password</label><p class="cf-row-desc">Only if the pack has one.</p></div>
+                <div class="cf-row-control"><input type="password" id="swp-file-pw" maxlength="200" autocomplete="off"></div></div>
+        </div>
+        <div class="cf-section-foot">
+            <span class="cf-status-line" id="swp-im-status" role="status" aria-live="polite"></span>
+            <button type="button" class="btn btn-secondary btn-sm" id="swp-preview">Preview</button>
+        </div>
+        <div id="swp-pv" hidden>
+            <div class="cf-rows">
+                <div class="cf-row"><div class="cf-row-text"><p class="cf-row-label" id="swp-pv-name"></p><p class="cf-row-desc" id="swp-pv-desc"></p></div></div>
+                <p class="cf-status-line" id="swp-pv-sig" role="status"></p>
+            </div>
+            <div class="sw-table-wrap">
+                <table class="sw-table">
+                    <thead><tr><th scope="col">What</th><th scope="col">Name</th><th scope="col">Notes</th><th scope="col">If the name is taken</th></tr></thead>
+                    <tbody id="swp-pv-rows"></tbody>
+                </table>
+            </div>
+            <div class="cf-section-foot">
+                <button type="button" class="btn btn-secondary btn-sm" id="swp-cancel">Start over</button>
+                <button type="button" class="btn btn-primary btn-sm" id="swp-apply">Import, switched off</button>
+            </div>
+        </div>
+        <div id="swp-result" hidden>
+            <div class="sw-table-wrap">
+                <table class="sw-table">
+                    <thead><tr><th scope="col">What</th><th scope="col">Name</th><th scope="col">Result</th></tr></thead>
+                    <tbody id="swp-result-rows"></tbody>
+                </table>
+            </div>
+            <p class="sw-muted">Turn things on in <a href="/stream/bot/automations">Automations</a>, <a href="/stream/bot/timers">Timers</a> and <a href="/studio/web/commands">Commands</a>; add new overlays to OBS from <a href="/stream/bot/overlays">Overlays</a>.</p>
+        </div>
+    </section>
+
+<%- include('partials/studio-web-page-close', { swScript: 'packs.js' }) %>

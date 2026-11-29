@@ -17,6 +17,7 @@
 import { extrasWithDefaults } from './settings.js';
 import { formatPoints } from '../viewers/settings.js';
 import { replyInEventChat } from '../music/register.js';
+import { economyHooks, liveEscrow } from '../economy/hooks.js';
 
 export const EXTRA_COMMANDS = Object.freeze([
     { key: 'bid', label: 'Bid in the auction (!bid 500)' },
@@ -105,7 +106,9 @@ export function createExtraGames({ store, viewersRef, cstore = null, io = null, 
         const cur = await pointName(pid);
         const sorted = [...a.bids.values()].sort((x, y) => y.amount - x.amount || x.at - y.at);
         for (const b of sorted) {
-            const r = await svc().changePoints(pid, b.row.id, -b.amount, { strict: true, kind: 'auction', note: `Auction: ${a.item}`.slice(0, 200), actor: 'stream bot' });
+            // Wave G: the leading bid is held (economy/hooks.js); keep it. Otherwise take the points now, as before.
+            const r = b.holdId ? { ok: !!(await economyHooks.escrow?.commit(pid, b.holdId)) }
+                : await svc().changePoints(pid, b.row.id, -b.amount, { strict: true, kind: 'auction', note: `Auction: ${a.item}`.slice(0, 200), actor: 'stream bot' });
             if (!r.ok) continue;
             await fireEvent(pid, b.ev, 'bid.won', { user: b.ev.user, amount: b.amount, currency: cur, message: a.item, metadata: { item: a.item, bid: b.amount, bids: a.bids.size } });
             const text = `${b.name} won ${a.item} for ${formatPoints(b.amount)} ${cur}.`;
@@ -128,9 +131,25 @@ export function createExtraGames({ store, viewersRef, cstore = null, io = null, 
         const high = Math.max(0, ...[...a.bids.values()].map((b) => b.amount));
         if (!n || n < s.auction.minBid) return { reply: `Bid at least ${formatPoints(s.auction.minBid)} ${cur}, like this: !bid ${Math.max(s.auction.minBid, high + 1)}` };
         if (n <= high) return { reply: `${nameOf(row, ev)}, the highest bid is ${formatPoints(high)} ${cur}; bid more than that.` };
+        const key = row.personId || row.id;
+        const mineHeld = a.bids.get(key)?.holdId ? a.bids.get(key).amount : 0;
         const bal = await points(pid, row);
-        if (n > bal) return { reply: `${nameOf(row, ev)}, you have ${formatPoints(bal)} ${cur}.` };
-        a.bids.set(row.personId || row.id, { row, amount: n, ev, name: nameOf(row, ev), at: now() });
+        if (n > bal + mineHeld) return { reply: `${nameOf(row, ev)}, you have ${formatPoints(bal + mineHeld)} ${cur}.` };
+        // Wave G: the leading bid is held, so the same points cannot back two bets; the bid it beats is given back.
+        let holdId = null;
+        const esc = await liveEscrow();
+        if (esc) {
+            const prevMine = a.bids.get(key);
+            if (prevMine?.holdId) { await esc.release(pid, prevMine.holdId, `Auction: raised own bid on ${a.item}`.slice(0, 200)); prevMine.holdId = null; }
+            const h = await esc.hold(pid, row, n, { kind: 'auction', ref: `auction:${pid}`, note: `Auction bid: ${a.item}`.slice(0, 200), actor: `chat:${ev.user?.login || ''}` });
+            if (!h.ok) return { reply: `${nameOf(row, ev)}, you have ${formatPoints(h.balance ?? 0)} ${cur}.` };
+            // Another bid (or the close) may have come in while this one was being held.
+            const others = Math.max(0, ...[...a.bids.entries()].filter(([k]) => k !== key).map(([, b]) => b.amount));
+            if (auctions.get(pid) !== a || n <= others) { await esc.release(pid, h.holdId, 'Auction: outbid while bidding'); return { reply: `${nameOf(row, ev)}, someone bid more just now. Your points went back.` }; }
+            holdId = h.holdId;
+            for (const [k, b] of a.bids) if (k !== key && b.holdId) { await esc.release(pid, b.holdId, `Auction: outbid on ${a.item}`.slice(0, 200)); b.holdId = null; }
+        }
+        a.bids.set(key, { row, amount: n, ev, name: nameOf(row, ev), at: now(), holdId });
         a.platforms.add(ev.platform);
         return { reply: `${nameOf(row, ev)} leads with ${formatPoints(n)} ${cur} for ${a.item}.` };
     }
@@ -263,6 +282,7 @@ export function createExtraGames({ store, viewersRef, cstore = null, io = null, 
                     if (!a) return { reply: 'No auction is open.' };
                     auctions.delete(profile.id);
                     if (a.timer) clearTimeout(a.timer);
+                    for (const b of a.bids.values()) if (b.holdId) await economyHooks.escrow?.release(profile.id, b.holdId, `Auction cancelled: ${a.item}`.slice(0, 200));
                     return { reply: `The auction for ${a.item} was cancelled. Nobody pays.` };
                 }
                 const a = auctions.get(profile.id);

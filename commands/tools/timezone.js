@@ -6,6 +6,7 @@ import {
   getGuildConfig, setGuildConfig,
   getGuildList, addGuildListZone, removeGuildListZone,
 } from '../../core/timezone-manager.js';
+import { syncRoleFromZone } from '../../core/timezone-roles.js';
 
 const EPHEMERAL = { flags: MessageFlags.Ephemeral };
 
@@ -88,11 +89,29 @@ async function handleSet(interaction) {
 
   await setUserZone(interaction.user.id, zone);
   const me = await getUserSettings(interaction.user.id);
+  const roleLine = await zoneRoleLine(interaction, zone, me);
   return interaction.reply({
     content: `✅ Your time zone is **${zone}** — it's **${formatIn(new Date(), zone, me?.time_format)}** for you.\n` +
-      `When someone mentions a time here, click the 🕰️ and I'll DM you the conversion.`,
+      `When someone mentions a time here, click the 🕰️ and I'll DM you the conversion.` + roleLine,
     ...EPHEMERAL,
   });
+}
+
+/** Where this server has the time zone roles preset (core/timezone-roles.js), match the member's role. */
+async function zoneRoleLine(interaction, zone, settings) {
+  if (!interaction.guild || !interaction.member?.roles?.cache) return '';
+  try {
+    const r = await syncRoleFromZone({
+      guild: interaction.guild, member: interaction.member, zone, privateMode: !!settings?.private_mode,
+    });
+    if (r.status === 'ok') return `\nYour time zone role here is **${r.role}**.`;
+    if (r.status === 'private') return '\nYour zone is private, so I did not give you a time zone role here.';
+    if (r.status === 'no_match') return '\nNone of this server\'s time zone roles match that zone' +
+      (r.removed?.length ? ', so I took off your old one.' : '.');
+    return '';
+  } catch {
+    return '\nI could not update your time zone role here (check my role is above the time zone roles).';
+  }
 }
 
 async function handleMe(interaction) {

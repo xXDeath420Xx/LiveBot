@@ -69,10 +69,31 @@ export function openWatch(root, ctx, { back, intent = null, demo = null }) {
     const controls = h('div', { class: 'controls' }, playBtn, nextBtn, timeEl, seek, h('span', { class: 'vol-wrap' }, icon('volume', 16), vol), subSel, fsBtn, syncDot);
     // Full screen holds the picture AND the controls: with only the picture full screen the host had no way to pause.
     const playerEl = h('section', { class: 'w-player' });
-    function toggleFullscreen() {
-        const p = document.fullscreenElement ? document.exitFullscreen?.() : playerEl.requestFullscreen?.();
-        p?.catch?.(() => {});
+    // Discord runs the Activity in a frame of another origin that is not allowed the Fullscreen API: there
+    // requestFullscreen() rejects ("Disallowed by permissions policy") and the button used to do nothing at all
+    // (owner report 2026-11-27). Then the player fills the whole Activity window instead: the bar and the panel
+    // step aside until the button, Escape or a double click brings them back.
+    let filling = false;
+    function setFilling(on) {
+        filling = on;
+        watchEl.classList.toggle('filling', on);
+        showFullscreenState();
+        fitStage();
     }
+    function showFullscreenState() {
+        const on = filling || !!document.fullscreenElement;
+        const label = on ? 'Exit full screen' : 'Full screen';
+        fsBtn.setAttribute('aria-label', label);
+        fsBtn.title = label;
+        fsBtn.replaceChildren(icon(on ? 'exitFullscreen' : 'fullscreen'));
+    }
+    function toggleFullscreen() {
+        if (filling) { setFilling(false); return; }
+        if (document.fullscreenElement) { document.exitFullscreen?.()?.catch?.(() => {}); return; }
+        if (!document.fullscreenEnabled || !playerEl.requestFullscreen) { setFilling(true); return; }
+        playerEl.requestFullscreen().catch(() => setFilling(true));
+    }
+    document.addEventListener('fullscreenchange', showFullscreenState);
     // Clicking the picture plays or pauses (for whoever may control), as in every other player; a double click is full screen.
     let pictureClick = null;
     video.addEventListener('click', () => {
@@ -99,12 +120,25 @@ export function openWatch(root, ctx, { back, intent = null, demo = null }) {
     const panelBody = h('div', { class: 'panel-body', role: 'tabpanel' });
     const panel = h('aside', { class: 'panel' }, h('div', { class: 'tabs', role: 'tablist' }, tabs.map((t) => tabBtns[t])), panelBody);
 
-    fill(root, h('div', { class: 'watch' },
-        h('header', { class: 'w-bar' },
-            h('button', { type: 'button', class: 'btn btn-ghost btn-sm', on: { click: () => { close(); back(); } } }, '← Activities'),
-            h('div', { class: 'w-heading' }, titleEl, hostEl)),
-        banner,
-        h('main', { class: 'w-main' }, playerEl, panel)));
+    const barEl = h('header', { class: 'w-bar' },
+        h('button', { type: 'button', class: 'btn btn-ghost btn-sm', on: { click: () => { close(); back(); } } }, '← Activities'),
+        h('div', { class: 'w-heading' }, titleEl, hostEl));
+    const watchEl = h('div', { class: 'watch' }, barEl, banner, h('main', { class: 'w-main' }, playerEl, panel));
+    fill(root, watchEl);
+
+    // The picture must never push the controls out of the window. In the narrow layout the stage is 16:9 of the
+    // width, so in a short window (Discord's call view with the chat open: 780 x 440) the picture alone was taller
+    // than the window and the controls sat below it, out of reach. Cap the stage to the room the bar, the banner
+    // and the controls leave (styles.css reads --stage-max).
+    function fitStage() {
+        if (closed) return;
+        const above = filling ? (banner.hidden ? 0 : banner.offsetHeight) : barEl.offsetHeight + (banner.hidden ? 0 : banner.offsetHeight);
+        stage.style.setProperty('--stage-max', `${Math.max(120, window.innerHeight - above - controls.offsetHeight)}px`);
+    }
+    const resizeWatch = typeof ResizeObserver === 'function' ? new ResizeObserver(() => fitStage()) : null;
+    for (const el of [barEl, banner, controls]) resizeWatch?.observe(el);
+    window.addEventListener('resize', fitStage);
+    fitStage();
 
     // ── helpers ─────────────────────────────────────────────────────────────────────────────
     const serverNow = () => Date.now() + offset;
@@ -380,7 +414,10 @@ export function openWatch(root, ctx, { back, intent = null, demo = null }) {
         if (canControl() && state?.media) send('api/watch/control', { action: 'seek', position: pos });
     }
     const keys = (e) => {
-        if (closed || e.ctrlKey || e.metaKey || e.altKey || !canControl() || !state?.media) return;
+        if (closed) return;
+        // Escape leaves the filled window for everyone (real full screen handles Escape itself).
+        if (e.key === 'Escape' && filling) { e.preventDefault(); setFilling(false); return; }
+        if (e.ctrlKey || e.metaKey || e.altKey || !canControl() || !state?.media) return;
         const what = playerKey(e.key, e.target || {});
         if (!what) return;
         e.preventDefault();
@@ -522,6 +559,9 @@ export function openWatch(root, ctx, { back, intent = null, demo = null }) {
         events?.stop();
         for (const t of timers) clearInterval(t);
         document.removeEventListener('keydown', keys);
+        document.removeEventListener('fullscreenchange', showFullscreenState);
+        window.removeEventListener('resize', fitStage);
+        resizeWatch?.disconnect();
         unload();
         diag.stop();
     }

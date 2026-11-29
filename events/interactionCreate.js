@@ -19,6 +19,7 @@ import { applyShortcut } from '../core/guild-shortcuts.js';
 import { flagGateFor } from '../core/feature-flags.js';
 import { recordCommandUse, interactionPath, errorCodeOf } from '../core/command-usage.js';
 import { instrumentInteraction } from '../core/perf/perf-metrics.js';
+import { noteSettingsInteraction } from '../core/perm-drift-recheck.js';
 
 // Commands in these categories require ManageGuild by default (no DB row needed)
 const ADMIN_CATEGORIES = new Set(['admin', 'streams']);
@@ -171,6 +172,10 @@ export default {
       }
       return;
     }
+
+    // An admin's command, button or form may change what the permission check reads: re-check this server a few
+    // seconds later so the dashboard banner is current (core/perm-drift-recheck.js; debounced, never posts).
+    noteSettingsInteraction(interaction);
 
     // Refuse work until this client is actually able to do it.
     //
@@ -539,6 +544,13 @@ export default {
     // Handle button interactions
     else if (interaction.isButton()) {
       logger.debug(`[Button] ${interaction.customId} clicked by ${interaction.user.tag}`);
+
+      // Auto-fix Ship/Skip (owner DM, so interaction.guild is null). Before the registry and every fallback.
+      if (interaction.customId?.startsWith('autofix:')) {
+        const { handleAutofixButton } = await import('../handlers/autofix-buttons.js');
+        await handleAutofixButton(interaction);
+        return;
+      }
 
       // Check pre-loaded handler registry first (eliminates dynamic imports)
       const registryHandler = getButtonHandler(interaction.customId);

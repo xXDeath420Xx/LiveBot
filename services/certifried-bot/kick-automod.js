@@ -14,11 +14,19 @@
  * tests/studio-web-gaps.test.js.
  * Studio Web gaps part 3 (2026-11-22): `punish` per rule (filter-punish.js): delete, timeout, or delete first and time out a
  * repeat; Kick timeouts use the channel bot sign-in (moderation:ban). Tested in tests/studio-web-gaps-3.test.js.
+ * Wave B (2026-11-23, wave-b-report.md; filter-addons.js): `lookalikes` (banned words also meet look-alike spellings), `zalgo`
+ * (zalgo_marks stacked marks), `emote_cap` (more than emote_max emotes), `numbers` (numbers_pct % digits once there are
+ * numbers_min digits), `me` (Twitch /me lines), `fake_removal` (text pretending a moderator removed something), `stylised`
+ * (stylised_pct % fancy letters), `clips_allow` (the link filter lets clips of this channel and of `clip_channels` through),
+ * `double_purge` (a second, delayed removal for laggy chat after purge_delay seconds). evaluateMessage takes a context with
+ * the live data: { emotes: count, action: a /me line, channel: this channel's login, clipOwners: { slug: login } }.
+ * Tested in tests/wave-b-filters.test.js.
  */
 import realPool from '../../utils/db.js';
 import logger from '../../utils/logger.js';
 import { parsePermit, grantPermit, hasPermit, permitReply } from './link-permits.js';
 import { cleanPunish, punishFor, offences as liveOffences, punishText, kickFilterTimeout } from './filter-punish.js';
+import { foldLookalikes, zalgoScore, stylisedShare, numberShare, isFakeRemoval, onlyAllowedClips, countEmotes } from './filter-addons.js';
 
 const URL_RE = /(https?:\/\/|www\.|\b[a-z0-9-]+\.(com|net|org|io|gg|tv|xyz|live|co|me|link|store|shop)\b)/i;
 const SYMBOL_RE = /[^\p{L}\p{N}\s]/gu;
@@ -27,9 +35,14 @@ const SYMBOL_RE = /[^\p{L}\p{N}\s]/gu;
  * Evaluate a message against a channel's automod settings.
  * @returns {{ rule:string, reason:string }|null}  the first violated rule, or null
  */
-export function evaluateMessage(text, settings = {}) {
+export function evaluateMessage(text, settings = {}, ctx = {}) {
     const msg = String(text || '');
     if (!msg.trim()) return null;
+    const c = ctx && typeof ctx === 'object' ? ctx : {};
+
+    // Wave B: pretend moderator messages and zalgo first; both are about what chat will SEE.
+    if (settings.fake_removal && isFakeRemoval(msg)) return { rule: 'fake_removal', reason: 'pretend moderator messages are not allowed' };
+    if (settings.zalgo && zalgoScore(msg) >= clampInt(settings.zalgo_marks, 2, 20, 3)) return { rule: 'zalgo', reason: 'stacked (zalgo) characters are not allowed' };
 
     // Banned words/phrases — checked FIRST (most explicit rule). `words` is an
     // array or comma-separated string of terms; a term containing '*' matches as
@@ -37,19 +50,23 @@ export function evaluateMessage(text, settings = {}) {
     // (so "ass" doesn't hit "class"). Case-insensitive.
     if (settings.words) {
         const lower = msg.toLowerCase();
+        // Wave B: with `lookalikes` on, the folded text ("fr3e" to "free", Cyrillic, fullwidth, fancy letters) is checked too,
+        // against the folded term.
+        const folded = settings.lookalikes ? foldLookalikes(msg) : null;
+        const esc = (t, star) => t.replace(star ? /[.+?^${}()|[\]\\]/g : /[.*+?^${}()|[\]\\]/g, '\\$&');
         const terms = (Array.isArray(settings.words) ? settings.words : String(settings.words).split(','))
             .map(t => String(t).trim().toLowerCase()).filter(Boolean);
         for (const term of terms) {
             if (term.includes('*')) {
                 // Wildcard: escape regex chars, * → .*
-                const pat = term.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*');
-                if (new RegExp(pat, 'i').test(lower)) {
+                const pat = esc(term, true).replace(/\*/g, '.*');
+                if (new RegExp(pat, 'i').test(lower) || (folded != null && new RegExp(esc(foldLookalikes(term), true).replace(/\*/g, '.*'), 'i').test(folded))) {
                     return { rule: 'words', reason: 'that word is not allowed here' };
                 }
             } else {
                 // Whole-word match (unicode-aware boundaries via non-letter lookaround).
-                const pat = term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-                if (new RegExp(`(^|[^\\p{L}\\p{N}])${pat}([^\\p{L}\\p{N}]|$)`, 'iu').test(lower)) {
+                const word = (p) => new RegExp(`(^|[^\\p{L}\\p{N}])${p}([^\\p{L}\\p{N}]|$)`, 'iu');
+                if (word(esc(term, false)).test(lower) || (folded != null && word(esc(foldLookalikes(term), false)).test(folded))) {
                     return { rule: 'words', reason: 'that word is not allowed here' };
                 }
             }
@@ -58,7 +75,9 @@ export function evaluateMessage(text, settings = {}) {
 
     // Links — block any URL-like token.
     if (settings.links && URL_RE.test(msg)) {
-        return { rule: 'links', reason: 'links are not allowed' };
+        // Wave B: clips of this channel (and of the approved channels) pass when `clips_allow` is on.
+        const allowed = settings.clips_allow ? [c.channel, ...splitList(settings.clip_channels)].filter(Boolean) : [];
+        if (!(allowed.length && onlyAllowedClips(msg, { allowed, owners: c.clipOwners || {} }))) return { rule: 'links', reason: 'links are not allowed' };
     }
 
     // Excessive caps — only on messages of a meaningful length.
@@ -104,7 +123,45 @@ export function evaluateMessage(text, settings = {}) {
         return { rule: 'max_len', reason: `message too long (max ${settings.max_len})` };
     }
 
+    // Wave B add-ons.
+    if (settings.emote_cap) {
+        const max = clampInt(settings.emote_max, 1, 100, 10);
+        if (Number(c.emotes) > max) return { rule: 'emote_cap', reason: `too many emotes (max ${max})` };
+    }
+    if (settings.numbers) {
+        const n = numberShare(msg);
+        if (n.digits >= clampInt(settings.numbers_min, 4, 50, 8) && n.share * 100 >= clampInt(settings.numbers_pct, 30, 100, 70)) return { rule: 'numbers', reason: 'too many numbers' };
+    }
+    if (settings.me && c.action === true) return { rule: 'me', reason: '/me messages are not allowed' };
+    if (settings.stylised && stylisedShare(msg) * 100 >= clampInt(settings.stylised_pct, 20, 100, 50)) return { rule: 'stylised', reason: 'fancy lettering is not allowed' };
+
     return null;
+}
+
+const splitList = (v) => (Array.isArray(v) ? v : String(v || '').split(/[\s,]+/)).map((x) => String(x).trim().replace(/^@/, '').toLowerCase()).filter((x) => /^[a-z0-9_-]{2,40}$/.test(x));
+export const ADDON_KEYS = Object.freeze(['lookalikes', 'zalgo', 'zalgo_marks', 'emote_cap', 'emote_max', 'numbers', 'numbers_pct', 'numbers_min', 'me', 'fake_removal', 'stylised', 'stylised_pct', 'clips_allow', 'clip_channels', 'double_purge', 'purge_delay']);
+export const ADDON_LIMITS = Object.freeze({ zalgoMarks: [2, 20], emoteMax: [1, 100], numbersPct: [30, 100], numbersMin: [4, 50], stylisedPct: [20, 100], clipChannels: 50, purgeDelay: [1, 10] });
+/** The Wave B add-on settings from a dashboard save, each value checked. */
+export function cleanAddons(input = {}, previous = {}) {
+    // A save that does not mention an add-on (the Kick channel page's older form) keeps what was saved before.
+    const p = previous && typeof previous === 'object' ? previous : {};
+    const r = { ...Object.fromEntries(ADDON_KEYS.map((k) => [k, p[k]])), ...Object.fromEntries(Object.entries(input || {}).filter(([, v]) => v !== undefined)) };
+    const bool = (v) => v === true || v === 'true' || v === 1 || v === '1' || v === 'on';
+    const L = ADDON_LIMITS;
+    const chans = [...new Set(splitList(r.clip_channels))];
+    return {
+        value: {
+            lookalikes: bool(r.lookalikes),
+            zalgo: bool(r.zalgo), zalgo_marks: clampInt(r.zalgo_marks, ...L.zalgoMarks, 3),
+            emote_cap: bool(r.emote_cap), emote_max: clampInt(r.emote_max, ...L.emoteMax, 10),
+            numbers: bool(r.numbers), numbers_pct: clampInt(r.numbers_pct, ...L.numbersPct, 70), numbers_min: clampInt(r.numbers_min, ...L.numbersMin, 8),
+            me: bool(r.me), fake_removal: bool(r.fake_removal),
+            stylised: bool(r.stylised), stylised_pct: clampInt(r.stylised_pct, ...L.stylisedPct, 50),
+            clips_allow: bool(r.clips_allow), clip_channels: chans.slice(0, L.clipChannels).join(', '),
+            double_purge: bool(r.double_purge), purge_delay: clampInt(r.purge_delay, ...L.purgeDelay, 2),
+        },
+        errors: chans.length > L.clipChannels ? [`Approved clip channels: at most ${L.clipChannels}.`] : [],
+    };
 }
 
 function clampInt(v, lo, hi, d) {
@@ -153,6 +210,10 @@ export function cleanAutomodSettings(input = {}, previous = {}, { platform = 'tw
         warn: r.warn === undefined ? true : bool(r.warn),
         exempt: { mod: ex.mod === undefined ? true : bool(ex.mod), vip: ex.vip === undefined ? true : bool(ex.vip), sub: bool(ex.sub) },
     };
+    // Wave B add-ons (filter-addons.js).
+    const addons = cleanAddons(r, p);
+    Object.assign(value, addons.value);
+    errors.push(...addons.errors);
     // Punishments (filter-punish.js): delete (the default), timeout, or delete first and time out a repeat.
     const pun = cleanPunish(r.punish, { platform });
     errors.push(...pun.errors);
@@ -202,26 +263,37 @@ export function clearKickAutomodCache(channelPk) {
  * actioned (deleted + optional warn). Mods/broadcaster are exempt. Best-effort:
  * never throws into the chat pipeline. `deleteMessage` is the bot's delete fn.
  */
-export async function runKickAutomod({ channelPk, channelId = null, userId = null, messageId, message, username, isMod, isBroadcaster, isVip = false, isSubscriber = false, reply, deleteMessage,
-    timeout = kickFilterTimeout, offenceLog = liveOffences }) {
+export async function runKickAutomod({ channelPk, channelId = null, channelName = '', userId = null, messageId, message, username, isMod, isBroadcaster, isVip = false, isSubscriber = false, reply, deleteMessage,
+    timeout = kickFilterTimeout, offenceLog = liveOffences, trusted = null, setTimer = (fn, ms) => setTimeout(fn, ms).unref?.(), load = loadAutomod }) {
     try {
         if (channelPk == null) return false;
         // !permit @name (moderators and the broadcaster, only while the link filter is on): links allowed for 60 seconds.
-        const permitFor = (isMod || isBroadcaster) ? parsePermit(message) : null;
+        // Wave B: also a trusted viewer the streamer allowed !permit (core/stream-bot/moderation/chat-hooks.js).
+        let permitFor = (isMod || isBroadcaster) ? parsePermit(message) : null;
+        if (!permitFor && parsePermit(message) && channelId) {
+            const s0 = await load(channelPk);
+            if (s0?.links) {
+                try {
+                    const check = trusted || (await import('../../core/stream-bot/moderation/chat-hooks.js')).trustedFor;
+                    if (await check({ platform: 'kick', channelId, userId, login: username, command: 'permit' })) permitFor = parsePermit(message);
+                } catch { /* not trusted */ }
+            }
+        }
         if (permitFor) {
-            const s = await loadAutomod(channelPk);
+            const s = await load(channelPk);
             if (!s?.links) return false;
             grantPermit(`kick:${channelPk}`, permitFor);
             if (typeof reply === 'function') { try { reply(permitReply(permitFor)); } catch (_) { /* ignore */ } }
             return true;
         }
         if (isBroadcaster) return false;
-        const settings = await loadAutomod(channelPk);
+        const settings = await load(channelPk);
         if (!settings) return false;
         if (isExempt({ mod: !!isMod, vip: !!isVip, sub: !!isSubscriber }, settings.exempt, 'kick')) return false;
-        let hit = evaluateMessage(message, settings);
+        const ctx = { emotes: countEmotes({ text: message, platform: 'kick' }), channel: String(channelName || '').toLowerCase() };
+        let hit = evaluateMessage(message, settings, ctx);
         // A permitted viewer's link passes; the other rules still apply to the same message.
-        if (hit?.rule === 'links' && hasPermit(`kick:${channelPk}`, username)) hit = evaluateMessage(message, { ...settings, links: false });
+        if (hit?.rule === 'links' && hasPermit(`kick:${channelPk}`, username)) hit = evaluateMessage(message, { ...settings, links: false }, ctx);
         if (!hit) return await kickAiCheck({ channelPk, messageId, message, username, settings, deleteMessage });
 
         // Punishment (filter-punish.js): the broadcaster and moderators are never timed out.
@@ -231,6 +303,10 @@ export async function runKickAutomod({ channelPk, channelId = null, userId = nul
 
         if (messageId && typeof deleteMessage === 'function') {
             try { await deleteMessage(messageId); } catch (_) { /* best effort */ }
+            // Wave B double purge: Kick has no purge, so the same message is removed again after purge_delay seconds.
+            if (settings.double_purge && p.action !== 'timeout') {
+                setTimer(() => { Promise.resolve().then(() => deleteMessage(messageId)).catch(() => {}); }, Math.max(1, Math.min(10, Number(settings.purge_delay) || 2)) * 1000);
+            }
         }
         let timedOut = false;
         if (p.action === 'timeout') {
