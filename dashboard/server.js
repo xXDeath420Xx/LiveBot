@@ -360,6 +360,9 @@ function start(botClient) {
                 /^\/(favicon\.ico|manifest\.json|manifest\.webmanifest|sw\.js|offline\.html|robots\.txt)$/.test(req.path)) return true;
             // Staging only: the deploy smoke test runs from this server's own addresses.
             if (process.env.CF_STAGING === '1' && /^(147\.135\.31\.209|2604:2dc0:100:16d1:)/.test(getClientIp(req) || '')) return true;
+            // Vault "Send to my PC" sender API: a 250 GB upload is thousands of chunk requests, and the router brings its
+            // own per-IP limiter (dashboard/routes/vault-inbound.js). Its page still counts here.
+            if (/^\/vault\/in\/[^/]+\/api\//.test(req.path)) return true;
             return req.path.startsWith('/css') ||
                    req.path.startsWith('/js') ||
                    req.path.startsWith('/images') ||
@@ -712,6 +715,10 @@ function start(botClient) {
             // Wave H: the same for the extension leaderboard and viewer card (/stream/bot/api/ext/board/*, studio-web-ext-board.js), and the
             // developer event API (no session, no cookie): Authorization: Bearer cfk_… is the credential (studio-web-developer.js).
             '/stream/bot/api/dev/v1/',
+            // Vault "Send to my PC" sender page and API (no session): the 256-bit link token in the path is the credential.
+            // The only cookie they use (a password link's unlock) is SameSite=Strict and path-scoped to that token, so a
+            // third-party page cannot send it; per-IP rate limits and the unlock limiter (dashboard/routes/vault-inbound.js).
+            '/vault/in/',
         ]
     }));
 
@@ -14617,6 +14624,13 @@ function start(botClient) {
     // multi-gigabyte upload is hundreds of requests. The router brings its own limiters.
     import('./routes/vault.js').then(({ default: vaultRouter }) => {
         app.use('/', vaultRouter);
+        // "Send to my PC" upload links: the owner's section (/vault/api/inbound/*) and the anonymous sender page and API
+        // (/vault/in/:token). After the vault router, so the owner's calls pass its member limiter; /vault/in has its own.
+        return import('./routes/vault-inbound.js').then(({ default: inboundRouter }) => {
+            app.use('/', inboundRouter);
+        }).catch(err => {
+            logger.error('Failed to load Vault inbound routes:', err);
+        });
     }).catch(err => {
         logger.error('Failed to load Vault routes:', err);
     });

@@ -14,7 +14,7 @@ import { recordObservation, closeStaleSessions } from './stream-session-recorder
 import { recordLiveRoleGrant, forgetLiveRoleGrant, cleanupLeftoverLiveRoles } from './live-role-grants.js';
 import { attachGoLiveFilters, goLivePasses } from './stream-alert-filters.js';
 import { dropBlockedSubscriptions } from './streamer-blocklist.js';
-import { subscriptionsByOwner } from './feeds/fanout.js';
+import { subscriptionsByOwner, onlyGuilds } from './feeds/fanout.js';
 import { recordGoLive, noteLiveDetected, liveDetection, goLivePosted, isLateRepost, goLiveCatchUp, COOLDOWN_NOTE, CATCHUP_NOTE } from './feeds/latency-ledger.js';
 import { createReannounceCooldowns, RESTART_BYPASS_WINDOW_MS } from './feeds/reannounce-cooldown.js';
 
@@ -1105,10 +1105,12 @@ async function fetchDetailsWithRetry(api, streamer, tries = 6, gapMs = 3000) {
  * database connections, and the pool ran out on every go-live and go-offline.
  *
  * @param {string|number} streamerId  streamers.streamer_id
- * @param {{forceLive?: boolean}} [options]  forceLive: EventSub confirmed this streamer is ONLINE,
- *   so trust it over Helix's laggy isLive check (used for stream.online; false for stream.offline).
+ * @param {{forceLive?: boolean, guildIds?: string[]|null}} [options]  forceLive: EventSub confirmed this streamer is
+ *   ONLINE, so trust it over Helix's laggy isLive check (used for stream.online; false for stream.offline).
+ *   guildIds: only these servers (core/feeds/announce-now.js: a subscription just created there, e.g. by auto-track
+ *   seconds after the push had already read the streamer's subscriptions). Default: every server.
  */
-async function checkStreamerNow(streamerId, { forceLive = false } = {}) {
+async function checkStreamerNow(streamerId, { forceLive = false, guildIds = null } = {}) {
     const id = String(streamerId);
     // botManager.clients holds every bot INCLUDING the default one (keyed 'default').
     // allClientValues: bots in custom-bot workers too (reliability phase 3), as REST clients here
@@ -1121,10 +1123,12 @@ async function checkStreamerNow(streamerId, { forceLive = false } = {}) {
     }
     try {
         // One read for every server that tracks this streamer, whichever bot owns it (core/feeds/fanout.js).
-        const { subscriptions, teamsMap, guildsMap } = await loadStreamContext(null, { onlyStreamerIds: new Set([id]) });
+        const loaded = await loadStreamContext(null, { onlyStreamerIds: new Set([id]) });
+        const { teamsMap, guildsMap } = loaded;
+        const subscriptions = onlyGuilds(loaded.subscriptions, guildIds);
         if (!subscriptions.length) return;
-        const guildIds = [...new Set(subscriptions.map(s => String(s.guild_id)))];
-        const [mapRows] = await pool.query('SELECT guild_id, bot_id FROM guild_bot_mapping WHERE guild_id IN (?)', [guildIds]);
+        const subGuildIds = [...new Set(subscriptions.map(s => String(s.guild_id)))];
+        const [mapRows] = await pool.query('SELECT guild_id, bot_id FROM guild_bot_mapping WHERE guild_id IN (?)', [subGuildIds]);
         const mapping = new Map(mapRows.map(r => [String(r.guild_id), String(r.bot_id)]));
 
         const roleOperationsByGuild = new Map();

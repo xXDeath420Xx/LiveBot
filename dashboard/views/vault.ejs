@@ -155,6 +155,17 @@
         .card-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
         .btn-primary { box-shadow: none !important; transform: none !important; }
         .progress-fill { background: var(--cf-accent) !important; }
+        .progress-fill.done { background: var(--cf-success) !important; }
+
+        /* Upload links for outsiders (owner only) */
+        .inbound-hint { font-size: 0.8rem; color: var(--text-muted); line-height: 1.5; margin-bottom: 1rem; }
+        .grid-2.inbound-form { row-gap: 0; }
+        label.check.check-plain { background: color-mix(in srgb, var(--cf-text) 2%, transparent); border-color: var(--border-color); }
+        label.check.check-plain input { accent-color: var(--cf-accent); }
+        .inbound-actions { margin: 0.9rem 0 1rem; }
+        label.field em.field-hint { display: block; font-style: normal; font-size: 0.72rem; color: var(--text-muted); margin-top: 0.35rem; }
+        .inbound-note { font-size: 0.75rem; color: var(--text-secondary); margin-bottom: 0.6rem; }
+        .inbound-sub { font-size: 0.72rem; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.04em; margin: 1.5rem 0 0.5rem; }
     </style>
 </head>
 <body>
@@ -240,6 +251,72 @@
                 <div id="file-list"><div class="empty">Loading...</div></div>
             </div>
         </div>
+
+        <% if (locals.isOwner) {
+            const _GiB = 1024 * 1024 * 1024;
+            const _ib = locals.inboundConfig || { areaBytes: 500 * _GiB, defaultLinkBytes: 300 * _GiB };
+            const _areaGiB = Math.floor(_ib.areaBytes / _GiB);
+        %>
+        <!-- Send to my PC (owner only): upload links for people outside the vault -->
+        <div class="card" id="inbound-card">
+            <div class="card-header">
+                <div class="card-title"><i class="fas fa-desktop"></i> Send to my PC</div>
+                <div class="quota">
+                    <span id="inbound-receiver">-</span>
+                    <div class="quota-bar"><div class="quota-fill" id="inbound-fill"></div></div>
+                </div>
+            </div>
+            <div class="card-body">
+                <p class="inbound-hint">
+                    Upload links for someone without vault access. What they send is written straight to the vault
+                    folder on your PC and never kept here. Uploads pause while the PC is off or you are live, and carry on afterwards.
+                </p>
+
+                <div class="grid-2 inbound-form">
+                    <label class="field">
+                        <span>Title the sender sees</span>
+                        <input class="input" id="inbound-label" maxlength="120" placeholder="e.g. Footage for Dylan" aria-describedby="inbound-label-hint">
+                        <em class="field-hint" id="inbound-label-hint">Shown on the upload page, and used as the folder name on your PC.</em>
+                    </label>
+                    <label class="field">
+                        <span>Size limit in GB, all files together (max <%= _areaGiB %>)</span>
+                        <input class="input" id="inbound-max" type="number" min="1" max="<%= _areaGiB %>" step="1" value="<%= Math.min(_areaGiB, Math.round(_ib.defaultLinkBytes / _GiB)) %>">
+                    </label>
+                    <label class="field">
+                        <span>Expires after</span>
+                        <select class="input" id="inbound-days">
+                            <option value="1">1 day</option>
+                            <option value="3">3 days</option>
+                            <option value="7" selected>7 days</option>
+                            <option value="14">14 days</option>
+                            <option value="30">30 days</option>
+                        </select>
+                    </label>
+                    <label class="field">
+                        <span>Password (optional)</span>
+                        <input class="input" id="inbound-password" type="text" autocomplete="off" placeholder="Leave blank for none">
+                    </label>
+                </div>
+                <label class="check check-plain">
+                    <input type="checkbox" id="inbound-one">
+                    <span>
+                        <strong>One file only</strong>
+                        <em>The link takes no new file once one has started. That one can still finish.</em>
+                    </span>
+                </label>
+                <div class="inbound-actions">
+                    <button class="btn btn-primary" id="inbound-create"><i class="fas fa-link"></i> Create upload link</button>
+                </div>
+                <div id="inbound-result" style="display:none;"></div>
+
+                <div class="inbound-sub">Upload links</div>
+                <div id="inbound-links"><div class="empty">Loading...</div></div>
+
+                <div class="inbound-sub">Received</div>
+                <div id="inbound-uploads"><div class="empty">Loading...</div></div>
+            </div>
+        </div>
+        <% } %>
 
         <div class="grid-2">
             <!-- Members -->
@@ -790,7 +867,10 @@
         link_create: 'created a share link for',
         link_revoke: 'revoked a share link', share_download: 'downloaded via share link',
         share_password_fail: 'failed the password on', denied: 'was denied access to',
-        member_add: 'added a member', member_remove: 'removed a member'
+        member_add: 'added a member', member_remove: 'removed a member',
+        inbound_link_create: 'created', inbound_link_revoke: 'revoked',
+        inbound_start: 'started sending', inbound_done: 'sent',
+        inbound_password_fail: 'failed the password on', inbound_stop: 'stopped'
     };
     const DOWNLOAD_ACTIONS = new Set(['download', 'share_download']);
 
@@ -1045,6 +1125,179 @@
         };
     }
 
+<% if (locals.isOwner) { %>
+    // -----------------------------------------------------------------------
+    // Send to my PC (owner only): upload links and what came in through them.
+    // The files themselves stay on the PC; this only shows that they arrived.
+    // -----------------------------------------------------------------------
+
+    const INBOUND_STATE = {
+        uploading: ['uploading', 'pill-link'],
+        paused_offline: ['paused, PC offline', 'pill-soon'],
+        paused_live: ['paused while you are live', 'pill-soon'],
+        done: ['done', 'pill-keep'],
+        abandoned: ['abandoned', 'pill-keep']
+    };
+    const LINK_STATE = { expired: 'expired', files_used: 'used up', revoked: 'revoked' };
+    let inboundOpen = false;
+
+    function renderReceiver(r) {
+        const parts = [r.state === 'live' ? 'Paused, you are live' : r.state === 'online' ? 'PC online' : 'PC offline'];
+        if (r.folderBytes !== null) parts.push(fmt(r.folderBytes) + ' of ' + fmt(r.areaBytes) + ' used');
+        if (r.freeBytes !== null) parts.push(fmt(r.freeBytes) + ' free on the drive');
+        if (r.state !== 'online' && r.reportedAt) parts.push('last report ' + when(r.reportedAt));
+        document.getElementById('inbound-receiver').textContent = parts.join('  ·  ');
+        const pct = r.folderBytes !== null && r.areaBytes ? Math.min(100, (r.folderBytes / r.areaBytes) * 100) : 0;
+        const fill = document.getElementById('inbound-fill');
+        fill.style.width = pct.toFixed(1) + '%';
+        fill.classList.toggle('high', pct > 80);
+    }
+
+    function renderInboundLinks(links) {
+        const box = document.getElementById('inbound-links');
+        box.textContent = '';
+        if (!links.length) { box.appendChild(el('div', 'empty', 'No upload links yet.')); return; }
+        for (const l of links) {
+            const row = el('div', 'link-row' + (l.state === 'active' ? '' : ' dead'));
+            const left = el('div');
+            left.appendChild(el('div', null, l.label || 'Unlabelled'));
+            const parts = [l.state === 'active' ? 'expires in ' + untilLabel(l.expiresAt) : (LINK_STATE[l.state] || l.state)];
+            parts.push(fmt(l.usedBytes) + ' of ' + fmt(l.maxBytes) + ' used');
+            parts.push(l.maxFiles === 1 ? 'one file' : l.maxFiles ? l.filesStarted + ' / ' + l.maxFiles + ' files' : plural(l.filesStarted, 'file'));
+            if (l.hasPassword) parts.push('password');
+            const sub = el('div', null, parts.join('  ·  '));
+            sub.style.cssText = 'color:var(--text-muted);font-size:0.7rem;';
+            left.appendChild(sub);
+            row.appendChild(left);
+            // An expired link can still be finishing an upload; revoking it stops that too.
+            if (!l.revokedAt) {
+                const btn = el('button', 'btn btn-danger btn-sm', 'Revoke');
+                btn.onclick = async () => {
+                    if (!confirm('Revoke "' + (l.label || 'Unlabelled') + '"? An upload still in progress on it stops too.')) return;
+                    try {
+                        const out = await api('/vault/api/inbound/links/' + l.tokenHash + '/revoke', { method: 'POST' });
+                        toast(out && out.stopped ? 'Link revoked; ' + plural(out.stopped, 'upload') + ' stopped.' : 'Link revoked.');
+                    } catch (err) {
+                        toast(err.message, true);
+                    }
+                    refreshInbound();
+                };
+                row.appendChild(btn);
+            }
+            box.appendChild(row);
+        }
+    }
+
+    function renderInboundUploads(rows) {
+        const box = document.getElementById('inbound-uploads');
+        box.textContent = '';
+        inboundOpen = rows.some(u => u.state !== 'done' && u.state !== 'abandoned');
+        if (!rows.length) { box.appendChild(el('div', 'empty', 'Nothing received yet.')); return; }
+        for (const u of rows) {
+            const row = el('div', 'upload-row');
+            const top = el('div', 'upload-top');
+            top.appendChild(el('div', 'upload-name', u.finalName || u.name));
+            top.appendChild(el('div', 'upload-meta', u.state === 'done' ? fmt(u.size) : fmt(u.received) + ' / ' + fmt(u.size)));
+            row.appendChild(top);
+            const bar = el('div', 'progress-bar');
+            const fill = el('div', 'progress-fill' + (u.state === 'done' ? ' done' : ''));
+            fill.style.width = (u.size ? Math.min(100, (u.received / u.size) * 100) : 0).toFixed(1) + '%';
+            bar.appendChild(fill);
+            row.appendChild(bar);
+            const bits = ['via ' + (u.linkLabel || 'Unlabelled'), 'started ' + when(u.createdAt)];
+            if (u.state === 'done') bits.push('finished ' + when(u.completedAt), 'in ' + u.folder);
+            else bits.push('last activity ' + when(u.updatedAt));
+            const foot = el('div', 'upload-status', bits.join('  ·  '));
+            const [label, cls] = INBOUND_STATE[u.state] || [u.state, 'pill-keep'];
+            const pill = el('span', 'pill ' + cls, label);
+            pill.style.marginLeft = '0.5rem';
+            foot.appendChild(pill);
+            // Stop: the sender cannot go on, what arrived so far is deleted from the PC, and the space is free again.
+            if (u.state !== 'done' && u.state !== 'abandoned') {
+                const stop = el('button', 'btn btn-danger btn-sm', 'Stop');
+                stop.style.marginLeft = '0.5rem';
+                stop.onclick = async () => {
+                    if (!confirm('Stop "' + (u.finalName || u.name) + '"? The sender cannot continue it, and the part that arrived is deleted from your PC.')) return;
+                    stop.disabled = true;
+                    try {
+                        await api('/vault/api/inbound/uploads/' + u.uploadId + '/stop', { method: 'POST' });
+                        toast('Upload stopped.');
+                    } catch (err) {
+                        toast(err.message, true);
+                    }
+                    refreshInbound();
+                    loadAudit();
+                };
+                foot.appendChild(stop);
+            }
+            row.appendChild(foot);
+            box.appendChild(row);
+        }
+    }
+
+    async function refreshInbound() {
+        try {
+            const [links, ups] = await Promise.all([
+                api('/vault/api/inbound/links'),
+                api('/vault/api/inbound/uploads')
+            ]);
+            renderInboundLinks(links.links);
+            renderReceiver(ups.receiver);
+            renderInboundUploads(ups.uploads);
+        } catch (err) {
+            document.getElementById('inbound-receiver').textContent = 'Could not load: ' + err.message;
+        }
+    }
+
+    document.getElementById('inbound-create').onclick = async function () {
+        this.disabled = true;
+        try {
+            const out = await api('/vault/api/inbound/links', {
+                method: 'POST',
+                json: {
+                    label: document.getElementById('inbound-label').value.trim() || null,
+                    maxGiB: document.getElementById('inbound-max').value || null,
+                    days: document.getElementById('inbound-days').value,
+                    password: document.getElementById('inbound-password').value || null,
+                    maxFiles: document.getElementById('inbound-one').checked ? 1 : null
+                }
+            });
+            const box = document.getElementById('inbound-result');
+            box.textContent = '';
+            box.className = 'share-result';
+            box.style.display = 'block';
+            box.appendChild(el('div', null, 'Copy this now - it is not shown again.'));
+            box.appendChild(el('div', 'share-url', out.url));
+            // The PC had not reported its space, so the cap could not be checked yet; the start of each upload checks it.
+            if (out.note) box.appendChild(el('div', 'inbound-note', out.note));
+            const copy = el('button', 'btn btn-primary btn-sm');
+            copy.appendChild(el('i', 'fas fa-copy'));
+            copy.appendChild(document.createTextNode(' Copy link'));
+            copy.onclick = () => {
+                navigator.clipboard.writeText(out.url).then(
+                    () => toast('Copied.'),
+                    () => toast('Could not copy - select it by hand.', true));
+            };
+            box.appendChild(copy);
+            document.getElementById('inbound-label').value = '';
+            document.getElementById('inbound-password').value = '';
+            refreshInbound();
+            loadAudit();
+        } catch (err) {
+            toast(err.message, true);
+        } finally {
+            this.disabled = false;
+        }
+    };
+
+    // Every 15 s while something is coming in, otherwise every minute; never while the tab is hidden.
+    let inboundTick = 0;
+    setInterval(() => {
+        inboundTick++;
+        if (!document.hidden && (inboundOpen || inboundTick % 4 === 0)) refreshInbound();
+    }, 15000);
+    refreshInbound();
+<% } %>
     // -----------------------------------------------------------------------
     // Wiring
     // -----------------------------------------------------------------------

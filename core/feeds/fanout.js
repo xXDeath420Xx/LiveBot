@@ -58,3 +58,15 @@ export function subscriptionsByOwner(clients, subscriptions, mapping) {
     }
     return { byOwner, unowned };
 }
+
+/**
+ * Keep only the subscriptions in `guildIds` (a go-live check asked for by core/feeds/announce-now.js, for the servers
+ * where a subscription was just created). No list, or an empty one: every subscription, as before.
+ * @param {Array<{guild_id:string}>} subscriptions
+ * @param {Iterable<string>|null} guildIds
+ */
+export function onlyGuilds(subscriptions, guildIds) {
+    const want = guildIds ? new Set([...guildIds].map(String)) : null;
+    if (!want || !want.size) return subscriptions;
+    return subscriptions.filter(s => want.has(String(s.guild_id)));
+}

@@ -328,6 +328,7 @@ tests/wave-b-shared-bans.test.js
 tests/wave-b-attach.test.js
 tests/golive-reannounce-cooldown.test.js
 tests/golive-catchup.test.js
+tests/golive-autotrack-announce.test.js
 tests/wave-b-routes.test.js
 tests/wave-b-moderate.test.js
 tests/studio-web-following.test.js
@@ -388,3 +389,7 @@ tests/reaction-role-panel-embed.test.js
 tests/moderation-case-numbers.test.js
 tests/log-links.test.js
 tests/role-tools.test.js
+tests/vault-inbound-rules.test.js
+tests/vault-inbound-routes.test.js
+tests/vault-relay.test.js
+tests/vault-in-client.test.js
