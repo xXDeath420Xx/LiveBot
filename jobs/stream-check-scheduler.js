@@ -1,6 +1,7 @@
 import cron from 'node-cron';
 import logger from '../utils/logger.js';
-import { checkStreamers, performCycleSetup } from '../core/stream-manager.js';
+import { checkStreamers, checkStreamerNow, performCycleSetup } from '../core/stream-manager.js';
+import { startAnnounceNowHandler } from '../core/feeds/announce-now.js';
 import platformCache from '../utils/platformCache.js';
 
 let schedulerTask = null;
@@ -103,6 +104,14 @@ export function startStreamCheckScheduler(client) {
     });
 
     logger.info('[Stream Check Scheduler] Scheduler started (every 60 seconds)', { category: 'streams' });
+
+    // Subscriptions created while the streamer is live (auto-track, in this process or a custom-bot worker) are checked
+    // here at once instead of on this scheduler's next pass of their bot (core/feeds/announce-now.js). Served by the
+    // process that runs the scheduler, because the go-live pushes and these passes share its announcement state.
+    startAnnounceNowHandler(async (streamerId, guildIds) => {
+        logger.info(`[AnnounceNow] streamer ${streamerId} subscribed in ${guildIds.length} server(s) just now: targeted check`, { category: 'streams', guildIds });
+        await checkStreamerNow(streamerId, { guildIds });
+    }, { log: logger });
 }
 
 /**

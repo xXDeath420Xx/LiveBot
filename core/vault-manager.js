@@ -29,12 +29,11 @@ import fs from 'fs';
 import fsp from 'fs/promises';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { promisify } from 'util';
+import { hashPassword, verifyPassword } from './vault-password.js';
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const scrypt = promisify(crypto.scrypt);
 
 const REPO_ROOT = path.join(__dirname, '..');
 
@@ -564,22 +563,6 @@ export async function burnAfterDownload(file, ctx = {}) {
 // ---------------------------------------------------------------------------
 
 const hashToken = (token) => crypto.createHash('sha256').update(token).digest('hex');
-
-async function hashPassword(password) {
-    const salt = crypto.randomBytes(16);
-    const derived = await scrypt(password, salt, 32);
-    return `scrypt$${salt.toString('hex')}$${derived.toString('hex')}`;
-}
-
-async function verifyPassword(password, stored) {
-    try {
-        const [, saltHex, hashHex] = String(stored).split('$');
-        const derived = await scrypt(password, Buffer.from(saltHex, 'hex'), 32);
-        return crypto.timingSafeEqual(derived, Buffer.from(hashHex, 'hex'));
-    } catch {
-        return false;
-    }
-}
 
 export async function createShareLink({ fileId, createdBy, label, days, maxDownloads, password }) {
     const file = await getFile(fileId);

@@ -142,3 +142,4 @@ tests/retention-rollup-db.test.js
 tests/wave-g-db.test.js
 tests/wave-h-db.test.js
 tests/moderation-case-numbers-db.test.js
+tests/vault-inbound-db.test.js

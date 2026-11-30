@@ -118,6 +118,7 @@ import { startPermDrift } from './core/perm-drift.js';
 import { startStaleReviewCards } from './jobs/stale-review-cards.js';
 import { startRestoreDrill } from './jobs/restore-drill.js';
 import { startVoiceClone, stopVoiceClone } from './core/voice-clone/index.js';
+import { attachVaultRelay, stopVaultRelay } from './core/vault-relay/index.js';
 import { startCommandUsageRollup, stopCommandUsageRollup } from './jobs/command-usage-rollup.js';
 import { flush as flushCommandUsage } from './core/command-usage.js';
 import { startVCSoundScheduler, stopVCSoundScheduler } from './jobs/vc-sound-scheduler.js';
@@ -1376,6 +1377,10 @@ async function startSchedulersAndDashboard(client) {
   startRestoreDrill();   // monthly: newest backup restored into cert_restore_drill, compared, dropped (Loki RestoreDrillFailed)
   // Own voice (invite-only, core/voice-clone): its janitor and the loopback training API for the owner's PC (127.0.0.1:4650).
   startVoiceClone({ logger }).catch((err) => logger.warn('[Core] Own voice not started', { error: err?.message }));
+  // Vault send-to-my-PC uploads (core/vault-relay): the loopback relay between the dashboard and the owner's PC receiver
+  // (127.0.0.1:4652, only with VAULT_RELAY_TOKEN set). Here, not next to the highlights API in the stream bot's build():
+  // this process only, and it needs the bot for the owner's DMs. Never throws.
+  attachVaultRelay(client, { logger }).catch(() => {});
   // Web Push (core/web-push): each webhook alert in #server-alerts also reaches the owner's devices (fixed text, no content).
   import('./core/web-push/index.js').then(({ watchServerAlerts }) => watchServerAlerts(global.botManager?.getDefaultClient?.())).catch(() => {});
   // command_usage -> command_usage_daily (nightly 00:15 + today hourly), jobs/command-usage-rollup.js.
@@ -2086,6 +2091,7 @@ async function shutdown() {
     cleanupScheduler.stop();
     stopRetentionSweeper();
     stopVoiceClone();
+    stopVaultRelay();
     stopCommandUsageRollup();
     // Write any command uses still buffered (core/command-usage.js); never rejects.
     await flushCommandUsage();

@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>">
+<head>
+    <script>/* Anti-flash: the saved theme (signed in) or the footer switch's choice (signed out) before first paint. */(function () { try { var d = document.documentElement, t = localStorage.getItem('ui-theme'); if (<%= locals.userPrefs ? 'true' : 'false' %>) localStorage.setItem('ui-theme', d.getAttribute('data-theme') || 'dark'); else if (t && /^[a-z]{3,12}$/.test(t)) d.setAttribute('data-theme', t); } catch (e) {} })();</script>
+    <script>(function(){var d=document.documentElement,m=window.matchMedia?matchMedia('(prefers-color-scheme: light)'):null;function a(){if(d.getAttribute('data-theme')==='auto'||d.getAttribute('data-theme-mode')==='auto'){d.setAttribute('data-theme-mode','auto');d.setAttribute('data-theme',m&&m.matches?'light':'dark');}}a();if(m&&m.addEventListener)m.addEventListener('change',a);})();</script>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="darkreader-lock">
+    <meta name="robots" content="noindex, nofollow, noarchive">
+    <meta name="referrer" content="no-referrer">
+    <title>Send a file · CertiFried</title>
+    <link rel="icon" type="image/png" href="/images/CertiFried.png">
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
+    <link rel="stylesheet" href="/css/themes.css">
+    <link rel="stylesheet" href="/css/cf-ui.css">
+    <style>
+        *, *::before, *::after { margin: 0; padding: 0; box-sizing: border-box; }
+        [hidden] { display: none !important; }
+        body { background: var(--cf-bg); color: var(--cf-text); min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 16px; }
+        .panel { width: 100%; max-width: 520px; background: var(--cf-surface); border: 1px solid var(--cf-border); border-radius: var(--cf-radius-lg); padding: 24px; }
+        .head { text-align: center; }
+        .brand { display: inline-flex; align-items: center; gap: 8px; min-height: 40px; margin-bottom: 20px; text-decoration: none; color: var(--cf-text); font-weight: 600; font-size: var(--cf-text-sm); }
+        .brand img { width: 28px; height: 28px; border-radius: 50%; border: 1px solid var(--cf-border-strong); }
+        .icon { width: 52px; height: 52px; margin: 0 auto 16px; border-radius: 12px; display: flex; align-items: center; justify-content: center; font-size: 1.3rem; background: var(--cf-surface-2); border: 1px solid var(--cf-border); color: var(--cf-text-2); }
+        .icon.bad { color: var(--cf-danger); border-color: color-mix(in srgb, var(--cf-danger) 35%, transparent); background: color-mix(in srgb, var(--cf-danger) 10%, transparent); }
+        h1 { font-size: var(--cf-text-lg); font-weight: 600; margin-bottom: 4px; overflow-wrap: anywhere; }
+        .sub { color: var(--cf-text-3); font-size: var(--cf-text-sm); line-height: 1.5; }
+        .meta { margin: 20px 0; padding: 4px 12px; background: var(--cf-surface-2); border: 1px solid var(--cf-border); border-radius: var(--cf-radius); }
+        .meta-row { display: flex; justify-content: space-between; gap: 12px; font-size: var(--cf-text-sm); padding: 8px 0; }
+        .meta-row + .meta-row { border-top: 1px solid var(--cf-border); }
+        .meta-label { color: var(--cf-text-3); }
+        .meta-value { font-weight: 500; text-align: right; overflow-wrap: anywhere; }
+        .drop { display: block; border: 1px dashed var(--cf-border-strong); border-radius: var(--cf-radius); padding: 28px 16px; text-align: center; cursor: pointer; color: var(--cf-text-2); font-size: var(--cf-text-sm); }
+        .drop:hover, .drop.over, .drop:focus-within { border-color: var(--cf-accent); color: var(--cf-text); }
+        .drop i { display: block; font-size: 1.4rem; margin-bottom: 8px; color: var(--cf-text-3); }
+        .drop strong { color: var(--cf-text); font-weight: 600; }
+        .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+        .resume { margin-top: 12px; display: flex; flex-direction: column; gap: 8px; }
+        .prog { margin-top: 16px; }   /* not .progress: cf-ui.css gives that a fixed 6px height */
+        .prog-top, .prog-meta { display: flex; justify-content: space-between; gap: 12px; font-size: var(--cf-text-sm); }
+        .prog-name { font-weight: 600; overflow-wrap: anywhere; min-width: 0; }
+        .prog-bytes, .prog-meta { color: var(--cf-text-3); white-space: nowrap; font-variant-numeric: tabular-nums; }
+        .prog-meta { font-size: var(--cf-text-xs); }
+        .bar { height: 6px; margin: 8px 0 6px; background: var(--cf-surface-2); border: 1px solid var(--cf-border); border-radius: 6px; overflow: hidden; }
+        .fill { height: 100%; width: 0; background: var(--cf-accent); transition: width 0.25s ease; }
+        .fill.done { background: var(--cf-success); }
+        .state { margin-top: 10px; font-size: var(--cf-text-sm); color: var(--cf-text-2); }
+        .files { list-style: none; margin-top: 12px; font-size: var(--cf-text-xs); color: var(--cf-text-3); }
+        .files li { display: flex; justify-content: space-between; gap: 12px; padding: 6px 0; border-top: 1px solid var(--cf-border); overflow-wrap: anywhere; }
+        .msg { margin-top: 12px; color: var(--cf-danger); font-size: var(--cf-text-sm); }
+        .msg:empty { display: none; }
+        .btn-block { width: 100%; min-height: 44px; }
+        .input { width: 100%; margin-bottom: 12px; text-align: center; }
+        .error { color: var(--cf-danger); font-size: var(--cf-text-sm); margin-bottom: 12px; }
+        .foot { margin-top: 20px; font-size: var(--cf-text-xs); color: var(--cf-text-3); line-height: 1.5; text-align: center; }
+    </style>
+</head>
+<body>
+    <%
+      const gone = state === 'notfound' || state === 'expired' || state === 'used';
+      const L = locals.link || null;
+      const expiresLabel = (L && L.expiresAt) ? new Date(L.expiresAt).toLocaleString('en-US', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'UTC' }) + ' UTC' : '';
+    %>
+    <main class="panel" id="vin" data-state="<%= state %>">
+        <div class="head">
+            <a href="/" class="brand">
+                <img src="/images/CertiFried.png" alt="">
+                <span>CertiFried</span>
+            </a>
+        </div>
+
+        <% if (gone) { %>
+            <div class="head">
+                <div class="icon bad" aria-hidden="true"><i class="fas fa-link-slash"></i></div>
+                <h1><%= state === 'expired' ? 'This link has expired' : state === 'used' ? 'This link has been used' : 'Link not found' %></h1>
+                <p class="sub">
+                    <% if (state === 'expired') { %>
+                        Upload links are time-limited. Ask whoever sent it for a new one.
+                    <% } else if (state === 'used') { %>
+                        It allowed a set number of files and they have all been sent.
+                    <% } else { %>
+                        It may have been revoked. Ask whoever sent it for a new one.
+                    <% } %>
+                </p>
+            </div>
+        <% } else if (state === 'locked') { %>
+            <div class="head">
+                <div class="icon" aria-hidden="true"><i class="fas fa-lock"></i></div>
+                <h1>Password required</h1>
+                <p class="sub">This upload link is protected. Enter the password you were given.</p>
+                <form method="POST" action="<%= unlockUrl %>" style="margin-top:1.5rem;">
+                    <% if (error) { %><div class="error" role="alert"><%= error %></div><% } %>
+                    <input class="input form-control" type="password" name="password" placeholder="Password" aria-label="Password" autofocus required autocomplete="off">
+                    <button class="btn btn-primary btn-lg btn-block" type="submit">Unlock</button>
+                </form>
+            </div>
+        <% } else { %>
+            <div class="head">
+                <div class="icon" aria-hidden="true"><i class="fas fa-file-arrow-up"></i></div>
+                <h1><%= L.label || 'Send a file' %></h1>
+                <p class="sub">
+                    <% if (L.mode === 'resume') { %>
+                        This link takes no new files, but an upload you already started can still finish. Pick the same file again to continue.
+                    <% } else { %>
+                        Pick the <%= L.maxFiles === 1 ? 'file' : 'files' %> to send. A large upload can take hours; if it stops, it carries on from where it got to.
+                    <% } %>
+                </p>
+            </div>
+
+            <div class="meta">
+                <% if (L.mode !== 'resume') { %>
+                <div class="meta-row">
+                    <span class="meta-label">Room left</span>
+                    <span class="meta-value"><%= L.remainingLabel %> of <%= L.maxBytesLabel %></span>
+                </div>
+                <div class="meta-row">
+                    <span class="meta-label">Files</span>
+                    <span class="meta-value"><%= L.maxFiles === 1 ? 'One' : (L.maxFiles ? L.maxFiles : 'Any number') %></span>
+                </div>
+                <% } %>
+                <div class="meta-row">
+                    <span class="meta-label"><%= L.mode === 'resume' && new Date(L.expiresAt) <= new Date() ? 'Link expired' : 'Link expires' %></span>
+                    <span class="meta-value"><time datetime="<%= L.expiresAt %>" data-local-time><%= expiresLabel %></time></span>
+                </div>
+            </div>
+
+            <label class="drop" id="vin-drop" for="vin-file">
+                <i class="fas fa-arrow-up-from-bracket" aria-hidden="true"></i>
+                <strong><%= L.maxFiles === 1 ? 'Choose a file' : 'Choose files' %></strong> or drop <%= L.maxFiles === 1 ? 'it' : 'them' %> here
+                <input type="file" id="vin-file" class="sr-only"<%= L.maxFiles === 1 ? '' : ' multiple' %>>
+            </label>
+
+            <div class="resume" id="vin-resume" hidden>
+                <button class="btn btn-primary btn-lg btn-block" type="button" id="vin-resume-btn"></button>
+            </div>
+
+            <div class="prog" id="vin-progress" hidden>
+                <div class="prog-top">
+                    <span class="prog-name" id="vin-name"></span>
+                    <span class="prog-bytes" id="vin-bytes"></span>
+                </div>
+                <div class="bar" id="vin-bar" role="progressbar" aria-labelledby="vin-name" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+                    <div class="fill" id="vin-fill"></div>
+                </div>
+                <div class="prog-meta">
+                    <span id="vin-speed"></span>
+                    <span id="vin-eta"></span>
+                </div>
+                <div class="state" id="vin-state" role="status" aria-live="polite" data-state="idle"></div>
+            </div>
+
+            <ul class="files" id="vin-files" aria-label="Files"></ul>
+            <div class="msg" id="vin-msg" role="alert"></div>
+
+            <noscript><p class="msg">This page needs JavaScript to send files.</p></noscript>
+            <script type="application/json" id="vin-config"><%- (JSON.stringify(config) ?? 'null').replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) %></script>
+            <script type="module" src="/js/vault-in.js"></script>
+        <% } %>
+
+        <p class="foot">
+            Sent privately through CertiFried. Files go straight to the recipient's computer and are not kept on the server.<br>
+            Don't forward this link: it works for anyone who has it.
+        </p>
+    </main>
+    <script>
+        // Expiry in the visitor's own time zone.
+        document.querySelectorAll('time[data-local-time]').forEach(function (t) {
+            var d = new Date(t.getAttribute('datetime'));
+            if (!isNaN(d)) t.textContent = d.toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
+        });
+    </script>
+</body>
+</html>

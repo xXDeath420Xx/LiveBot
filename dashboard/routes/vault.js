@@ -25,6 +25,7 @@ import fsp from 'fs/promises';
 import rateLimit from 'express-rate-limit';
 import logger from '../../utils/logger.js';
 import vault from '../../core/vault-manager.js';
+import { inbound } from '../../core/vault-inbound.js';
 
 const router = express.Router();
 
@@ -78,12 +79,16 @@ async function requireMemberApi(req, res, next) {
  * isSuperAdmin() is a network-wide grant and utils/constants.js hardcodes a second id into it.
  * That made "only the vault owner can change the member list" false in practice, and on
  * 2026-09-07 the second super-admin used it to remove the owner from his own vault. Who can
- * open this vault is the owner's call and nobody else's.
+ * open this vault is the owner's call and nobody else's. The same gate guards the owner's
+ * "Send to my PC" links (routes/vault-inbound.js), with its own refusal text.
  */
-function requireOwner(req, res, next) {
-    if (req.user && vault.isOwnerId(req.user.id)) return next();
-    return res.status(403).json({ error: 'Only the vault owner can change the member list.' });
+function ownerOnly(message) {
+    return function requireVaultOwner(req, res, next) {
+        if (req.user && vault.isOwnerId(req.user.id)) return next();
+        return res.status(403).json({ error: message });
+    };
 }
+const requireOwner = ownerOnly('Only the vault owner can change the member list.');
 
 // ---------------------------------------------------------------------------
 // Limiters
@@ -234,9 +239,13 @@ async function sendFile(req, res, file, onFinish) {
 router.get('/vault', requireMemberPage, async (req, res) => {
     try {
         res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+        const isOwner = vault.isOwnerId(req.user.id);
+        const ib = inbound();
         res.render('vault', {
             user: req.user,
-            isOwner: vault.isOwnerId(req.user.id),
+            isOwner,
+            // The "Send to my PC" form's limits (owner only; routes/vault-inbound.js enforces them).
+            inboundConfig: isOwner ? { areaBytes: ib.areaBytes, defaultLinkBytes: ib.defaultLinkBytes } : null,
             config: {
                 maxFileBytes: vault.CONFIG.maxFileBytes,
                 maxTotalBytes: vault.CONFIG.maxTotalBytes,
@@ -671,5 +680,8 @@ router.get('/vault/s/:token/download', shareLimiter, async (req, res) => {
         res.status(500).send('Download failed.');
     }
 });
+
+// The gates and request helpers, for routes/vault-inbound.js (the owner's "Send to my PC" links).
+export { requireMemberApi, requireMemberPage, requireOwner, ownerOnly, clientIp, auditCtx };
 
 export default router;

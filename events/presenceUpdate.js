@@ -8,6 +8,7 @@ import { syncLinkedPlatforms } from '../core/streamer-sync.js';
 import { findBlockedStreamer, isDiscordUserBlocked } from '../core/streamer-blocklist.js';
 import { normalizeAutoTrackConfig, streamingActivity, parseYouTubeStreamUrl, twitchSkipScope } from '../core/auto-track-rules.js';
 import { autoTrackYouTube, sweepLinkedKick, grantStreamerRoleIfEnabled } from '../core/auto-track-platforms.js';
+import { requestAnnounceNow } from '../core/feeds/announce-now.js';
 
 // Track recently auto-registered streamers to avoid spamming DB lookups
 const recentlyChecked = new Map(); // `${guildId}:${userId}` -> timestamp
@@ -430,6 +431,11 @@ async function autoRegisterTwitch(oldPresence, newPresence) {
             guildId, streamerId, twitchUsername, category: 'streams'
         });
 
+        // The member is streaming right now, and a go-live push that arrived before this subscription existed has
+        // already posted everywhere else without this server: have it checked now, not on the scheduler's next pass of
+        // this server's bot, up to 3 min later (core/feeds/announce-now.js; incident 2026-11-29, lunamaria369 in TMC).
+        requestAnnounceNow(streamerId, [guildId]);
+
         // Give the server's "Streamer" role (first unmanaged role whose name contains "Streamer"), unless the
         // mapping turned that off (grant_streamer_role = 0, migration 517). Never throws.
         await grantStreamerRoleIfEnabled(newPresence.guild, member, matchingConfig, 'Twitch');
@@ -457,6 +463,7 @@ async function autoRegisterTwitch(oldPresence, newPresence) {
             logger.info(`[AutoTrack] Cross-pollinated streamer ${twitchUsername} to ${crossAdded.length} additional guild(s)`, {
                 guildId, streamerId, twitchUsername, additionalGuilds: crossAdded.map(g => g.guildId), category: 'streams'
             });
+            requestAnnounceNow(streamerId, crossAdded.map(g => g.guildId));   // same reason, the servers it was added to
         }
     } catch (error) {
         logger.error('[AutoTrack] Error in auto-register streamer:', { error: error.message, category: 'streams' });
