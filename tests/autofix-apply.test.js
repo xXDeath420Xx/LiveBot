@@ -182,7 +182,7 @@ test('happy path: steps run in order and the row ends shipped', async () => {
         /^run git -C \/scratch\/autofix-7 cherry-pick a{40}$/,
         /^mkdir \/locks\/agent-ship.lock$/, /^write \/locks\/agent-ship.lock\/owner$/,
         /^symlink \/scratch\/autofix-7\/node_modules$/,
-        /^run node --test --test-force-exit --test-timeout=60000 tests\/a.test.js tests\/b.test.mjs$/,
+        /^run node --import \/\S+\/tests\/fixtures\/flush-before-exit\.js --test --test-force-exit --test-timeout=60000 tests\/a.test.js tests\/b.test.mjs$/,
         /^run git -C \/scratch\/autofix-7 fetch -q origin main$/, /^run git -C \/scratch\/autofix-7 rebase d{40}$/,
         /^run bash scripts\/internal-git\/scan-check.sh \/gl\/gitleaks$/,
         /^run node --experimental-vm-modules --no-warnings scripts\/publish\/syntax-check.mjs \.$/,

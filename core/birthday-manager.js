@@ -8,25 +8,36 @@ import {
   upcomingCardsDue, daysUntilBirthday, signingLine, CARD_LEAD_DAYS,
 } from './birthday-helpers.js';
 import { themeColor } from './guild-theme.js';
+import { buildValues, render } from './template-resolver.js';
 import { awardAchievement } from './achievement-hooks.js';
 
 /**
  * Birthday Manager - Handles birthday tracking and announcements
  */
 /**
- * The birthday announcement text: the server's message (dashboard "Birthday message") with {user}
- * (a mention), {username}, {server} and {age} filled in, or the default. When the age is known and
- * the message does not use {age}, the "Turning N today" line is added under it.
+ * The birthday announcement text: the server's message (dashboard "Birthday message") rendered with
+ * the shared placeholder resolver (core/template-resolver.js), so every spelling the bot accepts
+ * elsewhere works here too: {user} and {mention} both mention the member (birthdays have always
+ * read bare {user} as a mention), {user.mention}, {user.display}, {server} / {server.name},
+ * {server.members}, {random:1-6}, {choice:a|b}. Birthday extras: {username} is the member's display
+ * name and {age} their new age. Empty message: the default. When the age is known and the message
+ * does not use {age}, the "Turning N today" line is added under it. Pass the real member and guild
+ * when you have them; userId/name/server alone are enough for the basics.
  */
-export function birthdayText(template, { userId, name, server, age }) {
+export function birthdayText(template, { userId, name, server, age, member = null, guild = null }) {
   const own = String(template || '').trim();
-  const ageLine = age !== null && age !== undefined ? `\n🎂 Turning **${age}** today!` : '';
+  const known = age !== null && age !== undefined;
+  const ageLine = known ? `\n🎂 Turning **${age}** today!` : '';
   if (!own) return `Join us in wishing <@${userId}> a very happy birthday!${ageLine}`;
-  const text = own
-    .replaceAll('{user}', () => `<@${userId}>`)
-    .replaceAll('{username}', () => String(name ?? ''))
-    .replaceAll('{server}', () => String(server ?? ''))
-    .replaceAll('{age}', () => (age !== null && age !== undefined ? String(age) : ''));
+  const user = member?.user ?? { id: String(userId), username: String(name ?? ''), displayName: String(name ?? '') };
+  const values = buildValues({
+    user,
+    member,
+    guild: guild ?? { id: '', name: String(server ?? '') },
+    legacyUser: 'mention',
+    extra: { username: String(name ?? ''), age: known ? String(age) : '' },
+  });
+  const text = render(own, values);
   return (own.includes('{age}') ? text : text + ageLine).slice(0, 4096);
 }
 
@@ -248,7 +259,7 @@ class BirthdayManager {
       // Create birthday embed
       const embed = new EmbedBuilder()
         .setTitle(`Happy Birthday ${member.displayName}!`)
-        .setDescription(birthdayText(config.message_template, { userId, name: member.displayName, server: guild.name, age }))
+        .setDescription(birthdayText(config.message_template, { userId, name: member.displayName, server: guild.name, age, member, guild }))
         .setColor('#FF69B4')
         .setThumbnail(member.user.displayAvatarURL({ extension: 'png', size: 256 }))
         .setFooter({ text: `${guild.name} • Birthday Celebration` })
