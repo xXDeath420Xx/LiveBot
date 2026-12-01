@@ -76,6 +76,15 @@ export function parseSlowEntry(text) {
     };
 }
 
+/**
+ * mysqldump's full-table reads (SELECT with the 40001 SQL_NO_CACHE hint, whole table): the nightly restic stage and the
+ * weekly db-backup.sh dump. They are slow by design, so the report counts them apart instead of ranking them
+ * above the app's own slow queries (on 2026-11-30 they were 43 of the 47 logged).
+ */
+export function isBackupDump(sql) {
+    return /^\s*SELECT\s+\/\*!40001\s+SQL_NO_CACHE\s*\*\//i.test(String(sql ?? ''));
+}
+
 /** Group parsed slow entries by (schema, digest); rank by total time. */
 export function topSlowQueries(entries, n = 10) {
     const groups = new Map();
@@ -156,7 +165,8 @@ export function buildEmbed(r, { now = new Date() } = {}) {
     else {
         const top = r.slow?.top ?? [];
         const lines = top.map((q, i) => `${i + 1}. ${q.count}× ${q.totalTime.toFixed(1)} s (max ${q.maxTime.toFixed(2)} s) \`${truncate(q.digest.replace(/`/g, ''), 62)}\``);
-        add(`Slow queries (MariaDB, 7 d): ${r.slow?.entries ?? 0} logged`, lines.length ? lines : 'none over 1 s');
+        const dumps = r.slow?.dumps ? ` (+${r.slow.dumps} backup-dump reads, not listed)` : '';
+        add(`Slow queries (MariaDB, 7 d): ${r.slow?.entries ?? 0} logged${dumps}`, lines.length ? lines : 'none over 1 s');
     }
 
     // disk
@@ -177,7 +187,18 @@ export function buildEmbed(r, { now = new Date() } = {}) {
 
     // backups
     if (r.backups?.error) { bump('warn'); add('Backups', unavailable(r.backups)); } else {
+        const age = (h) => (h < 48 ? `${Math.round(h)} h` : `${Math.round(h / 24)} d`);
+        const day = (ms) => new Date(ms).toISOString().slice(0, 16).replace('T', ' ') + ' UTC';
         const lines = (r.backups?.units ?? []).map((u) => {
+            // No result since boot: systemd keeps a service's last result only until a reboot, but the timer's
+            // last trigger survives (Persistent=). Within maxAgeH that is a run whose result was lost, not a miss;
+            // a timer that has never fired but is due within maxAgeH is a new job, not a failure.
+            if (u.result == null && u.lastTriggerH != null && (!u.maxAgeH || u.lastTriggerH <= u.maxAgeH)) {
+                return `ℹ️ ${u.label}: last started ${age(u.lastTriggerH)} ago (result not kept across the reboot)${u.nextRunMs ? `, next ${day(u.nextRunMs)}` : ''}`;
+            }
+            if (u.result == null && u.lastTriggerH == null && u.nextRunMs && (!u.maxAgeH || u.nextRunMs - now.getTime() <= u.maxAgeH * 3600_000)) {
+                return `⏳ ${u.label}: first run due ${day(u.nextRunMs)}`;
+            }
             const ok = u.result === 'success' && (u.status === 0 || u.status == null);
             const stale = u.maxAgeH && u.ageH != null && u.ageH > u.maxAgeH;
             if (!ok) bump('bad'); else if (stale) bump('warn');

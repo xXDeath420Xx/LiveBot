@@ -13,6 +13,12 @@ class MemoryMonitor {
         this.history = [];
         this.maxHistory = options.maxHistory || 60; // Keep 1 hour of history
         this.mapWatchers = new Map(); // Track Map sizes
+        // The heap climbs for the first minutes after boot while the bot loads (221 MB -> ~350 MB and flat).
+        // Keep those readings out of the growth history, or the boot reading becomes the baseline and every
+        // restart logs "Significant memory growth" once a minute for up to an hour.
+        this.warmupChecks = options.warmupChecks ?? 10;
+        this.checkCount = 0;
+        this.memoryUsage = options.memoryUsage || (() => process.memoryUsage());
     }
 
     /**
@@ -61,19 +67,22 @@ class MemoryMonitor {
      * Perform a memory check
      */
     check() {
-        const usage = process.memoryUsage();
+        const usage = this.memoryUsage();
         const heapUsedMB = Math.round(usage.heapUsed / 1024 / 1024);
         const heapTotalMB = Math.round(usage.heapTotal / 1024 / 1024);
         const rssMB = Math.round(usage.rss / 1024 / 1024);
         const externalMB = Math.round(usage.external / 1024 / 1024);
 
-        // Track history
-        this.history.push({
-            timestamp: Date.now(),
-            heapUsedMB,
-            heapTotalMB,
-            rssMB
-        });
+        // Track history (after warm-up only, see constructor)
+        this.checkCount++;
+        if (this.checkCount > this.warmupChecks) {
+            this.history.push({
+                timestamp: Date.now(),
+                heapUsedMB,
+                heapTotalMB,
+                rssMB
+            });
+        }
 
         // Trim history
         if (this.history.length > this.maxHistory) {

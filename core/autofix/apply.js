@@ -40,6 +40,7 @@ import { readFileSync } from 'node:fs';
 import * as nodeFs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { DEFAULT_BARE, DEFAULT_PROD_REPO, fixRef, inspectFix, refreshTrustedMain } from './git.js';
 import { sensitivePath } from './paths.js';
 import { isFilePath, isTestPath, MAX_FILES, MAX_TESTS } from './result.js';
@@ -57,7 +58,10 @@ export const SCAN_CHECK = 'scripts/internal-git/scan-check.sh';
 export const SYNTAX_ARGS = Object.freeze(['--experimental-vm-modules', '--no-warnings', 'scripts/publish/syntax-check.mjs', '.']);
 const LAND_HINT = "Run `scripts/deploy.sh doctor`; if CI is red, main is blocked until it's fixed or reverted";
 const PATCH_ID_MAX_BYTES = 16 * 1024 * 1024; // a diff cut short could hide a difference: refuse instead
-export const TEST_ARGS = Object.freeze(['--test', '--test-force-exit', '--test-timeout=60000']); // as CI runs them
+// The flush preload (tests/fixtures/flush-before-exit.js) by absolute path from this checkout, so it loads whatever the
+// test cwd is; without it --test-force-exit can drop a child's last results and a test can pass by vanishing.
+export const FLUSH_PRELOAD = fileURLToPath(new URL('../../tests/fixtures/flush-before-exit.js', import.meta.url));
+export const TEST_ARGS = Object.freeze(['--import', FLUSH_PRELOAD, '--test', '--test-force-exit', '--test-timeout=60000']); // as CI runs them
 
 const DAY_MS = 86_400_000;
 const TAIL_LINES = 20;

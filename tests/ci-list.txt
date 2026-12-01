@@ -1,6 +1,6 @@
 # Tests CI runs (.github/workflows/ci.yml): they need no MySQL, Redis or Discord.
 # Built 2026-11-19 by running each tests/**/*.test.js alone with no database reachable.
-# Add a test here once it passes that way: node --test --test-force-exit <file>
+# Add a test here once it passes that way: node --import ./tests/fixtures/flush-before-exit.js --test --test-force-exit <file>
 # The full suite (npm test) still needs a configured database.
 tests/accuracy-sub-pages.test.js
 tests/ai-memory.test.js
@@ -235,6 +235,7 @@ tests/google-revoke-cross-effect.test.js
 tests/stream-bot-wave4.test.js
 tests/logging-scrub-parity.test.js
 tests/weekly-health-report.test.js
+tests/flush-before-exit.test.js
 tests/turnstile.test.js
 tests/csp-report.test.js
 tests/edge-proxy.test.js

@@ -1,4 +1,4 @@
-# Internal CI on the private Forgejo (git.certifriedmultitool.com). Runs on every push.
+# Internal CI on the private Forgejo (git.certifriedmultitool.com). Runs on every branch push, not on tag pushes.
 # Runner: box-docker (rootless docker, node:22-bookworm, 4 CPUs, 6 GB). Jobs clone from Forgejo at $CF_FORGEJO
 # (host loopback via slirp4netns); a per-uid nft guard blocks every other local service.
 # The public GitHub repo keeps its own .github/workflows/ci.yml; Forgejo reads only this directory.
@@ -8,6 +8,11 @@ name: CI
 
 on:
   push:
+    # Branches only. deploy.sh promote pushes a prod-* tag for a sha that already passed CI. A tag push used to
+    # start a second, identical run on that sha; when a flaky test failed in it, the sha's "CI / *" statuses
+    # turned red after release (probe ci-main down, deploy.sh train refusing to promote; run 331, 2026-11-30).
+    # With only `branches` set, tag pushes do not trigger this workflow.
+    branches: ['**']
   workflow_dispatch:
 
 jobs:
@@ -60,7 +65,9 @@ jobs:
         run: node --experimental-vm-modules --no-warnings scripts/publish/syntax-check.mjs .
       - name: Tests (tests/ci-list.txt)
         working-directory: src
-        run: node --test --test-force-exit --test-timeout=60000 $(grep -v '^#' tests/ci-list.txt)
+        # The preload makes each test child flush its results before --test-force-exit ends it; without it, tests
+        # went missing from the totals at random and a cut-off report failed the job (tests/fixtures/flush-before-exit.js).
+        run: node --import ./tests/fixtures/flush-before-exit.js --test --test-force-exit --test-timeout=60000 $(grep -v '^#' tests/ci-list.txt)
 
   db:
     name: Database (MariaDB 11.8 from scratch, DB tests, boot test)

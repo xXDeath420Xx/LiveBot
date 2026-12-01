@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-    normalizeSql, parseSlowEntry, topSlowQueries, diskGrowth, ciPassRate, parseSystemdTimestamp,
+    normalizeSql, parseSlowEntry, topSlowQueries, isBackupDump, diskGrowth, ciPassRate, parseSystemdTimestamp,
     promVector, buildEmbed, clampEmbed, embedSize, formatBytes, formatSignedBytes, LIMITS,
 } from '../utils/weekly-health-report.js';
 
@@ -137,6 +137,33 @@ test('buildEmbed turns red on a failed backup or an expiring cert, and survives 
     const broken = buildEmbed(sampleReport({ slow: { error: 'Loki HTTP 503' }, ci: { error: 'no token' }, glitchtip: { error: 'docker: permission denied' } }));
     assert.match(broken.fields[0].value, /unavailable: Loki HTTP 503/);
     assert.ok(embedSize(broken) <= LIMITS.total);
+});
+
+test('backup dumps (mysqldump SQL_NO_CACHE reads) are told apart from app queries', () => {
+    assert.equal(isBackupDump('SELECT /*!40001 SQL_NO_CACHE */ `id`, `throne_username` FROM `throne_price_history`;'), true);
+    assert.equal(isBackupDump('SELECT id FROM throne_price_history WHERE id = 1'), false);
+    assert.equal(isBackupDump(null), false);
+    const e = buildEmbed(sampleReport({ slow: { entries: 4, dumps: 43, top: [] } }));
+    assert.match(e.fields[0].name, /4 logged \(\+43 backup-dump reads, not listed\)/);
+});
+
+test('a timer job with no result since the reboot is not reported as a failure', () => {
+    const now = new Date('2026-11-30T08:00:00Z');
+    const unit = (over) => ({ backups: { units: [{ label: 'restic test restore', result: null, status: 0, ageH: null, maxAgeH: 24 * 35, ...over }] } });
+    // ran on 21 Nov (timer stamp), result lost at the reboot: informational, embed stays green
+    const ran = buildEmbed(sampleReport(unit({ lastTriggerH: 219, nextRunMs: Date.parse('2026-12-02T13:00:00Z') })), { now });
+    assert.equal(ran.color, 0x2e7d32);
+    assert.match(ran.fields.find((f) => f.name === 'Backups').value, /ℹ️ restic test restore: last started 9 d ago \(result not kept across the reboot\), next 2026-12-02 13:00 UTC/);
+    // never fired, first run due within maxAgeH: pending, green
+    const due = buildEmbed(sampleReport(unit({ lastTriggerH: null, nextRunMs: Date.parse('2026-12-02T13:00:00Z') })), { now });
+    assert.equal(due.color, 0x2e7d32);
+    assert.match(due.fields.find((f) => f.name === 'Backups').value, /⏳ restic test restore: first run due 2026-12-02 13:00 UTC/);
+    // last trigger older than maxAgeH, or never fired and nothing scheduled: still red
+    for (const over of [{ lastTriggerH: 24 * 40, nextRunMs: null }, { lastTriggerH: null, nextRunMs: null }]) {
+        const bad = buildEmbed(sampleReport(unit(over)), { now });
+        assert.equal(bad.color, 0xc62828);
+        assert.match(bad.fields.find((f) => f.name === 'Backups').value, /❌ restic test restore: never ran/);
+    }
 });
 
 test('clampEmbed trims oversized embeds to 6000 characters', () => {

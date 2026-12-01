@@ -17,7 +17,7 @@ import os from 'node:os';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { redactText } from '../utils/error-tracking-scrub.js';
-import { parseSlowEntry, topSlowQueries, diskGrowth, ciPassRate, promVector, buildEmbed, parseSystemdTimestamp } from '../utils/weekly-health-report.js';
+import { parseSlowEntry, topSlowQueries, isBackupDump, diskGrowth, ciPassRate, promVector, buildEmbed, parseSystemdTimestamp } from '../utils/weekly-health-report.js';
 
 const run = promisify(execFile);
 const DAY = 86400_000;
@@ -97,8 +97,9 @@ async function promQuery(query) {
 
 async function slowQueries(now) {
     const lines = await lokiLines('{job="mariadb-slow"} |= "Query_time"', now - WEEK, now);
-    const entries = lines.map(parseSlowEntry).filter(Boolean);
-    return { entries: entries.length, top: topSlowQueries(entries, 10) };
+    const all = lines.map(parseSlowEntry).filter(Boolean);
+    const entries = all.filter((e) => !isBackupDump(e.sql));
+    return { entries: entries.length, dumps: all.length - entries.length, top: topSlowQueries(entries, 10) };
 }
 
 async function duBytes(dir) {
@@ -171,8 +172,16 @@ async function backups(now) {
         const s = await systemdShow(`${b.unit}.service`, ['Result', 'ExecMainStatus', 'ExecMainExitTimestamp', 'LoadState']);
         if (s.LoadState === 'not-found') { units.push({ ...b, result: 'unit not found' }); continue; }
         const exit = parseSystemdTimestamp(s.ExecMainExitTimestamp);
+        let timer = {};
+        if (!Number.isFinite(exit)) {   // no run since boot: ask the timer (its last trigger survives reboots)
+            try { timer = await systemdShow(`${b.unit}.timer`, ['LastTriggerUSec', 'NextElapseUSecRealtime']); } catch { timer = {}; }
+        }
+        const lastTrigger = parseSystemdTimestamp(timer.LastTriggerUSec);
+        const nextRun = parseSystemdTimestamp(timer.NextElapseUSecRealtime);
         units.push({
             ...b,
+            lastTriggerH: Number.isFinite(lastTrigger) ? (now - lastTrigger) / 3600_000 : null,
+            nextRunMs: Number.isFinite(nextRun) ? nextRun : null,
             result: Number.isFinite(exit) ? s.Result : null,
             status: s.ExecMainStatus === '' ? null : Number(s.ExecMainStatus),
             ageH: Number.isFinite(exit) ? (now - exit) / 3600_000 : null,

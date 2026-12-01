@@ -158,7 +158,7 @@
                 <div class="cf-row cf-row--stack">
                     <div class="cf-row-text">
                         <label class="cf-row-label" for="f-birthday-message_template">Birthday message</label>
-                        <p class="cf-row-desc" id="f-birthday-message_template-desc">Optional, up to 2000 characters. {user} mentions the member, {username} is their name, {server} is the server name and {age} their new age (when they saved a birth year). Leave it empty for the default message.</p>
+                        <p class="cf-row-desc" id="f-birthday-message_template-desc">Optional, up to 2000 characters. {user} or {mention} mentions the member, {username} is their name, {server} is the server name and {age} their new age (when they saved a birth year). Leave it empty for the default message.</p>
                     </div>
                     <div class="cf-row-control">
                         <textarea id="f-birthday-message_template" class="form-control" name="message_template" rows="3" maxlength="2000" aria-describedby="f-birthday-message_template-desc" placeholder="Happy birthday, {user}."><%= (birthdayConfig && birthdayConfig.message_template) ? birthdayConfig.message_template : '' %></textarea>
