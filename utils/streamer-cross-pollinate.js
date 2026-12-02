@@ -12,6 +12,18 @@ import pool from './db.js';
 import logger from './logger.js';
 import { getStreamEndDefaults } from '../core/stream-end-defaults.js';
 import { isStreamerIdBlocked } from '../core/streamer-blocklist.js';
+import { teamChannelMap, isTeamChannel } from './team-channel-guard.js';
+
+/** Team announcement channels of these guilds (utils/team-channel-guard.js). */
+async function teamChannelsFor(guildIds) {
+    if (!guildIds.length) return new Map();
+    const [rows] = await pool.execute(
+        `SELECT guild_id, announcement_channel_id, members_announcement_channel_id, subscribers_announcement_channel_id
+         FROM twitch_teams WHERE guild_id IN (${guildIds.map(() => '?').join(',')})`,
+        guildIds.map(String)
+    );
+    return teamChannelMap(rows);
+}
 
 /**
  * Cross-pollinate a streamer to all guilds they're a member of.
@@ -58,6 +70,9 @@ export async function crossPollinateStreamer(streamerId, discordUserId, originGu
 
         if (guildsWithAnnouncements.length === 0) return [];
 
+        // A server whose default channel is one of its Twitch team channels only announces that team there.
+        const teamChannels = await teamChannelsFor(guildsWithAnnouncements.map(g => g.guild_id));
+
         // Pull each target guild's auto-track role requirement so we don't bypass
         // role/level gates that would otherwise block this user from the opt-in.
         // A target guild with `guild_streamer_auto_track.role_id` set means
@@ -74,6 +89,10 @@ export async function crossPollinateStreamer(streamerId, discordUserId, originGu
 
         // Create subscriptions where they don't exist
         for (const guildConfig of guildsWithAnnouncements) {
+            if (isTeamChannel(teamChannels, guildConfig.guild_id, guildConfig.announcement_channel_id)) {
+                logger.debug(`[CrossPollinate] Skipping ${guildConfig.guild_id}: its default channel is a Twitch team channel`, { category: 'streams' });
+                continue;
+            }
             // If the target guild has a role gate, skip unless the user holds it.
             const requiredRoleId = roleGateByGuild.get(guildConfig.guild_id);
             if (requiredRoleId) {
@@ -193,6 +212,17 @@ export async function crossPollinateGuild(guildId, channelId) {
 
     if (!guild) {
         logger.warn(`[CrossPollinate:Guild] Guild ${guildId} not found in any bot client`, { category: 'streams' });
+        return { checked: 0, created: 0, details: [] };
+    }
+
+    // The new default channel is a Twitch team channel: only the team sync puts streamers there.
+    try {
+        if (isTeamChannel(await teamChannelsFor([guildId]), guildId, channelId)) {
+            logger.info(`[CrossPollinate:Guild] Skipped guild ${guildId}: its default channel is a Twitch team channel`, { category: 'streams', guildId });
+            return { checked: 0, created: 0, details: [] };
+        }
+    } catch (error) {
+        logger.error('[CrossPollinate:Guild] Could not read team channels, skipping', { error: error.message, guildId, category: 'streams' });
         return { checked: 0, created: 0, details: [] };
     }
 

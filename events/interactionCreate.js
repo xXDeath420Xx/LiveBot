@@ -1,6 +1,6 @@
 import { Events, Collection, EmbedBuilder, PermissionFlagsBits } from 'discord.js';
 import logger from '../utils/logger.js';
-import { shouldIgnoreGuild } from '../utils/custom-bot-check.js';
+import { shouldIgnoreGuild, customBotNameForGuild } from '../utils/custom-bot-check.js';
 import { sendLogEmbed, saveAuditLog } from '../core/log-manager.js';
 import { getButtonHandler, getSelectMenuHandler, getModalHandler } from '../interactions/handlerRegistry.js';
 import pool from '../utils/db.js';
@@ -161,13 +161,21 @@ export default {
     // Check if a custom bot is assigned to this guild
     // Only the default bot should ignore guilds with custom bots
     // Custom bots should always process their assigned guilds
-    if (interaction.client.isDefaultBot && interaction.guild && await shouldIgnoreGuild(interaction.guild.id)) {
+    // By guildId, not interaction.guild: the main bot is usually not a member of a custom bot's server, so
+    // interaction.guild is null there and the old check let the command run and crash (2026-12-01, /systems).
+    if (interaction.client.isDefaultBot && interaction.guildId && await shouldIgnoreGuild(interaction.guildId)) {
       console.log(`[INTERACTION] Ignoring guild ${interaction.guildId} - custom bot assigned`);
       // Reply so Discord doesn't show "interaction failed" if the user somehow
       // triggered the main bot's command instead of the custom bot's
       if (interaction.isRepliable() && !interaction.replied && !interaction.deferred) {
         try {
-          await interaction.reply({ content: 'This server uses a custom bot. Please use that bot\'s commands instead.', flags: 64 });
+          const botName = await customBotNameForGuild(interaction.guildId);
+          await interaction.reply({
+            content: botName
+              ? `This server uses its own bot, **${botName}**. Use ${botName}'s commands here instead.`
+              : 'This server uses a custom bot. Please use that bot\'s commands instead.',
+            flags: 64,
+          });
         } catch (_) { /* ignore - interaction may have expired */ }
       }
       return;

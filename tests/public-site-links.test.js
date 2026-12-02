@@ -8,6 +8,7 @@ import ejs from 'ejs';
 import { CATEGORIES, LEGAL_DOCS, STUDIO_FACTS, retentionText } from '../dashboard/content/legal/data-inventory.js';
 import * as spritePages from '../dashboard/services/sprites-pages.js';
 import { scheduleSharePage } from '../dashboard/services/schedule-share-page.js';
+import { COMPARE } from '../dashboard/content/compare/bots.js';
 
 /*
  * Public site pass (2026-11-19): every logged-out page outside the home page and the docs.
@@ -129,7 +130,7 @@ const item = { id: 1, schedule_id: 1, position: 1, title: 'A game', runner: 'som
 
 const PAGES = [
     ['/commands', 'commands-catalog', { user: null, catalog, categories: ['music'] }],
-    ['/compare', 'feature-matrix-tailwind', { user: null }],
+    ['/compare', 'feature-matrix-tailwind', { user: null, compare: COMPARE }],
     ['/status', 'status-tailwind', { user: null, stats: { guilds: 1, members: 2, uptime: 60, ping: 40 }, liveStreamers: [{ username: 'someone', display_name: 'someone', platform: 'twitch', allPlatforms: ['twitch'], profile_image_url: null }] }],
     ['/changelog', 'changelog-tailwind', { user: null, entries: [{ id: 1, title: 'first change', desc: 'Something', date: '2026-11-18' }] }],
     ['/donate', 'donate-tailwind', { user: null }],

@@ -9,6 +9,10 @@ const apMe = (guild && guild.members && guild.members.me) ? guild.members.me : n
 const apDefaultName = (apMe && apMe.user && (apMe.user.globalName || apMe.user.username)) || 'CertiFried MultiTool';
 const apDefaultAvatar = (apMe && apMe.user && typeof apMe.user.displayAvatarURL === 'function') ? apMe.user.displayAvatarURL({ size: 64 }) : '';
 const apBot = (typeof customBotInfo !== 'undefined' && customBotInfo) ? customBotInfo : null;
+// The bot's own profile in this server (core/bot-server-profile.js profileView), loaded by the manage route.
+const apSp = (typeof botServerProfile !== 'undefined' && botServerProfile) ? botServerProfile : {};
+const apSpBioMax = Number(apSp.bioMax) || 190;
+const apSpBotName = (apBot && apBot.bot_name) ? apBot.bot_name : apDefaultName;
 %>
 <style>
     .ap-remove .cf-row-control { align-items: flex-end; }
@@ -41,6 +45,18 @@ const apBot = (typeof customBotInfo !== 'undefined' && customBotInfo) ? customBo
     .ap-intro { margin: 0; font-size: var(--cf-text-sm); line-height: 1.55; color: var(--cf-text-2); }
     .ap-intro a { color: var(--cf-accent-fg); }
     .ap-intro strong { color: var(--cf-text); font-weight: 600; }
+    .ap-pcard { max-width: 22rem; min-width: 0; overflow: hidden; border: 1px solid var(--cf-border); border-radius: var(--cf-radius-lg); background: var(--cf-surface-2); }
+    .ap-pcard-banner { height: 6rem; background: var(--cf-surface-3) center / cover no-repeat; }
+    .ap-pcard-body { position: relative; padding: calc(var(--cf-4) + 1.5rem) var(--cf-4) var(--cf-4); }
+    .ap-pcard-av { position: absolute; top: -2.25rem; left: var(--cf-4); width: 4.5rem; height: 4.5rem; border-radius: 50%; overflow: hidden;
+        display: inline-flex; align-items: center; justify-content: center; background: var(--cf-surface-3); color: var(--cf-text-2);
+        border: 4px solid var(--cf-surface-2); box-sizing: border-box; }
+    .ap-pcard-av img { width: 100%; height: 100%; object-fit: cover; }
+    .ap-pcard-name { margin: 0; font-weight: 600; color: var(--cf-text); overflow-wrap: anywhere; }
+    .ap-pcard-bio { margin: var(--cf-2) 0 0; font-size: var(--cf-text-sm); color: var(--cf-text-2); white-space: pre-wrap; overflow-wrap: anywhere; }
+    .ap-pcard-bio:empty { display: none; }
+    .ap-count { margin: 4px 0 0; font-size: var(--cf-text-xs); color: var(--cf-text-3); font-variant-numeric: tabular-nums; text-align: right; }
+    .ap-count.is-over { color: var(--cf-danger); }
     @media (max-width: 640px) {
         .ap-secret > .btn { min-width: 44px; }
         .ap-remove .cf-row-control { align-items: stretch; }
@@ -148,6 +164,97 @@ const apBot = (typeof customBotInfo !== 'undefined' && customBotInfo) ? customBo
             <button type="reset" class="btn btn-secondary" id="apDiscard">Discard changes</button>
             <button type="submit" class="btn btn-primary">Save</button>
         </div>
+    </form>
+
+    <form class="ap-profile-form" id="apProfileForm" data-no-ajax novalidate autocomplete="off">
+        <section class="cf-section" aria-labelledby="ap-sprof-title">
+            <header class="cf-section-head">
+                <div>
+                    <h2 class="cf-section-title" id="ap-sprof-title">Profile in this server</h2>
+                    <p class="cf-section-desc">Give <%= apSpBotName %> its own avatar, banner and bio here. Other servers are not affected, and members see it on the bot's profile card in this server. The nickname above is part of the same profile. One change can be saved per minute.</p>
+                </div>
+            </header>
+            <div class="cf-rows">
+                <p class="cf-notice is-bad" id="apProfileError" role="alert" hidden></p>
+                <p class="cf-notice is-ok" id="apProfileOk" role="status" hidden></p>
+
+                <div class="cf-row cf-row--stack">
+                    <div class="ap-pcard" id="apProfilePreview"
+                         data-default-name="<%= apDefaultName %>" data-default-avatar="<%= apDefaultAvatar %>"
+                         data-avatar-url="<%= apSp.avatarUrl || '' %>" data-banner-url="<%= apSp.bannerUrl || '' %>"
+                         data-cooldown-ms="<%= Number(apSp.cooldownLeftMs) || 0 %>">
+                        <div class="ap-pcard-banner" id="apProfileBanner" aria-hidden="true"></div>
+                        <div class="ap-pcard-body">
+                            <span class="ap-pcard-av" id="apProfileAv" aria-hidden="true"><i class="fas fa-robot"></i></span>
+                            <p class="ap-pcard-name"><span id="apProfileName"><%= settings.bot_nickname || apDefaultName %></span> <span class="ap-msg-tag">APP</span></p>
+                            <p class="ap-pcard-bio" id="apProfileBio"><%= apSp.bio || '' %></p>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="cf-row">
+                    <div class="cf-row-text">
+                        <label class="cf-row-label" for="apSpAvatar">Server avatar</label>
+                        <p class="cf-row-desc" id="apSpAvatar-desc">A PNG, JPEG, GIF or WebP up to 8 MB. <%= apSp.hasServerAvatar ? 'This server currently has its own avatar for the bot.' : 'This server currently shows the bot\'s own avatar.' %> Animated images only work when Discord allows them for this bot.</p>
+                    </div>
+                    <div class="cf-row-control">
+                        <input id="apSpAvatar" class="form-control" type="file" name="avatar" accept="image/png,image/jpeg,image/gif,image/webp" aria-describedby="apSpAvatar-desc">
+                    </div>
+                </div>
+                <div class="cf-row cf-row--switch">
+                    <div class="cf-row-text">
+                        <label class="cf-row-label" for="apSpAvatarReset">Reset the avatar to the bot's own</label>
+                        <p class="cf-row-desc">Removes this server's avatar for the bot when you save.</p>
+                    </div>
+                    <div class="cf-row-control">
+                        <input class="cf-switch" role="switch" type="checkbox" id="apSpAvatarReset" name="reset_avatar">
+                    </div>
+                </div>
+
+                <div class="cf-row">
+                    <div class="cf-row-text">
+                        <label class="cf-row-label" for="apSpBanner">Server banner</label>
+                        <p class="cf-row-desc" id="apSpBanner-desc">A wide image shown at the top of the bot's profile card, up to 8 MB. <%= apSp.hasServerBanner ? 'This server currently has its own banner for the bot.' : 'This server currently has no banner for the bot.' %></p>
+                    </div>
+                    <div class="cf-row-control">
+                        <input id="apSpBanner" class="form-control" type="file" name="banner" accept="image/png,image/jpeg,image/gif,image/webp" aria-describedby="apSpBanner-desc">
+                    </div>
+                </div>
+                <div class="cf-row cf-row--switch">
+                    <div class="cf-row-text">
+                        <label class="cf-row-label" for="apSpBannerReset">Remove the banner</label>
+                        <p class="cf-row-desc">Removes this server's banner for the bot when you save.</p>
+                    </div>
+                    <div class="cf-row-control">
+                        <input class="cf-switch" role="switch" type="checkbox" id="apSpBannerReset" name="reset_banner">
+                    </div>
+                </div>
+
+                <div class="cf-row">
+                    <div class="cf-row-text">
+                        <label class="cf-row-label" for="apSpBio">Bio</label>
+                        <p class="cf-row-desc" id="apSpBio-desc">A short text on the bot's profile card in this server. Discord does not tell us the saved bio, so this shows the one last saved here.</p>
+                    </div>
+                    <div class="cf-row-control">
+                        <textarea id="apSpBio" class="form-control" name="bio" rows="3" aria-describedby="apSpBio-desc apSpBio-count"><%= apSp.bio || '' %></textarea>
+                        <p class="ap-count" id="apSpBio-count" aria-live="polite" data-max="<%= apSpBioMax %>">0 / <%= apSpBioMax %></p>
+                    </div>
+                </div>
+                <div class="cf-row cf-row--switch">
+                    <div class="cf-row-text">
+                        <label class="cf-row-label" for="apSpBioReset">Remove the bio</label>
+                        <p class="cf-row-desc">Clears the bio when you save.</p>
+                    </div>
+                    <div class="cf-row-control">
+                        <input class="cf-switch" role="switch" type="checkbox" id="apSpBioReset" name="reset_bio">
+                    </div>
+                </div>
+
+                <div class="cf-section-foot">
+                    <button type="submit" class="btn btn-primary" id="apProfileSave"><span>Save profile</span></button>
+                </div>
+            </div>
+        </section>
     </form>
 
     <% if (apBot) { %>
@@ -348,6 +455,107 @@ const apBot = (typeof customBotInfo !== 'undefined' && customBotInfo) ? customBo
     var apForm = document.querySelector('.ap-form');
     if (apForm) apForm.addEventListener('reset', function () { if (fileUrl) { URL.revokeObjectURL(fileUrl); fileUrl = null; } setTimeout(paintPreview, 0); });
     paintPreview();
+
+    // Profile in this server: live preview, then one multipart PUT to the bot-profile API.
+    (function () {
+        var form = document.getElementById('apProfileForm');
+        if (!form) return;
+        var card = document.getElementById('apProfilePreview');
+        var avEl = document.getElementById('apProfileAv'), bannerEl = document.getElementById('apProfileBanner');
+        var nameEl = document.getElementById('apProfileName'), bioEl = document.getElementById('apProfileBio');
+        var avIn = document.getElementById('apSpAvatar'), bnIn = document.getElementById('apSpBanner'), bioIn = document.getElementById('apSpBio');
+        var avRs = document.getElementById('apSpAvatarReset'), bnRs = document.getElementById('apSpBannerReset'), bioRs = document.getElementById('apSpBioReset');
+        var counter = document.getElementById('apSpBio-count'), saveBtn = document.getElementById('apProfileSave');
+        var errEl = document.getElementById('apProfileError'), okEl = document.getElementById('apProfileOk');
+        var nickIn = document.getElementById('f-appearance-bot_nickname');
+        var maxBio = Number(counter.dataset.max) || 190;
+        var cur = { avatar: card.dataset.avatarUrl || '', banner: card.dataset.bannerUrl || '' };
+        var urls = { avatar: null, banner: null };
+        var timer = null;
+
+        function blobFor(input, key) {
+            if (urls[key]) { URL.revokeObjectURL(urls[key]); urls[key] = null; }
+            if (input.files && input.files[0]) urls[key] = URL.createObjectURL(input.files[0]);
+        }
+        function setImg(host, src) {
+            host.replaceChildren();
+            if (src) {
+                var img = document.createElement('img');
+                img.alt = ''; img.referrerPolicy = 'no-referrer'; img.src = src;
+                img.addEventListener('error', function () { setImg(host, null); });
+                host.appendChild(img);
+            } else { var i = document.createElement('i'); i.className = 'fas fa-robot'; host.appendChild(i); }
+        }
+        function paint() {
+            var n = nickIn ? nickIn.value.trim() : '';
+            nameEl.textContent = (n && n.toLowerCase() !== 'reset') ? n : card.dataset.defaultName;
+            setImg(avEl, avRs.checked ? card.dataset.defaultAvatar : (urls.avatar || cur.avatar || card.dataset.defaultAvatar));
+            var bn = bnRs.checked ? '' : (urls.banner || cur.banner);
+            bannerEl.style.backgroundImage = bn ? 'url("' + bn.replace(/"/g, '%22') + '")' : '';
+            bioEl.textContent = bioRs.checked ? '' : bioIn.value;
+            var len = Array.from(bioIn.value).length;
+            counter.textContent = len + ' / ' + maxBio;
+            counter.classList.toggle('is-over', len > maxBio);
+            avIn.disabled = avRs.checked; bnIn.disabled = bnRs.checked; bioIn.disabled = bioRs.checked;
+        }
+        function show(el, text) { el.textContent = text; el.hidden = !text; }
+        function idle() { saveBtn.disabled = false; saveBtn.firstElementChild.textContent = 'Save profile'; }
+        function lockFor(ms) {
+            if (timer) clearInterval(timer);
+            var until = Date.now() + ms;
+            function tick() {
+                var left = Math.ceil((until - Date.now()) / 1000);
+                if (left <= 0) { clearInterval(timer); timer = null; idle(); return; }
+                saveBtn.disabled = true; saveBtn.firstElementChild.textContent = 'Save again in ' + left + 's';
+            }
+            tick();
+            if (until > Date.now()) timer = setInterval(tick, 1000);
+        }
+
+        avIn.addEventListener('change', function () { blobFor(avIn, 'avatar'); paint(); });
+        bnIn.addEventListener('change', function () { blobFor(bnIn, 'banner'); paint(); });
+        [bioIn, nickIn].forEach(function (el) { if (el) el.addEventListener('input', paint); });
+        [avRs, bnRs, bioRs].forEach(function (el) { el.addEventListener('change', paint); });
+        form.addEventListener('reset', function () { blobFor({ files: [] }, 'avatar'); blobFor({ files: [] }, 'banner'); setTimeout(paint, 0); });
+
+        form.addEventListener('submit', function (ev) {
+            ev.preventDefault();
+            show(errEl, ''); show(okEl, '');
+            if (Array.from(bioIn.value).length > maxBio) { show(errEl, 'The bio is longer than ' + maxBio + ' characters.'); return; }
+            var fd = new FormData();
+            if (!avRs.checked && avIn.files[0]) fd.append('avatar', avIn.files[0]);
+            if (!bnRs.checked && bnIn.files[0]) fd.append('banner', bnIn.files[0]);
+            if (avRs.checked) fd.append('reset_avatar', 'on');
+            if (bnRs.checked) fd.append('reset_banner', 'on');
+            if (bioRs.checked) fd.append('reset_bio', 'on'); else fd.append('bio', bioIn.value);
+            saveBtn.disabled = true; saveBtn.firstElementChild.textContent = 'Saving...';
+            fetch('/api/guilds/' + encodeURIComponent(guildId) + '/bot-profile', { method: 'PUT', body: fd, credentials: 'same-origin' })
+                .then(function (res) { return res.json().catch(function () { return { ok: false, error: 'Unexpected answer from the server.' }; }); })
+                .then(function (data) {
+                    if (!data.ok) {
+                        show(errEl, data.error || 'The profile could not be saved.');
+                        if (data.retryAfterSeconds) lockFor(data.retryAfterSeconds * 1000); else idle();
+                        return;
+                    }
+                    var p = data.profile || {};
+                    cur.avatar = p.avatarUrl || ''; cur.banner = p.bannerUrl || '';
+                    avIn.value = ''; bnIn.value = ''; blobFor(avIn, 'avatar'); blobFor(bnIn, 'banner');
+                    avRs.checked = false; bnRs.checked = false;
+                    if (bioRs.checked) { bioRs.checked = false; bioIn.value = ''; }
+                    paint();
+                    show(okEl, 'Profile saved. It can take a few seconds to show in Discord.');
+                    lockFor(60000);
+                })
+                .catch(function () {
+                    show(errEl, 'Could not reach the dashboard. Check your connection and try again.');
+                    idle();
+                });
+        });
+
+        paint();
+        var wait = Number(card.dataset.cooldownMs) || 0;
+        if (wait > 0) lockFor(wait);
+    })();
 
     // Token visibility toggle
     var toggleBtn = document.getElementById('toggle-token-visibility');

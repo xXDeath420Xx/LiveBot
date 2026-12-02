@@ -112,14 +112,16 @@ function r2usage(sizes, limit) {
 test('r2-usage.sh: under 9 GB is info only; over 9 GB or an archives/ prefix logs "[R2Usage] over"', () => {
     const ok = r2usage({ 'restic/': { bytes: 5.5e9, count: 325 } });
     assert.equal(ok.status, 0);
-    assert.match(ok.text, /\[R2Usage\] bucket total" bucket=test bytes=5500000000 gb=5.50 limit_gb=9 objects=325/);
+    assert.match(ok.text, /\[R2Usage\] bucket total" bucket=test bytes=5500000000 gb=5.50 limit_gb=9 objects=325 breach=0\n/);
     assert.doesNotMatch(ok.text, /\[R2Usage\] over/);
     const big = r2usage({ 'restic/': { bytes: 5.5e9, count: 325 }, 'backups/': { bytes: 7.5e9, count: 8 } });
     assert.equal(big.status, 1);
+    assert.match(big.text, /bucket total" .* breach=1\n/);
     assert.match(big.text, /level=error msg="\[R2Usage\] over 9 GB: bucket test holds 13.00 GB \(free tier 10 GB\). Largest: backups 7.50 GB, restic 5.50 GB/);
     const arch = r2usage({ 'restic/': { bytes: 1e9, count: 1 }, 'archives/': { bytes: 1e6, count: 1 } });
     assert.equal(arch.status, 1);
     assert.match(arch.text, /\[R2Usage\] over policy: an archives\/ prefix exists again/);
+    assert.match(arch.text, /bucket total" .* breach=1\n/);
     assert.equal(r2usage({ 'restic/': { bytes: 2e9, count: 1 } }, 1).status, 1);
 });
 
@@ -159,7 +161,9 @@ test('Loki rules: ProbeDown, ProbeSilent, R2UsageHigh, R2UsageCheckFailed exist 
     const probeRe = new RegExp(block('ProbeDown').match(/regexp `([^`]+)`/)[1].replace('(?P<', '(?<'));
     assert.equal('ts=x level=error msg="[Probe] down: systemd:soak-checks.service" detail="y"'.match(probeRe).groups.probe, 'systemd:soak-checks.service');
     assert.match(block('ProbeDown'), /\{job="probe"\} \|= "\[Probe\] down:"/);
-    assert.match(block('R2UsageHigh'), /\{job="r2-usage"\} \|= "\[R2Usage\] over"/);
+    assert.match(block('R2UsageHigh'), /max\(last_over_time\(\{job="r2-usage"\} \|= "\[R2Usage\] bucket total" \| logfmt breach \| unwrap breach/,
+        'R2UsageHigh reads the latest verdict, so it clears once a re-run is under the limit');
+    assert.doesNotMatch(block('R2UsageHigh'), /count_over_time/);
     const alloy = fs.readFileSync(path.join(ROOT, 'ops/logging/config.alloy'), 'utf8');
     assert.match(alloy, /"\/logs\/state\/probe\.log",\s+"job" = "probe"/);
     assert.match(alloy, /"\/logs\/state\/r2-usage\.log",\s+"job" = "r2-usage"/);

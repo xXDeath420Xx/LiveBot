@@ -1,0 +1,362 @@
+<%#
+  Alt detection (core/alt-detection.js): status, settings (POST security/alts), flagged joins with "Not an alt" and
+  "Confirm and ban" (POST alts/flags/:id/dismiss|confirm), a manual lookup (GET ?page=alt-detection&user=), recent
+  decisions and the ban-list backfill (POST alts/sync). Routes: dashboard/routes/alt-detection.js. Built on the
+  settings-row kit (dashboard/public/css/cf-settings.css).
+%>
+<%
+  const ad = (typeof altDetection !== 'undefined' && altDetection) ? altDetection : {};
+  const s = ad.settings || {};
+  const on = !!s.enabled;
+  const ACTIONS = [
+    ['log', 'Log only', 'Nothing happens to them; the flag waits for review.'],
+    ['quarantine', 'Quarantine', 'They get the quarantine role and see only what it allows.'],
+    ['kick', 'Kick', 'Removed; they can join again and will be checked again.'],
+    ['ban', 'Ban', 'Banned from the server.'],
+    ['apply', 'Remove with an application', 'Removed with a DM button to apply; a moderator decides.'],
+  ];
+  const ACTION_TEXT = Object.fromEntries(ACTIONS.map(a => [a[0], a[1]]));
+  const medium = ACTION_TEXT[s.mediumAction] ? s.mediumAction : 'log';
+  const high = ACTION_TEXT[s.highAction] ? s.highAction : 'quarantine';
+  const LEVEL_TONE = { high: 'is-bad', medium: 'is-warn', low: '' };
+  const LEVEL_TEXT = { high: 'High', medium: 'Medium', low: 'Low' };
+  const OUTCOME_TEXT = { logged: 'Logged only', quarantined: 'Quarantined', kicked: 'Kicked', banned: 'Banned', apply: 'Removed, may apply',
+    held: 'Not acted on: allowlisted', paused: 'Not acted on: protections paused', failed: 'Could not act' };
+  const SOURCE_TEXT = { ban: 'banned', kick: 'kicked by a moderator', protection: 'removed by a protection', global: 'on the shared ban list' };
+  const STATUS_TEXT = { dismissed: 'Not an alt', confirmed: 'Confirmed alt' };
+  const counts = ad.counts || { ban: 0, kick: 0, protection: 0, shared: 0 };
+  const watched = (counts.ban || 0) + (counts.kick || 0) + (counts.protection || 0);
+  const open = ad.open || [];
+  const recent = ad.recent || [];
+  const gb = ad.globalBan || { enabled: false, threshold: 0 };
+  const bf = ad.backfill || null;
+  const bfRunning = !!(bf && !bf.finishedAt);
+  const lookup = ad.lookup || null;
+  const iso = (d) => d ? new Date(d).toISOString() : '';
+  const utc = (d) => d ? new Date(d).toISOString().replace('T', ' ').slice(0, 16) + ' UTC' : '';
+  const needsQuarantine = medium === 'quarantine' || high === 'quarantine';
+  const needsReview = medium === 'apply' || high === 'apply';
+  const NOTICE_TEXT = {
+    dismissed: 'Marked as not an alt. This pair will not be flagged again.',
+    released: 'Marked as not an alt and taken out of quarantine.',
+    unbanned: 'Marked as not an alt and unbanned.',
+    confirmed: 'Confirmed as an alt and banned.',
+    syncing: 'Reading the ban list. Refresh in a minute to see the result.',
+  };
+%>
+<style>
+    .ad-time, .ad-date { font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .ad-reasons { margin: 0; padding-left: 1.1em; font-size: var(--cf-text-sm); color: var(--cf-text-2); line-height: 1.5; }
+    .ad-reasons li + li { margin-top: 2px; }
+    .ad-match { display: flex; align-items: center; gap: var(--cf-2); min-width: 0; }
+    .ad-match img { width: 24px; height: 24px; border-radius: 50%; flex: none; }
+    .ad-sub { display: block; font-size: var(--cf-text-xs); color: var(--cf-text-3); }
+    .ad-actions { display: flex; gap: var(--cf-2); flex-wrap: wrap; justify-content: flex-end; }
+    .ad-actions form { margin: 0; }
+    .ad-who { display: flex; align-items: center; gap: var(--cf-3); min-width: 0; }
+    .ad-who img { width: 44px; height: 44px; border-radius: 50%; flex: none; }
+    .ad-who-name { font-size: var(--cf-text-md); font-weight: 600; color: var(--cf-text); overflow-wrap: anywhere; }
+    .ad-who-id { font-size: var(--cf-text-xs); color: var(--cf-text-3); font-family: var(--cf-mono); overflow-wrap: anywhere; }
+    .ad-text { margin: 0; font-size: var(--cf-text-sm); color: var(--cf-text-2); line-height: 1.6; max-width: 78ch; }
+    .ad-lookup { max-width: 40rem; }
+    .ad-checks { display: grid; gap: var(--cf-2); }
+    .ad-checks label { display: flex; gap: var(--cf-2); align-items: flex-start; font-size: var(--cf-text-sm); color: var(--cf-text); }
+    .ad-checks .ad-sub { margin-top: 1px; }
+    .ad-num { text-align: right; font-variant-numeric: tabular-nums; }
+    .ad-kpi-on { color: var(--cf-success); }
+    .ad-kpi-off { color: var(--cf-text-3); }
+    .ad-facts .cf-kpi-sub { margin: 2px 0 0; font-size: var(--cf-text-xs); font-weight: 400; color: var(--cf-text-3); line-height: 1.4; }
+    @media (max-width: 640px) {
+        .ad-actions { justify-content: flex-start; }
+        .ad-num { text-align: left; }
+    }
+</style>
+
+<div class="page-section ad-page">
+    <div class="page-section-header">
+        <div>
+            <div class="page-section-title">
+                <i class="fas fa-people-arrows"></i>
+                <span>Alt detection</span>
+            </div>
+            <div class="page-section-subtitle">Flags new accounts that look like an account this server banned: the same avatar, a near-identical name, made or joined soon after the ban.</div>
+        </div>
+    </div>
+
+    <% if (ad.error) { %>
+    <div class="cf-notice is-bad" role="alert"><%= ad.error %></div>
+    <% } else if (ad.notice && NOTICE_TEXT[ad.notice]) { %>
+    <div class="cf-notice <%= ad.notice === 'syncing' ? 'is-info' : 'is-ok' %>" role="status"><%= NOTICE_TEXT[ad.notice] %></div>
+    <% } %>
+    <% if (bfRunning) { %>
+    <div class="cf-notice is-info" role="status"><i class="fas fa-spinner fa-spin" aria-hidden="true"></i> Reading the ban list: <%= bf.done %> of <%= bf.total || '…' %> banned accounts so far. Refresh to see the result.</div>
+    <% } %>
+    <% if (on && needsQuarantine && !ad.quarantineReady) { %>
+    <div class="cf-notice is-warn" role="status">Quarantine is not set up, so a quarantine action cannot happen. Set a quarantine role on the <a href="/manage/<%= guild.id %>?page=quarantine">Quarantine page</a>, or pick another action below.</div>
+    <% } %>
+    <% if (on && needsReview && !ad.reviewChannelSet) { %>
+    <div class="cf-notice is-warn" role="status">Applications have no review channel. Set one on the <a href="/manage/<%= guild.id %>?page=security">Join gate page</a>, or applications will be saved with nowhere to appear.</div>
+    <% } %>
+
+    <dl class="cf-kpis ad-facts" aria-label="Alt detection at a glance">
+        <div class="cf-kpi">
+            <dt>Alt detection</dt>
+            <dd class="cf-kpi-value <%= on ? 'ad-kpi-on' : 'ad-kpi-off' %>"><%= on ? 'On' : 'Off' %></dd>
+            <dd class="cf-kpi-sub"><%= on ? `Medium: ${ACTION_TEXT[medium].toLowerCase()}. High: ${ACTION_TEXT[high].toLowerCase()}.` : 'New members are not checked' %></dd>
+        </div>
+        <div class="cf-kpi">
+            <dt>Accounts watched</dt>
+            <dd class="cf-kpi-value"><%= watched.toLocaleString() %></dd>
+            <dd class="cf-kpi-sub"><%= (counts.ban || 0).toLocaleString() %> banned<% if (counts.kick) { %>, <%= counts.kick.toLocaleString() %> kicked<% } %><% if (counts.protection) { %>, <%= counts.protection.toLocaleString() %> removed by protections<% } %><% if (s.includeGlobal && gb.enabled && counts.shared) { %>, plus <%= counts.shared.toLocaleString() %> on the shared ban list<% } %></dd>
+        </div>
+        <div class="cf-kpi">
+            <dt>To review</dt>
+            <dd class="cf-kpi-value"><%= open.length %></dd>
+            <dd class="cf-kpi-sub">flagged joins</dd>
+        </div>
+        <div class="cf-kpi">
+            <dt>Ban list read</dt>
+            <dd class="cf-kpi-value"><% if (s.backfilledAt) { %><time class="ad-date" datetime="<%= iso(s.backfilledAt) %>"><%= utc(s.backfilledAt).slice(0, 10) %></time><% } else { %>Not yet<% } %></dd>
+            <dd class="cf-kpi-sub">done when you switch it on</dd>
+        </div>
+    </dl>
+
+    <section class="cf-section" aria-labelledby="ad-settings-title">
+        <header class="cf-section-head">
+            <div>
+                <h2 class="cf-section-title" id="ad-settings-title">Settings</h2>
+                <p class="cf-section-desc">Matches use names, the avatar's fingerprint and join details only. No IP addresses or device data are collected, and members are not asked to verify anything.</p>
+            </div>
+        </header>
+        <form class="cf-rows" action="/manage/<%= guild.id %>/security/alts" method="POST">
+            <div class="cf-row cf-row--switch">
+                <div class="cf-row-text">
+                    <label class="cf-row-label" for="altEnabled">Alt detection</label>
+                    <p class="cf-row-desc" id="altEnabled-desc">Checks every new member against the accounts this server removed. The first time it is switched on, the server's ban list is read in the background.</p>
+                </div>
+                <div class="cf-row-control">
+                    <input class="cf-switch" type="checkbox" role="switch" id="altEnabled" name="altEnabled" data-feature-switch aria-describedby="altEnabled-desc" <%= on ? 'checked' : '' %>>
+                </div>
+            </div>
+            <div class="cf-row">
+                <div class="cf-row-text">
+                    <label class="cf-row-label" for="altHighAction">High match</label>
+                    <p class="cf-row-desc" id="altHighAction-desc">Strong evidence, for example the same avatar on an account made days after the ban.</p>
+                </div>
+                <div class="cf-row-control">
+                    <select class="form-select" id="altHighAction" name="altHighAction" aria-describedby="altHighAction-desc">
+                        <% ACTIONS.forEach(([v, label]) => { %><option value="<%= v %>"<%= high === v ? ' selected' : '' %>><%= label %></option><% }) %>
+                    </select>
+                </div>
+            </div>
+            <div class="cf-row">
+                <div class="cf-row-text">
+                    <label class="cf-row-label" for="altMediumAction">Medium match</label>
+                    <p class="cf-row-desc" id="altMediumAction-desc">Some evidence, for example the same avatar alone. Low matches are never acted on or logged; they only show in a lookup.</p>
+                </div>
+                <div class="cf-row-control">
+                    <select class="form-select" id="altMediumAction" name="altMediumAction" aria-describedby="altMediumAction-desc">
+                        <% ACTIONS.forEach(([v, label]) => { %><option value="<%= v %>"<%= medium === v ? ' selected' : '' %>><%= label %></option><% }) %>
+                    </select>
+                </div>
+            </div>
+            <div class="cf-row cf-row--stack">
+                <div class="cf-row-text">
+                    <span class="cf-row-label">Accounts to watch</span>
+                    <p class="cf-row-desc">Banned accounts are always watched. An unban takes an account off the list.</p>
+                </div>
+                <div class="ad-checks">
+                    <label><input type="checkbox" name="altWatchKicks" id="altWatchKicks" <%= s.watchKicks ? 'checked' : '' %>><span>Kicked by a moderator<span class="ad-sub">Kept for 180 days after the kick.</span></span></label>
+                    <label><input type="checkbox" name="altWatchProtection" id="altWatchProtection" <%= s.watchProtection ? 'checked' : '' %>><span>Removed by CertiFried's own protections<span class="ad-sub">The join gate, name and avatar filters, the spammer check and the rest. This includes new accounts the age gate turned away. Kept for 180 days.</span></span></label>
+                </div>
+            </div>
+            <div class="cf-row cf-row--switch">
+                <div class="cf-row-text">
+                    <label class="cf-row-label" for="altIncludeGlobal">Include the shared ban list</label>
+                    <p class="cf-row-desc" id="altIncludeGlobal-desc"><% if (gb.enabled) { %>Also compares new members with accounts on the cross-server ban list at or above this server's confidence threshold (<%= gb.threshold %>).<% } else { %>Has no effect while the global ban is off for this server. Turn it on on the <a href="/manage/<%= guild.id %>?page=global-ban">Global ban page</a>.<% } %></p>
+                </div>
+                <div class="cf-row-control">
+                    <input class="cf-switch" type="checkbox" role="switch" id="altIncludeGlobal" name="altIncludeGlobal" aria-describedby="altIncludeGlobal-desc" <%= s.includeGlobal ? 'checked' : '' %>>
+                </div>
+            </div>
+            <div class="cf-section-foot">
+                <span class="cf-foot-note">The allowlist and the pause on Protection settings apply. Members with an approved application are never flagged.</span>
+                <button type="submit" class="btn btn-primary">Save</button>
+            </div>
+        </form>
+    </section>
+
+    <section class="cf-section" aria-labelledby="ad-review-title">
+        <header class="cf-section-head">
+            <div>
+                <h2 class="cf-section-title" id="ad-review-title">Flagged joins to review</h2>
+                <p class="cf-section-desc">Newest first. "Not an alt" remembers the pair so it is never flagged again, and lifts a quarantine or ban this feature made. "Confirm and ban" bans the account.</p>
+            </div>
+        </header>
+        <div class="cf-rows">
+            <% if (open.length) { %>
+            <div class="cf-table-wrap">
+                <table class="cf-table cf-table--stack">
+                    <thead><tr><th scope="col">Joined</th><th scope="col">Looks like</th><th scope="col">Level</th><th scope="col">Why</th><th scope="col">What happened</th><th scope="col"><span class="visually-hidden">Decision</span></th></tr></thead>
+                    <tbody>
+                        <% open.forEach(f => { %>
+                        <tr>
+                            <td data-label="Joined"><%- include('_user-cell', { cfUser: null, cfUserId: f.userId, cfUserName: f.name || null, cfUserSize: 'sm' }) %><time class="ad-time ad-sub" datetime="<%= iso(f.createdAt) %>"><%= utc(f.createdAt) %></time></td>
+                            <td data-label="Looks like"><span class="ad-match"><% if (f.matchedAvatar) { %><img src="<%= f.matchedAvatar %>" alt="" loading="lazy" referrerpolicy="no-referrer"><% } %><span><%= f.matchedName || f.matchedUserId %><span class="ad-sub"><%= f.matchedUserId %>, <%= SOURCE_TEXT[f.matchedSource] || 'removed' %></span></span></span></td>
+                            <td data-label="Level"><span class="cf-pill <%= LEVEL_TONE[f.level] || '' %>"><%= LEVEL_TEXT[f.level] || f.level %></span><span class="ad-sub">score <%= f.score %></span></td>
+                            <td data-label="Why"><ul class="ad-reasons"><% f.reasons.forEach(r => { %><li><%= r.text %></li><% }) %></ul></td>
+                            <td data-label="What happened"><%= OUTCOME_TEXT[f.outcome] || f.outcome %><% if (f.problem) { %><span class="ad-sub"><%= f.problem %></span><% } %></td>
+                            <td class="cf-cell-end">
+                                <div class="ad-actions">
+                                    <form action="/manage/<%= guild.id %>/alts/flags/<%= f.id %>/dismiss" method="POST" data-no-ajax="1" onsubmit="return confirm('Mark this as not an alt? The pair will not be flagged again<%= f.outcome === 'quarantined' ? ', and the quarantine is lifted' : f.outcome === 'banned' ? ', and the ban is lifted' : '' %>.');">
+                                        <button type="submit" class="btn btn-sm btn-secondary">Not an alt</button>
+                                    </form>
+                                    <% if (f.outcome !== 'banned') { %>
+                                    <form action="/manage/<%= guild.id %>/alts/flags/<%= f.id %>/confirm" method="POST" data-no-ajax="1" onsubmit="return confirm('Ban this account as an alt?');">
+                                        <button type="submit" class="btn btn-sm btn-danger">Confirm and ban</button>
+                                    </form>
+                                    <% } else { %>
+                                    <form action="/manage/<%= guild.id %>/alts/flags/<%= f.id %>/confirm" method="POST" data-no-ajax="1">
+                                        <button type="submit" class="btn btn-sm btn-secondary">Confirm</button>
+                                    </form>
+                                    <% } %>
+                                </div>
+                            </td>
+                        </tr>
+                        <% }) %>
+                    </tbody>
+                </table>
+            </div>
+            <% } else { %>
+            <%- include('../kit/_state', { kind: 'empty', title: 'Nothing to review', text: on ? 'Joins flagged as Medium or High will be listed here.' : 'Switch alt detection on to start checking new members.', id: null, boxed: false, compact: false }) %>
+            <% } %>
+        </div>
+    </section>
+
+    <section class="cf-section" aria-labelledby="ad-lookup-title">
+        <header class="cf-section-head">
+            <div>
+                <h2 class="cf-section-title" id="ad-lookup-title">Look up an account</h2>
+                <p class="cf-section-desc">Any user ID against the watch list, Low matches included. It works for people who are not in the server.</p>
+            </div>
+        </header>
+        <div class="cf-rows">
+            <form class="cf-row cf-row--stack" method="GET" action="/manage/<%= guild.id %>">
+                <div class="cf-input-group ad-lookup">
+                    <input type="hidden" name="page" value="alt-detection">
+                    <input class="form-control" type="text" inputmode="numeric" aria-label="User ID" name="user" placeholder="User ID" value="<%= lookup ? lookup.query : '' %>" required>
+                    <button type="submit" class="btn btn-secondary">Check</button>
+                </div>
+            </form>
+            <% if (lookup && lookup.notFound) { %>
+            <div class="cf-state cf-state--empty" role="status">
+                <p class="cf-state-title"><%= lookup.invalid ? 'That is not a user ID' : 'No Discord account has that ID' %></p>
+                <p class="cf-state-text">A user ID is a long number. Turn on Developer Mode in Discord, then right-click the user and copy their ID.</p>
+            </div>
+            <% } else if (lookup && lookup.user) { %>
+            <div class="cf-row cf-row--switch">
+                <div class="ad-who">
+                    <% if (lookup.user.avatar) { %><img src="<%= lookup.user.avatar %>" alt=""><% } %>
+                    <div>
+                        <div class="ad-who-name"><%= lookup.user.name || 'Unknown user' %></div>
+                        <div class="ad-who-id"><% if (lookup.user.username) { %>@<%= lookup.user.username %> · <% } %><%= lookup.user.id %></div>
+                    </div>
+                </div>
+                <div class="cf-row-control"><span class="cf-pill <%= lookup.inServer ? 'is-ok' : '' %>"><%= lookup.inServer ? 'In the server' : 'Not in the server' %></span></div>
+            </div>
+            <div class="cf-row cf-row--stack">
+                <p class="ad-text">
+                    Account made <time class="ad-time" datetime="<%= iso(lookup.user.createdAt) %>"><%= utc(lookup.user.createdAt) %></time>.
+                    <%= !lookup.user.hasAvatar ? 'They use a default avatar, so their picture is not compared.' : (!lookup.user.avatarUsable ? 'Their avatar could not be read or is too plain to compare.' : '') %>
+                    <% if (lookup.onWatch) { %>This account is itself on the watch list (<%= SOURCE_TEXT[lookup.onWatch.source] || 'removed' %>).<% } %>
+                </p>
+            </div>
+            <% if (lookup.matches && lookup.matches.length) { %>
+            <div class="cf-table-wrap">
+                <table class="cf-table cf-table--stack">
+                    <thead><tr><th scope="col">Looks like</th><th scope="col">Level</th><th scope="col">Why</th></tr></thead>
+                    <tbody>
+                        <% lookup.matches.forEach(m => { %>
+                        <tr>
+                            <td data-label="Looks like"><%= m.candidate.displayName || m.candidate.username || m.candidate.userId %><span class="ad-sub"><%= m.candidate.userId %>, <%= SOURCE_TEXT[m.candidate.source] || 'removed' %></span></td>
+                            <td data-label="Level"><span class="cf-pill <%= LEVEL_TONE[m.level] || '' %>"><%= LEVEL_TEXT[m.level] %></span><span class="ad-sub">score <%= m.score %><%= m.dismissed ? ', marked not an alt' : '' %></span></td>
+                            <td data-label="Why"><ul class="ad-reasons"><% m.reasons.forEach(r => { %><li><%= r.text %></li><% }) %></ul></td>
+                        </tr>
+                        <% }) %>
+                    </tbody>
+                </table>
+            </div>
+            <% } else { %>
+            <%- include('../kit/_state', { kind: 'empty', title: 'No match', text: 'Nothing about this account matches an account on the watch list.', id: null, boxed: false, compact: true }) %>
+            <% } %>
+            <% } %>
+        </div>
+    </section>
+
+    <section class="cf-section" aria-labelledby="ad-recent-title">
+        <header class="cf-section-head">
+            <div>
+                <h2 class="cf-section-title" id="ad-recent-title">Recent decisions</h2>
+                <p class="cf-section-desc">Flags staff marked as not an alt or confirmed.</p>
+            </div>
+        </header>
+        <div class="cf-rows">
+            <% if (recent.length) { %>
+            <div class="cf-table-wrap">
+                <table class="cf-table cf-table--stack">
+                    <thead><tr><th scope="col">Member</th><th scope="col">Looked like</th><th scope="col">Level</th><th scope="col">Decision</th><th scope="col">By</th><th scope="col">When</th></tr></thead>
+                    <tbody>
+                        <% recent.forEach(f => { %>
+                        <tr>
+                            <td data-label="Member"><%- include('_user-cell', { cfUser: null, cfUserId: f.userId, cfUserName: f.name || null, cfUserSize: 'sm' }) %></td>
+                            <td data-label="Looked like"><%= f.matchedName || f.matchedUserId %></td>
+                            <td data-label="Level"><span class="cf-pill <%= LEVEL_TONE[f.level] || '' %>"><%= LEVEL_TEXT[f.level] || f.level %></span></td>
+                            <td data-label="Decision"><%= STATUS_TEXT[f.status] || f.status %></td>
+                            <td data-label="By"><% if (f.decidedBy) { %><%- include('_user-cell', { cfUser: null, cfUserId: f.decidedBy, cfUserName: null, cfUserSize: 'sm' }) %><% } else { %>—<% } %></td>
+                            <td data-label="When"><time class="ad-time" datetime="<%= iso(f.decidedAt || f.createdAt) %>"><%= utc(f.decidedAt || f.createdAt) %></time></td>
+                        </tr>
+                        <% }) %>
+                    </tbody>
+                </table>
+            </div>
+            <% } else { %>
+            <%- include('../kit/_state', { kind: 'empty', title: 'No decisions yet', text: 'Flags you dismiss or confirm will be listed here.', id: null, boxed: false, compact: true }) %>
+            <% } %>
+        </div>
+    </section>
+
+    <section class="cf-section" aria-labelledby="ad-banlist-title">
+        <header class="cf-section-head">
+            <div>
+                <h2 class="cf-section-title" id="ad-banlist-title">Ban list</h2>
+                <p class="cf-section-desc">Accounts banned before alt detection was switched on.</p>
+            </div>
+        </header>
+        <div class="cf-rows">
+            <div class="cf-row cf-row--stack">
+                <p class="ad-text">
+                    The server's ban list is read once when alt detection is first switched on: each banned account's names and avatar fingerprint go on the watch list. New bans are added as they happen.
+                    Reading it again also takes off anyone unbanned while the bot was offline.
+                    <% if (bf && bf.finishedAt) { %>Last read: <%= bf.total %> banned accounts, <%= bf.added %> added<%= bf.problem ? ` (${bf.problem})` : '' %>.<% } %>
+                </p>
+            </div>
+            <form action="/manage/<%= guild.id %>/alts/sync" method="POST" data-no-ajax="1">
+                <div class="cf-section-foot">
+                    <button type="submit" class="btn btn-secondary" <%= bfRunning ? 'disabled' : '' %>><%= s.backfilledAt ? 'Read the ban list again' : 'Read the ban list now' %></button>
+                </div>
+            </form>
+        </div>
+    </section>
+</div>
+
+<script>
+// Show times in the viewer's own timezone; the server renders UTC as the fallback.
+document.querySelectorAll('.ad-page time.ad-time, .ad-page time.ad-date').forEach(function (el) {
+    var d = new Date(el.getAttribute('datetime'));
+    if (isNaN(d)) return;
+    el.title = el.textContent;
+    el.textContent = el.classList.contains('ad-date')
+        ? d.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' })
+        : d.toLocaleString(undefined, { year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+});
+</script>

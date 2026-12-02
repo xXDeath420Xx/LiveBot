@@ -470,15 +470,18 @@ document.addEventListener('DOMContentLoaded', () => {
         if (editStreamerModal.dataset.changed === '1') window.location.reload();
     });
 
-    // Add a platform account to this streamer.
-    document.getElementById('add-platform-btn').addEventListener('click', async (e) => {
-        const btn = e.currentTarget;
+    // Add a platform account to this streamer: the Add platform button, and Save changes when an account
+    // was typed here but not added. These fields are not part of the edit form, so Save used to drop them
+    // and still report success (owner, 2026-12-01: a YouTube channel "added" that never was).
+    const pendingAdd = () => ({
+        platform: document.getElementById('add-platform').value,
+        username: document.getElementById('add-username').value.trim(),
+        channelId: document.getElementById('add-channel').value,
+    });
+    async function addPlatform({ reload }) {
         const status = editStreamerModal.querySelector('[data-esm-add-status]');
-        const platform = document.getElementById('add-platform').value;
-        const username = document.getElementById('add-username').value.trim();
-        const channelId = document.getElementById('add-channel').value;
-        if (!platform || !username) { setStatus(status, 'Choose a platform and enter a username.', 'warn'); return; }
-        btn.disabled = true;
+        const { platform, username, channelId } = pendingAdd();
+        if (!platform || !username) { setStatus(status, 'Choose a platform and enter a username.', 'warn'); return false; }
         setStatus(status, 'Adding', '');
         try {
             const response = await fetch('/manage/<%= guild.id %>/add-streamer', {
@@ -493,12 +496,30 @@ document.addEventListener('DOMContentLoaded', () => {
             const error = response.redirected ? new URL(response.url).searchParams.get('error') : null;
             if (error) throw new Error(error);
             if (!response.ok && !response.redirected) throw new Error(`Request failed (${response.status})`);
-            setStatus(status, 'Added. Reloading.', 'ok');
-            window.location.reload();
+            setStatus(status, reload ? 'Added. Reloading.' : 'Added. Saving.', 'ok');
+            if (reload) window.location.reload();
+            return true;
         } catch (err) {
             setStatus(status, 'Could not add it: ' + err.message, 'bad');
-            btn.disabled = false;
+            return false;
         }
+    }
+    document.getElementById('add-platform-btn').addEventListener('click', async (e) => {
+        const btn = e.currentTarget;
+        btn.disabled = true;
+        if (!await addPlatform({ reload: true })) btn.disabled = false;
+    });
+    // Save changes with a username typed under "Add a platform": add that account first, then save.
+    // form.submit() does not fire this handler again (public/js/csrf.js still adds the token).
+    document.getElementById('edit-streamer-form').addEventListener('submit', async (e) => {
+        if (!pendingAdd().username) return;
+        e.preventDefault();
+        const form = e.currentTarget;
+        const save = form.querySelector('button[type="submit"]');
+        save.disabled = true;
+        if (await addPlatform({ reload: false })) { form.submit(); return; }
+        save.disabled = false;
+        document.getElementById('add-username').focus();
     });
 });
 </script>

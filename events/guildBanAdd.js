@@ -7,6 +7,7 @@ import { shouldIgnoreGuild } from '../utils/custom-bot-check.js';
 import { waitForEntry } from '../utils/audit-log-correlator.js';
 import { recordNetworkBan } from '../core/network-intel.js';
 import { announceBan } from '../core/greeting-manager.js';
+import { recordRemoval as watchForAlts } from '../core/alt-detection.js';
 
 /**
  * The audit-log entry for THIS ban. Pre-2026 this did its own fetchAuditLogs
@@ -86,6 +87,11 @@ export default {
 
       // The Welcome page's ban announcement, posted once, by the bot that runs the server. Never throws.
       if (owns) await announceBan(ban, { entry });
+
+      // Alt detection (core/alt-detection.js): the banned account's profile goes on the server's watch list, so a new
+      // account that looks like it can be flagged. Only while the server has alt detection on; never throws. Not
+      // awaited: it downloads the avatar.
+      if (owns) void watchForAlts(guild, ban.user, { source: 'ban', reason: entry?.reason ?? ban.reason ?? null, removedBy: entry?.executor?.id ?? null });
 
       await logGuildBanAdd(ban, { entry, classification });
     } catch (error) {

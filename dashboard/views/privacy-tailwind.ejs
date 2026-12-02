@@ -25,7 +25,7 @@
     <main id="main-content" tabindex="-1" class="cfs-main">
         <div class="cfs-pagehead">
             <h1>Privacy Policy</h1>
-            <p class="cfs-meta">Last updated November 23, 2026</p>
+            <p class="cfs-meta">Last updated December 1, 2026</p>
         </div>
         <div class="cfs-doc">
             <nav class="cfs-toc" aria-label="On this page">
@@ -316,6 +316,8 @@
                         <tr><td>Raid lockdown records (when a lockdown ran and which accounts it kept out)</td><td>180 days after the lockdown ends</td></tr>
                         <tr><td>Raid wave records (which new accounts were acted on together, the channels slowed or locked, and any undo)</td><td>180 days</td></tr>
                         <tr><td>Scam fingerprints (hashes of confirmed scam text and pictures, summaries of their wording, scam links)</td><td>Deleted a year after they last matched; never linked to a person</td></tr>
+                        <tr><td>Alt detection watch list (servers that turn alt detection on: for an account the server banned, or kicked when it chose to, your usernames, the fingerprint of your avatar (not the picture), when the account was made, the invite you joined with, and when and why you were removed; never an IP address or device data)</td><td>A ban's entry is kept while the ban stands and deleted when you are unbanned; a kick's entry is deleted 180 days after the kick. Not removed by <code>/privacy delete</code></td></tr>
+                        <tr><td>Joins flagged as a possible alt account (the account it was matched with, the reasons, and what staff decided)</td><td>180 days; a "not an alt" decision is kept while the matched account is on the watch list, so you are not flagged again. Not removed by <code>/privacy delete</code></td></tr>
                         <tr><td>Server join history (when you joined each server)</td><td>Kept indefinitely so a server's rejoin limit can count past joins; that server's staff can reset your count. Not removed by <code>/privacy delete</code></td></tr>
                         <tr><td>Command usage (which command you ran, in which server and channel, when, and whether it worked)</td><td>400 days, then deleted; removed by <code>/privacy delete</code></td></tr>
                         <tr><td>Daily command totals per server (no user IDs)</td><td>Kept indefinitely</td></tr>
@@ -457,6 +459,7 @@
                     <li><strong>November 23, 2026 (text to speech):</strong> Streamers can let viewers save a text to speech voice with <code>!voice</code> (kept until changed, a year at most) and read messages from chat, Bits, tips, resubs, KICKs, channel points and the CertiFried Twitch extension panel (loyalty points only, never Bits). Messages are read with CertiFried&rsquo;s own voices and not stored; for messages that cost points, a short record without the text is kept 7 days. YouTube text to speech never costs or earns points.</li>
                     <li><strong>November 23, 2026 (AI in stream chat):</strong> Added <a href="#ai-chat-models">AI in stream chat</a>: streamers can switch on an AI helper that answers <code>!ask</code> and @mentions, and a guard for spoilers, backseating and harassment, on Twitch and Kick (never YouTube). Both run on CertiFried&rsquo;s own language models; Gemini is used for answers only when a streamer allows it, and never receives viewer names. Questions are not stored; guard actions stay in the streamer&rsquo;s moderation log for 90 days.</li>
                     <li><strong>November 23, 2026 (Twitch permissions):</strong> The Twitch Stream bot grant now also asks for the channels you follow (for the following list and follow-back check, read only while you use them and not stored), and for unban requests, moderator and VIP lists, AutoMod settings, suspicious-user marks and your channel editors, for moderation tools. Older grants keep working; CertiFried shows a reconnect notice only to people whose grant lacks them.</li>
+                    <li><strong>December 1, 2026 (alt detection):</strong> Servers can switch on alt detection, which compares new members with accounts the server banned (and, if it chooses, kicked or removed with one of our protections): usernames, a fingerprint of the avatar (not the picture), when the account was made and the invite used. No IP addresses or device data. Added its watch list and flagged joins to <a href="#data-retention">Data Retention</a>.</li>
                     <li><strong>November 20, 2026 (server move):</strong> CertiFried moved to a new server. Corrected <a href="#where-data-is-kept">where your data is kept</a>: OVHcloud in Vint Hill, Virginia, USA (the earlier text said the United Kingdom). Nothing about what we collect, why, or for how long changed.</li>
                 </ul>
             </div>

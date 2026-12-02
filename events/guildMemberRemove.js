@@ -13,6 +13,7 @@ import { waitForEntry } from '../utils/audit-log-correlator.js';
 import { AuditLogEvent } from 'discord.js';
 import { recordNetworkLeave } from '../core/network-intel.js';
 import { closeTicketsOnLeave } from '../core/ticket-manager.js';
+import { recordRemoval as watchForAlts } from '../core/alt-detection.js';
 
 export default {
   name: Events.GuildMemberRemove,
@@ -44,6 +45,7 @@ export default {
     // Resolved once and shared by the purge and the streamer-departure pause below, so a single
     // audit-log read serves both and the two cannot disagree about whether this was a kick.
     let reason = 'leave';
+    let kickEntry = null;
     try {
       const { schedulePurge } = await import('../core/member-purge.js');
       // Correlator first (populated by guildAuditLogEntryCreate), then a direct
@@ -54,10 +56,20 @@ export default {
         const log = await member.guild.fetchAuditLogs({ type: AuditLogEvent.MemberKick, limit: 5 }).catch(() => null);
         kick = log?.entries?.find(e => e.target?.id === member.id && Date.now() - e.createdTimestamp < 10_000);
       }
-      if (kick) reason = 'kick';
+      if (kick) { reason = 'kick'; kickEntry = kick; }
       await schedulePurge(member.guild, member.id, reason);
     } catch (error) {
       logger.warn(`[GuildMemberRemove] purge scheduling failed for ${member.id}: ${error.message}`);
+    }
+
+    // Alt detection (core/alt-detection.js): a kick puts the account on the server's watch list when the server
+    // chose to watch kicks (by a moderator) or removals by CertiFried's own protections (the kick was made by this
+    // bot). Only while alt detection is on; never throws. Not awaited: it downloads the avatar.
+    if (kickEntry && member.user) {
+      const byUs = !!kickEntry.executor?.id && kickEntry.executor.id === member.client.user?.id;
+      void watchForAlts(member.guild, member.user, {
+        source: byUs ? 'protection' : 'kick', reason: kickEntry.reason ?? null, removedBy: kickEntry.executor?.id ?? null,
+      });
     }
 
     // Stop announcing them as a streamer in a server they are no longer in.

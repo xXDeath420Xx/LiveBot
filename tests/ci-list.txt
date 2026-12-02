@@ -17,6 +17,8 @@ tests/birthday-helpers.test.js
 tests/birthday-guild-zone.test.js
 tests/birthday-list.test.js
 tests/bluesky-feed-channel.test.js
+tests/bot-message-editor.test.js
+tests/bot-messages-script.test.js
 tests/bot-readiness.test.js
 tests/bracket.test.js
 tests/card-media-prune.test.js
@@ -89,6 +91,8 @@ tests/insult.test.js
 tests/jellyfin-helpers.test.js
 tests/join-gate.test.js
 tests/join-history-logic.test.js
+tests/alt-detection-logic.test.js
+tests/alt-detection.test.js
 tests/kick/automod.test.js
 tests/kick/auto-responder.test.js
 tests/kick/command-cooldowns.test.js
@@ -142,6 +146,7 @@ tests/protection-exempt.test.js
 tests/protection-ignore-everywhere.test.js
 tests/prune-activity.test.js
 tests/public-site-links.test.js
+tests/compare-page.test.js
 tests/purge-scheduler-timezone.test.js
 tests/qotd-library.test.js
 tests/qotd-schedule.test.js
@@ -394,3 +399,6 @@ tests/vault-inbound-rules.test.js
 tests/vault-inbound-routes.test.js
 tests/vault-relay.test.js
 tests/vault-in-client.test.js
+tests/bot-server-profile.test.js
+tests/bot-profile-route.test.js
+tests/bot-profile-page.test.js

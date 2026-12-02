@@ -171,9 +171,12 @@ groups:
 
       - alert: R2UsageHigh
         # scripts/backup/r2-usage.sh (daily 11:30 UTC) measures the R2 bucket. Owner rule: stay inside the 10 GB free
-        # tier and keep no server1 archives there. It logs "[R2Usage] over ..." past 9 GB or when archives/ reappears.
+        # tier and keep no server1 archives there. Its "bucket total" line carries breach=1 past 9 GB or when archives/
+        # reappears. The rule reads the latest run only, so it clears as soon as a re-run measures the bucket under the
+        # limit (a 1-day count of "over" lines kept firing, and re-notifying every 6 h, after the bucket was fixed).
+        # logfmt extracts breach alone: extracting every field makes each run its own series and max() picks old runs.
         expr: |
-          sum(count_over_time({job="r2-usage"} |= "[R2Usage] over" [1d])) > 0
+          max(last_over_time({job="r2-usage"} |= "[R2Usage] bucket total" | logfmt breach | unwrap breach | __error__="" [26h])) > 0
         for: 0m
         labels:
           severity: warning

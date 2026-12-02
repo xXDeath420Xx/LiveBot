@@ -5,8 +5,8 @@
 # account) and hold no server1 archives. This measures the bucket with `rclone size --json` (a listing only: Class B
 # operations, free) and writes one line per prefix plus a total to /home/death/logging/state/r2-usage.log, which
 # Alloy ships to Loki as job="r2-usage":
-#   ts=... level=info  msg="[R2Usage] bucket total" bytes=5548750843 gb=5.55 limit_gb=9 objects=325
-#   ts=... level=error msg="[R2Usage] over 9 GB: ..."      -> Loki rule R2UsageHigh (#server-alerts)
+#   ts=... level=info  msg="[R2Usage] bucket total" bytes=5548750843 gb=5.55 limit_gb=9 objects=325 breach=0
+#   ts=... level=error msg="[R2Usage] over 9 GB: ..."      (breach=1 on the total line -> Loki rule R2UsageHigh, #server-alerts)
 #   ts=... level=error msg="[R2Usage] check failed: ..."   -> Loki rule R2UsageCheckFailed
 # Credentials: R2_* from the repo .env, parsed (never sourced) and handed to rclone only through its environment.
 #
@@ -66,12 +66,16 @@ try:
     total = sum(x['bytes'] for x in sizes.values()); count = sum(x['count'] for x in sizes.values())
     for name, x in sorted(sizes.items()):
         emit('info', '[R2Usage] prefix', prefix=name.rstrip('/') or '-', bytes=x['bytes'], gb='%.2f' % (x['bytes'] / 1e9), objects=x['count'])
-    emit('info', '[R2Usage] bucket total', bucket=bucket, bytes=total, gb='%.2f' % (total / 1e9), limit_gb='%g' % limit_gb, objects=count)
-    if total > limit_gb * 1e9:
+    over = total > limit_gb * 1e9
+    archives = any(n.startswith('archives') for n in sizes)
+    # breach is this run's verdict; the R2UsageHigh rule reads the latest one, so the alert clears on the next good run.
+    emit('info', '[R2Usage] bucket total', bucket=bucket, bytes=total, gb='%.2f' % (total / 1e9), limit_gb='%g' % limit_gb, objects=count,
+         breach=1 if over or archives else 0)
+    if over:
         big = ', '.join('%s %.2f GB' % (n.rstrip('/'), x['bytes'] / 1e9) for n, x in sorted(sizes.items(), key=lambda i: -i[1]['bytes'])[:4])
         emit('error', '[R2Usage] over %g GB: bucket %s holds %.2f GB (free tier 10 GB). Largest: %s' % (limit_gb, bucket, total / 1e9, big), bytes=total)
         sys.exit(1)
-    if any(n.startswith('archives') for n in sizes):
+    if archives:
         emit('error', '[R2Usage] over policy: an archives/ prefix exists again (owner rule: no server1 archives in R2)', bytes=total)
         sys.exit(1)
 except Exception as e:

@@ -43,6 +43,8 @@ import { serverAccentCss } from '../core/accent-tint.js';
 import { LOG_ACTIONS, NOT_POSTED as LOG_NOT_POSTED, actionColorRows, defaultActionColors, planActionColorChanges, planDisabledActions, isOptInCategory } from '../core/log-actions.js';
 import { invalidateLogActionColors, _invalidateModlogV2Cache } from '../core/log-manager.js';
 import { logFeatureEvent, userLabel } from '../core/feature-log.js';
+import { profileView as botProfileView, loadProfileRow as loadBotProfileRow, BIO_MAX as BOT_PROFILE_BIO_MAX } from '../core/bot-server-profile.js';
+import { registerBotMessageEditorRoutes } from './routes/bot-message-editor.js';
 import { preparePanelSave, isPanelColumnsUnknown } from '../core/reaction-role-embed.js';
 import {
     TYPES as FORM_QUESTION_TYPES,
@@ -103,9 +105,11 @@ import streamConnectRouter from './routes/stream-connect.js';
 import twitchAnalyticsPageRouter from './routes/twitch-analytics-page.js';
 import discordNativePageRouter from './routes/discord-native-page.js';
 import { GUIDES, AREAS, getGuide, guideImage, inline as guideInline } from './content/guides/index.js';
+import { COMPARE } from './content/compare/bots.js';
 import { createDocsSearch } from './services/docs-search.js';
 import apiOverviewPageRouter from './routes/api-overview-page.js';
 import { renderAuditBotPage, registerAuditBotRoutes } from './routes/audit-bot.js';
+import { registerAltDetectionRoutes } from './routes/alt-detection.js';
 import { registerPermDriftRoutes, RECHECK_PATH } from './routes/perm-drift-recheck.js';
 import { scheduleRecheck } from '../core/perm-drift-recheck.js';
 import { invalidateMusicConfigCache } from '../utils/music_helpers.js';
@@ -471,10 +475,10 @@ function start(botClient) {
     // After a successful, authorised change under /manage/:guildId or /api/guilds/:guildId, note what was
     // changed and post ONE summary per (server, user, kind) a minute later — form autosaves fire every few
     // hundred ms. Only the route is recorded, never request bodies (they carry bot tokens, webhook URLs…).
-    // Routes with their own log category (backups, Twitch schedules, OwO admin) and non-mutating helpers
+    // Routes with their own log category (backups, Twitch schedules, OwO admin, bot message edits) and non-mutating helpers
     // (previews, tests, uploads, scans) are skipped.
     const DASHBOARD_ACTION_PATH = /^\/(?:manage|api\/guilds)\/(\d{17,20})(\/[^?#]*)?/;
-    const DASHBOARD_ACTION_SKIP = /\/(backups?|twitch-schedules|owo)(\/|$)|\/(preview|test|test-dm|scan[\w-]*|upload[\w-]*)(\/|$)/i;
+    const DASHBOARD_ACTION_SKIP = /\/(backups?|twitch-schedules|owo|bot-profile|bot-messages)(\/|$)|\/(preview|test|test-dm|scan[\w-]*|upload[\w-]*)(\/|$)/i;
     const dashboardActionBuffer = new Map(); // `${guildId}:${userId}:${kind}` -> { guild, user, kind, items: Map<label, count>, timer }
     const describeDashboardRoute = (subPath) => (subPath || '/')
         .split('/').filter(seg => seg && !/^\d+$/.test(seg) && !/^[0-9a-f-]{20,}$/i.test(seg))
@@ -2239,45 +2243,10 @@ function start(botClient) {
         }
     });
 
-    // ── Universal message editor (#73) ──
-    app.get('/manage/:guildId/bot-message/:id/content', checkAuth, checkGuildAdmin, async (req, res) => {
-        try {
-            const { getBotMessage } = await import('../core/bot-messages.js');
-            const row = await getBotMessage(req.params.guildId, req.params.id);
-            if (!row) return res.status(404).json({ ok: false, error: 'not found' });
-            const client = botManager?.getClientForGuild?.(String(req.params.guildId));
-            if (!client) return res.status(503).json({ ok: false, error: 'no bot client' });
-            const channel = await client.channels.fetch(row.channel_id).catch(() => null);
-            if (!channel) return res.status(404).json({ ok: false, error: 'channel gone' });
-            const msg = await channel.messages.fetch(row.message_id).catch(() => null);
-            if (!msg) return res.status(404).json({ ok: false, error: 'message gone' });
-            res.json({ ok: true, content: msg.content || '', hasEmbeds: (msg.embeds || []).length > 0 });
-        } catch (err) {
-            logger.warn(`[bot-message content] ${err.message}`);
-            res.status(500).json({ ok: false, error: err.message });
-        }
-    });
-
-    app.post('/manage/:guildId/bot-message/:id/edit', checkAuth, checkGuildAdmin, async (req, res) => {
-        try {
-            const { getBotMessage, markEdited } = await import('../core/bot-messages.js');
-            const content = String(req.body?.content ?? '').slice(0, 2000);
-            const row = await getBotMessage(req.params.guildId, req.params.id);
-            if (!row) return res.status(404).json({ ok: false, error: 'not found' });
-            const client = botManager?.getClientForGuild?.(String(req.params.guildId));
-            if (!client) return res.status(503).json({ ok: false, error: 'no bot client' });
-            const channel = await client.channels.fetch(row.channel_id).catch(() => null);
-            if (!channel) return res.status(404).json({ ok: false, error: 'channel gone' });
-            const msg = await channel.messages.fetch(row.message_id).catch(() => null);
-            if (!msg) return res.status(404).json({ ok: false, error: 'message gone' });
-            await msg.edit({ content, embeds: msg.embeds || [] });
-            await markEdited(row.id, req.user.id);
-            res.json({ ok: true });
-        } catch (err) {
-            logger.warn(`[bot-message edit] ${err.message}`);
-            res.status(500).json({ ok: false, error: err.message });
-        }
-    });
+    // ── Universal message editor (#73): find any message this server's bot posted (recorded list, channel, pasted link) and
+    // edit its text and embeds. Routes, checks and the log line: dashboard/routes/bot-message-editor.js; the rules:
+    // core/bot-message-editor.js.
+    registerBotMessageEditorRoutes(app, { checkAuth, checkGuildAdmin });
 
     // ── Dashboard ticket + modmail reply (TicketsBot bundle, #72) ──
     app.post('/manage/:guildId/ticket/:ticketId/reply', checkAuth, checkGuildAdmin, async (req, res) => {
@@ -4152,6 +4121,22 @@ function start(botClient) {
                 logger.error('Error fetching custom bot info:', error);
             }
 
+            // The bot's own avatar, banner and bio in this server (Bot appearance page): read from the bot that serves it.
+            let botServerProfile = null;
+            if (req.query.page === 'appearance') {
+                try {
+                    const profClient = global.botManager?.getClientForGuild?.(guildId) || client;
+                    const profMe = profClient?.guilds?.cache?.get(guildId)?.members?.me || null;
+                    const profRow = await loadBotProfileRow(pool, guildId);
+                    botServerProfile = {
+                        ...botProfileView({ guildId, userId: profMe?.id || profClient?.user?.id, member: profMe, bio: profRow.bio, lastChangedAt: profRow.changedAt }),
+                        bioMax: BOT_PROFILE_BIO_MAX,
+                    };
+                } catch (error) {
+                    logger.error('Error fetching the bot server profile:', error);
+                }
+            }
+
             // Fetch TikTok data
             let tiktokSubs = [];
             let tiktokConfig = {};
@@ -4647,18 +4632,15 @@ function start(botClient) {
                 logger.error('Error fetching temp channel config:', error);
             }
 
-            // Fetch bot_messages for the Messages page (universal message editor)
-            let botMessagesData = { items: [], total: 0, features: [], filter: null };
+            // The Messages page: the recorded list (search, paging, read-only marks) and who the editor speaks as.
+            let botMessagesData = { items: [], total: 0, features: [], filter: null, q: '', page: 1, pages: 1, pageSize: 50, everything: 0 };
             try {
                 if (req.query.page === 'messages') {
-                    const bm = await import('../core/bot-messages.js');
-                    const filter = req.query.feature ? String(req.query.feature).slice(0, 40) : null;
-                    const [items, total, features] = await Promise.all([
-                        bm.listBotMessages(guildId, { limit: 50, feature: filter }),
-                        bm.countBotMessages(guildId, { feature: filter }),
-                        bm.listFeatures(guildId),
-                    ]);
-                    botMessagesData = { items, total, features, filter };
+                    const { loadMessagesPage } = await import('../core/bot-messages.js');
+                    botMessagesData = await loadMessagesPage(guildId, req.query);
+                    const botUser = guild?.client?.user;
+                    botMessagesData.botName = guild?.members?.me?.displayName || botUser?.username || 'Bot';
+                    botMessagesData.botAvatar = guild?.members?.me?.displayAvatarURL?.({ size: 64 }) || botUser?.displayAvatarURL?.({ size: 64 }) || '';
                 }
             } catch (e) { logger.warn('[dashboard] botMessages load: ' + e.message); }
 
@@ -5074,6 +5056,7 @@ function start(botClient) {
                 // Settings
                 settings: settings,
                 customBotInfo: customBotInfo,
+                botServerProfile: botServerProfile,
                 statDisplayChannels: statDisplayChannels,
                 customEmbeds: await (async () => {
                     try {
@@ -9135,6 +9118,10 @@ function start(botClient) {
 
 
 
+
+    // Alt detection page actions (dashboard/routes/alt-detection.js, partials/manage/alt-detection.ejs): settings,
+    // "Not an alt", "Confirm and ban" and reading the ban list, behind checkAuth + checkGuildAdmin.
+    registerAltDetectionRoutes(app, { checkAuth, checkGuildAdmin });
 
     // Rejoin limit page actions (dashboard/views/partials/manage/rejoin.ejs). Plain form posts that
     // reload the page, which then shows the notice.
@@ -14029,9 +14016,9 @@ function start(botClient) {
         } catch (err) { logger.error('[threats] global-bans feed failed:', err); res.status(500).json({ error: 'Failed to load the feed' }); }
     });
 
-    // Public feature-matrix page — CertiFried vs the field.
+    // Public feature-matrix page — CertiFried vs the field (data: dashboard/content/compare/bots.js).
     app.get('/compare', (req, res) => {
-        res.render('feature-matrix-tailwind', { user: req.user, clientId: process.env.DASHBOARD_CLIENT_ID || process.env.DISCORD_CLIENT_ID });
+        res.render('feature-matrix-tailwind', { user: req.user, clientId: process.env.DASHBOARD_CLIENT_ID || process.env.DISCORD_CLIENT_ID, compare: COMPARE });
     });
 
     // Public Fortnite sprite catalog — data/pak-scan.json served with CORS +

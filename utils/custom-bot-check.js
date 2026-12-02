@@ -40,10 +40,27 @@ export async function shouldIgnoreGuild(guildId, { db = pool, now = Date.now() }
   }
 }
 
+/**
+ * The name of the custom bot that serves a guild, or null. For the main bot's reply when its command is
+ * used in a server that a custom bot serves (events/interactionCreate.js).
+ */
+export async function customBotNameForGuild(guildId, { db = pool } = {}) {
+  if (!guildId) return null;
+  try {
+    const [rows] = await db.execute(
+      'SELECT c.bot_name FROM guild_bot_mapping m JOIN custom_bots c ON c.bot_id = m.bot_id WHERE m.guild_id = ? LIMIT 1',
+      [guildId]
+    );
+    return rows[0]?.bot_name || null;
+  } catch {
+    return null;
+  }
+}
+
 /** Forget the cached answer for one guild (or all of them). */
 export function invalidateGuildMappingCache(guildId = null) {
   if (guildId == null) cache.clear();
   else cache.delete(String(guildId));
 }
 
-export default { shouldIgnoreGuild, invalidateGuildMappingCache };
+export default { shouldIgnoreGuild, customBotNameForGuild, invalidateGuildMappingCache };

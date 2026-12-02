@@ -413,6 +413,31 @@
         </div>
     </section>
 
+    <%
+      const altOn = !!Number(rjc.alt_enabled || 0);
+      const ALT_TEXT = { log: 'log only', quarantine: 'quarantine', kick: 'kick', ban: 'ban', apply: 'remove with an application' };
+    %>
+    <section class="cf-section" aria-labelledby="sec-alts-title">
+        <header class="cf-section-head">
+            <div>
+                <h2 class="cf-section-title" id="sec-alts-title">Alt detection</h2>
+                <p class="cf-section-desc">Settings, flagged joins and lookups are on the <a href="/manage/<%= guild.id %>?page=alt-detection">Alt detection page</a>.</p>
+            </div>
+            <div class="cf-section-actions"><span class="cf-pill<%= altOn ? ' is-ok' : '' %>"><%= altOn ? 'On' : 'Off' %></span></div>
+        </header>
+        <div class="cf-rows">
+            <div class="cf-row">
+                <div class="cf-row-text">
+                    <span class="cf-row-label">New accounts that look like a banned one</span>
+                    <p class="cf-row-desc"><%= altOn ? `High matches: ${ALT_TEXT[rjc.alt_high_action] || 'quarantine'}. Medium matches: ${ALT_TEXT[rjc.alt_medium_action] || 'log only'}.` : 'Alt detection is off.' %></p>
+                </div>
+                <div class="cf-row-control sec-status">
+                    <a class="btn btn-sm btn-secondary" href="/manage/<%= guild.id %>?page=alt-detection">Open</a>
+                </div>
+            </div>
+        </div>
+    </section>
+
     <%# Discord-flagged spammers: core/spammer-guard.js. Settings post a form; scan and allowlist are JSON. %>
     <%
       const sp = locals.joinGateConfig || {};

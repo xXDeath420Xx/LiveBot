@@ -270,6 +270,24 @@ const LOADERS = {
     },
 
     /**
+     * Alt detection's page (core/alt-detection.js pageData): status, settings, flagged joins to review, the ban-list
+     * backfill's progress, and a manual lookup when `?user=` names a user id. `notice` / `error` come from the page's
+     * own form posts (dashboard/routes/alt-detection.js).
+     */
+    async 'alt-detection'(guildId, guild, query = {}) {
+        const { pageData } = await import('../../core/alt-detection.js');
+        const data = await pageData(guild, guildId, query);
+        const NOTICES = ['dismissed', 'released', 'unbanned', 'confirmed', 'syncing'];
+        return {
+            altDetection: {
+                ...data,
+                notice: NOTICES.includes(query.notice) ? query.notice : null,
+                error: query.alt_error ? String(query.alt_error).slice(0, 200) : null,
+            },
+        };
+    },
+
+    /**
      * The rejoin limit's page: totals, members who have joined more than once (counted exactly as the
      * rule counts them: resets, approvals, window), the rule's recent actions, and one member's full
      * history when `?user=` names someone (an id, or a cached username / display name).
