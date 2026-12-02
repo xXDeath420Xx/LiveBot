@@ -1,126 +1,617 @@
 <!DOCTYPE html>
 <html lang="en" data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>">
 <head>
-<%- include('partials/site-head', { title: 'Compare Discord bots · CertiFried', description: 'How CertiFried compares with MEE6, Dyno, Carl-bot, Wick, Hashbot, Streamcord, Sapphire, YAGPDB, TicketsBot and others, feature by feature.', path: '/compare' }) %>
+<%
+    // All data comes from dashboard/content/compare/bots.js (passed in as `compare`).
+    const C = locals.compare;
+    const bots = C.bots;
+    const cats = C.categories;
+    const rowCount = cats.reduce((n, c) => n + c.rows.length, 0);
+    const cfYes = Object.values(C.certifried.cells).filter((c) => c.v === 'y').length;
+    const cfPart = Object.values(C.certifried.cells).filter((c) => c.v === 'partial').length;
+    const checkedText = C.checkedText;
+    const botNames = bots.map((b) => b.name);
+%>
+<%- include('partials/site-head', { title: 'Compare Discord bots · CertiFried', description: 'CertiFried compared with ' + bots.length + ' Discord bots, including ' + botNames.slice(0, 8).join(', ') + ' and more: ' + rowCount + ' features, pricing, limits and what each bot does best.', path: '/compare' }) %>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
     <style>
-        .fm-legend { display: flex; flex-wrap: wrap; gap: var(--cf-2) var(--cf-5); margin: 0 0 var(--cf-6); font-size: var(--cf-text-sm); color: var(--cf-text-2); }
-        .fm-legend span { display: inline-flex; align-items: center; gap: 6px; }
-        .fm-wrap { position: relative; overflow-x: auto; margin: 0 0 var(--cf-8); border: 1px solid var(--cf-border); border-radius: var(--cf-radius-lg); background: var(--cf-surface); }
-        .fm { width: 100%; border-collapse: collapse; font-size: var(--cf-text-sm); }
-        .fm th, .fm td { padding: 9px 12px; text-align: center; border-bottom: 1px solid var(--cf-border); white-space: nowrap; }
-        .fm thead th { font-size: var(--cf-text-xs); font-weight: 500; color: var(--cf-text-3); background: var(--cf-surface); }
-        .fm tbody tr:last-child td, .fm tbody tr:last-child th { border-bottom: 0; }
-        .fm tbody th { text-align: left; font-weight: 400; color: var(--cf-text); white-space: normal; min-width: 220px; }
-        .fm th:first-child, .fm td:first-child { position: sticky; left: 0; z-index: 1; background: var(--cf-surface); }
-        .fm .us { background: var(--cf-accent-soft); color: var(--cf-text); font-weight: 600; }
-        .fm thead .us { color: var(--cf-text); }
-        .m-yes { color: var(--cf-success); font-weight: 600; }
-        .m-pay { color: var(--cf-warning); font-weight: 600; }
-        .m-no { color: var(--cf-text-3); }
-        .fm-note { margin-top: var(--cf-8); font-size: var(--cf-text-sm); color: var(--cf-text-3); max-width: 75ch; }
+        /* Section hues: the same colours and icons as the dashboard's sections (cf-manage.css). */
+        [data-hue="moderation"] { --sec: #fb923c; } [data-hue="protection"] { --sec: #f87171; } [data-hue="logging"] { --sec: #94a3b8; }
+        [data-hue="engagement"] { --sec: #facc15; } [data-hue="economy"] { --sec: #f59e0b; } [data-hue="roles"] { --sec: #e879f9; }
+        [data-hue="replies"] { --sec: #818cf8; } [data-hue="streams"] { --sec: #c084fc; } [data-hue="media"] { --sec: #22d3ee; }
+        [data-hue="support"] { --sec: #d6b98c; } [data-hue="events"] { --sec: #f472b6; } [data-hue="stats"] { --sec: #38bdf8; }
+        [data-hue="setup"] { --sec: #60a5fa; } [data-hue="accent"] { --sec: var(--cf-accent); }
+        [data-hue] {
+            --tile-bg: linear-gradient(150deg, color-mix(in srgb, var(--sec) 26%, var(--cf-surface)) 0%, color-mix(in srgb, var(--sec) 10%, var(--cf-surface)) 100%);
+            --tile-line: color-mix(in srgb, var(--sec) 32%, transparent);
+            --tile-hi: inset 0 1px 0 rgb(255 255 255 / 0.07);
+        }
+        :root[data-theme="light"] [data-hue], :root[data-theme="sand"] [data-hue] {
+            --sec-ink: color-mix(in srgb, var(--sec) 58%, #000);
+            --tile-bg: linear-gradient(150deg, color-mix(in srgb, var(--sec) 20%, #fff) 0%, color-mix(in srgb, var(--sec) 8%, #fff) 100%);
+            --tile-line: color-mix(in srgb, var(--sec) 30%, transparent);
+            --tile-hi: inset 0 1px 0 rgb(255 255 255 / 0.8);
+        }
+        .cmp-tile { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 40px; height: 40px; border-radius: 10px; background: var(--tile-bg); border: 1px solid var(--tile-line); box-shadow: var(--tile-hi); color: var(--sec-ink, var(--sec)); font-size: 16px; }
+        .cmp-tile--sm { width: 24px; height: 24px; border-radius: 7px; font-size: 11px; box-shadow: none; }
+        .cmp-tile--md { width: 34px; height: 34px; border-radius: 9px; font-size: 14px; }
+
+        .cmp-main { max-width: 1360px; }
+        .cmp-lift { box-shadow: 0 14px 30px -20px rgb(0 0 0 / 0.75); }
+        :root[data-theme="light"] .cmp-lift, :root[data-theme="sand"] .cmp-lift { box-shadow: 0 14px 28px -20px rgb(16 24 40 / 0.3); }
+
+        /* Hero */
+        .cmp-hero { display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr); gap: var(--cf-10); align-items: center; margin-bottom: var(--cf-10); }
+        .cmp-hero h1 { margin: 0 0 var(--cf-3); font-size: clamp(1.75rem, 3.4vw, 2.5rem); line-height: 1.12; font-weight: 600; letter-spacing: -0.028em; color: var(--cf-text); }
+        .cmp-hero h1 em { font-style: normal; color: var(--cf-accent-fg); }
+        .cmp-hero .cfs-lede { margin: 0; max-width: 56ch; font-size: var(--cf-text-lg); line-height: 1.55; color: var(--cf-text-2); }
+        .cmp-hero-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--cf-3); margin-top: var(--cf-6); }
+        .cmp-jump { position: relative; display: inline-flex; align-items: center; }
+        .cmp-jump select { appearance: none; min-height: 40px; padding: 8px 36px 8px 14px; border: 1px solid var(--cf-border-strong); border-radius: var(--cf-radius-lg); background: var(--cf-surface); color: var(--cf-text); font: inherit; font-size: var(--cf-text-md); cursor: pointer; }
+        .cmp-jump select:focus-visible { outline: 2px solid var(--cf-accent); outline-offset: 2px; }
+        .cmp-jump i { position: absolute; right: 13px; pointer-events: none; font-size: 11px; color: var(--cf-text-3); }
+        .cmp-checked { display: flex; align-items: center; gap: 8px; margin-top: var(--cf-5); font-size: var(--cf-text-sm); color: var(--cf-text-3); }
+        .cmp-checked i { color: var(--cf-success); }
+        .cmp-kpis { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+        .cmp-kpi { position: relative; display: flex; align-items: center; gap: 14px; padding: 16px 18px; border: 1px solid var(--cf-border); border-radius: 12px; background: var(--cf-surface); }
+        .cmp-kpi div > b { display: block; font-size: 1.625rem; font-weight: 600; letter-spacing: -0.02em; line-height: 1.1; font-variant-numeric: tabular-nums; color: var(--cf-text); }
+        .cmp-kpi div > span { display: block; margin-top: 2px; font-size: var(--cf-text-xs); color: var(--cf-text-3); }
+
+        /* At a glance */
+        .cmp-glance { padding: var(--cf-5) var(--cf-6) var(--cf-6); border: 1px solid var(--cf-border); border-radius: 12px; background: var(--cf-surface); }
+        .cmp-glance-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: var(--cf-2) var(--cf-6); margin-bottom: var(--cf-4); }
+        .cmp-glance-head h2 { margin: 0; font-size: var(--cf-text-xl); font-weight: 600; letter-spacing: -0.015em; color: var(--cf-text); }
+        .cmp-glance-head p { margin: 4px 0 0; font-size: var(--cf-text-sm); color: var(--cf-text-3); }
+        .cmp-keys { display: flex; flex-wrap: wrap; gap: 6px 16px; font-size: var(--cf-text-xs); color: var(--cf-text-2); }
+        .cmp-keys span { display: inline-flex; align-items: center; gap: 6px; }
+        .cmp-keys i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; }
+        .k-y { background: var(--cf-success); } .k-l { background: color-mix(in srgb, var(--cf-success) 45%, var(--cf-warning)); } .k-p { background: color-mix(in srgb, var(--cf-warning) 70%, transparent); }
+        .cmp-ranks { list-style: none; margin: 0; padding: 0; columns: 2; column-gap: var(--cf-8); }
+        .cmp-rank { break-inside: avoid; }
+        .cmp-rank a { display: grid; grid-template-columns: 22px 116px minmax(0, 1fr) 52px; align-items: center; gap: 10px; padding: 5px 6px; margin: 0 -6px; border-radius: 6px; color: var(--cf-text-2); text-decoration: none; font-size: var(--cf-text-sm); }
+        .cmp-rank a:hover { background: var(--cf-surface-2); color: var(--cf-text); }
+        .cmp-rank .n { font-size: var(--cf-text-xs); color: var(--cf-text-3); text-align: right; font-variant-numeric: tabular-nums; }
+        .cmp-rank .nm { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .cmp-rank .v { font-size: var(--cf-text-xs); color: var(--cf-text-3); text-align: right; font-variant-numeric: tabular-nums; }
+        .cmp-rank.is-us a { color: var(--cf-text); font-weight: 600; background: var(--cf-accent-soft); }
+        .cmp-rank.is-us .v { color: var(--cf-text); }
+        .cmp-bar { display: flex; height: 8px; border-radius: 4px; overflow: hidden; background: var(--cf-surface-2); }
+        .cmp-bar span { display: block; height: 100%; }
+        .cmp-bar .b-y { background: var(--cf-success); }
+        .cmp-bar .b-l { background: color-mix(in srgb, var(--cf-success) 45%, var(--cf-warning)); }
+        .cmp-bar .b-p { background: color-mix(in srgb, var(--cf-warning) 70%, transparent); }
+
+        /* Page body: contents list + sections */
+        .cmp-doc { display: grid; grid-template-columns: 232px minmax(0, 1fr); gap: var(--cf-10); align-items: start; margin-top: var(--cf-12); }
+        .cmp-toc { position: sticky; top: calc(var(--cf-header-h) + 20px); max-height: calc(100vh - var(--cf-header-h) - 40px); overflow-y: auto; }
+        .cmp-toc h2 { margin: 0 0 var(--cf-2); padding: 0 8px; font-size: var(--cf-text-xs); font-weight: 600; color: var(--cf-text-3); text-transform: uppercase; letter-spacing: 0.05em; }
+        .cmp-toc ol { list-style: none; margin: 0 0 var(--cf-4); padding: 0; display: flex; flex-direction: column; gap: 1px; }
+        .cmp-toc a { display: flex; align-items: center; gap: 10px; padding: 5px 8px; border-radius: 7px; font-size: var(--cf-text-sm); color: var(--cf-text-2); text-decoration: none; }
+        .cmp-toc a:hover, .cmp-toc a.is-current { color: var(--cf-text); background: var(--cf-surface-2); }
+        .cmp-toc a > i.fa-solid { width: 24px; text-align: center; font-size: 11px; color: var(--cf-text-3); }
+        @media (max-width: 1080px) { .cmp-doc { grid-template-columns: minmax(0, 1fr); } .cmp-toc { display: none; } }
+        @media (max-width: 960px) { .cmp-hero { grid-template-columns: minmax(0, 1fr); gap: var(--cf-6); } .cmp-ranks { columns: 1; } }
+        @media (max-width: 560px) { .cmp-rank a { grid-template-columns: 20px 92px minmax(0, 1fr) 46px; gap: 8px; } .cmp-glance { padding: var(--cf-4); } }
+
+        .cmp-section { margin-top: var(--cf-12); scroll-margin-top: calc(var(--cf-header-h) + 16px); }
+        .cmp-section:first-child { margin-top: 0; }
+        .cmp-head { display: flex; align-items: center; gap: 14px; margin-bottom: var(--cf-4); }
+        .cmp-head-text { flex: 1; min-width: 0; }
+        .cmp-head h2, .cmp-head h3 { margin: 0; font-size: var(--cf-text-xl); font-weight: 600; letter-spacing: -0.015em; color: var(--cf-text); }
+        .cmp-head p { margin: 2px 0 0; font-size: var(--cf-text-sm); color: var(--cf-text-3); }
+        .cmp-score { flex: none; display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border: 1px solid var(--cf-accent-line, var(--cf-border)); border-radius: 999px; background: var(--cf-accent-soft); font-size: var(--cf-text-xs); color: var(--cf-text); font-variant-numeric: tabular-nums; white-space: nowrap; }
+        .cmp-score img { border-radius: 50%; }
+        .cmp-group-title { margin: var(--cf-12) 0 var(--cf-2); font-size: var(--cf-text-2xl, 1.5rem); font-weight: 600; letter-spacing: -0.02em; color: var(--cf-text); }
+        .cmp-group-desc { margin: 0 0 var(--cf-5); max-width: 75ch; font-size: var(--cf-text-sm); color: var(--cf-text-2); }
+
+        /* Picker */
+        .cmp-picker { margin: 0 0 var(--cf-6); padding: 14px 16px; border: 1px solid var(--cf-border); border-radius: 12px; background: var(--cf-surface); }
+        .cmp-picker legend { float: left; width: 100%; margin: 0 0 8px; padding: 0; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; font-size: var(--cf-text-sm); font-weight: 600; color: var(--cf-text); }
+        .cmp-picker legend small { font-weight: 400; color: var(--cf-text-3); font-size: var(--cf-text-xs); }
+        .cmp-chips { clear: both; display: flex; flex-wrap: wrap; gap: 6px; }
+        .cmp-chip { position: relative; }
+        .cmp-chip input { position: absolute; opacity: 0; pointer-events: none; }
+        .cmp-chip span { display: inline-flex; align-items: center; gap: 6px; padding: 4px 11px; border: 1px solid var(--cf-border); border-radius: 999px; font-size: var(--cf-text-sm); color: var(--cf-text-2); cursor: pointer; user-select: none; transition: background-color .12s, border-color .12s, color .12s; }
+        .cmp-chip span:hover { border-color: var(--cf-border-strong); color: var(--cf-text); }
+        .cmp-chip span::before { content: ''; width: 7px; height: 7px; border-radius: 50%; border: 1px solid var(--cf-border-strong); }
+        .cmp-chip input:checked + span { background: var(--cf-accent-soft); border-color: color-mix(in srgb, var(--cf-accent) 55%, transparent); color: var(--cf-text); }
+        .cmp-chip input:checked + span::before { background: var(--cf-accent); border-color: var(--cf-accent); }
+        .cmp-chip input:focus-visible + span { outline: 2px solid var(--cf-accent); outline-offset: 2px; }
+        .cmp-picker-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; margin-top: 10px; font-size: var(--cf-text-sm); }
+        .cmp-picker-actions .btn { min-height: 28px; }
+        .cmp-picker-actions label { display: inline-flex; align-items: center; gap: 8px; color: var(--cf-text-2); margin-left: auto; }
+        @media (max-width: 720px) { .cmp-picker-actions label { margin-left: 0; } }
+
+        /* Tables */
+        .cmp-wrap { position: relative; overflow-x: auto; border: 1px solid var(--cf-border); border-radius: 12px; background: var(--cf-surface); }
+        .cmp { width: 100%; border-collapse: separate; border-spacing: 0; font-size: var(--cf-text-sm); }
+        .cmp th, .cmp td { padding: 9px 12px; text-align: center; border-bottom: 1px solid var(--cf-border); white-space: nowrap; }
+        .cmp thead th { position: sticky; top: 0; padding-top: 12px; padding-bottom: 10px; font-size: var(--cf-text-xs); font-weight: 600; color: var(--cf-text-2); background: var(--cf-surface-2); vertical-align: bottom; }
+        .cmp thead th a { color: inherit; text-decoration: none; }
+        .cmp thead th a:hover { color: var(--cf-text); text-decoration: underline; text-underline-offset: 3px; }
+        .cmp tbody tr:last-child > * { border-bottom: 0; }
+        .cmp tbody th { text-align: left; font-weight: 400; color: var(--cf-text); white-space: normal; min-width: 250px; }
+        .cmp tbody tr:hover > * { background: color-mix(in srgb, var(--cf-surface-2) 70%, transparent); }
+        .cmp th:first-child { position: sticky; left: 0; z-index: 1; background: var(--cf-surface); }
+        .cmp thead th:first-child { z-index: 2; background: var(--cf-surface-2); text-align: left; }
+        .cmp tbody tr:hover > th:first-child { background: var(--cf-surface-2); }
+        .cmp .us { background: color-mix(in srgb, var(--cf-accent) 7%, var(--cf-surface)); box-shadow: inset 1px 0 0 color-mix(in srgb, var(--cf-accent) 30%, transparent), inset -1px 0 0 color-mix(in srgb, var(--cf-accent) 30%, transparent); }
+        .cmp thead .us { color: var(--cf-text); background: color-mix(in srgb, var(--cf-accent) 14%, var(--cf-surface-2)); }
+        .cmp thead .us span { display: inline-flex; align-items: center; gap: 6px; }
+        .cmp thead .us img { border-radius: 50%; }
+        .cmp [data-bot][hidden] { display: none; }
+        .cmp .cmp-count > * { font-size: var(--cf-text-xs); color: var(--cf-text-3); background: var(--cf-surface-2); font-variant-numeric: tabular-nums; }
+        .cmp .cmp-count th { font-weight: 600; }
+        .cmp .cmp-count .us { color: var(--cf-text); font-weight: 600; }
+        .cmp-cf-notes { display: flex; flex-direction: column; gap: 4px; margin: 10px 2px 0; font-size: var(--cf-text-xs); color: var(--cf-text-3); }
+        .cmp-cf-notes p { margin: 0; display: flex; gap: 8px; align-items: baseline; }
+
+        /* Marks */
+        .m { position: relative; display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; border-radius: 50%; font-size: 12px; font-weight: 700; line-height: 1; cursor: help; vertical-align: middle; }
+        .m-y { color: var(--cf-success); background: color-mix(in srgb, var(--cf-success) 15%, transparent); }
+        .m-l { color: var(--cf-success); background: color-mix(in srgb, var(--cf-success) 15%, transparent); }
+        .m-l::after { content: ''; position: absolute; top: -1px; right: -2px; width: 8px; height: 8px; border-radius: 50%; background: var(--cf-warning); box-shadow: 0 0 0 2px var(--cf-surface); }
+        .m-p { width: auto; min-width: 22px; padding: 0 7px; border-radius: 999px; color: var(--cf-warning); background: color-mix(in srgb, var(--cf-warning) 15%, transparent); }
+        .m-n { color: var(--cf-text-3); font-weight: 400; opacity: 0.55; }
+        .m-q { color: var(--cf-text-3); font-weight: 600; border: 1px dashed var(--cf-border-strong); width: 20px; height: 20px; }
+        .m-part { color: var(--cf-warning); background: color-mix(in srgb, var(--cf-warning) 15%, transparent); }
+        .cmp-tip { position: fixed; z-index: 50; max-width: 300px; padding: 8px 10px; border: 1px solid var(--cf-border-strong); border-radius: 8px; background: var(--cf-surface-3, var(--cf-surface-2)); color: var(--cf-text); font-size: var(--cf-text-xs); line-height: 1.45; box-shadow: 0 10px 24px -12px rgb(0 0 0 / 0.6); pointer-events: none; }
+        .cmp-tip[hidden] { display: none; }
+        .cmp-tip b { display: block; margin-bottom: 2px; font-weight: 600; }
+        .cmp-legend { display: flex; flex-wrap: wrap; gap: 8px 18px; margin: 0 0 var(--cf-5); font-size: var(--cf-text-sm); color: var(--cf-text-2); }
+        .cmp-legend span { display: inline-flex; align-items: center; gap: 8px; }
+        .cmp-legend .m { cursor: default; }
+
+        /* Price cards */
+        .cmp-prices { display: grid; grid-template-columns: repeat(auto-fill, minmax(232px, 1fr)); gap: 12px; }
+        .cmp-pc { display: flex; flex-direction: column; gap: 12px; padding: 16px 16px 14px; border: 1px solid var(--cf-border); border-radius: 12px; background: var(--cf-surface); transition: border-color .15s; }
+        .cmp-pc:hover { border-color: var(--cf-border-strong); }
+        .cmp-pc header { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+        .cmp-pc-name { display: inline-flex; align-items: center; gap: 8px; font-weight: 600; font-size: var(--cf-text-md); color: var(--cf-text); text-decoration: none; }
+        a.cmp-pc-name:hover { text-decoration: underline; text-underline-offset: 3px; }
+        .cmp-pc-name img { border-radius: 50%; }
+        .cmp-pc-price { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 6px; min-height: 36px; }
+        .cmp-pc-price small { font-size: var(--cf-text-xs); color: var(--cf-text-3); }
+        .cmp-pc-price b { font-size: 1.75rem; font-weight: 600; letter-spacing: -0.025em; line-height: 1; color: var(--cf-text); font-variant-numeric: tabular-nums; }
+        .cmp-pc-price b.is-muted { font-size: 1.25rem; color: var(--cf-text-2); }
+        .cmp-pc-price span { font-size: var(--cf-text-sm); color: var(--cf-text-3); }
+        .cmp-pc-free { display: inline-flex; align-items: center; gap: 7px; margin: 0; font-size: var(--cf-text-xs); color: var(--cf-text-2); }
+        .cmp-pc-free.is-yes i { color: var(--cf-success); }
+        .cmp-pc-free.is-no i { color: var(--cf-warning); }
+        .cmp-pc-tiers { list-style: none; margin: 0; padding: 10px 0 0; border-top: 1px dashed var(--cf-border); display: flex; flex-direction: column; gap: 5px; font-size: var(--cf-text-xs); }
+        .cmp-pc-tiers li { display: flex; justify-content: space-between; gap: 10px; }
+        .cmp-pc-tiers span { color: var(--cf-text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .cmp-pc-tiers strong { color: var(--cf-text); font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+        .cmp-pc-foot { margin-top: auto; display: grid; gap: 6px; font-size: var(--cf-text-xs); color: var(--cf-text-3); font-variant-numeric: tabular-nums; }
+        .cmp-pc-foot .cmp-bar { height: 6px; }
+        .cmp-pc.is-us { border-color: color-mix(in srgb, var(--cf-accent) 45%, transparent); background: linear-gradient(160deg, color-mix(in srgb, var(--cf-accent) 13%, var(--cf-surface)) 0%, var(--cf-surface) 70%); }
+        .cmp-pc.is-us .cmp-pc-price b { font-size: 2.25rem; color: var(--cf-accent-fg); }
+        .cmp-fine { margin: 10px 2px 0; font-size: var(--cf-text-xs); color: var(--cf-text-3); }
+        .cmp-swipe { display: none; }
+        @media (max-width: 640px) { .cmp-swipe { display: inline; color: var(--cf-text-2); } }
+
+        /* "More in CertiFried" */
+        .cmp-more { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(330px, 1fr)); gap: 10px; }
+        .cmp-more li { display: flex; align-items: center; gap: 14px; padding: 12px 14px; border: 1px solid var(--cf-border); border-radius: 10px; background: var(--cf-surface); font-size: var(--cf-text-sm); color: var(--cf-text); line-height: 1.45; }
+
+        /* Bot cards */
+        .cmp-bot-tools { display: flex; justify-content: flex-end; margin: calc(-1 * var(--cf-2)) 0 var(--cf-3); }
+        .cmp-bots { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; align-items: start; }
+        @media (max-width: 820px) { .cmp-bots { grid-template-columns: minmax(0, 1fr); } }
+        .cmp-bot { scroll-margin-top: calc(var(--cf-header-h) + 16px); border: 1px solid var(--cf-border); border-radius: 12px; background: var(--cf-surface); transition: border-color .15s; }
+        .cmp-bot[open] { grid-column: 1 / -1; border-color: var(--cf-border-strong); }
+        .cmp-bot[open] .cmp-bot-cols { grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); }
+        .cmp-bot:target { border-color: color-mix(in srgb, var(--cf-accent) 60%, transparent); }
+        .cmp-bot > summary { list-style: none; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px 16px; padding: 16px 18px; cursor: pointer; border-radius: 12px; }
+        .cmp-bot > summary::-webkit-details-marker { display: none; }
+        .cmp-bot > summary:hover { background: color-mix(in srgb, var(--cf-surface-2) 60%, transparent); }
+        .cmp-bot > summary:focus-visible { outline: 2px solid var(--cf-accent); outline-offset: 2px; }
+        .cmp-bot-name { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0; font-size: var(--cf-text-lg); font-weight: 600; color: var(--cf-text); }
+        .cmp-bot-sub { grid-column: 1 / -1; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 14px; font-size: var(--cf-text-xs); color: var(--cf-text-3); font-variant-numeric: tabular-nums; }
+        .cmp-bot-price { align-self: center; font-size: var(--cf-text-sm); color: var(--cf-text-2); text-align: right; white-space: nowrap; }
+        .cmp-bot-price strong { color: var(--cf-text); font-variant-numeric: tabular-nums; }
+        .cmp-bot-chev { margin-left: 10px; font-size: 11px; color: var(--cf-text-3); transition: transform .15s; }
+        .cmp-bot[open] .cmp-bot-chev { transform: rotate(180deg); }
+        .cmp-bot-body { display: grid; gap: 14px; padding: 2px 18px 18px; border-top: 1px solid var(--cf-border); padding-top: 16px; }
+        .cmp-bot-body > p { margin: 0; font-size: var(--cf-text-sm); line-height: 1.6; color: var(--cf-text-2); }
+        .cmp-bot-meta { font-size: var(--cf-text-xs); color: var(--cf-text-3); }
+        .cmp-bot-meta a { color: var(--cf-text-2); }
+        .cmp-bot-cols { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px 20px; }
+        @media (max-width: 520px) { .cmp-bot-cols { grid-template-columns: minmax(0, 1fr); } }
+        .cmp-bot h4 { display: flex; align-items: center; gap: 7px; margin: 0 0 6px; font-size: var(--cf-text-xs); font-weight: 600; color: var(--cf-text-3); text-transform: uppercase; letter-spacing: 0.05em; }
+        .cmp-bot h4 i { font-size: 10px; }
+        .cmp-bot h4 .fa-circle-check { color: var(--cf-success); } .cmp-bot h4 .fa-circle-minus { color: var(--cf-warning); } .cmp-bot h4 .fa-arrow-trend-up { color: var(--cf-accent-fg); }
+        .cmp-bot ul { margin: 0; padding-left: 1.1em; font-size: var(--cf-text-sm); line-height: 1.5; color: var(--cf-text-2); }
+        .cmp-bot li { margin: 3px 0; }
+        .cmp-bot li::marker { color: var(--cf-text-3); }
+        .cmp-bot .cmp-wide { grid-column: 1 / -1; }
+        .cmp-bot-text { margin: 0; font-size: var(--cf-text-sm); line-height: 1.5; color: var(--cf-text-2); }
+
+        .cmp-method { padding: var(--cf-6); border: 1px solid var(--cf-border); border-radius: 12px; background: var(--cf-surface); }
+        .cmp-method p { margin: 0 0 var(--cf-3); font-size: var(--cf-text-sm); line-height: 1.65; color: var(--cf-text-2); max-width: 80ch; }
+        .cmp-method p:last-child { margin-bottom: 0; }
+        .cmp-method a { color: var(--cf-accent-fg); }
+        /* Phone: each feature row becomes a card of chips, so nothing scrolls sideways.
+           Kept last in the stylesheet so it overrides the table rules above. */
+        @media (max-width: 640px) {
+            .cmp-wrap { overflow: visible; border: 0; background: transparent; border-radius: 0; }
+            .cmp, .cmp tbody { display: block; width: 100%; }
+            .cmp thead { display: none; }
+            .cmp tbody tr { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 5px; margin: 0 0 8px; padding: 12px 10px; border: 1px solid var(--cf-border); border-radius: 12px; background: var(--cf-surface); }
+            .cmp tbody tr:hover > *, .cmp tbody tr:hover > th:first-child { background: transparent; }
+            .cmp tbody th { grid-column: 1 / -1; position: static; width: auto; min-width: 0; padding: 0 2px 4px; border: 0; background: transparent; font-weight: 600; white-space: normal; }
+            .cmp tbody td { display: flex; align-items: center; gap: 6px; min-width: 0; padding: 5px 6px; border: 0; border-radius: 8px; background: var(--cf-surface-2); text-align: left; white-space: nowrap; font-size: var(--cf-text-xs); color: var(--cf-text-2); }
+            .cmp tbody tr:hover > td { background: var(--cf-surface-2); }
+            .cmp tbody td::after { content: attr(data-name); overflow: hidden; text-overflow: ellipsis; }
+            .cmp tbody td .m { flex: none; width: 20px; height: 20px; font-size: 11px; }
+            .cmp tbody td .m-p { width: auto; }
+            .cmp tbody td.us, .cmp tbody tr:hover > td.us { background: color-mix(in srgb, var(--cf-accent) 14%, var(--cf-surface-2)); box-shadow: none; color: var(--cf-text); font-weight: 600; }
+            .cmp [data-bot][hidden] { display: none; }
+            .cmp .cmp-count { background: var(--cf-surface-2); }
+            .cmp .cmp-count > *, .cmp tbody tr.cmp-count:hover > td { background: transparent; }
+            .cmp .cmp-count td { justify-content: space-between; padding: 2px 4px; font-weight: 600; color: var(--cf-text); }
+            .cmp .cmp-count td::after { order: -1; font-weight: 400; color: var(--cf-text-3); }
+            .cmp-head { flex-wrap: wrap; }
+            .cmp-head-text { flex-basis: calc(100% - 60px); }
+            .cmp-head .cmp-score { margin-left: 54px; }
+            .cmp-kpi { padding: 12px; gap: 10px; }
+            .cmp-kpi div > b { font-size: 1.3rem; }
+            .cmp-hero h1 { font-size: 1.75rem; }
+            .cmp-prices { display: flex; overflow-x: auto; scroll-snap-type: x mandatory; gap: 10px; margin: 0 -16px; padding: 2px 16px 10px; scrollbar-width: thin; }
+            .cmp-pc { flex: 0 0 80%; scroll-snap-align: start; scroll-margin-left: 16px; }
+        }
+        @media (prefers-reduced-motion: reduce) { .cmp-bot-chev, .cmp-chip span, .cmp-bot { transition: none; } }
     </style>
 </head>
 <body class="cfs-body">
 <%- include('partials/site-header', { active: '', user: locals.user || null, returnTo: '/compare' }) %>
 <%
-    // y = ships it, p = only on that bot's paid tier, n = does not ship it.
-    // CertiFried rows were rechecked against the code on 2026-11-19; the other bots come from
-    // their public documentation and dashboard audits on 2026-10-13/14.
-    const tables = [
-        { title: 'Moderation and anti-raid', cols: ['Hashbot', 'Wick', 'MEE6', 'Dyno', 'Carl-bot', 'Sapphire'], rows: [
-            ['Check for accounts Discord flags as spammers', 'y', 'n', 'n', 'n', 'n', 'n'],
-            ['One allow list and bot-manager roles for every protection', 'y', 'p', 'n', 'n', 'n', 'n'],
-            ['Fuzzy name filters with templates', 'y', 'p', 'n', 'y', 'y', 'y'],
-            ['Join lockdown and multi-join raid detection', 'y', 'p', 'n', 'n', 'n', 'n'],
-            ['Impersonation and scam avatar detection', 'y', 'p', 'n', 'n', 'n', 'n'],
-            ['Hidden-link and QR code scam detection', 'y', 'p', 'n', 'n', 'n', 'n'],
-            ['NSFW avatar and image scanning', 'p', 'n', 'n', 'n', 'n', 'n'],
-            ['CAPTCHA verification with auto-prune', 'y', 'p', 'p', 'y', 'n', 'n'],
-            ['Cross-server ban list', 'y', 'n', 'n', 'n', 'n', 'n'],
-            ['AI second opinion on moderation decisions', 'n', 'n', 'n', 'n', 'n', 'y'],
-            ['Pause member DMs and invites during a raid', 'y', 'n', 'n', 'n', 'n', 'n'],
-            ['Invite with minimum permissions', 'n', 'n', 'n', 'n', 'n', 'n'],
-        ]},
-        { title: 'Streamers and creators', cols: ['Streamcord', 'Hashbot', 'MEE6', 'Dyno', 'Carl-bot', 'Sapphire'], rows: [
-            ['Twitch go-live posts (EventSub)', 'y', 'n', 'n', 'y', 'n', 'n'],
-            ['Kick, YouTube, Rumble and TikTok go-live posts', 'p', 'n', 'n', 'n', 'n', 'n'],
-            ['Twitch stream analytics (view bots, raids, harassment)', 'n', 'n', 'n', 'n', 'n', 'n'],
-            ['Twitch Linked Roles', 'p', 'n', 'n', 'n', 'n', 'y'],
-            ['Throne wishlist and gift alerts', 'n', 'n', 'n', 'n', 'n', 'n'],
-            ['Fourthwall shop alerts', 'n', 'n', 'n', 'n', 'n', 'n'],
-        ]},
-        { title: 'Tickets and community', cols: ['TicketsBot', 'Sapphire', 'FlaviBot', 'MEE6', 'Dyno', 'Carl-bot'], rows: [
-            ['Ticket panels and forms', 'y', 'y', 'n', 'p', 'y', 'n'],
-            ['Reply to tickets and modmail from the dashboard', 'p', 'n', 'n', 'n', 'n', 'n'],
-            ['"Waiting for a reply" ticket state', 'p', 'n', 'n', 'n', 'n', 'n'],
-            ['Encrypted ticket transcripts, kept for a year after the ticket closes', 'p', 'n', 'n', 'n', 'n', 'n'],
-            ['Highlighted messages feed for moderators', 'n', 'n', 'n', 'n', 'y', 'n'],
-            ["Edit the bot's posted messages from the dashboard", 'n', 'y', 'n', 'n', 'n', 'n'],
-            ['Weekly server recap', 'n', 'n', 'y', 'n', 'n', 'n'],
-        ]},
-        { title: 'Analytics and logging', cols: ['Statbot', 'Sapphire', 'Dyno', 'Carl-bot', 'MEE6'], rows: [
-            ['Activity charts in Discord and CSV export', 'y', 'n', 'n', 'n', 'n'],
-            ['Log history length not tied to a paid tier', 'p', 'p', 'p', 'p', 'p'],
-            ['Action log with 18+ event categories', 'n', 'y', 'y', 'y', 'y'],
-            ['History of the Discord flags seen on each member', 'n', 'n', 'n', 'n', 'n'],
-            ['Public scam domain lookup and API', 'n', 'n', 'n', 'n', 'n'],
-            ['Public status page and changelog', 'n', 'n', 'n', 'n', 'n'],
-        ]},
-        { title: 'Custom commands and setup', cols: ['YAGPDB', 'Carl-bot', 'MEE6', 'Dyno', 'Hashbot'], rows: [
-            ['Custom commands with a template language', 'y', 'y', 'p', 'y', 'n'],
-            ['Per-user storage for custom commands', 'y', 'n', 'n', 'n', 'n'],
-            ['Search across every dashboard setting', 'n', 'n', 'n', 'n', 'n'],
-            ['Your own branded bot per server', 'n', 'n', 'p', 'n', 'n'],
-        ]},
-    ];
-    const cell = (v) => v === 'y' ? '<span class="m-yes" title="Ships it">&#10003;</span><span class="visually-hidden"> yes</span>'
-        : v === 'p' ? '<span class="m-pay" title="Paid tier only">$</span><span class="visually-hidden"> paid tier only</span>'
-        : '<span class="m-no" title="Does not ship it">&mdash;</span><span class="visually-hidden"> no</span>';
-    const beyond = [
-        'Music from YouTube that keeps working when YouTube blocks data-centre servers',
-        'Jellyfin library sharing and synced movie nights',
-        'Dungeons & Dragons 5e game with an AI Dungeon Master and world memory',
-        'Fortnite sprite tracker, with a public API for other developers',
-        'Shared ban list for Kick channels',
-    ];
+    // Area -> dashboard section hue and icon (core/manage-nav.js).
+    const AREA = {
+        mod: ['moderation', 'fa-gavel', 'Commands, warnings and the filters that act on their own.'],
+        sec: ['protection', 'fa-shield-halved', 'Raids, nukes, scam links and the accounts behind them.'],
+        log: ['logging', 'fa-clipboard-list', 'What gets recorded when members and settings change.'],
+        lvl: ['engagement', 'fa-trophy', 'XP for chatting and talking, and what levels unlock.'],
+        eco: ['economy', 'fa-coins', 'Currency, shops and games to spend it on.'],
+        roles: ['roles', 'fa-user-tag', 'Greeting new members and letting them pick roles.'],
+        cc: ['replies', 'fa-terminal', 'Your own commands, replies and scheduled posts.'],
+        social: ['streams', 'fa-tower-broadcast', 'Go-live alerts, feeds and stream tools.'],
+        music: ['media', 'fa-headphones', 'Playing music and managing voice channels.'],
+        support: ['support', 'fa-life-ring', 'Tickets and private help for members.'],
+        community: ['events', 'fa-calendar-check', 'Giveaways, polls, events and the small things that keep a server lively.'],
+        stats: ['stats', 'fa-chart-line', 'Counters and charts about your server.'],
+        platform: ['setup', 'fa-sliders', 'The dashboard and the bot itself.'],
+    };
+    const area = (id) => AREA[id] || ['setup', 'fa-circle', ''];
+    const MARK = {
+        y: { cls: 'm-y', sym: '&#10003;', label: 'Free' },
+        l: { cls: 'm-l', sym: '&#10003;', label: 'Free, with limits' },
+        p: { cls: 'm-p', sym: '$', label: 'Paid tier only' },
+        n: { cls: 'm-n', sym: '&mdash;', label: 'Not offered' },
+        '?': { cls: 'm-q', sym: '?', label: 'Could not confirm' },
+        partial: { cls: 'm-part', sym: '&#9680;', label: 'Partly' },
+    };
+    const esc = (s) => String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    // One accessible name per mark; the page script shows it as a tooltip on hover or tap.
+    const mark = (v, note) => {
+        const m = MARK[v] || MARK['?'];
+        const tip = note ? m.label + ': ' + note : m.label;
+        return '<span class="m ' + m.cls + '" role="img" aria-label="' + esc(tip) + '">' + m.sym + '</span>';
+    };
+    const isDefault = (id) => C.defaultCompare.includes(id);
+    const absent = (b, cat) => cat.rows.every((r) => b.cells[r[0]] === 'n');
+    const tally = (b) => { const t = { y: 0, l: 0, p: 0 }; Object.values(b.cells).forEach((v) => { if (t[v] != null) t[v] += 1; }); return t; };
+    const fmtPrice = (t) => t.price ? t.price + (t.period ? ' / ' + t.period : '') : 'price not published';
+    const pct = (n) => (n / rowCount * 100).toFixed(1) + '%';
+    const ranked = bots.map((b) => ({ b, t: tally(b) })).sort((a, z) => (z.t.y + z.t.l + z.t.p) - (a.t.y + a.t.l + a.t.p) || (z.t.y - a.t.y));
+    const invite = locals.clientId ? 'https://discord.com/oauth2/authorize?client_id=' + locals.clientId + '&permissions=1643797540086&scope=bot+applications.commands' : '/invite';
 %>
-    <main id="main-content" tabindex="-1" class="cfs-main">
-        <div class="cfs-pagehead">
-            <h1>CertiFried compared with other bots</h1>
-            <p class="cfs-lede">How CertiFried compares with the most used Discord bots in each area. Everything CertiFried does is free for every server; the other bots' paid tiers are marked.</p>
+    <main id="main-content" tabindex="-1" class="cfs-main cmp-main">
+        <div class="cmp-hero">
+            <div>
+                <span class="cfs-eyebrow">Bot comparison</span>
+                <h1>CertiFried next to <%= bots.length %> other Discord bots, <em>feature by feature</em></h1>
+                <p class="cfs-lede">Prices, free-tier limits and <%= rowCount %> features, checked against the bots most servers already run. Every CertiFried feature is free for every server.</p>
+                <div class="cmp-hero-actions">
+                    <a class="btn btn-primary btn-lg" href="<%= invite %>" rel="noopener"><i class="fa-brands fa-discord" aria-hidden="true"></i> Add CertiFried to Discord</a>
+                    <label class="cmp-jump"><span class="visually-hidden">Jump to a bot</span>
+                        <select id="cmp-jump"><option value="">Jump to a bot&hellip;</option><% bots.forEach(function (b) { %><option value="bot-<%= b.id %>"><%= b.name %></option><% }) %></select>
+                        <i class="fa-solid fa-chevron-down" aria-hidden="true"></i>
+                    </label>
+                </div>
+                <p class="cmp-checked"><i class="fa-solid fa-circle-check" aria-hidden="true"></i> Checked <%= checkedText %> from each bot's site, docs and dashboard.</p>
+            </div>
+            <div class="cmp-kpis">
+                <div class="cmp-kpi" data-hue="setup"><span class="cmp-tile"><i class="fa-solid fa-robot" aria-hidden="true"></i></span><div><b><%= bots.length %></b><span>bots compared</span></div></div>
+                <div class="cmp-kpi" data-hue="replies"><span class="cmp-tile"><i class="fa-solid fa-list-check" aria-hidden="true"></i></span><div><b><%= rowCount %></b><span>features in <%= cats.length %> areas</span></div></div>
+                <div class="cmp-kpi" data-hue="accent"><span class="cmp-tile"><i class="fa-solid fa-circle-check" aria-hidden="true"></i></span><div><b><%= cfYes %> / <%= rowCount %></b><span>in CertiFried<%= cfPart ? ', ' + cfPart + ' more in part' : '' %></span></div></div>
+                <div class="cmp-kpi" data-hue="economy"><span class="cmp-tile"><i class="fa-solid fa-tag" aria-hidden="true"></i></span><div><b>$0</b><span>for every CertiFried feature</span></div></div>
+            </div>
         </div>
 
-        <div class="fm-legend" aria-hidden="true">
-            <span><span class="m-yes">&#10003;</span> Ships it</span>
-            <span><span class="m-pay">$</span> Only on that bot's paid tier</span>
-            <span><span class="m-no">&mdash;</span> Does not ship it</span>
-        </div>
+        <section class="cmp-glance cmp-lift" aria-labelledby="glance-h">
+            <div class="cmp-glance-head">
+                <div>
+                    <h2 id="glance-h">At a glance</h2>
+                    <p>How many of the <%= rowCount %> features each bot offers, and how many of those cost money.</p>
+                </div>
+                <div class="cmp-keys" aria-hidden="true"><span><i class="k-y"></i>Free</span><span><i class="k-l"></i>Free with limits</span><span><i class="k-p"></i>Paid only</span></div>
+            </div>
+            <ol class="cmp-ranks">
+                <li class="cmp-rank is-us"><a href="#more-certifried"><span class="n">&#9733;</span><span class="nm">CertiFried</span><span class="cmp-bar" role="img" aria-label="<%= cfYes %> free, <%= cfPart %> partly, out of <%= rowCount %>"><span class="b-y" style="width: <%= pct(cfYes + cfPart) %>"></span></span><span class="v"><%= cfYes %></span></a></li>
+                <% ranked.forEach(function (r, i) { const t = r.t; %>
+                <li class="cmp-rank"><a href="#bot-<%= r.b.id %>"><span class="n"><%= i + 1 %></span><span class="nm"><%= r.b.name %></span><span class="cmp-bar" role="img" aria-label="<%= t.y %> free, <%= t.l %> free with limits, <%= t.p %> paid only, out of <%= rowCount %>"><span class="b-y" style="width: <%= pct(t.y) %>"></span><span class="b-l" style="width: <%= pct(t.l) %>"></span><span class="b-p" style="width: <%= pct(t.p) %>"></span></span><span class="v"><%= t.y + t.l + t.p %></span></a></li>
+                <% }) %>
+            </ol>
+        </section>
 
-        <% tables.forEach(function (t) { %>
-        <section aria-label="<%= t.title %>">
-            <h2 class="cfs-h2"><%= t.title %></h2>
-            <div class="fm-wrap">
-                <table class="fm">
-                    <thead><tr><th scope="col">Feature</th><th scope="col" class="us">CertiFried</th><% t.cols.forEach(function (c) { %><th scope="col"><%= c %></th><% }) %></tr></thead>
-                    <tbody>
-                        <% t.rows.forEach(function (r) { %>
-                        <tr><th scope="row"><%= r[0] %></th><td class="us"><%- cell('y') %></td><% t.cols.forEach(function (c, i) { %><td><%- cell(r[i + 1]) %></td><% }) %></tr>
+        <div class="cmp-doc">
+            <nav class="cmp-toc" aria-label="On this page">
+                <h2>On this page</h2>
+                <ol>
+                    <li><a href="#pricing"><i class="fa-solid fa-tag" aria-hidden="true"></i>Pricing</a></li>
+                </ol>
+                <h2>Features</h2>
+                <ol>
+                    <% cats.forEach(function (c) { const a = area(c.id); %><li><a href="#<%= c.id %>" data-hue="<%= a[0] %>"><span class="cmp-tile cmp-tile--sm"><i class="fa-solid <%= a[1] %>" aria-hidden="true"></i></span><%= c.title %></a></li><% }) %>
+                </ol>
+                <h2>More</h2>
+                <ol>
+                    <li><a href="#more-certifried"><i class="fa-solid fa-plus" aria-hidden="true"></i>More in CertiFried</a></li>
+                    <li><a href="#bots"><i class="fa-solid fa-robot" aria-hidden="true"></i>Every bot in detail</a></li>
+                    <li><a href="#method"><i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>How we checked</a></li>
+                </ol>
+            </nav>
+
+            <div>
+                <section class="cmp-section" id="pricing" aria-labelledby="pricing-h">
+                    <div class="cmp-head" data-hue="economy">
+                        <span class="cmp-tile"><i class="fa-solid fa-tag" aria-hidden="true"></i></span>
+                        <div class="cmp-head-text"><h2 id="pricing-h">Pricing</h2><p>What each bot charges and what stays free. Most paid tiers are per server.</p></div>
+                    </div>
+                    <div class="cmp-prices">
+                        <article class="cmp-pc is-us">
+                            <header><span class="cmp-pc-name"><img src="/images/CertiFried.png" alt="" width="18" height="18">CertiFried</span><span class="cfs-badge">All-in-one</span></header>
+                            <div class="cmp-pc-price"><b>$0</b><span>for every feature</span></div>
+                            <p class="cmp-pc-free is-yes"><i class="fa-solid fa-circle-check" aria-hidden="true"></i>No paid tier, no limits that a payment lifts</p>
+                            <div class="cmp-pc-foot"><span class="cmp-bar" role="img" aria-label="<%= cfYes %> of <%= rowCount %> features"><span class="b-y" style="width: <%= pct(cfYes + cfPart) %>"></span></span><span><%= cfYes %> of <%= rowCount %> features</span></div>
+                        </article>
+                        <% bots.forEach(function (b) { const t = tally(b); const first = b.pricing.tiers.find((x) => x.price); %>
+                        <article class="cmp-pc">
+                            <header><a class="cmp-pc-name" href="#bot-<%= b.id %>"><%= b.name %></a><span class="cfs-badge"><%= b.kind %></span></header>
+                            <div class="cmp-pc-price"><% if (first) { %><small>from</small><b><%= first.price %></b><span><%= first.period ? '/ ' + first.period : '' %></span><% } else if (b.pricing.tiers.length) { %><b class="is-muted">Paid</b><span>price not published</span><% } else { %><b class="is-muted">Free</b><span>no paid tier seen</span><% } %></div>
+                            <p class="cmp-pc-free <%= b.pricing.free ? 'is-yes' : 'is-no' %>"><i class="fa-solid <%= b.pricing.free ? 'fa-circle-check' : 'fa-circle-minus' %>" aria-hidden="true"></i><%= b.pricing.free ? 'Free tier available' : 'No free tier' %></p>
+                            <% if (b.pricing.tiers.length) { %><ul class="cmp-pc-tiers"><% b.pricing.tiers.forEach(function (x) { %><li><span><%= x.name %></span><strong><%= fmtPrice(x) %></strong></li><% }) %></ul><% } %>
+                            <div class="cmp-pc-foot"><span class="cmp-bar" role="img" aria-label="<%= t.y %> free, <%= t.l %> free with limits, <%= t.p %> paid only, out of <%= rowCount %>"><span class="b-y" style="width: <%= pct(t.y) %>"></span><span class="b-l" style="width: <%= pct(t.l) %>"></span><span class="b-p" style="width: <%= pct(t.p) %>"></span></span><span><%= t.y + t.l + t.p %> of <%= rowCount %> features</span></div>
+                        </article>
                         <% }) %>
-                    </tbody>
-                </table>
-            </div>
-        </section>
-        <% }) %>
+                    </div>
+                    <p class="cmp-fine"><span class="cmp-swipe">Swipe for more bots. </span>Prices as each bot showed them on <%= checkedText %>, several during Black Friday sales. Each bot's card further down has the conditions.</p>
+                </section>
 
-        <section aria-labelledby="fm-beyond">
-            <h2 class="cfs-h2" id="fm-beyond">Not found in the other bots</h2>
-            <div class="cfs-rows">
-                <% beyond.forEach(function (b) { %><div class="cfs-row"><span class="m-yes" aria-hidden="true">&#10003;</span><div class="cfs-row-main"><%= b %></div></div><% }) %>
-            </div>
-        </section>
+                <h2 class="cmp-group-title" id="features-h">Features</h2>
+                <p class="cmp-group-desc">Hover or tap a mark to see the detail, such as a free-tier limit or what a paid tier adds.</p>
+                <div class="cmp-legend">
+                    <span><span class="m m-y" aria-hidden="true">&#10003;</span> Free</span>
+                    <span><span class="m m-l" aria-hidden="true">&#10003;</span> Free with limits</span>
+                    <span><span class="m m-p" aria-hidden="true">$</span> Paid tier only</span>
+                    <span><span class="m m-n" aria-hidden="true">&mdash;</span> Not offered</span>
+                    <span><span class="m m-q" aria-hidden="true">?</span> Could not confirm</span>
+                    <span><span class="m m-part" aria-hidden="true">&#9680;</span> CertiFried: partly</span>
+                </div>
 
-        <p class="fm-note">The other bots were checked against their public documentation and their dashboards on 13 and 14 October 2026; they may have changed since. CertiFried's rows were checked against the bot on 19 November 2026. Spotted a mistake? <a href="/discord" rel="noopener">Tell us in the support server</a>.</p>
+                <fieldset class="cmp-picker cmp-lift" id="cmp-picker" hidden>
+                    <legend><span>Bots in the tables <small>&middot; your choice is saved in this browser</small></span></legend>
+                    <div class="cmp-chips">
+                        <% bots.forEach(function (b) { %><label class="cmp-chip"><input type="checkbox" value="<%= b.id %>"<%= isDefault(b.id) ? ' checked data-default' : '' %>><span><%= b.name %></span></label><% }) %>
+                    </div>
+                    <div class="cmp-picker-actions">
+                        <button type="button" class="btn btn-sm" data-pick="all">All bots</button>
+                        <button type="button" class="btn btn-sm" data-pick="default">Popular bots</button>
+                        <button type="button" class="btn btn-sm" data-pick="none">Clear</button>
+                        <label><input type="checkbox" class="form-check-input" id="cmp-hide-absent" checked> Hide bots that don't work in an area</label>
+                    </div>
+                </fieldset>
+
+                <% cats.forEach(function (cat) { const a = area(cat.id); const cfFree = cat.rows.filter((r) => C.certifried.cells[r[0]].v === 'y').length; %>
+                <section class="cmp-section" id="<%= cat.id %>" aria-labelledby="<%= cat.id %>-h">
+                    <div class="cmp-head" data-hue="<%= a[0] %>">
+                        <span class="cmp-tile"><i class="fa-solid <%= a[1] %>" aria-hidden="true"></i></span>
+                        <div class="cmp-head-text"><h3 id="<%= cat.id %>-h"><%= cat.title %></h3><p><%= a[2] %></p></div>
+                        <span class="cmp-score"><img src="/images/CertiFried.png" alt="" width="14" height="14"> <%= cfFree %> of <%= cat.rows.length %> free</span>
+                    </div>
+                    <div class="cmp-wrap">
+                        <table class="cmp">
+                            <thead><tr>
+                                <th scope="col">Feature</th>
+                                <th scope="col" class="us"><span><img src="/images/CertiFried.png" alt="" width="14" height="14">CertiFried</span></th>
+                                <% bots.forEach(function (b) { %><th scope="col" data-bot="<%= b.id %>" data-absent="<%= absent(b, cat) ? 1 : 0 %>"><a href="#bot-<%= b.id %>"><%= b.name %></a></th><% }) %>
+                            </tr></thead>
+                            <tbody>
+                                <% cat.rows.forEach(function (r) { const cf = C.certifried.cells[r[0]]; %>
+                                <tr>
+                                    <th scope="row"><%= r[1] %></th>
+                                    <td class="us" data-name="CertiFried"><%- mark(cf.v, cf.v === 'y' ? '' : cf.note) %></td>
+                                    <% bots.forEach(function (b) { %><td data-bot="<%= b.id %>" data-absent="<%= absent(b, cat) ? 1 : 0 %>" data-name="<%= b.name %>"><%- mark(b.cells[r[0]], b.notes[r[0]]) %></td><% }) %>
+                                </tr>
+                                <% }) %>
+                                <tr class="cmp-count">
+                                    <th scope="row">Free in this area</th>
+                                    <td class="us" data-name="CertiFried"><%= cfFree %> / <%= cat.rows.length %></td>
+                                    <% bots.forEach(function (b) { %><td data-bot="<%= b.id %>" data-absent="<%= absent(b, cat) ? 1 : 0 %>" data-name="<%= b.name %>"><%= cat.rows.filter((r) => b.cells[r[0]] === 'y' || b.cells[r[0]] === 'l').length %> / <%= cat.rows.length %></td><% }) %>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+                    <% const cfNotes = cat.rows.filter((r) => C.certifried.cells[r[0]].v !== 'y'); if (cfNotes.length) { %>
+                    <div class="cmp-cf-notes"><% cfNotes.forEach(function (r) { %><p><span class="m m-part" aria-hidden="true">&#9680;</span><span><strong><%= r[1] %>:</strong> <%= C.certifried.cells[r[0]].note %></span></p><% }) %></div>
+                    <% } %>
+                </section>
+                <% }) %>
+
+                <section class="cmp-section" id="more-certifried" aria-labelledby="more-certifried-h">
+                    <div class="cmp-head" data-hue="accent">
+                        <span class="cmp-tile"><i class="fa-solid fa-plus" aria-hidden="true"></i></span>
+                        <div class="cmp-head-text"><h2 id="more-certifried-h">More in CertiFried</h2><p>Features that don't fit a row in the tables above. Also free.</p></div>
+                    </div>
+                    <ul class="cmp-more">
+                        <% C.certifried.extras.forEach(function (x) { %><li data-hue="<%= x.hue %>"><span class="cmp-tile cmp-tile--md"><i class="<%= x.icon %>" aria-hidden="true"></i></span><span><%= x.text %></span></li><% }) %>
+                    </ul>
+                </section>
+
+                <section class="cmp-section" id="bots" aria-labelledby="bots-h">
+                    <div class="cmp-head" data-hue="setup">
+                        <span class="cmp-tile"><i class="fa-solid fa-robot" aria-hidden="true"></i></span>
+                        <div class="cmp-head-text"><h2 id="bots-h">Every bot in detail</h2><p>What each bot is, what it costs, where it is strong and where it holds back.</p></div>
+                    </div>
+                    <div class="cmp-bot-tools"><button type="button" class="btn btn-sm" id="cmp-expand" hidden>Open all</button></div>
+                    <div class="cmp-bots">
+                        <% bots.forEach(function (b) { const t = tally(b); %>
+                        <details class="cmp-bot" id="bot-<%= b.id %>">
+                            <summary>
+                                <h3 class="cmp-bot-name"><%= b.name %> <span class="cfs-badge"><%= b.kind %></span></h3>
+                                <span class="cmp-bot-price"><%- b.pricing.tiers.length && b.pricing.tiers[0].price ? 'from <strong>' + esc(fmtPrice(b.pricing.tiers[0])) + '</strong>' : b.pricing.tiers.length ? 'Paid tier, price not published' : (b.pricing.free ? 'Free' : 'Paid') %><i class="fa-solid fa-chevron-down cmp-bot-chev" aria-hidden="true"></i></span>
+                                <span class="cmp-bot-sub">
+                                    <span class="cmp-bar" role="img" aria-label="<%= t.y %> free, <%= t.l %> free with limits, <%= t.p %> paid only, out of <%= rowCount %>"><span class="b-y" style="width: <%= pct(t.y) %>"></span><span class="b-l" style="width: <%= pct(t.l) %>"></span><span class="b-p" style="width: <%= pct(t.p) %>"></span></span>
+                                    <span><%= t.y + t.l + t.p %> of <%= rowCount %> features</span>
+                                </span>
+                            </summary>
+                            <div class="cmp-bot-body">
+                                <p class="cmp-bot-meta"><%= b.reach ? b.reach + ' · ' : '' %><a href="<%= b.url %>" rel="noopener nofollow" target="_blank"><%= b.url.replace(/^https?:\/\//, '').replace(/\/$/, '') %></a> · <%= t.y %> free, <%= t.l %> free with limits, <%= t.p %> paid only</p>
+                                <p><%= b.summary %></p>
+                                <div class="cmp-bot-cols">
+                                    <div><h4><i class="fa-solid fa-tag" aria-hidden="true"></i>Price</h4><% if (b.pricing.tiers.length) { %><ul><% b.pricing.tiers.forEach(function (x) { %><li><%= x.name %>: <%= fmtPrice(x) %><%= x.note ? ' (' + x.note + ')' : '' %></li><% }) %></ul><% } %><p class="cmp-bot-meta"><%= b.pricing.tiers.length ? '' : 'Paid prices not published. ' %><%= b.pricing.free ? 'Free tier available.' : 'No free tier.' %><%= b.pricing.note ? ' ' + b.pricing.note.charAt(0).toUpperCase() + b.pricing.note.slice(1) + (/[.)]$/.test(b.pricing.note) ? '' : '.') : '' %></p></div>
+                                    
+                                    <% if (b.strengths.length) { %><div><h4><i class="fa-solid fa-circle-check" aria-hidden="true"></i>Strong at</h4><ul><% b.strengths.forEach(function (s) { %><li><%= s %></li><% }) %></ul></div><% } %>
+                                    <% if (b.limits.length) { %><div><h4><i class="fa-solid fa-circle-minus" aria-hidden="true"></i>Holds back</h4><ul><% b.limits.forEach(function (s) { %><li><%= s %></li><% }) %></ul></div><% } %>
+                                    <div class="cmp-wide"><h4><i class="fa-solid fa-display" aria-hidden="true"></i>Dashboard</h4><p class="cmp-bot-text"><%= b.dashboard %></p></div>
+                                    <% if (b.vsCertifried.length) { %><div class="cmp-wide"><h4><i class="fa-solid fa-arrow-trend-up" aria-hidden="true"></i>Where it beats CertiFried</h4><ul><% b.vsCertifried.forEach(function (s) { %><li><%= s %></li><% }) %></ul></div><% } %>
+                                </div>
+                            </div>
+                        </details>
+                        <% }) %>
+                    </div>
+                </section>
+
+                <section class="cmp-section" id="method" aria-labelledby="method-h">
+                    <div class="cmp-head" data-hue="logging">
+                        <span class="cmp-tile"><i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i></span>
+                        <div class="cmp-head-text"><h2 id="method-h">How we checked</h2></div>
+                    </div>
+                    <div class="cmp-method">
+                        <p>Each bot was checked on <%= checkedText %>: its homepage, pricing page and documentation, and, where we could sign in with Discord, its dashboard on a server that already had the bot. A feature only gets a mark when we saw it; when the pages didn't say, the cell shows a question mark rather than a guess. Free-tier limits are the ones the bot published at the time.</p>
+                        <p>CertiFried was checked against its own source code on the same day: a feature counts only if it is wired in and any server can use it.<%= cfPart ? ' The rows marked "partly" say what is missing.' : '' %></p>
+                        <p>Bots change their features and prices often, and some of the prices above were sale prices. Spotted a mistake or an out-of-date price? <a href="/discord" rel="noopener">Tell us in the support server</a> and we'll fix it.</p>
+                    </div>
+                </section>
+            </div>
+        </div>
     </main>
+    <div class="cmp-tip" id="cmp-tip" role="tooltip" hidden></div>
 <%- include('partials/site-footer') %>
+<script>
+(function () {
+    // Bot picker: only with JavaScript; without it every column shows.
+    var picker = document.getElementById('cmp-picker');
+    if (!picker) return;
+    var boxes = Array.prototype.slice.call(picker.querySelectorAll('.cmp-chips input'));
+    var hideAbsent = document.getElementById('cmp-hide-absent');
+    var KEY = 'cf-compare-bots';
+    try {
+        var saved = JSON.parse(localStorage.getItem(KEY) || 'null');
+        if (saved && Array.isArray(saved.bots)) {
+            boxes.forEach(function (b) { b.checked = saved.bots.indexOf(b.value) !== -1; });
+            if (typeof saved.hideAbsent === 'boolean') hideAbsent.checked = saved.hideAbsent;
+        }
+    } catch (e) {}
+    function apply() {
+        var on = {};
+        boxes.forEach(function (b) { if (b.checked) on[b.value] = true; });
+        var cells = document.querySelectorAll('.cmp [data-bot]');
+        for (var i = 0; i < cells.length; i++) {
+            var c = cells[i];
+            var show = on[c.getAttribute('data-bot')] && !(hideAbsent.checked && c.getAttribute('data-absent') === '1');
+            c.hidden = !show;
+        }
+        try { localStorage.setItem(KEY, JSON.stringify({ bots: Object.keys(on), hideAbsent: hideAbsent.checked })); } catch (e) {}
+    }
+    picker.addEventListener('change', apply);
+    picker.addEventListener('click', function (e) {
+        var btn = e.target.closest('button[data-pick]');
+        if (!btn) return;
+        var mode = btn.getAttribute('data-pick');
+        boxes.forEach(function (b) { b.checked = mode === 'all' ? true : mode === 'none' ? false : b.hasAttribute('data-default'); });
+        apply();
+    });
+    picker.hidden = false;
+    apply();
+})();
+(function () {
+    // Bot cards: open the one a link points at; "Jump to a bot"; "Open all".
+    function openFromHash() {
+        var id = decodeURIComponent(location.hash.slice(1));
+        if (id.indexOf('bot-') !== 0) return;
+        var d = document.getElementById(id);
+        if (d && d.tagName === 'DETAILS') { d.open = true; d.scrollIntoView({ block: 'start' }); }
+    }
+    window.addEventListener('hashchange', openFromHash);
+    openFromHash();
+    var jump = document.getElementById('cmp-jump');
+    if (jump) jump.addEventListener('change', function () { if (jump.value) { location.hash = jump.value; jump.value = ''; } });
+    var all = document.getElementById('cmp-expand');
+    var cards = Array.prototype.slice.call(document.querySelectorAll('details.cmp-bot'));
+    if (all && cards.length) {
+        all.hidden = false;
+        var sync = function () { all.textContent = cards.every(function (d) { return d.open; }) ? 'Close all' : 'Open all'; };
+        all.addEventListener('click', function () { var open = all.textContent === 'Open all'; cards.forEach(function (d) { d.open = open; }); sync(); });
+        cards.forEach(function (d) { d.addEventListener('toggle', sync); });
+    }
+})();
+(function () {
+    // Tooltip for the marks: hover, keyboard focus is not needed (each mark has an accessible name), tap on touch screens.
+    var tip = document.getElementById('cmp-tip');
+    if (!tip) return;
+    var current = null;
+    function show(el) {
+        var label = el.getAttribute('aria-label');
+        if (!label) return;
+        var i = label.indexOf(': ');
+        tip.textContent = '';
+        var b = document.createElement('b');
+        b.textContent = i === -1 ? label : label.slice(0, i);
+        tip.appendChild(b);
+        if (i !== -1) tip.appendChild(document.createTextNode(label.slice(i + 2)));
+        tip.hidden = false;
+        var r = el.getBoundingClientRect();
+        var w = tip.offsetWidth, h = tip.offsetHeight;
+        var x = Math.min(Math.max(8, r.left + r.width / 2 - w / 2), window.innerWidth - w - 8);
+        var y = r.top - h - 8;
+        if (y < 64) y = r.bottom + 8;
+        tip.style.left = x + 'px';
+        tip.style.top = y + 'px';
+        current = el;
+    }
+    function hide() { tip.hidden = true; current = null; }
+    document.addEventListener('mouseover', function (e) { var m = e.target.closest && e.target.closest('.cmp .m[role="img"], .cmp-legend .m'); if (m) show(m); else if (current) hide(); });
+    document.addEventListener('click', function (e) { var m = e.target.closest && e.target.closest('.cmp .m[role="img"]'); if (m) { if (current === m) hide(); else show(m); } else if (current) hide(); });
+    window.addEventListener('scroll', function () { if (current) hide(); }, { passive: true });
+})();
+(function () {
+    // Highlight the contents entry for the section in view.
+    var links = Array.prototype.slice.call(document.querySelectorAll('.cmp-toc a[href^="#"]'));
+    if (!('IntersectionObserver' in window) || !links.length) return;
+    var byId = {};
+    links.forEach(function (a) { byId[a.getAttribute('href').slice(1)] = a; });
+    var obs = new IntersectionObserver(function (entries) {
+        entries.forEach(function (e) {
+            if (!e.isIntersecting) return;
+            links.forEach(function (a) { a.classList.remove('is-current'); });
+            var a = byId[e.target.id];
+            if (a) a.classList.add('is-current');
+        });
+    }, { rootMargin: '-64px 0px -70% 0px' });
+    Object.keys(byId).forEach(function (id) { var el = document.getElementById(id); if (el) obs.observe(el); });
+})();
+</script>
 </body>
 </html>

@@ -2,6 +2,7 @@ import { Events } from 'discord.js';
 import logger from '../utils/logger.js';
 import { logGuildBanRemove } from '../core/log-manager.js';
 import { addReset } from '../core/join-history.js';
+import { removeFromWatch } from '../core/alt-detection.js';
 import { shouldIgnoreGuild } from '../utils/custom-bot-check.js';
 
 export default {
@@ -28,5 +29,9 @@ export default {
     } catch (error) {
       logger.warn(`[GuildBanRemove] could not reset rejoin count for ${ban.user?.id}: ${error.message}`);
     }
+
+    // The same "let them back in": the account comes off alt detection's watch list (core/alt-detection.js), so
+    // nobody is flagged as its alt any more. Never throws; deleting twice (two bots in one server) is harmless.
+    await removeFromWatch(ban.guild.id, ban.user.id);
   }
 };

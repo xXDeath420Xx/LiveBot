@@ -10,6 +10,8 @@ import logger from '../../../utils/logger.js';
 import { getConfig, setConfig, humanAge, latestApplication } from '../../../core/join-gate.js';
 import { addReset, backfillGuild, countJoins, joinHistory } from '../../../core/join-history.js';
 import { normaliseAction } from '../../../utils/join-history-logic.js';
+import alt from '../../../core/alt-detection.js';
+import { LEVEL_LABEL, ACTION_LABEL } from '../../../core/alt-detection-logic.js';
 import { normaliseSpammerAction } from '../../../core/spammer-flag.js';
 import {
   scanGuild, rememberScan, allowlist, addAllow, removeAllow, FLAG_ROLE_NAME,
@@ -52,9 +54,82 @@ const SCAN_LABEL = { kick: 'Kick', ban: 'Ban', flag: 'Flag' };
 
 const SOURCE_LABEL = { system_message: "Discord's join message", audit_log: 'bot log', invite_log: 'invite log' };
 
+/**
+ * `/protection joingate alts` — alt detection (core/alt-detection.js). No user: status. A user: their matches against
+ * the watch list, Low included. A user with not-an-alt: their open flags cleared (and a quarantine or ban the feature
+ * made lifted). Settings are on the dashboard's Alt detection page.
+ */
+async function handleAlts(interaction) {
+  const guild = interaction.guild;
+  const user = interaction.options.getUser('user');
+  const notAlt = interaction.options.getBoolean('not-an-alt');
+  const page = 'Settings and the review list are on the dashboard, Alt detection page.';
+
+  if (user && notAlt) {
+    const mayUnban = !!interaction.memberPermissions?.has(PermissionFlagsBits.BanMembers);
+    await interaction.deferReply(EPHEMERAL);
+    const [rows] = await pool.execute("SELECT id FROM alt_flags WHERE guild_id = ? AND user_id = ? AND status = 'open'", [guild.id, user.id]);
+    if (!rows.length) return interaction.editReply({ content: `${user} has no open alt flags here.`, allowedMentions: { parse: [] } });
+    const results = [];
+    for (const r of rows) results.push(await alt.dismissFlag(guild, r.id, interaction.user.id, { mayUnban }));
+    const failed = results.filter(r => !r.ok);
+    const undone = results.map(r => r.undone).filter(Boolean);
+    return interaction.editReply({
+      content: `Cleared ${results.length - failed.length} flag${results.length - failed.length === 1 ? '' : 's'} for ${user} as not an alt. `
+        + 'That pair will not be flagged again.'
+        + (undone.includes('released') ? ' Their quarantine was lifted.' : '')
+        + (undone.includes('unbanned') ? ' They were unbanned.' : '')
+        + (failed.length ? `
+${failed[0].error}` : ''),
+      allowedMentions: { parse: [] } });
+  }
+
+  if (user) {
+    await interaction.deferReply(EPHEMERAL);
+    const r = await alt.lookup(guild, user.id);
+    if (r.notFound) return interaction.editReply('That account could not be found.');
+    const lines = r.matches.slice(0, 5).map(m => {
+      const c = m.candidate;
+      const why = m.reasons.slice(0, 3).map(x => `  - ${x.text}`).join('\n');
+      return `**${LEVEL_LABEL[m.level]}** (score ${m.score}) <@${c.userId}>${c.scope === 'global' ? ' (shared ban list)' : ''}`
+        + `${m.dismissed ? ', marked not an alt' : ''}\n${why}`;
+    });
+    return interaction.editReply({
+      embeds: [new EmbedBuilder().setColor(r.matches.some(m => m.level === 'high') ? 0xC0392B : r.matches.length ? 0xE67E22 : 0x2ECC71)
+        .setTitle(`Alt check: ${user.tag ?? user.username}`)
+        .setDescription((lines.length ? lines.join('\n\n') : 'Nothing about this account matches an account on the watch list.').slice(0, 4000)
+          + (r.user.hasAvatar ? '' : '\n\nThey use a default avatar, so their picture is not compared.'))
+        .setFooter({ text: page })],
+      allowedMentions: { parse: [] } });
+  }
+
+  const s = await alt.getSettings(guild.id);
+  const [counts] = await pool.execute('SELECT source, COUNT(*) AS n FROM alt_watchlist WHERE guild_id = ? GROUP BY source', [guild.id]);
+  const n = Object.fromEntries(counts.map(c => [c.source, Number(c.n) || 0]));
+  const [open] = await pool.execute(
+    "SELECT user_id, matched_user_id, level, outcome, created_at FROM alt_flags WHERE guild_id = ? AND status = 'open' ORDER BY id DESC LIMIT 5", [guild.id]);
+  const [[total]] = await pool.execute("SELECT COUNT(*) AS n FROM alt_flags WHERE guild_id = ? AND status = 'open'", [guild.id]);
+  return interaction.reply({
+    embeds: [new EmbedBuilder().setColor(s.enabled ? 0x2ECC71 : 0x95A5A6)
+      .setTitle(`Alt detection: ${s.enabled ? 'on' : 'off'}`)
+      .setDescription(s.enabled
+        ? `High matches: **${ACTION_LABEL[s.highAction].toLowerCase()}**. Medium matches: **${ACTION_LABEL[s.mediumAction].toLowerCase()}**. Low matches are never acted on.`
+        : 'New members are not checked.')
+      .addFields(
+        { name: 'Watched', value: `${n.ban || 0} banned · ${n.kick || 0} kicked · ${n.protection || 0} removed by protections`, inline: false },
+        { name: `To review (${Number(total?.n) || 0})`, value: open.length
+          ? open.map(f => `<@${f.user_id}> looks like <@${f.matched_user_id}>: ${LEVEL_LABEL[f.level]}, ${f.outcome} <t:${ts(f.created_at)}:R>`).join('\n')
+          : 'Nothing to review.', inline: false },
+      )
+      .setFooter({ text: page })],
+    allowedMentions: { parse: [] }, ...EPHEMERAL });
+}
+
 export async function execute(interaction) {
   const sub = interaction.options.getSubcommand();
   const guildId = interaction.guild.id;
+
+  if (sub === 'alts') return handleAlts(interaction);
 
   if (sub === 'enable' || sub === 'disable') {
     const on = sub === 'enable';

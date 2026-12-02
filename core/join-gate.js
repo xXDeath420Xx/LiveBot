@@ -29,6 +29,7 @@ import { checkSpammerJoin } from './spammer-guard.js';
 import { checkNamesOnJoin } from './name-filters.js';
 import { checkAvatarOnJoin } from './avatar-protection.js';
 import { checkNetworkOnJoin } from './network-gate.js';
+import { checkAltOnJoin } from './alt-detection.js';
 import { logFeatureEvent, userLabel } from './feature-log.js';
 import { protectionHold } from './protection-exempt.js';
 import { whyCannot, whyFailed, reportManualAction } from './manual-action.js';
@@ -81,7 +82,9 @@ export async function setConfig(guildId, patch) {
     'network_intel_enabled', 'network_blacklist_action', 'network_report_threshold', 'network_report_window_hours',
     'network_lurker_enabled', 'network_lurker_min_guilds', 'network_lurker_max_active_pct',
     'network_lurker_min_account_days', 'network_lurker_action',
-    'dm_report_enabled', 'dm_report_channel_id'];
+    'dm_report_enabled', 'dm_report_channel_id',
+    // Alt detection (core/alt-detection.js, migrations/522_alt_detection.js).
+    'alt_enabled', 'alt_medium_action', 'alt_high_action', 'alt_watch_kicks', 'alt_watch_protection', 'alt_include_global'];
   const set = cols.filter(c => patch[c] !== undefined);
   if (!set.length) return getConfig(guildId);
   await pool.execute(
@@ -120,8 +123,9 @@ async function record(guildId, user, action, ageHours, dmDelivered, detail = nul
 
 /**
  * The gate. Returns what it did, for the caller's logs. Anything it removed is 'kicked_new',
- * 'kicked_apply', 'rejoin_removed', 'spammer_removed', 'name_removed' or 'avatar_removed' (see isRemoval).
- * @returns {Promise<'off'|'too_old_to_care'|'exempt'|'allowed'|'kicked_new'|'kicked_apply'|'rejoin_removed'|'spammer_removed'|'name_removed'|'avatar_removed'|'failed'>}
+ * 'kicked_apply', 'rejoin_removed', 'spammer_removed', 'name_removed', 'avatar_removed' or 'alt_removed'; a likely
+ * alt put in quarantine is 'alt_quarantined' (see isRemoval).
+ * @returns {Promise<'off'|'too_old_to_care'|'exempt'|'allowed'|'kicked_new'|'kicked_apply'|'rejoin_removed'|'spammer_removed'|'name_removed'|'avatar_removed'|'alt_removed'|'alt_quarantined'|'failed'>}
  */
 export async function checkJoin(member) {
   const cfg = await getConfig(member.guild.id);
@@ -166,6 +170,18 @@ export async function checkJoin(member) {
   if (cfg.rejoin_limit_enabled) {
     const verdict = await checkRejoin(member, cfg);
     if (verdict) return verdict;
+  }
+
+  // Alt detection (core/alt-detection.js): a new account that looks like one this server removed (same or
+  // near-identical avatar or name, made or joined soon after the removal). The same account coming back is the
+  // rejoin limit's job above. It fails open on its own: an error here must not skip the age gate below either.
+  if (cfg.alt_enabled) {
+    try {
+      const verdict = await checkAltOnJoin(member, cfg);
+      if (verdict) return verdict;
+    } catch (err) {
+      logger.error(`[JoinGate] alt detection failed for ${member.id} in ${member.guild.id}, letting the join through: ${err.message}`);
+    }
   }
   if (!cfg.age_gate_enabled) return 'off';
 
@@ -293,11 +309,15 @@ export async function checkJoin(member) {
   return outcome;
 }
 
-/** Did checkJoin take the member out of the server? The join pipeline stops when it did. */
+/**
+ * Did checkJoin take the member out of the server? The join pipeline stops when it did. A likely alt put in
+ * quarantine stays in the server but stops the pipeline too, as a raid lockdown's quarantine does: no welcome,
+ * no autoroles, no restored roles that would undo the quarantine.
+ */
 export function isRemoval(verdict) {
   return verdict === 'kicked_new' || verdict === 'kicked_apply' || verdict === 'rejoin_removed'
     || verdict === 'spammer_removed' || verdict === 'name_removed' || verdict === 'avatar_removed'
-    || verdict === 'network_removed';
+    || verdict === 'network_removed' || verdict === 'alt_removed' || verdict === 'alt_quarantined';
 }
 
 /**

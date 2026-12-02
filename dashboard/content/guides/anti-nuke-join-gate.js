@@ -59,11 +59,19 @@ export default {
             ],
             command: '/protection joingate rejoin enabled:True max-joins:3 action:ban',
         },
+        {
+            title: 'Catch new accounts that look like a banned one',
+            text: [
+                'Alt detection compares every new member with the accounts this server banned (and, if you choose, kicked or removed with a protection): the same or a near-identical avatar, a near-identical name, an account made or joined soon after the ban. Each match is High, Medium or Low, with the reasons. By default High matches are quarantined and Medium ones are only logged; Low matches are never acted on.',
+                'Turn it on under **Protection & anti-raid**, then **Alt detection**. The first time, the bot reads your ban list. Flagged joins wait there for **Not an alt** or **Confirm and ban**. No IP addresses or device data are used.',
+            ],
+            command: '/protection joingate alts user:@member',
+        },
     ],
     notes: [
         'Anti-nuke counts channel deletions, role deletions and bans. Kicks are not counted.',
         'The allowlist and the pause on **Protection settings** apply to the age gate, the rejoin limit and the spammer check. Bots that join are never checked by them.',
-        'On a join the checks run in this order: flagged spammers, network intel, name and avatar filters, the rejoin limit, then the account age. The first one that removes someone ends it.',
+        'On a join the checks run in this order: flagged spammers, network intel, name and avatar filters, the rejoin limit, alt detection, then the account age. The first one that removes or quarantines someone ends it.',
         'The **Verification** switch on this page is the same setting as on the [Verification](/docs/guides/verification) page, where the CAPTCHA and the setup wizard are.',
         '**Network intel** on the same page acts on accounts that several servers using this bot have reported for scam DMs. Members report a DM with `/engage report-dm`.',
         '`/protection joingate status` shows the age gate\'s settings, the last 30 days and the other join checks. `/protection joingate applications` lists pending, approved or declined applications. `/protection antinuke status` shows the anti-nuke settings.',

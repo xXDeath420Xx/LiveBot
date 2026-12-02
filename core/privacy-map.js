@@ -200,6 +200,9 @@ export const TABLE_MAP = Object.freeze({
     network_member_activity: S(['user_id'], { other: ['guilds_banned_from', 'guilds_kicked_from'], why: 'counts' }),
     trade_reviews: S(['reviewed_user_id']),
     user_flag_observations: S(['user_id']),
+    // Alt detection (migration 522): profiles of removed accounts, and joins flagged as their likely alts.
+    alt_watchlist: S(['user_id']),
+    alt_flags: S(['user_id', 'matched_user_id']),
     guild_streamer_blocklist: S(['platform_user_id', 'streamer_discord_id']),
 
     // ── secret (never exported) ────────────────────────────────────────────────────────────────

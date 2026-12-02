@@ -226,6 +226,7 @@ export const LOG_ACTIONS = Object.freeze({
         // Network intel on join (core/network-gate.js).
         { key: 'join-gate.networkBlacklist', label: 'Network blacklist', color: hex('#C0392B') },
         { key: 'join-gate.networkLurker', label: 'Cross-server lurker', color: hex('#E67E22') },
+        { key: 'join-gate.altFlagged', label: 'Possible alt account', color: hex('#C0392B') },
     ],
     autorole: [
         { key: 'autorole.assigned', label: 'Given', color: slot('success') },
@@ -303,6 +304,7 @@ export const LOG_ACTIONS = Object.freeze({
     http: [
         { key: 'http.settingsChanged', label: 'Settings changed', color: slot('primary') },
         { key: 'http.itemDeleted', label: 'Deleted', color: slot('danger') },
+        { key: 'http.botProfile', label: 'Bot profile changed', color: slot('primary') },
         { key: 'http.staffAction', label: 'Staff action', color: hex('#95A5A6') },
     ],
     tickets: [

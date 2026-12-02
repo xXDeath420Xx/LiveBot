@@ -78,6 +78,13 @@ const SWEEP_GUARDS = Object.freeze({
     // deleteVoice() has removed its files, key and voiceprint (the janitor deletes voices idle for 365 days).
     voice_clone_samples: "`status` = 'purged' AND `file_name` IS NULL",
     voice_clone_voices: "`status` = 'deleted' AND `files_removed_at` IS NOT NULL",
+    // Alt detection (migration 522): a ban's profile stays while the ban stands (the unban deletes it) and the shared
+    // ban list's profiles follow that list (core/alt-detection.js refreshGlobal), so only kick and protection-removal
+    // rows age out. A "not an alt" decision is kept while the account it was matched with is still watched, so the
+    // pair is never flagged again; once that account is gone it ages out like any other flag.
+    alt_watchlist: "`source` IN ('kick', 'protection')",
+    alt_flags: "(`status` <> 'dismissed' OR NOT EXISTS (SELECT 1 FROM alt_watchlist w WHERE w.user_id = `alt_flags`.`matched_user_id`"
+        + " AND w.guild_id IN (`alt_flags`.`guild_id`, 'global')))",
 });
 
 /**

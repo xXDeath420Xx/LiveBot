@@ -735,6 +735,7 @@
     const reminders = locals.reminders || [];
     const tags = locals.tags || [];
     const rejoin = locals.rejoin || null;
+    const altDetection = locals.altDetection || null;
     const roles = locals.roles || [];
     const channels = locals.channels || [];
     const categories = locals.categories || [];
@@ -785,6 +786,7 @@
         'domain-reports': 'Domain Reports',
         'advanced-protection': 'Advanced Protection',
         'rejoin': 'Rejoin Limit',
+        'alt-detection': 'Alt Detection',
         'holidays': 'Holiday Countdowns',
         'phishing': 'Phishing Detection',
         'quarantine': 'Quarantine',
@@ -916,6 +918,7 @@
             'automod': on(len(L.automodRules)),
             'security': on(jg.enabled || ar.enabled || an.enabled),
             'rejoin': on(jg.rejoin_limit_enabled),
+            'alt-detection': on(jg.alt_enabled),
             'phishing': tri(ph, ph.enabled),
             'global-ban': tri(gb, gb.enabled),
             'logging': on(L.logConfig && L.logConfig.log_channel_id),
@@ -1163,7 +1166,7 @@
                     'streamers': { partial: 'streaming', tab: 'streamers', data: streamingData },
                     'teams': { partial: 'streaming', tab: 'teams', data: streamingData },
                     'role-sync': { partial: 'streaming', tab: 'role-sync', data: streamingData },
-                    'appearance': { partial: 'appearance', data: { guild, settings, customBotInfo: typeof customBotInfo !== 'undefined' ? customBotInfo : null } },
+                    'appearance': { partial: 'appearance', data: { guild, settings, customBotInfo: typeof customBotInfo !== 'undefined' ? customBotInfo : null, botServerProfile: typeof botServerProfile !== 'undefined' ? botServerProfile : null } },
                     'core': { partial: 'core', data: { guild, settings, roles, prefixConfig } },
                     'welcome': { partial: 'welcome', data: { guild, settings: welcomeSettings, channels } },
                     'reaction-roles': { partial: 'reaction-roles', data: { guild, panels: reactionRolePanels, roles, channels } },
@@ -1187,6 +1190,7 @@
                     'discord-native': { partial: 'discord-native', data: { guild } },
                     'messages': { partial: 'bot-messages', data: typeof botMessagesData !== 'undefined' ? botMessagesData : {} },
                     'rejoin': { partial: 'rejoin', data: { guild, rejoin: typeof rejoin !== 'undefined' ? rejoin : null, channels } },
+                    'alt-detection': { partial: 'alt-detection', data: { guild, altDetection: typeof altDetection !== 'undefined' ? altDetection : null } },
                     'holidays': { partial: 'holidays', data: { guild, channels, holidays: typeof holidays !== 'undefined' ? holidays : [], holidayAutoChannels: typeof holidayAutoChannels !== 'undefined' ? holidayAutoChannels : [] } },
                     'network-intel': { partial: 'network-intel', data: { guild, pendingReports: typeof pendingReports !== 'undefined' ? pendingReports : [], recentReports: typeof recentReports !== 'undefined' ? recentReports : [], blacklistEntries: typeof blacklistEntries !== 'undefined' ? blacklistEntries : [], networkStats: typeof networkStats !== 'undefined' ? networkStats : {} } },
                     'security': { partial: 'security', data: { guild, joinGate: joinGateConfig, antiRaid: antiRaidConfig, antiNuke: antiNukeConfig, quarantine: quarantineConfig, roles, channels } },

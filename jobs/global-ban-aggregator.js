@@ -55,6 +55,14 @@ async function runAggregation() {
             logger.error('[GlobalBanAggregator] Error cleaning up old records', { error: error.message });
         }
 
+        // 4. Alt detection's copy of the shared list (core/alt-detection.js): names and avatar fingerprints of the active
+        //    entries, for servers that match new accounts against it. At most every six hours, in the background, and
+        //    only while some server uses it.
+        if (clientRef) {
+            import('../core/alt-detection.js').then(m => m.maybeRefreshGlobal(clientRef)).catch(err =>
+                logger.warn('[GlobalBanAggregator] alt detection refresh not started', { error: err.message }));
+        }
+
         const elapsed = ((Date.now() - startTime) / 1000).toFixed(1);
         if (created > 0 || expired > 0 || cleaned > 0) {
             logger.info(`[GlobalBanAggregator] Cycle complete in ${elapsed}s: ${created} created, ${expired} expired, ${cleaned} cleaned`);

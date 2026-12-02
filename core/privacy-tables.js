@@ -70,7 +70,7 @@ export const SAFETY_TABLES = new Set([
     'spam_profiles', 'cross_channel_spam', 'selfbot_detections', 'phishing_detections',
     'link_policy_decisions', 'commission_spam_decisions', 'blocked_image_hits', 'blocked_images',
     'guild_join_requests', 'join_gate_applications', 'join_gate_events', 'invite_tracker_logs',
-    'member_join_history', 'join_rejoin_resets',
+    'member_join_history', 'join_rejoin_resets', 'alt_watchlist', 'alt_flags',
     'protection_allowlist', 'name_filter_reviews', 'raid_lockdowns', 'raid_incidents',
     'activity_audit_members', 'activity_audit_action_targets', 'member_purge_jobs',
     'confession_senders',

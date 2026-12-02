@@ -138,6 +138,7 @@ tests/youtube-no-rewards-db.test.js
 tests/feed-latency-db.test.js
 tests/insights-db.test.js
 tests/privacy-map-db.test.js
+tests/alt-detection-db.test.js
 tests/retention-rollup-db.test.js
 tests/wave-g-db.test.js
 tests/wave-h-db.test.js
