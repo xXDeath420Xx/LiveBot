@@ -41,6 +41,7 @@
     function readData() { try { return JSON.parse(($('sbm-data') || {}).textContent || '{}') || {}; } catch (e) { return {}; } }
 
     // ── queue ──
+    var waiting = 0;
     function requestItem(r, actions) {
         var meta = [r.artist || '', r.viewer ? 'requested by ' + r.viewer : '', r.length || '', r.explicit === true ? 'explicit' : '', r.playlist ? 'from ' + r.playlist : ''].filter(Boolean);
         var left = el('div', { className: 'cf-list-main' }, [el('p', { className: 'cf-list-title', text: r.title }), el('p', { className: 'cf-list-meta' }, meta.map(function (m) { return el('span', { text: m }); }))]);
@@ -58,13 +59,24 @@
             p.appendChild(el('p', { className: 'cf-row-label', text: 'Waiting for approval (' + state.pending.length + ')' }));
             state.pending.forEach(function (r) { p.appendChild(requestItem(r, [['approve', 'Approve'], ['deny', 'Deny']])); });
         }
-        q.appendChild(el('p', { className: 'cf-row-label', text: state.queued && state.queued.length ? 'Up next (' + state.queued.length + ')' : 'Nothing is in the queue.' }));
+        q.appendChild(el('p', { className: 'cf-row-label', text: state.queued && state.queued.length ? 'Up next (' + state.queued.length + ')' : (state.upNext && state.upNext.length ? 'No requests waiting.' : 'Nothing is in the queue.') }));
         (state.queued || []).forEach(function (r) { q.appendChild(requestItem(r, [['remove', 'Remove']])); });
+        // what autoplay has lined up after the requests (the rest of the Spotify list, similar songs already found)
+        if (state.upNext && state.upNext.length) {
+            q.appendChild(el('p', { className: 'cf-row-label', text: (state.queued && state.queued.length ? 'Then' : 'Up next') + ', picked for you (' + state.upNext.length + ')' }));
+            state.upNext.forEach(function (a) {
+                q.appendChild(el('p', { className: 'cf-row-desc', text: a.title + (a.artist ? ' - ' + a.artist : '') + (a.length ? ' (' + a.length + ')' : '') + ' · ' + a.from }));
+            });
+        }
         if (state.vod && $('sbm-vod')) $('sbm-vod').textContent = state.vod.line;
         if ($('sbm-now')) {
             var n = state.now;
             $('sbm-now').textContent = n ? n.title + (n.artist ? ' by ' + n.artist : '') + (n.requester ? ' (requested by ' + n.requester + ')' : '') + (n.paused ? ', paused' : '') : 'Nothing';
         }
+        waiting = (state.pending ? state.pending.length : 0) + (state.queued ? state.queued.length : 0);
+        if ($('sbm-clear')) $('sbm-clear').disabled = !waiting;
+        if ($('sbm-clear-question')) $('sbm-clear-question').textContent = 'Clear ' + waiting + ' waiting song' + (waiting === 1 ? '' : 's') + '?';
+        if (!waiting && $('sbm-clear-confirm')) $('sbm-clear-confirm').hidden = true;
         if ($('sbm-player')) $('sbm-player').textContent = state.overlays ? 'Connected.' : 'Not connected. CertiFried Studio adds the "CertiFried Music" browser source to OBS for you; it can also be added by hand with the link below.';
     }
     function refresh() {
@@ -77,6 +89,24 @@
             if (!r.ok) return notice(errorText(r, 'That did not work.'), 'bad');
             notice('');
             refresh();
+        });
+    }
+
+    // "Clear all": an in-page confirm with the live count, then every waiting request goes (the song playing stays).
+    var clearBtn = $('sbm-clear'), clearBox = $('sbm-clear-confirm');
+    if (clearBtn && clearBox) {
+        clearBtn.addEventListener('click', function () { if (!waiting) return; clearBox.hidden = false; $('sbm-clear-no').focus(); });
+        $('sbm-clear-no').addEventListener('click', function () { clearBox.hidden = true; clearBtn.focus(); });
+        $('sbm-clear-yes').addEventListener('click', function () {
+            var yes = $('sbm-clear-yes');
+            yes.disabled = true;
+            send('POST', '/stream/bot/api/music/requests/clear').then(function (r) {
+                yes.disabled = false;
+                clearBox.hidden = true;
+                if (!r.ok) return notice(errorText(r, 'The queue was not cleared.'), 'bad');
+                notice(r.data.count ? 'Cleared ' + r.data.count + ' song' + (r.data.count === 1 ? '' : 's') + ' from the queue.' : 'The queue was already empty.');
+                refresh();
+            });
         });
     }
 
@@ -152,7 +182,8 @@
             sources: checks('sources'), maxPerUser: f.maxPerUser.value, maxQueue: f.maxQueue.value, limitBypass: checks('limitBypass'),
             maxDurationSec: f.maxDurationSec.value, allowDuplicates: f.allowDuplicates.checked, voteSkip: f.voteSkip.value, skipOwn: f.skipOwn.checked,
             removeOwn: f.removeOwn.checked, volume: f.volume.value, fallbackPlaylistId: f.fallbackPlaylistId.value || null, defaultPlaylistId: f.defaultPlaylistId.value || null,
-            card: f.card.checked, mention: f.mention.checked, spotifyDirect: f.spotifyDirect.checked, messages: messages,
+            card: f.card.checked, mention: f.mention.checked, spotifyDirect: f.spotifyDirect.checked,
+            radio: f.radio ? f.radio.checked : true, spotifyContinue: f.spotifyContinue ? f.spotifyContinue.checked : true, messages: messages,
         };
         formPost(settings, '/stream/bot/api/music/settings', body, $('sbm-set-status'), 'Saved.');
     });
@@ -175,6 +206,25 @@
             if (!r.ok) return setStatus($('sbm-link-status'), errorText(r, 'Linking did not finish.'), 'bad');
             setStatus($('sbm-link-status'), 'Linked' + (r.data.account ? ' as ' + r.data.account : '') + '.', 'ok');
             setTimeout(function () { window.location.reload(); }, 1000);
+        });
+    });
+
+    // The Spotify Web API link ("pick up where you left off"): the result of the sign-in comes back as ?spotify=…
+    var spwResult = { linked: ['Spotify is connected. The music can now pick up where you left off.', null], declined: ['Spotify was not connected: the request was declined.', 'bad'],
+        state: ['That Spotify sign-in expired or did not match. Press Connect Spotify again.', 'bad'], failed: ['Spotify could not be connected. Try again in a minute.', 'bad'],
+        unavailable: ['Connecting Spotify is not available yet.', 'bad'] };
+    try {
+        var spw = new URLSearchParams(window.location.search).get('spotify');
+        if (spw && spwResult[spw]) { notice(spwResult[spw][0], spwResult[spw][1]); window.history.replaceState(null, '', window.location.pathname); }
+    } catch (e) { /* old browser: no message */ }
+    var spwOff = $('sbm-spweb-disconnect');
+    if (spwOff) spwOff.addEventListener('click', function () {
+        if (!window.confirm('Disconnect Spotify? The music stops picking up where you left off. (To remove CertiFried from your Spotify account too, use "Manage apps" in your Spotify account.)')) return;
+        spwOff.disabled = true;
+        send('POST', '/stream/bot/api/music/spotify/web/disconnect').then(function (r) {
+            spwOff.disabled = false;
+            if (!r.ok) return notice(errorText(r, 'Spotify was not disconnected.'), 'bad');
+            window.location.reload();
         });
     });
 

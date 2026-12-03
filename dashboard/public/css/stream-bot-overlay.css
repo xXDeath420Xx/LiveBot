@@ -166,6 +166,20 @@ body.sbo.sbo-plate--none { --sbo-plate: transparent; }
 .sbo-np-times { grid-column: 1 / -1; display: flex; align-items: center; gap: 8px; margin-top: 10px; }
 .sbo-np-times .sbmo-bar { flex: 1; margin-top: 0; }
 .sbo-np-time { font-size: 12px; font-weight: 700; font-variant-numeric: tabular-nums; }
+/* "Show up next" (2026-12-02): the next songs in a panel like the card's, right under it */
+.sbo-upnext { margin-top: 8px; padding: 10px 14px 12px; box-sizing: border-box; border-radius: 12px; background: rgba(17, 18, 22, 0.86); border: 1px solid rgba(255, 255, 255, 0.08);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35); color: #f4f4f5; }
+.sbo-upnext--cover { background: rgba(0, 0, 0, 0.6); border-radius: 15px; }
+.sbo-upnext[hidden] { display: none; }
+.sbo-upnext-head { margin: 0 0 6px; font-size: 11px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: var(--sbo-np-bar, #2fbf71); }
+.sbo-upnext-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.sbo-upnext-row { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
+.sbo-upnext-n { flex: none; min-width: 1em; font-size: 12px; font-weight: 700; color: #9a9aa3; font-variant-numeric: tabular-nums; text-align: right; }
+.sbo-upnext-text { min-width: 0; flex: 1; }
+.sbo-upnext-title, .sbo-upnext-meta { margin: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sbo-upnext-title { font-size: calc(var(--sbo-np-title, 16px) * 0.86); font-weight: 600; line-height: 1.3; }
+.sbo-upnext-meta { font-size: 12px; color: #9a9aa3; line-height: 1.35; }
+.sbo-upnext-meta:empty { display: none; }
 
 /* ── Scene screen: the artwork fills the canvas (cover fit); glows, the frame picture and smoke are placed in % of it ── */
 .sbs { position: absolute; inset: 0; overflow: hidden; }

@@ -100,3 +100,29 @@ test("Discord music: the notice goes to the bumped server's channel and only its
     assert.equal(ownerQueue.sent.length, 0, 'and the owner gets no notice');
     assert.equal(s.busyGuildId, 'guild-owner');
 });
+
+test('2026-12-02 takeover (a streamer\'s own stream music): preempts any holder, the owner included, and keeps the session', async () => {
+    const s = session();
+    let ownerStops = 0;
+    assert.equal(acquire(s, 'guild-owner', { owner: true, stopHolder: () => { ownerStops++; } }), true);
+    assert.equal(acquire(s, 'stream:2', { takeover: true }), true, 'takes it from the owner too');
+    await tick();
+    assert.equal(ownerStops, 1);
+    assert.equal(s.busyGuildId, 'stream:2');
+    assert.equal(s.ownerHeld, true, 'held as owner-held');
+    assert.equal(acquire(s, 'guild-owner', { owner: true }), false, 'the owner in Discord cannot preempt it back');
+    assert.equal(acquire(s, 'guild-x', {}), false);
+    release(s, 'stream:2');
+    assert.equal(acquire(s, 'guild-owner', { owner: true }), true, 'free again after the stream song');
+});
+
+test('2026-12-02: a Discord queue bumped by a stream is told why', async () => {
+    const sent = [];
+    let deleted = 0;
+    const queue = { metadata: { channelId: 'c1' }, guild: { client: { channels: { fetch: async () => ({ send: async (t) => { sent.push(t); } }) } } }, delete() { deleted++; } };
+    await spotifyBumpedStop(queue)({ preempted: true, by: 'stream:2', from: 'g1' });
+    assert.match(sent[0], /stream music, which comes first/);
+    await spotifyBumpedStop(queue)({ preempted: true, by: 'g-owner', from: 'g1' });
+    assert.match(sent[1], /The owner started Spotify on the shared account/);
+    assert.equal(deleted, 2);
+});

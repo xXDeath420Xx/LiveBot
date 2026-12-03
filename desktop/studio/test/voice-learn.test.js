@@ -21,7 +21,7 @@ const crypto = require('node:crypto');
 const { EventEmitter } = require('node:events');
 const { PassThrough } = require('node:stream');
 
-const { scoreCommand, matchCommands, calibrate, biasPrompt, PROMPT_MAX, CAL_FLOOR, CAL_CEIL } = require('../src/main/voice-match');
+const { scoreCommand, matchCommands, calibrate, biasPrompt, promptWords, PROMPT_MAX, CAL_FLOOR, CAL_CEIL } = require('../src/main/voice-match');
 const { createWhisperVoice, normaliseCommand } = require('../src/main/voice-whisper');
 const { createVoiceTrainer, clampTakes } = require('../src/main/voice-train');
 const { createWhisperEngine, wavBytes, MODELS, CUDA_RUNTIME } = require('../src/main/whisper-engine');
@@ -105,12 +105,41 @@ test('calibration: a margin below the lowest take (leave one out), floored at 60
     assert.equal(calibrate({ cmd: { text: 'x' }, takes: [] }).threshold, null);
 });
 
-test('prompt: the phrases, then the most frequent aliases, within Whisper\'s limit; no repeats', () => {
+test('prompt (0.2.28): the words of the phrases, then of the most frequent aliases, A to Z, within Whisper\'s limit; no repeats', () => {
     const p = biasPrompt(['Pokeycheck', 'Run Bitch Run!'], [{ text: 'ron beach ron', count: 5 }, 'pokeycheck', { text: 'poke e check', count: 2 }]);
-    assert.equal(p, 'Pokeycheck. Run Bitch Run! ron beach ron. poke e check.');
-    const long = biasPrompt(['Pokeycheck'], Array.from({ length: 200 }, (_, i) => `alias number ${i}`));
+    assert.equal(p, 'beach, Bitch, poke, Pokeycheck, ron.', 'everyday words (run, check) are left out');
+    const long = biasPrompt(['Pokeycheck'], Array.from({ length: 200 }, (_, i) => `alias number${i}`));
     assert.ok(long.length <= PROMPT_MAX + 2, `${long.length}`);
-    assert.ok(long.startsWith('Pokeycheck.'), 'phrases always first');
+    assert.match(long, /Pokeycheck/, 'phrase words always come before alias words');
+});
+
+test('prompt (0.2.28): every phrase of a full command list gets its words in, and no phrase is there whole to copy', () => {
+    const owner = ["Let's Get Into The Game", "Let's Have a Chat", 'Time for a Break', 'Go Live On Stream Right Now', 'took another dab',
+        'Fuck, I died again', 'Reset Counters', 'Pokeycheck', 'Run Bitch Run!', 'Kill the Counters', 'Bring back the counters', 'Toggle Discord Audio',
+        'Join the Discord', 'wipe it all down', 'Skip this song', 'Pause the music', 'Resume the music', 'Play the last song', 'Restart this song',
+        'Turn the music up', 'Turn the music down', 'What song is this', "What's coming up next", 'Camera close up', 'Camera upper body',
+        'Camera wide shot', 'Camera zoom in', 'Camera zoom out', 'Camera reset', 'Clip that', 'Mark that', 'Save the replay', 'Take a screenshot',
+        'Mute me', 'Unmute me', 'Game down', 'Game up', 'Run an ad', 'Snooze the ad', 'Switch to GTA', 'Switch to Fortnite', 'Switch to Warcraft',
+        'Switch to just chatting', 'Back in five', 'Slow mode on', 'Slow mode off', 'Shield mode on', 'Confetti', 'Hydrate', 'Lights red',
+        'Lights on', 'Lights off', 'Party mode'];
+    const p = biasPrompt(owner);
+    assert.ok(p.length <= PROMPT_MAX + 2, `${p.length}`);
+    for (const w of ['Pokeycheck', 'Confetti', 'Hydrate', 'Warcraft', 'Fortnite', 'Party', 'Lights', 'screenshot']) assert.match(p, new RegExp(`\\b${w}\\b`), w);
+    assert.doesNotMatch(p, /Camera zoom out|Ban this song/i, 'no command sentence to write back');
+    assert.deepEqual(promptWords("What's coming up next").map((w) => w.word), [], 'common words are left out (0.2.29: all of these)');
+    // 0.2.29: with the 0.2.28 list 26 of 108 words did not fit (emote and raid among them); now every uncommon word does
+    const more = [...owner, 'Switch to the full camera', "Let's start wrapping up the stream", 'End the stream for me', 'Start recording this',
+        'Stop the recording', 'Add a chapter to the recording', 'Mute Discord on stream', 'Bring Discord back on stream', 'Mute the game sound',
+        'Bring the game sound back', 'Mute the desktop sound', 'Bring the desktop sound back', 'Stop all the sound effects', 'Turn my mic up a little',
+        'Turn my mic down a little', 'Camera, go to sleep', 'Camera, wake up', 'Hide my camera', 'Show my camera', 'Save this song to my liked songs',
+        'Turn emote only mode on', 'Turn emote only mode off', 'Cancel the raid', "I'd like you to begin playing music", 'Make a clip of that',
+        'Take a screenshot of the stream', 'Mute my microphone', 'Throw some confetti on screen', 'Time for a hydration check', 'Switch the category to GTA'];
+    const all = biasPrompt(more);
+    assert.ok(all.length <= PROMPT_MAX + 2, `${all.length}`);
+    const kept = new Set(all.slice(0, -1).split(', ').map((w) => w.toLowerCase()));
+    const want = new Set(more.flatMap((p) => promptWords(p).map((w) => w.key)));
+    assert.deepEqual([...want].filter((k) => !kept.has(k)), [], 'every word that needs the hint is in it');
+    for (const w of ['emote', 'raid', 'chapter', 'pokeycheck', 'warcraft']) assert.ok(kept.has(w), w);
 });
 
 // ── the pipeline ──
@@ -144,7 +173,7 @@ const LEARNED = [
 
 test('pipeline: an alias fires its command and the line says so; a negative keeps ordinary speech quiet; the closest command is always named', async () => {
     const x = await setup(['Ron beach Ron.', 'run to the shop', 'What a lovely day.', 'tackle discord audio'], LEARNED);
-    assert.match(x.rec.prompts[0] || x.v.prompt(), /Run Bitch Run! Toggle Discord Audio\. ron beach ron\./, 'aliases in the prompt after the phrases');
+    assert.match(x.rec.prompts[0] || x.v.prompt(), /\bbeach\b.*\bBitch\b.*\bDiscord\b/, 'alias words in the prompt with the phrase words (0.2.28: a sorted word list)');
     await x.say();
     assert.deepEqual(x.fired, ['Run Bitch Run!']);
     const f = x.logs.at(-1);
@@ -178,7 +207,7 @@ test('pipeline: training captures takes through the same detector and Whisper; n
     assert.deepEqual(takes.map((t) => t.kind), ['take', 'short', 'take']);
     assert.equal(takes[0].text, 'Run bitch run');
     assert.ok(takes[0].samples instanceof Float32Array && takes[0].samples.length > 8000, 'the audio is handed over in memory');
-    assert.match(x.rec.prompts[0], /^Run Bitch Run! Toggle Discord Audio\. ron beach ron\.$/, 'the same prompt as live use');
+    assert.equal(x.rec.prompts[0], 'Audio, beach, Bitch, Discord, ron, Toggle.', 'the same prompt as live use (0.2.28: a sorted word list)');
     assert.deepEqual(x.fired, []);
     assert.deepEqual(x.logs, [], 'training takes never reach the voice log');
     x.v.endCapture();

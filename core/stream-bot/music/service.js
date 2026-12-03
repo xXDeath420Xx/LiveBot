@@ -11,16 +11,32 @@
  *     prepare(profileId) → { ok, vodTrack, reason }        the music.prepare action, answered by Studio before each song
  *     submit(profile, { input, viewer, roles, via }) → { outcome: 'queued'|'pending'|'refused'|'added_many', key, vars, requests }
  *     approve / deny / denyAll / remove / removeById / bans / playlists / status / history / templateValues
+ *     clearQueue(profileId, by) → { count, dropped }       every waiting request (queued and pending approval) is marked
+ *                                                         removed ('cleared'), with the autoplay songs waiting; the song playing stays
  *     player                                              core/stream-bot/music/player.js
  *     spotifyStatus(profile) → { linked, enabled, suspended, note }  Spotify-direct (spotify-direct.js) for the Music page
+ *     spotifyWeb                                          spotify-web.js accounts (the streamer's Spotify Web API link), or null
+ *     spotifyWebStatus(profileId) → { configured, linked, displayName, status, lastError }   for the Music page
+ *     spotifyWebChanged(profileId)                        after a link or unlink: the player forgets its Spotify list
+ *     upNext(profileId, n, { showRequester }) → [{ title, artist, label, request }]   2026-12-02: the next n songs (1 to 5) for
+ *                                                         the Now playing overlay's "Up next": requests waiting, then autoplay
+ *                                                         (upnext.js; the same order as !queue and the Music page)
+ *     autoplayKey(profileId, n) → string                  the autoplay part of it as a key (player state only, no database)
+ *     onQueueChanged(fn) → off                            fn(profileId) after a request was added, approved, removed or cleared
+ *     queueChanged(profileId)                             tell those listeners (media share hands videos to the queue itself)
  *
  * Viewer identity on a request is { platform, id, login, name }; mods are the broadcaster and moderators.
  */
+import { createSessionFile, restorable } from './session-file.js';
 import { createPlayer } from './player.js';
 import { withDefaults, validateSettings, messageFor, OWNER_PRESET, SOURCE_LABEL } from './settings.js';
 import { parseRequestInput, trackKeyOf, primaryArtist, normalise, fill, formatWait, namesList } from './text.js';
 import { newOverlayKey, keyHash, isKeyShape } from './audio.js';
 import { studioMusicStatus } from '../studio.js';
+import { createSpotifyAccounts } from './spotify-web.js';
+import { createContinuation } from './continue.js';
+import { createRadio } from './radio.js';
+import { upNextList, autoplayKey as autoplayKeyOf, upNextCount } from './upnext.js';
 
 const PREPARE_WAIT_MS = 12_000;
 const PREPARE_POLL_MS = 200;
@@ -32,7 +48,8 @@ export const SOURCE_NAME = { spotify: 'Spotify', youtube: 'YouTube', soundcloud:
 
 export const isModRoles = (roles) => (roles || []).some((r) => r === 'broadcaster' || r === 'moderator');
 
-export function createMusicService({ db, store, mstore, resolver, hub = null, ingest = null, encryption = null, signer, logger = null, now = () => Date.now(), sleep = (ms) => new Promise((r) => setTimeout(r, ms)), musicStatus = studioMusicStatus, direct = null } = {}) {
+export function createMusicService({ db, store, mstore, resolver, hub = null, ingest = null, encryption = null, signer, logger = null, now = () => Date.now(), sleep = (ms) => new Promise((r) => setTimeout(r, ms)), musicStatus = studioMusicStatus, direct = null,
+    spotifyWeb = undefined, continuation = undefined, radio = undefined, sessionFile = undefined, sessionSaveMs = 5_000 } = {}) {
     const log = (level, msg, meta) => { try { logger?.[level]?.(`[StreamMusic] ${msg}`, meta); } catch { /* ignore */ } };
     const keyCache = new Map();       // keyHash -> { at, profileId }
     const nowPlayingVars = new Map(); // profileId -> template values
@@ -94,6 +111,7 @@ export function createMusicService({ db, store, mstore, resolver, hub = null, in
     }
     const DIRECT_NOTE = {
         busy: 'your Spotify was in use by the Discord music bot',
+        taken: 'another Spotify app on your account took playback for a moment, so the song carried on from there (the next song takes Spotify back)',
         suspended: 'Spotify-direct is resting after Spotify stopped early',
         no_audio: "Spotify didn't start playing it",
         not_linked: 'your Spotify is not linked any more',
@@ -112,7 +130,18 @@ export function createMusicService({ db, store, mstore, resolver, hub = null, in
         };
     }
 
-    const player = createPlayer({ mstore, resolver, signer, now, logger, settingsOf, profileOf, gateOf, prepare, direct, directFor, emit: songChanged });
+    // "Pick up where I left off on Spotify" (the streamer's own Spotify Web API link) and the radio (Deezer, else Last.fm, + Spotify search).
+    const accounts = spotifyWeb !== undefined ? spotifyWeb : (db && encryption ? createSpotifyAccounts({ db, prefix: store.prefix, encryption, now, logger }) : null);
+    const cont = continuation !== undefined ? continuation : (accounts ? createContinuation({ accounts, now, logger }) : null);
+    const rad = radio !== undefined ? radio : createRadio({ now, logger });
+    async function spotifyWebStatus(profileId) {
+        if (!accounts) return { configured: false, linked: false };
+        const st = await accounts.status(profileId).catch(() => ({ linked: false }));
+        return { configured: accounts.configured(), ...st };
+    }
+    function spotifyWebChanged(profileId) { player.spotifyChanged(profileId); }
+
+    const player = createPlayer({ mstore, resolver, signer, now, logger, settingsOf, profileOf, gateOf, prepare, direct, directFor, emit: songChanged, continuation: cont, radio: rad });
 
     // Studio's state reports are not pushed to this module: look at the gate every few seconds where an overlay is
     // open, so a held song starts (or a playing one pauses) without waiting for a command.
@@ -281,7 +310,7 @@ export function createMusicService({ db, store, mstore, resolver, hub = null, in
             if (created.length >= room) break;
         }
         if (!created.length) return firstRefusal ? refusal(firstRefusal[0], firstRefusal[1]) : refusal('not_found');
-        if (created.some((c) => c.status === 'queued')) player.nudge(profileId).catch(() => {});
+        if (created.some((c) => c.status === 'queued')) { player.nudge(profileId).catch(() => {}); queueChanged(profileId); }
         if (created.length > 1) return { outcome: 'added_many', key: 'added_many', vars: { count: created.length, playlist: playlistName || 'that playlist', total }, requests: created };
         const c = created[0];
         if (c.status === 'pending') {
@@ -300,6 +329,7 @@ export function createMusicService({ db, store, mstore, resolver, hub = null, in
         if (!r) return { key: 'bad_number', vars: { count: pending.length } };
         await mstore.setRequestStatus(profileId, r.id, 'queued', { decidedBy: by, decided: true });
         player.nudge(profileId).catch(() => {});
+        queueChanged(profileId);
         return { key: 'approved', vars: { ...vars(r), number: index + 1, requester: r.viewerName || 'the dashboard', left: pending.length - 1 }, request: r };
     }
     async function deny(profileId, index, by) {
@@ -326,14 +356,23 @@ export function createMusicService({ db, store, mstore, resolver, hub = null, in
         }
         if (!['pending', 'queued'].includes(r.status)) return false;
         await mstore.setRequestStatus(profileId, r.id, 'removed', { decidedBy: by, decided: true, finished: true });
+        if (r.status === 'queued') queueChanged(profileId);
         return true;
+    }
+    /** "Clear all" (Music page) and !clearQueue: what is waiting goes, the song playing keeps playing. */
+    async function clearQueue(profileId, by = null) {
+        const r = await mstore.clearWaiting(profileId, { by });
+        const auto = player.queueCleared(profileId, r.trackKeys);
+        log('info', 'queue cleared', { profileId, requests: r.count, autoplay: auto.dropped });
+        queueChanged(profileId);
+        return { count: r.count, dropped: auto.dropped };
     }
     async function decideById(profileId, id, action, by) {
         const r = await mstore.getRequest(profileId, id);
         if (!r) return { ok: false, error: 'not_found' };
         if (action === 'remove') return { ok: await removeRequest(profileId, r, by) };
         if (r.status !== 'pending') return { ok: false, error: 'not_pending' };
-        if (action === 'approve') { await mstore.setRequestStatus(profileId, id, 'queued', { decidedBy: by, decided: true }); player.nudge(profileId).catch(() => {}); return { ok: true }; }
+        if (action === 'approve') { await mstore.setRequestStatus(profileId, id, 'queued', { decidedBy: by, decided: true }); player.nudge(profileId).catch(() => {}); queueChanged(profileId); return { ok: true }; }
         if (action === 'deny') { await mstore.setRequestStatus(profileId, id, 'denied', { decidedBy: by, decided: true, finished: true }); return { ok: true }; }
         return { ok: false, error: 'bad_action' };
     }
@@ -383,16 +422,75 @@ export function createMusicService({ db, store, mstore, resolver, hub = null, in
         return text;
     }
 
+    // 2026-12-02: the music carries on after a restart. The player's snapshot is saved while it changes (every
+    // sessionSaveMs at most) and read back at boot; sessions older than RESUME_MAX_AGE_MS are left alone.
+    const sessions = sessionFile === undefined ? createSessionFile({ logger }) : sessionFile;
+    let saver = null;
+    let lastSaved = '';
+    function saveSessions() {
+        if (!sessions) return;
+        const all = {};
+        for (const pid of player._states.keys()) {
+            const snap = player.snapshot(pid);
+            if (snap && (snap.running || snap.current?.userPaused)) all[pid] = snap;
+        }
+        const key = JSON.stringify(Object.fromEntries(Object.entries(all).map(([k, v]) => [k, { ...v, savedAt: 0, current: v.current && { ...v.current, positionMs: Math.floor((v.current.positionMs || 0) / 5000) } }])));
+        // unchanged (apart from the clock): rewrite once a minute so savedAt says the music is still on
+        if (key === lastSaved && Object.keys(all).length && now() - (saveSessions.at || 0) < 60_000) return;
+        if (key === lastSaved && !Object.keys(all).length) return;
+        lastSaved = key;
+        saveSessions.at = now();
+        sessions.write(all);
+    }
+    async function restoreSessions() {
+        if (!sessions) return 0;
+        const list = restorable(sessions.read(), now());
+        for (const [pid, snap] of list) {
+            try { await player.restore(pid, snap); } catch (err) { log('warn', 'could not carry on after the restart', { profileId: pid, error: err?.message }); }
+        }
+        if (list.length) log('info', 'music sessions carried over the restart', { profiles: list.map(([p]) => p) });
+        return list.length;
+    }
+
     async function boot(before = new Date()) {
         await mstore.closePlaying().catch(() => {});
         await mstore.interruptPlays(before).catch(() => {});
         startSweep();
+        await restoreSessions().catch(() => {});
+        if (sessions && !saver) { saver = setInterval(saveSessions, sessionSaveMs); saver.unref?.(); }
     }
-    const close = () => { if (sweeper) clearInterval(sweeper); sweeper = null; };
+    const close = () => { if (sweeper) clearInterval(sweeper); sweeper = null; if (saver) { clearInterval(saver); saver = null; try { saveSessions(); } catch { /* ignore */ } } };
+
+    /** What autoplay has lined up after the requests (player.upcoming). */
+    const upcoming = (profileId, n) => player.upcoming(profileId, n);
+
+    // 2026-12-02: "Up next" on the Now playing overlay. The overlay service listens (core/stream-bot/overlays/index.js) and
+    // reads upNext() again when a request is added, approved, removed or the queue is cleared; a new song comes as the
+    // music.song_changed event, and the autoplay list moving on is noticed from autoplayKey() (player state, every 5 s).
+    const queueListeners = new Set();
+    function onQueueChanged(fn) {
+        if (typeof fn !== 'function') return () => {};
+        queueListeners.add(fn);
+        return () => queueListeners.delete(fn);
+    }
+    function queueChanged(profileId) {
+        for (const fn of queueListeners) {
+            try { const r = fn(Number(profileId)); if (r && typeof r.catch === 'function') r.catch(() => {}); } catch { /* a listener never breaks a request */ }
+        }
+    }
+    async function upNext(profileId, n, { showRequester = true } = {}) {
+        const max = upNextCount(n);
+        const queued = await mstore.requestsWithStatus(profileId, 'queued', max);
+        const auto = queued.length >= max ? [] : player.upcoming(profileId, max - queued.length);
+        return upNextList(queued, auto, max, { showRequester });
+    }
+    const autoplayKey = (profileId, n) => autoplayKeyOf(player.upcoming(profileId, upNextCount(n)));
 
     return {
+        upcoming, upNext, autoplayKey, onQueueChanged, queueChanged, saveSessions, restoreSessions,
         player, settingsOf, saveSettings, applyPreset, overlayKey, profileForKey, onStudioRequest, gateOf, submit, approve, deny, denyAll,
-        removeRequest, decideById, banLink, importPlaylist, status, replyText, templateValues, boot, close, prepare, spotifyStatus, direct, mstore, resolver, signer, store,
+        removeRequest, decideById, clearQueue, banLink, importPlaylist, status, replyText, templateValues, boot, close, prepare, spotifyStatus, direct, mstore, resolver, signer, store,
+        spotifyWeb: accounts, spotifyWebStatus, spotifyWebChanged, radio: rad,
         sourceLabels: SOURCE_LABEL,
     };
 }

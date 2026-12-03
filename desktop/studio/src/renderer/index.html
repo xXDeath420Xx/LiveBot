@@ -110,6 +110,9 @@
           <table class="table" id="vod-warn"><tbody></tbody></table>
         </div>
         <p class="msg" id="vod-desktop" hidden>Desktop Audio is on the VOD track: anything playing on this PC (Spotify, YouTube, games) is saved in the VOD.</p>
+        <p class="msg bad" id="vod-loop" hidden></p>
+        <p class="msg" id="vod-loop-device" hidden></p>
+        <p class="msg" id="vod-echo" hidden></p>
         <details class="advanced">
           <summary>What this cannot cover</summary>
           <ul class="limits">
@@ -374,7 +377,7 @@
     <!-- Tools (0.2.23, Wave F): questions, app control, printers and serial devices, reading text, captions, translation, Loupedeck -->
     <section class="tab" id="tab-tools" hidden>
       <h1>Tools</h1>
-      <p class="muted">Extra steps for your automations, and live captions and chat translation that stay on this PC. Each part is off until you turn it on. "OBS: move, scale, fade or animate" needs nothing here: it works whenever OBS is connected.</p>
+      <p class="muted">Extra steps for your automations, live captions and chat translation that stay on this PC, and a privacy guard that hides a capture showing your private details on stream. Each part is off until you turn it on. "OBS: move, scale, fade or animate" needs nothing here: it works whenever OBS is connected.</p>
       <div class="card">
         <div class="card-head"><h2>Questions from automations</h2><span class="pill" id="tl-prompt-pill">Off</span></div>
         <p class="muted">Step: "Ask me on my PC". The automation waits while a small window asks you yes or no, a choice, or for some text; your answer goes into the automation's next steps. If you do not answer in time, the step's fallback answer is used.</p>
@@ -411,6 +414,23 @@
         <p class="muted">Step: "OBS: read the text in a source". Studio takes a picture of the source in OBS and reads it with Windows' own text recognition, on this PC. The picture is never sent anywhere; only the text is passed to the automation that asked for it.</p>
         <label class="check"><input type="checkbox" id="tl-ocr"> Let automations read text from OBS sources</label>
         <p class="msg" id="tl-ocr-msg" role="status"></p>
+      </div>
+      <div class="card" id="tl-pg-card">
+        <div class="card-head"><h2>Privacy guard</h2><span class="pill" id="tl-pg-pill">Off</span></div>
+        <p class="muted">While you stream or record, Studio reads the text in the OBS sources below every few seconds, with Windows' own text recognition on this PC, whenever they are showing on stream. If one of your private words or phrases appears (your name, email, gamertag), Studio hides that source in every scene where it is showing, keeps reading it, and shows it again after 3 clean checks in a row. It only ever shows again what it hid itself. Your words stay in Studio's settings on this PC: they are never sent to CertiFried and never written to the log. Capitals, spaces, dots and line breaks do not matter, so "j o h n" or an email split over two lines is still caught.</p>
+        <label class="check"><input type="checkbox" id="tl-pg"> Hide a source when it shows one of my private words</label>
+        <div class="row-form">
+          <label class="field grow"><span>OBS sources to watch, one per line</span><textarea id="tl-pg-sources" rows="2" maxlength="2600" spellcheck="false"></textarea></label>
+          <label class="field"><span>Check every (seconds)</span><input id="tl-pg-every" type="number" min="2" max="60"></label>
+        </div>
+        <p class="muted" id="tl-pg-count"></p>
+        <div class="actions tight"><button class="btn" type="button" id="tl-pg-edit">Edit private words</button></div>
+        <div id="tl-pg-words-wrap" hidden>
+          <label class="field grow"><span>Private words and phrases, one per line (at least 3 letters or digits each). They are only shown here while you edit them, in case this window is on stream.</span><textarea id="tl-pg-words" rows="4" maxlength="6000" spellcheck="false" autocomplete="off"></textarea></label>
+          <div class="actions tight"><button class="btn primary" type="button" id="tl-pg-save">Save words</button><button class="btn ghost" type="button" id="tl-pg-close">Close</button></div>
+        </div>
+        <p class="msg bad" id="tl-pg-hidden" hidden></p>
+        <p class="msg" id="tl-pg-msg" role="status"></p>
       </div>
       <div class="card">
         <div class="card-head"><h2>Live captions</h2><span class="pill" id="tl-cap-pill">Off</span></div>

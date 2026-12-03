@@ -94,6 +94,9 @@ const DEFAULTS = Object.freeze({
         printers: { enabled: false, devices: [] },
         captions: { enabled: false, size: 34, color: '#ffffff', background: 0.72, align: 'center' },
         translate: { enabled: false, model: '', target: 'English', port: 11434 },
+        // 0.2.30 (privacy-guard.js): off. The private words stay here only (never sent, never logged); hidden = the scene
+        // items the guard hid, so they can be shown again after a restart.
+        privacy: { enabled: false, words: [], sources: ['Video Capture Device'], everySec: 3, hidden: [] },
     },
     // 0.2.24 (Wave H, mcp.js): the local MCP server for AI agents on this PC. Off; 127.0.0.1 only; its token is the secret
     // mcpToken. tools: { <tool name>: true | false } (unset: read tools on, write tools off).

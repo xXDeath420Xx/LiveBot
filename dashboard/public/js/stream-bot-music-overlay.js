@@ -61,6 +61,10 @@
     audio.addEventListener('playing', function () { if (current) report(audio.currentTime > 1 ? 'resumed' : 'started'); });
     audio.addEventListener('pause', function () { if (current && !audio.ended && audio.getAttribute('src')) report('paused'); });
     audio.addEventListener('ended', function () { if (current) { report('ended'); progress(); } });
+    // 2026-12-02: a stall (out of audio while playing) is reported once it is over, with how long it lasted
+    var stallAt = 0;
+    audio.addEventListener('waiting', function () { if (current && !audio.paused && audio.currentTime > 0.5) stallAt = Date.now(); });
+    audio.addEventListener('playing', function () { if (stallAt) { var w = Date.now() - stallAt; stallAt = 0; if (w > 150) report('stalled', { waitedMs: w }); } });
     audio.addEventListener('error', function () {
         if (!current || !audio.getAttribute('src')) return;
         var code = audio.error ? audio.error.code : 0;

@@ -8,8 +8,11 @@
  *       as a streamer: the stream rows of music_play_log (the music_* tables go with the profile by FK cascade);
  *       as a viewer: their likes are deleted, and their requests lose the viewer id, name and the words they typed
  *       (the streamer keeps a nameless line in the queue history)
+ *   spotifyAccountDelete(db, profileId, prefix)                 → { <prefix>spotify_accounts: n }  the streamer's Spotify Web API
+ *       link (migration 524), counted before the profile's ON DELETE CASCADE; the export lists it without its tokens
  */
 import { createMusicStore } from './store.js';
+import { createSpotifyAccounts } from './spotify-web.js';
 
 export async function musicExport(db, { profileId = null, accounts = [], prefix = 'stream_bot_', rowLimit = 1000, playLogTable = 'music_play_log' } = {}) {
     const tables = {};
@@ -20,6 +23,13 @@ export async function musicExport(db, { profileId = null, accounts = [], prefix 
         if (v.music_requests.length) tables[`${prefix}music_requests_by_you`] = v.music_requests;
         if (v.music_likes.length) tables[`${prefix}music_likes_by_you`] = v.music_likes;
     } catch { /* tables not created yet (migration 457) */ }
+    if (profileId) {
+        // The Spotify Web API link (migration 524): who and what was granted; never the tokens.
+        try {
+            const sp = await createSpotifyAccounts({ db, prefix }).exportRow(profileId);
+            if (sp) tables[`${prefix}spotify_accounts`] = [sp];
+        } catch { /* table not created yet (migration 524) */ }
+    }
     return { tables };
 }
 
@@ -33,4 +43,12 @@ export async function musicDelete(db, { profileId = null, accounts = [], prefix 
     return counts;
 }
 
-export default { musicExport, musicDelete };
+export async function spotifyAccountDelete(db, profileId, prefix = 'stream_bot_') {
+    if (!db || !profileId || !/^[a-z0-9_]{1,30}$/.test(prefix)) return {};
+    try {
+        const [r] = await db.query(`DELETE FROM \`${prefix}spotify_accounts\` WHERE profile_id = ?`, [profileId]);
+        return r.affectedRows ? { [`${prefix}spotify_accounts`]: r.affectedRows } : {};
+    } catch { return {}; }   // table not created yet (migration 524)
+}
+
+export default { musicExport, musicDelete, spotifyAccountDelete };

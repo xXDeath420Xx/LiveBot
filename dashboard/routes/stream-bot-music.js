@@ -8,6 +8,7 @@
  *         POST /stream/bot/api/music/settings                 the settings form
  *         POST /stream/bot/api/music/control                  { action: start|stop|pause|resume|skip|back|restart }
  *         POST /stream/bot/api/music/requests                 { input } the streamer adds a song (no gate, limits or approval)
+ *         POST /stream/bot/api/music/requests/clear           clear the queue: every waiting request (and autoplay songs waiting) → { count }
  *         POST /stream/bot/api/music/requests/:id/:action     approve | deny | remove
  *         POST /stream/bot/api/music/bans                     { input, kind: track|artist };  DELETE /bans/:id
  *         POST /stream/bot/api/music/playlists                { url, name? } import a Spotify / YouTube / SoundCloud playlist
@@ -16,6 +17,12 @@
  *         POST /stream/bot/api/music/overlay-key              a new player link (the old one stops working)
  *         POST /stream/bot/api/music/commands                 { enabled } create the chat commands as automations
  *         GET  /stream/bot/api/music/history?before=          request history
+ *         POST /stream/bot/api/music/spotify/web/disconnect   forget the Spotify Web API link ("pick up where I left off")
+ *   Spotify Web API link (session; the streamer's own profile; core/stream-bot/music/spotify-web.js)
+ *         GET  /stream/bot/music/spotify/connect              Spotify's consent page (read-only scopes), state kept in the session
+ *         GET  /stream/bot/music/spotify/callback             exchange the code, store the tokens encrypted, back to the Music page
+ *                                                             (?spotify=linked|declined|state|failed|unavailable). Redirect URL on
+ *                                                             CertiFried's Spotify app: <DASHBOARD_URL>/stream/bot/music/spotify/callback
  *   Overlay (no session: the per-profile key in the path; CSRF-exempt by prefix in server.js; rate limited per IP)
  *         GET  /stream/bot/overlay/music/:key                 the player page for OBS ("CertiFried Music" browser source)
  *         GET  /stream/bot/overlay/music/:key/events          SSE: hello, play, pause, resume, seek, volume, card, idle, stop
@@ -25,6 +32,7 @@
  * Literal paths come before /:param paths.
  */
 import express from 'express';
+import crypto from 'node:crypto';
 import rateLimit from 'express-rate-limit';
 import logger from '../../utils/logger.js';
 import { getStreamBot } from '../../core/stream-bot/index.js';
@@ -33,10 +41,12 @@ import { APPROVAL_MODES, SOURCES, SOURCE_LABEL, OWNER_PRESET, LIMITS } from '../
 import { seedCommands, NAME_PREFIX } from '../../core/stream-bot/music/seed.js';
 import { proxyAudio, isKeyShape } from '../../core/stream-bot/music/audio.js';
 import { openSse } from '../../core/stream-bot/overlays/http.js';
+import { redirectUri as spotifyRedirectUri } from '../../core/stream-bot/music/spotify-web.js';
 
 const router = express.Router();
 const LOG = '[StreamBotMusic]';
 const DASHBOARD_URL = (process.env.DASHBOARD_URL || 'https://certifriedmultitool.com').replace(/\/+$/, '');
+export const SPOTIFY_REDIRECT_URI = spotifyRedirectUri(DASHBOARD_URL);
 const OWNER_ID = String(process.env.BOT_OWNER_ID || '');
 const signedIn = (req) => !!(req.isAuthenticated?.() && req.user?.id);
 
@@ -108,6 +118,10 @@ async function stateFor(music, mstore, profileId) {
             position: formatLength(np.positionMs), length: np.item.durationMs ? formatLength(np.item.durationMs) : '' } : null,
         pending: active.filter((r) => r.status === 'pending').map(requestView),
         queued: active.filter((r) => r.status === 'queued').map(requestView),
+        // 2026-12-02: what autoplay has lined up after the requests (Spotify continuation, radio), shown under "Up next"
+        upNext: (typeof music.upcoming === 'function' ? music.upcoming(profileId, 10) : []).map((a) => ({
+            title: a.item.title || 'Unknown', artist: a.item.artist || '', from: a.from === 'Similar songs' ? 'Similar song' : String(a.from || 'Spotify'),
+            length: a.item.durationMs ? formatLength(a.item.durationMs) : '' })),
     };
 }
 
@@ -119,19 +133,19 @@ router.get('/stream/bot/music', needPage, pageRoute(async (req, res) => {
     if (!sb.music) {
         return res.render('stream-bot/music', { user: req.user, ready: false, profile, state: null, settings: null, bans: [], playlists: [], history: [], plays: [], overlayUrl: null,
             commands: COMMANDS, commandsMade: 0, defaults: DEFAULT_MESSAGES, messageVars: MESSAGE_VARS, approvalModes: APPROVAL_MODES, sources: SOURCES, sourceLabels: SOURCE_LABEL,
-            limits: LIMITS, spotifyLinked: false, spotify: null, musicData: '{}' });
+            limits: LIMITS, spotifyLinked: false, spotify: null, spotifyWeb: null, musicData: '{}' });
     }
     const music = sb.music.service, mstore = sb.music.mstore;
-    const [state, settings, bans, playlists, history, plays, autos, key, linked, spotify] = await Promise.all([
+    const [state, settings, bans, playlists, history, plays, autos, key, linked, spotify, spotifyWeb] = await Promise.all([
         stateFor(music, mstore, profile.id), music.settingsOf(profile.id), mstore.listBans(profile.id), mstore.listPlaylists(profile.id),
         mstore.history(profile.id, { limit: 50 }), mstore.recentPlays(profile.id, 20), sb.store.listAutomations(profile.id), music.overlayKey(profile.id),
-        spotifyLinked(req.user.id), music.spotifyStatus(profile),
+        spotifyLinked(req.user.id), music.spotifyStatus(profile), music.spotifyWebStatus ? music.spotifyWebStatus(profile.id) : null,
     ]);
     const commandsMade = autos.filter((a) => a.name.startsWith(NAME_PREFIX)).length;
     res.render('stream-bot/music', {
         user: req.user, ready: true, profile, state, settings, bans, playlists, history: history.map(requestView), plays, overlayUrl: `${DASHBOARD_URL}/stream/bot/overlay/music/${key}`,
         commands: COMMANDS, commandsMade, defaults: DEFAULT_MESSAGES, messageVars: MESSAGE_VARS, approvalModes: APPROVAL_MODES, sources: SOURCES, sourceLabels: SOURCE_LABEL,
-        limits: LIMITS, spotifyLinked: linked, spotify,
+        limits: LIMITS, spotifyLinked: linked, spotify, spotifyWeb,
         musicData: JSON.stringify({ state }).replace(/</g, '\\u003c'),
     });
 }));
@@ -159,7 +173,7 @@ router.post('/stream/bot/api/music/settings', needApi, apiRoute(async (req, res)
         open: b.open, approval: b.approval, approvalBypass: b.approvalBypass, allowExplicit: b.allowExplicit, maxPerUser: b.maxPerUser, maxQueue: b.maxQueue,
         maxDurationSec: b.maxDurationSec, allowDuplicates: b.allowDuplicates, limitBypass: b.limitBypass, voteSkip: b.voteSkip, skipOwn: b.skipOwn,
         removeOwn: b.removeOwn, sources: b.sources, volume: b.volume, fallbackPlaylistId: b.fallbackPlaylistId, defaultPlaylistId: b.defaultPlaylistId,
-        card: b.card, mention: b.mention, spotifyDirect: b.spotifyDirect, messages: b.messages && typeof b.messages === 'object' ? b.messages : {},
+        card: b.card, mention: b.mention, spotifyDirect: b.spotifyDirect, radio: b.radio, spotifyContinue: b.spotifyContinue, messages: b.messages && typeof b.messages === 'object' ? b.messages : {},
     };
     const r = await music.saveSettings(profile.id, input);
     if (!r.ok) return res.status(400).json({ ok: false, error: r.errors.join(' ') });
@@ -186,6 +200,13 @@ router.post('/stream/bot/api/music/requests', needApi, apiRoute(async (req, res)
     const r = await music.submit(profile, { input, viewer: { platform: 'dashboard', name: by(req) }, roles: ['broadcaster'], via: 'dashboard' });
     const text = await music.replyText(profile.id, r.key, r.vars);
     res.status(r.outcome === 'refused' ? 400 : 200).json({ ok: r.outcome !== 'refused', message: text, error: r.outcome === 'refused' ? text : undefined });
+}));
+
+router.post('/stream/bot/api/music/requests/clear', needApi, apiRoute(async (req, res) => {
+    const { music, profile } = await load(req).catch((e) => (e.notReady ? {} : Promise.reject(e)));
+    if (!music) return notReady(res);
+    const r = await music.clearQueue(profile.id, by(req));
+    res.json({ ok: true, count: r.count, dropped: r.dropped });
 }));
 
 router.post('/stream/bot/api/music/bans', needApi, apiRoute(async (req, res) => {
@@ -234,6 +255,50 @@ router.post('/stream/bot/api/music/spotify/link/finish', needApi, linkLimiter, a
     } catch (err) {
         res.status(400).json({ ok: false, error: String(err?.message || 'Linking did not finish.').replace(/`/g, '').slice(0, 200) });
     }
+}));
+
+// ── the Spotify Web API link ("pick up where I left off on Spotify") ──
+
+const BACK = '/stream/bot/music';
+router.get('/stream/bot/music/spotify/connect', needPage, linkLimiter, pageRoute(async (req, res) => {
+    const { music, profile } = await load(req).catch((e) => (e.notReady ? {} : Promise.reject(e)));
+    if (!music?.spotifyWeb?.configured()) return res.redirect(`${BACK}?spotify=unavailable`);
+    const state = crypto.randomBytes(16).toString('hex');
+    req.session.streamBotSpotifyWeb = { state, profileId: profile.id, at: Date.now() };
+    res.redirect(music.spotifyWeb.authorizeUrl({ state, redirectUri: SPOTIFY_REDIRECT_URI }));
+}));
+
+router.get('/stream/bot/music/spotify/callback', needPage, pageRoute(async (req, res) => {
+    const expected = req.session.streamBotSpotifyWeb;
+    delete req.session.streamBotSpotifyWeb;
+    if (req.query.error) {
+        logger.info(`${LOG} spotify consent declined`, { userId: req.user.id, error: String(req.query.error).slice(0, 60) });
+        return res.redirect(`${BACK}?spotify=declined`);
+    }
+    const { music, profile } = await load(req).catch((e) => (e.notReady ? {} : Promise.reject(e)));
+    if (!music?.spotifyWeb) return res.redirect(`${BACK}?spotify=unavailable`);
+    if (!expected?.state || typeof req.query.state !== 'string' || req.query.state !== expected.state || expected.profileId !== profile.id
+        || Date.now() - Number(expected.at || 0) > 15 * 60_000 || typeof req.query.code !== 'string' || !req.query.code) {
+        logger.warn(`${LOG} spotify state check failed`, { userId: req.user.id, hasCode: !!req.query.code, hasState: !!expected });
+        return res.redirect(`${BACK}?spotify=state`);
+    }
+    try {
+        const r = await music.spotifyWeb.link(profile.id, { code: req.query.code.slice(0, 1000), redirectUri: SPOTIFY_REDIRECT_URI });
+        music.spotifyWebChanged(profile.id);
+        logger.info(`${LOG} spotify web linked`, { userId: req.user.id, profileId: profile.id });
+        return res.redirect(`${BACK}?spotify=linked`);   // no account name in the address (the page shows who is linked)
+    } catch (err) {
+        logger.warn(`${LOG} spotify web link failed`, { userId: req.user.id, error: err?.code || err?.message });
+        return res.redirect(`${BACK}?spotify=failed`);
+    }
+}));
+
+router.post('/stream/bot/api/music/spotify/web/disconnect', needApi, apiRoute(async (req, res) => {
+    const { music, profile } = await load(req).catch((e) => (e.notReady ? {} : Promise.reject(e)));
+    if (!music) return notReady(res);
+    const removed = music.spotifyWeb ? await music.spotifyWeb.unlink(profile.id) : false;
+    music.spotifyWebChanged(profile.id);
+    res.json({ ok: true, removed });
 }));
 
 router.post('/stream/bot/api/music/overlay-key', needApi, apiRoute(async (req, res) => {
@@ -342,10 +407,10 @@ router.post('/stream/bot/overlay/music/:key/report', overlayReportLimiter, async
         const hit = await overlayProfile(req.params.key);
         if (!hit) return res.status(404).json({ ok: false });
         const b = req.body || {};
-        const event = ['ready', 'started', 'progress', 'paused', 'resumed', 'ended', 'error'].includes(b.event) ? b.event : null;
+        const event = ['ready', 'started', 'progress', 'paused', 'resumed', 'ended', 'error', 'stalled'].includes(b.event) ? b.event : null;
         if (!event) return res.status(400).json({ ok: false });
         const r = await hit.music.player.report(hit.profileId, { playId: String(b.playId || '').slice(0, 40), event, positionMs: Number(b.positionMs), durationMs: Number(b.durationMs),
-            error: b.error ? String(b.error).slice(0, 120) : null });
+            error: b.error ? String(b.error).slice(0, 120) : null, waitedMs: Number(b.waitedMs) || null });
         res.json({ ok: true, result: r });
     } catch (err) {
         logger.warn(`${LOG} overlay report failed`, { error: err?.message });

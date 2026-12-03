@@ -29,14 +29,28 @@
  *     silently change the stream's bitrate. Studio explains the steps and keeps music paused.
  * The person's other sources are reported, never changed, except by their own click on "Keep out of VOD".
  *
- *   createVodSafe({ obs, logger, getSettings, saveSettings, backupProfile, getMusicUrl, now, enforced })
+ * The monitoring loop (0.2.30, found live on 2026-12-02): OBS plays every source set to "Monitor and Output" on the
+ * Monitoring Device (profile [Audio] MonitoringDeviceId; empty or "default" = the Windows default playback device). A
+ * Desktop Audio capture (wasapi_output_capture) that records that same device picks the music up again and puts it on
+ * every track that capture is on, whatever the music source's own tracks say. So after the music tracks are set, Studio
+ * reads the monitoring device, the music source's monitor type and every unmuted output capture (its device_id; empty or
+ * "default" = the default playback device) with its tracks. Application captures (wasapi_process_output_capture) record a
+ * program, not a device, so they are never a loop. When one side is "default" and the other names a device, the Windows
+ * default playback endpoint id is asked for (getDefaultPlayback, audio-endpoint.js, cached); if it cannot be read the
+ * capture is not counted and a warning is logged.
+ *   - A capture on the VOD track that records the monitoring device: a loop. Fail closed (vodSafe false, music paused) with
+ *     the monitor_loop reason naming the capture; status().monitorLoop = { capture, device, text }.
+ *   - A capture on the streaming track only: not blocking; status().monitorEcho lists it (monitored sounds play twice live).
+ * Nothing in OBS is changed for this: the fix is the person's (OBS Settings, Audio, Advanced, Monitoring Device).
+ *
+ *   createVodSafe({ obs, logger, getSettings, saveSettings, backupProfile, getMusicUrl, getDefaultPlayback, now, enforced })
  *     ensure(why)              run the checks and fixes (only checks while not enforced); resolves to status()
  *     prepare()                ensure('song'); throws code vod_unsafe when music must not play (always while not enforced)
  *     setEnforced(on)          song requests on or off (from the server); a change runs ensure() at once
  *     enforced()               the current setting
  *     removeSource()           remove the CertiFried Music source Studio made, on the person's click, while not enforced
  *     status()                 { vodSafe, enforced, reason, mode, vodTrack, liveTrack, live, sourceReady, sourceExists, sourceName, warnings[],
- *                                desktopWarning, recordWithoutMusic, checkedAt }
+ *                                desktopWarning, recordWithoutMusic, monitorLoop, monitorEcho[], checkedAt }
  *     keepOutOfVod(inputName)  one source, on the person's click
  *     setRecordWithoutMusic(on) recording tracks = the VOD track only (on), or back to what they were (off); idle only
  *     onObsEvent(type, data)   feed OBS events in
@@ -54,15 +68,28 @@ const REASONS = {
     no_backup: 'Music is paused: Studio could not back up the OBS profile, so it did not change it.',
     source_failed: 'Music is paused: the CertiFried Music source could not be set up in OBS.',
     tracks_failed: 'Music is paused: the CertiFried Music source could not be kept off the VOD track.',
+    // {capture} is the OBS source name (monitorLoopReason()).
+    monitor_loop: 'Music is paused: OBS plays the music on its Monitoring Device so you can hear it, and "{capture}" records that same device on the VOD track, so the music would be saved in the VOD. In OBS open Settings, Audio, Advanced, Monitoring Device and pick a device that no OBS source records. After the change OBS keeps sources that are already monitored on the old device until you switch their monitoring off and on again (Edit, Advanced Audio Properties) or restart OBS.',
 };
+const MONITORED = new Set(['OBS_MONITORING_TYPE_MONITOR_ONLY', 'OBS_MONITORING_TYPE_MONITOR_AND_OUTPUT']);
+const OUTPUT_CAPTURE = /^wasapi_output_capture/;
+
+function monitorLoopReason(capture) { return REASONS.monitor_loop.replace('{capture}', String(capture)); }
+/** An audio device id as OBS stores it, lower case; empty and "default" both mean the Windows default playback device. */
+function deviceKey(id) {
+    const s = String(id ?? '').trim().toLowerCase();
+    return !s || s === 'default' ? 'default' : s;
+}
 
 function fail(code, message) { const e = new Error(message); e.code = code; return e; }
 
-function createVodSafe({ obs, logger = null, getSettings = () => ({}), saveSettings = () => {}, backupProfile = async () => null, getMusicUrl = async () => null, now = () => Date.now(), enforced: startEnforced = true }) {
+function createVodSafe({ obs, logger = null, getSettings = () => ({}), saveSettings = () => {}, backupProfile = async () => null, getMusicUrl = async () => null, getDefaultPlayback = async () => null, now = () => Date.now(), enforced: startEnforced = true }) {
     let enforcing = startEnforced !== false;
-    let st = { vodSafe: false, enforced: enforcing, reason: REASONS.obs_off, mode: null, vodTrack: null, liveTrack: null, live: false, sourceReady: false, sourceExists: false, sourceName: MUSIC_NAME, warnings: [], desktopWarning: false, recordWithoutMusic: false, checkedAt: null, changes: [] };
+    let st = { vodSafe: false, enforced: enforcing, reason: REASONS.obs_off, mode: null, vodTrack: null, liveTrack: null, live: false, sourceReady: false, sourceExists: false, sourceName: MUSIC_NAME, warnings: [], desktopWarning: false, recordWithoutMusic: false, monitorLoop: null, monitorEcho: [], checkedAt: null, changes: [] };
     let running = null;
     let again = false;
+    let lastLoopKey = null;
+    let unresolvedWarnAt = 0;
     const listeners = new Set();
     const log = (lvl, m, meta) => { try { logger?.[lvl]?.(`[vod-safe] ${m}`, meta); } catch { /* ignore */ } };
     const call = (t, d) => obs.call(t, d);
@@ -143,6 +170,68 @@ function createVodSafe({ obs, logger = null, getSettings = () => ({}), saveSetti
         return { warnings, desktopWarning };
     }
 
+    /** true / false, or null when it depends on the Windows default playback device and that could not be read. */
+    async function sameDevice(a, b) {
+        const x = deviceKey(a);
+        const y = deviceKey(b);
+        if (x === y) return true;
+        if (x !== 'default' && y !== 'default') return false;
+        const def = await Promise.resolve().then(() => getDefaultPlayback()).catch(() => null);
+        if (!def) return null;
+        return deviceKey(def) === (x === 'default' ? y : x);
+    }
+
+    /**
+     * The monitoring loop (see the top of this file): { monitorLoop: { capture, device, text } | null, monitorEcho: [{ capture, device }] }.
+     * Read only. A capture that cannot be read is skipped.
+     */
+    async function checkMonitorLoop(musicName, vodTrack, liveTrack) {
+        const none = { monitorLoop: null, monitorEcho: [] };
+        if (!musicName) return none;
+        const mon = await call('GetInputAudioMonitorType', { inputName: musicName }).catch(() => null);
+        if (!mon || !MONITORED.has(mon.monitorType)) return none;
+        const monitorId = await param('Audio', 'MonitoringDeviceId');
+        const monitorName = await param('Audio', 'MonitoringDeviceName');
+        const device = deviceKey(monitorId) === 'default' ? 'Default (the Windows default playback device)' : (monitorName || monitorId);
+        const inputs = ((await call('GetInputList')).inputs || [])
+            .filter((i) => i.inputName !== musicName && OUTPUT_CAPTURE.test(i.inputKind || i.unversionedInputKind || ''));
+        let monitorLoop = null;
+        const monitorEcho = [];
+        const unresolved = [];
+        for (const i of inputs.slice(0, 100)) {
+            try {
+                if ((await call('GetInputMute', { inputName: i.inputName })).inputMuted) continue;
+                const tracks = (await call('GetInputAudioTracks', { inputName: i.inputName })).inputAudioTracks || {};
+                const onVod = !!vodTrack && !!tracks[String(vodTrack)];
+                const onLive = !!liveTrack && !!tracks[String(liveTrack)];
+                if (!onVod && !onLive) continue;
+                const settings = (await call('GetInputSettings', { inputName: i.inputName })).inputSettings || {};
+                const same = await sameDevice(settings.device_id, monitorId);
+                if (same === null) { unresolved.push(i.inputName); continue; }
+                if (!same) continue;
+                if (onVod) { if (!monitorLoop) monitorLoop = { capture: i.inputName, device, text: monitorLoopReason(i.inputName) }; } else monitorEcho.push({ capture: i.inputName, device });
+            } catch { /* removed meanwhile */ }
+        }
+        if (unresolved.length && now() - unresolvedWarnAt > 10 * 60 * 1000) {
+            unresolvedWarnAt = now();
+            log('warn', 'the Windows default playback device could not be read, so these captures were not checked for the monitoring loop', { captures: unresolved.slice(0, 10) });
+        }
+        const key = monitorLoop ? `${monitorLoop.capture}|${monitorLoop.device}` : null;
+        if (key !== lastLoopKey) {
+            if (monitorLoop) log('warn', 'monitoring loop: a capture records the Monitoring Device on the VOD track', { capture: monitorLoop.capture, device: monitorLoop.device });
+            else if (lastLoopKey) log('info', 'monitoring loop gone', {});
+            lastLoopKey = key;
+        }
+        return { monitorLoop, monitorEcho };
+    }
+    const noLoop = () => ({ monitorLoop: null, monitorEcho: [] });
+    async function loopCheck(musicName, vodTrack, liveTrack) {
+        try { return await checkMonitorLoop(musicName, vodTrack, liveTrack); } catch (e) {
+            log('warn', 'monitoring loop check failed', { error: e.message });
+            return noLoop();
+        }
+    }
+
     /** The music source Studio made earlier (by its UUID, else by name), without creating anything. */
     async function findSource() {
         const settings = getSettings();
@@ -160,15 +249,20 @@ function createVodSafe({ obs, logger = null, getSettings = () => ({}), saveSetti
         const vodTrack = mode === 'Advanced' && vodOn ? (Number(await param('AdvOut', 'VodTrackIndex')) || null) : null;
         const source = await findSource().catch(() => null);
         const others = vodTrack ? await scanOthers(source?.inputName || MUSIC_NAME, vodTrack).catch(() => ({ warnings: [], desktopWarning: false })) : { warnings: [], desktopWarning: false };
+        // Information only while song requests are off: the loop is reported, nothing is paused or changed for it.
+        const loop = vodTrack && source ? await loopCheck(source.inputName, vodTrack, liveTrack) : noLoop();
         set({ vodSafe: false, reason: REASONS.not_used, mode, vodTrack, liveTrack: mode === 'Advanced' ? liveTrack : null, live, sourceReady: false,
             sourceExists: !!source, sourceName: source?.inputName || MUSIC_NAME, warnings: others.warnings, desktopWarning: others.desktopWarning,
-            recordWithoutMusic: !!getSettings().recordWithoutMusic });
+            recordWithoutMusic: !!getSettings().recordWithoutMusic, monitorLoop: loop.monitorLoop, monitorEcho: loop.monitorEcho });
         return st;
     }
 
     async function run(why) {
-        if (!obs.connected) { set({ vodSafe: false, reason: enforcing ? REASONS.obs_off : REASONS.not_used, sourceReady: false }); return st; }
+        if (!obs.connected) { set({ vodSafe: false, reason: enforcing ? REASONS.obs_off : REASONS.not_used, sourceReady: false, monitorLoop: null, monitorEcho: [] }); return st; }
         st.changes = [];
+        // Every path below ends in set(); a stale loop from the last run must not stay on show when this run stops early.
+        st.monitorLoop = null;
+        st.monitorEcho = [];
         if (!enforcing) return inform();
         const { live } = await isLive();
         let mode = await param('Output', 'Mode');
@@ -206,10 +300,12 @@ function createVodSafe({ obs, logger = null, getSettings = () => ({}), saveSetti
         }
         const tracksOk = await setMusicTracks(source.name, vodTrack).catch(() => false);
         const others = await scanOthers(source.name, vodTrack).catch(() => ({ warnings: [], desktopWarning: false }));
+        // The music's own tracks are right; a capture that records the Monitoring Device on the VOD track would still save it.
+        const loop = await loopCheck(source.name, vodTrack, liveTrack);
         set({
-            vodSafe: tracksOk, reason: tracksOk ? null : REASONS.tracks_failed, mode, vodTrack, liveTrack, live,
+            vodSafe: tracksOk && !loop.monitorLoop, reason: !tracksOk ? REASONS.tracks_failed : loop.monitorLoop ? loop.monitorLoop.text : null, mode, vodTrack, liveTrack, live,
             sourceReady: true, sourceExists: true, sourceName: source.name, warnings: others.warnings, desktopWarning: others.desktopWarning,
-            recordWithoutMusic: !!getSettings().recordWithoutMusic,
+            recordWithoutMusic: !!getSettings().recordWithoutMusic, monitorLoop: loop.monitorLoop, monitorEcho: loop.monitorEcho,
         });
         if (st.changes.length) log('info', 'VOD-safe changes', { changes: st.changes, why });
         return st;
@@ -231,7 +327,7 @@ function createVodSafe({ obs, logger = null, getSettings = () => ({}), saveSetti
         return running;
     }
 
-    const RECHECK = new Set(['CurrentSceneCollectionChanged', 'CurrentProfileChanged', 'InputCreated', 'InputRemoved', 'InputNameChanged', 'SceneListChanged', 'SceneCreated', 'InputAudioTracksChanged', 'InputSettingsChanged']);
+    const RECHECK = new Set(['CurrentSceneCollectionChanged', 'CurrentProfileChanged', 'InputCreated', 'InputRemoved', 'InputNameChanged', 'SceneListChanged', 'SceneCreated', 'InputAudioTracksChanged', 'InputSettingsChanged', 'InputAudioMonitorTypeChanged']);
     let timer = null;
     function soon(why, ms = 500) {
         clearTimeout(timer);
@@ -265,7 +361,7 @@ function createVodSafe({ obs, logger = null, getSettings = () => ({}), saveSetti
             if (!s.vodSafe) throw fail('vod_unsafe', s.reason || REASONS.live_unprotected);
             return { vodSafe: true, vodTrack: s.vodTrack, source: s.sourceName };
         },
-        status: () => ({ ...st, warnings: [...st.warnings] }),
+        status: () => ({ ...st, warnings: [...st.warnings], monitorLoop: st.monitorLoop ? { ...st.monitorLoop } : null, monitorEcho: st.monitorEcho.map((e) => ({ ...e })) }),
         onChange(fn) { listeners.add(fn); return () => listeners.delete(fn); },
         onObsEvent(type, data = {}) {
             if (type === 'StreamStateChanged' && /STARTING|STARTED/.test(String(data.outputState))) { soon('stream start', 0); return; }
@@ -302,4 +398,4 @@ function createVodSafe({ obs, logger = null, getSettings = () => ({}), saveSetti
     };
 }
 
-module.exports = { createVodSafe, MUSIC_NAME, MUSICY, REASONS };
+module.exports = { createVodSafe, MUSIC_NAME, MUSICY, REASONS, monitorLoopReason, deviceKey };

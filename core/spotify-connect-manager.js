@@ -151,6 +151,8 @@ export function pickSession(/* userId */) {
  * Acquire a session for a guild. Opts:
  *   owner=true       — this is the bot owner; PREEMPT a non-owner holder (priority on
  *                      their own account, in any server).
+ *   takeover=true    — (2026-12-02) a streamer's own stream music: PREEMPT ANY holder, the owner's Discord playback
+ *                      included, and hold the session as owner-held so nothing preempts it back while it plays.
  *   stopHolder=fn    — how to stop THIS guild's playback; stored so a later owner
  *                      preemption can cleanly bump us. Called as stopHolder({ preempted: true,
  *                      by, from }) once the session already belongs to the new holder `by`, so a
@@ -159,10 +161,10 @@ export function pickSession(/* userId */) {
  * the owner already streaming elsewhere — one stream per account, even for the owner).
  */
 export function acquire(session, guildId, opts = {}) {
-  const { owner = false, stopHolder = null } = opts;
+  const { owner = false, takeover = false, stopHolder = null } = opts;
   if (session.busyGuildId && session.busyGuildId !== guildId) {
-    if (owner && !session.ownerHeld) {
-      logger.info(`[SpotifyConnect] owner preempting ${session.id} from guild ${session.busyGuildId}`);
+    if (takeover || (owner && !session.ownerHeld)) {
+      logger.info(`[SpotifyConnect] ${takeover ? 'stream taking over' : 'owner preempting'} ${session.id} from guild ${session.busyGuildId}`);
       try { session.activeStream?.kill('SIGKILL'); } catch {} // free the FIFO immediately
       session.activeStream = null;
       // H-760: take the BUMPED holder's stop function now. It used to be read in the microtask, after the line
@@ -175,7 +177,7 @@ export function acquire(session, guildId, opts = {}) {
     }
   }
   session.busyGuildId = guildId;
-  session.ownerHeld = owner;
+  session.ownerHeld = owner || takeover;
   session.stopHolder = stopHolder;
   return true;
 }
@@ -223,7 +225,7 @@ export function uriFromUrl(url) {
  * queue advances to the next track. We pause go-librespot on finish so its context
  * autoplay doesn't bleed into the FIFO before the next track's play() takes over.
  */
-export async function streamTrack(session, uri) {
+export async function streamTrack(session, uri, { positionMs = 0 } = {}) {
   // A FIFO has ONE stream of bytes: a previous track's ffmpeg that's still draining would split
   // the new track's audio with it. Retire it before opening a new reader.
   if (session.activeStream) {
@@ -299,7 +301,16 @@ export async function streamTrack(session, uri) {
 
   ff.stdout.on('close', detach);
 
-  await play(session, uri).catch(() => {}); // 500-on-success; state is the truth
+  // 2026-12-02 (stream music): a start part-way loads the track paused, seeks, then resumes, so the song's opening never
+  // reaches the FIFO before the seek (a seek after the audio flows was heard as a second copy rewinding). Discord: 0.
+  const from = Math.max(0, Math.round(Number(positionMs) || 0));
+  if (from > 0) {
+    await req(session, 'POST', '/player/play', { uri, paused: true }).catch(() => {});
+    await seek(session, from).catch(() => {});
+    await resume(session).catch(() => {});
+  } else {
+    await play(session, uri).catch(() => {}); // 500-on-success; state is the truth
+  }
 
   // Prove audio is actually FLOWING before handing this to discord-player.
   //

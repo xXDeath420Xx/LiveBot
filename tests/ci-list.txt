@@ -177,7 +177,10 @@ tests/stream-alerts-accuracy.test.js
 tests/stream-bot-events.test.js
 tests/stream-bot-import.test.js
 tests/stream-bot-music-audio.test.js
+tests/stream-bot-music-autoplay.test.js
 tests/stream-bot-music-page.test.js
+tests/stream-bot-music-pacer.test.js
+tests/stream-bot-music-upnext.test.js
 tests/stream-bot-studio-downloads.test.js
 tests/stream-bot-studio-extras.test.js
 tests/stream-bot-voice-log-paging.test.js

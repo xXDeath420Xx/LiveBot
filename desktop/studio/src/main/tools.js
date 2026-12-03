@@ -10,6 +10,10 @@
  *                        app.window / app.volume   focus, minimise, restore, close; per-app volume and mute (winapps.js) 'appcontrol'
  *                        printer.print / serial.send   receipt printers and serial devices (printers.js)              'printer'
  *                        obs.ocr        read the text in an OBS source with Windows' own OCR (ocr.js)                    'ocr'
+ *     privacy guard    0.2.30 (privacy-guard.js): not a step. While streaming or recording it hides a watched source that shows
+ *                      one of the streamer's private words, and shows it again after 3 clean checks. The words stay in the
+ *                      local settings: view() has only their count; the tab asks for them with tools:privacyWords.
+ *                      onObsEvent(type, data) / onObsStatus(status) from main.js.
  *     capabilities()   the names above (the server sends these steps only to a Studio that says so)
  *     feed(buf)        microphone audio for captions (main.js passes the Voice tab's microphone)
  *     wantsMicrophone() true while captions are on
@@ -24,7 +28,8 @@ const { createMotion } = require('./obs-motion');
 const { createPrompts } = require('./prompts');
 const { createAppControl } = require('./winapps');
 const { validateDevice, createPrinters } = require('./printers');
-const { createOcr } = require('./ocr');
+const { createOcr, createOcrWorker } = require('./ocr');
+const { createPrivacyGuard, cleanPrivacy } = require('./privacy-guard');
 const { createCaptions } = require('./captions');
 const { validateTranslate, createTranslator, createChatFeed } = require('./translate');
 const { createLocalOverlay } = require('./local-overlay');
@@ -33,13 +38,19 @@ const MAX_DEVICES = 10;
 const COLOR = /^#[0-9a-f]{6}$/i;
 
 function createTools({ config, obs, logger = null, request = async () => ({}), onChange = () => {}, showPrompt = async () => null, captionsRecogniser = null, captionsVad = null,
-    spawnImpl, fsImpl, net, fetchImpl, loupedeckFile = null, bridgeInfo = () => null, onMicrophone = () => {} } = {}) {
+    spawnImpl, fsImpl, net, fetchImpl, loupedeckFile = null, bridgeInfo = () => null, onMicrophone = () => {}, onActivity = () => {}, privacyOcr = null } = {}) {
     const t = () => config.get().tools || {};
     const motion = createMotion({ obs });
     const prompts = createPrompts({ enabled: () => !!t().prompts, show: (p) => showPrompt(p) });
     const apps = createAppControl({ enabled: () => !!t().apps, logger, ...(spawnImpl ? { spawnImpl } : {}) });
     const printers = createPrinters({ getList: () => t().printers?.devices || [], enabled: () => !!t().printers?.enabled, logger, ...(spawnImpl ? { spawnImpl } : {}), ...(fsImpl ? { fsImpl } : {}), ...(net ? { net } : {}) });
     const ocr = createOcr({ obs, enabled: () => !!t().ocr, ...(spawnImpl ? { spawnImpl } : {}) });
+    const privacy = createPrivacyGuard({
+        obs, logger, onActivity, onChange: () => onChange(),
+        getSettings: () => t().privacy || {},
+        saveHidden: (hidden) => config.update({ tools: { privacy: { hidden } } }),
+        ocr: privacyOcr || createOcrWorker({ ...(spawnImpl ? { spawnImpl } : {}) }),
+    });
     const pages = createLocalOverlay({ port: Number(t().localPort) || 43392, logger, getStyle: () => ({ ...t().captions }) });
     let pagesError = null;
     const captionLines = [];
@@ -73,7 +84,7 @@ function createTools({ config, obs, logger = null, request = async () => ({}), o
             } else if (fs.existsSync(loupedeckFile)) fs.unlinkSync(loupedeckFile);
         } catch (e) { logger?.warn?.('[tools] Loupedeck key file', { error: e.message }); }
     }
-    async function applyAll() { await applyPages(); applyCaptions(); applyTranslate(); applyLoupedeck(); onChange(); }
+    async function applyAll() { await applyPages(); applyCaptions(); applyTranslate(); applyLoupedeck(); privacy.apply(); onChange(); }
 
     const api = {
         handlers: () => ({
@@ -99,6 +110,7 @@ function createTools({ config, obs, logger = null, request = async () => ({}), o
                 pages: { ...pages.status(), urls: pages.urls(), error: pagesError },
                 lastPrompt,
                 loupedeckFile: loupedeckFile || null,
+                privacy: privacy.status(),
             };
         },
         ipc(handle) {
@@ -125,6 +137,14 @@ function createTools({ config, obs, logger = null, request = async () => ({}), o
                     const v = validateTranslate({ ...t().translate, ...p.translate });
                     if (!v.ok) throw new Error(v.error);
                     patch.translate = v.value;
+                }
+                if (p.privacy) {
+                    const cur = t().privacy || {};
+                    const next = { enabled: cur.enabled, words: cur.words, sources: cur.sources, everySec: cur.everySec };
+                    for (const k of ['enabled', 'words', 'sources', 'everySec']) if (p.privacy[k] !== undefined) next[k] = p.privacy[k];
+                    const v = cleanPrivacy(next);
+                    if (!v.ok) throw new Error(v.error);
+                    patch.privacy = v.value;
                 }
                 config.update({ tools: patch });
                 if (patch.localPort && pages.status().running) await pages.stop();
@@ -153,6 +173,8 @@ function createTools({ config, obs, logger = null, request = async () => ({}), o
                 const r = d.kind === 'serial' ? await printers.send({ device: d.name, text: 'CertiFried test' }) : await printers.print({ printer: d.name, text: 'CertiFried Studio\nTest print' });
                 return { text: `Sent ${r.bytes} bytes to ${r.device}.` };
             });
+            // The private words, only for the Tools tab's editor (never in view(), which every state push carries).
+            handle('tools:privacyWords', async () => ({ words: [...(t().privacy?.words || [])] }));
             handle('tools:ollama', async () => {
                 try { return await translator.check(); } catch (e) { return { ok: false, error: e.message }; }
             });
@@ -163,9 +185,11 @@ function createTools({ config, obs, logger = null, request = async () => ({}), o
                 return { text: r.answered ? `You answered: ${r.value}` : 'No answer (it would use the fallback answer).' };
             });
         },
+        onObsEvent: (type, data) => privacy.onObsEvent(type, data),
+        onObsStatus: (status) => privacy.onObsStatus(status),
         async start() { await applyAll(); },
-        close() { chat.stop(); captions?.stop(); motion.cancelAll(); pages.stop().catch(() => {}); },
-        _parts: { motion, prompts, apps, printers, ocr, pages, captions, translator, chat },
+        close() { chat.stop(); captions?.stop(); motion.cancelAll(); pages.stop().catch(() => {}); privacy.stop(); },
+        _parts: { motion, prompts, apps, printers, ocr, pages, captions, translator, chat, privacy },
     };
     return api;
 }

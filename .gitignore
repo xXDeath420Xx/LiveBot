@@ -70,6 +70,8 @@ archives/
 .music-resolver-secret
 data/music-health.json
 data/music-health-state.json
+data/stream-music-sessions.json
+data/stream-music-sessions.json.*.tmp
 data/music-update-status.json
 .music-resolver-secret.workstation
 

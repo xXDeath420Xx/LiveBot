@@ -75,6 +75,8 @@ const WAKE_WINDOW_MS = 6000;
 const TAP_MS = 8000;
 const MAX_QUEUE = 3;
 // Whisper's stock outputs for silence or noise; never a command
+// 0.2.28: an exact command phrase is ignored when Whisper puts the chance there was no speech at this or above
+const ECHO_NO_SPEECH = 0.6;
 const NON_SPEECH = /^(\[[^\]]*\]|\([^)]*\)|\*[^*]*\*|♪+|you|thank you|thanks for watching|bye|music|music plays|applause)$/i;
 
 function clampMatch(v) {
@@ -209,6 +211,9 @@ function createWhisperVoice({ vad, recogniser, getSettings = () => ({}), onPhras
         const raw = cleanPhrase(asr.text).slice(0, 200);
         const words = normalise(raw);
         const base = { t, vad: vadInfo, engine: engineInfo ? `whisper-${engineInfo.device}` : 'whisper', asrMs: asr.ms ?? null, latencyMs: Math.max(0, t - r.endAt) };
+        // 0.2.28: Whisper's own numbers for this stretch, kept with what it decided (numbers only)
+        const asrInfo = { noSpeech: Number.isFinite(asr.noSpeech) ? Math.round(asr.noSpeech * 1000) / 1000 : null,
+            avgLogprob: Number.isFinite(asr.avgLogprob) ? Math.round(asr.avgLogprob * 1000) / 1000 : null };
         const keepWords = (s) => (settings.logAllSpeech ? s || null : null);
         const noSpeech = Number.isFinite(asr.noSpeech) && asr.noSpeech > 0.8 && Number.isFinite(asr.avgLogprob) && asr.avgLogprob < -0.8;
         if (!words || NON_SPEECH.test(raw.replace(/[.!?,]+$/g, '').trim()) || noSpeech) {
@@ -231,6 +236,14 @@ function createWhisperVoice({ vad, recogniser, getSettings = () => ({}), onPhras
         const near = best ? { closest: best.cmd.text, closestAutomationId: best.cmd.automationId, via: best.via, alias: best.alias || null } : { closest: null, closestAutomationId: null };
         if (!best || best.score < NEAR) return finish({ ...base, ...near, heard: keepWords(raw), phrase: null, confidence: best ? best.score : null, threshold: null, outcome: 'noise', automationId: null });
         const cmd = best.cmd;
+        // 0.2.28: a command phrase written back word for word while Whisper itself thinks there was no speech is a phrase
+        // it made up from a noise (it did this with the old hint: "Camera zoom out" fired four times in one evening).
+        // Real speech scores a no-speech chance near 0; ECHO_NO_SPEECH leaves a wide margin.
+        const wordForWord = normalise(text) === normalise(best.via === 'alias' && best.alias ? best.alias : cmd.text);
+        if (wordForWord && asrInfo.noSpeech != null && asrInfo.noSpeech >= ECHO_NO_SPEECH) {
+            log('info', 'speech dropped: a command phrase with no speech behind it', { phrase: cmd.text, ...asrInfo, prob: vadInfo.prob, speechMs: vadInfo.speechMs });
+            return finish({ ...base, ...near, heard: keepWords(raw), phrase: null, confidence: best.score, threshold: null, outcome: 'noise', automationId: null });
+        }
         const threshold = cmd.confidence ?? clampMatch(settings.matchThreshold);
         const key = cmd.automationId ? `a:${cmd.automationId}` : `p:${cmd.key}`;
         let outcome = 'fired';
@@ -243,7 +256,7 @@ function createWhisperVoice({ vad, recogniser, getSettings = () => ({}), onPhras
         if (outcome === 'fired') {
             lastAccepted.set(key, t);
             if (lastAccepted.size > 2000) lastAccepted.clear();
-            try { onPhrase({ text: cmd.text, confidence: best.score }); } catch { /* ignore */ }
+            try { onPhrase({ text: cmd.text, confidence: best.score, asr: asrInfo, vad: { prob: vadInfo.prob, speechMs: vadInfo.speechMs } }); } catch { /* ignore */ }
         }
         // words close to a command are shown; words of a miss only with "log all speech"
         const heard = outcome === 'below' ? keepWords(raw) : raw;

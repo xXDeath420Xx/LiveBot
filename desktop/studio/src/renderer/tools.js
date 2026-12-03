@@ -42,6 +42,41 @@
     $('tl-ld-install').addEventListener('click', () => call('tools:installLoupedeck').then(() => setMsg('tl-ld-msg', 'Opened the plugin: finish in the Logi Plugin Service window.', 'ok'), (err) => setMsg('tl-ld-msg', err.message, 'bad')));
     $('tl-port').addEventListener('change', () => save({ localPort: Number($('tl-port').value) }, 'tl-pages-msg'));
 
+    // ── privacy guard (0.2.30) ── the words are fetched only when the editor opens, and cleared from it when it closes.
+    const lines = (v) => String(v || '').split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
+    const pgSave = (part) => save({ privacy: part }, 'tl-pg-msg');
+    function closeWords() { $('tl-pg-words').value = ''; $('tl-pg-words-wrap').hidden = true; $('tl-pg-edit').hidden = false; }
+    $('tl-pg').addEventListener('change', () => pgSave({ enabled: $('tl-pg').checked }));
+    $('tl-pg-sources').addEventListener('change', () => pgSave({ sources: lines($('tl-pg-sources').value) }));
+    $('tl-pg-every').addEventListener('change', () => pgSave({ everySec: Number($('tl-pg-every').value) }));
+    $('tl-pg-edit').addEventListener('click', async () => {
+        try {
+            const r = await call('tools:privacyWords');
+            $('tl-pg-words').value = (r.words || []).join('\n');
+            $('tl-pg-words-wrap').hidden = false;
+            $('tl-pg-edit').hidden = true;
+            $('tl-pg-words').focus();
+        } catch (err) { setMsg('tl-pg-msg', err.message, 'bad'); }
+    });
+    $('tl-pg-save').addEventListener('click', async () => {
+        try { await call('tools:settings', { privacy: { words: lines($('tl-pg-words').value) } }); closeWords(); setMsg('tl-pg-msg', 'Saved.', 'ok'); } catch (err) { setMsg('tl-pg-msg', err.message, 'bad'); }
+    });
+    $('tl-pg-close').addEventListener('click', closeWords);
+    function renderPrivacy(P) {
+        if (!P) return;
+        setChecked('tl-pg', P.enabled);
+        const hiddenN = (P.hidden || []).length;
+        pill('tl-pg-pill', P.enabled && P.live && !hiddenN, !P.enabled ? 'Off' : hiddenN ? 'Hiding a source' : P.live ? 'Watching' : 'On, waiting for a stream');
+        if (hiddenN) $('tl-pg-pill').className = 'pill bad';
+        if (document.activeElement !== $('tl-pg-sources')) $('tl-pg-sources').value = (P.sources || []).join('\n');
+        setValue('tl-pg-every', P.everySec);
+        $('tl-pg-count').textContent = `${P.wordCount} private word${P.wordCount === 1 ? '' : 's'} saved.${P.checks ? ` ${P.checks} check${P.checks === 1 ? '' : 's'} so far.` : ''}`;
+        const sources = [...new Set((P.hidden || []).map((h) => h.source))];
+        $('tl-pg-hidden').textContent = sources.length ? `Hidden right now: ${sources.join(', ')} (${hiddenN} scene item${hiddenN === 1 ? '' : 's'}). It shows again after 3 clean checks in a row.` : '';
+        $('tl-pg-hidden').hidden = !sources.length;
+        if (P.enabled && P.error) setMsg('tl-pg-msg', P.error, 'bad');
+    }
+
     // ── printers and serial devices ──
     function kindFields() {
         const k = $('tl-pr-kind').value;
@@ -126,5 +161,6 @@
         if (T.pages.error) setMsg('tl-pages-msg', T.pages.error, 'bad');
         setChecked('tl-ld', T.loupedeck); pill('tl-ld-pill', T.loupedeck, T.loupedeck ? 'On' : 'Off');
         $('tl-ld-file').textContent = T.loupedeckFile || '-';
+        renderPrivacy(T.privacy);
     });
 })();

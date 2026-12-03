@@ -44,6 +44,8 @@ export const DEFAULTS = Object.freeze({
     card: true,
     mention: true,
     spotifyDirect: false,
+    radio: false,            // when requests and playlists run out, keep going with similar songs (radio.js: Deezer, else Last.fm); opt-in, so no streamer’s music changes without them choosing it
+    spotifyContinue: true,   // start from what the streamer last played on Spotify, when they connected Spotify (continue.js)
     messages: {},
 });
 
@@ -81,6 +83,8 @@ export function withDefaults(raw) {
         card: bool(r.card, DEFAULTS.card),
         mention: bool(r.mention, DEFAULTS.mention),
         spotifyDirect: bool(r.spotifyDirect, DEFAULTS.spotifyDirect),
+        radio: bool(r.radio, DEFAULTS.radio),
+        spotifyContinue: bool(r.spotifyContinue, DEFAULTS.spotifyContinue),
         messages: {},
     };
     if (r.messages && typeof r.messages === 'object') {

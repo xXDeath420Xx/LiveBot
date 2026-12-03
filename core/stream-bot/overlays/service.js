@@ -24,6 +24,12 @@
  *     chatPoll(profileId, { action: 'start'|'end', title, options, durationSec }) → { ok, id | error }   starts or ends a chat poll
  *                                       through core/stream-bot/control/chat-polls.js (its poll.* events reach the Poll widget)
  *     labelValues(overlay) / labelText(overlay, key)   stream labels, also as plain text for OBS text sources
+ *     onQueueChanged(profileId)         2026-12-02: a song request was added, approved, removed or cleared (music service
+ *                                       onQueueChanged): Now playing overlays with "Show up next" read upNext() again and get an
+ *                                       'upnext' frame { items } when the list differs. A new song (music.song_changed) does the
+ *                                       same, and the 5 s timer compares autoplayKey() (player state only) to notice autoplay
+ *                                       moving on; nothing asks Spotify. upNext(profileId, n, { showRequester }) and
+ *                                       autoplayKey(profileId, n) come from core/stream-bot/music/service.js.
  *     onHeart(profileId, view)          Studio 0.2.14: a heart-rate reading (core/stream-bot/heart, at most once a second) to
  *                                       the profile's Heart rate overlays; heartView(profileId) gives a page its first state
  *     use(plugin)                       wave 4b (core/stream-bot/wave4b): a plugin owns more overlay types and hooks into pages.
@@ -74,6 +80,7 @@ export function createOverlayService({
     store, ostore, sounds = null, media = null, render = null, nowPlaying = () => null, synthesize = null, images = null,
     logger = null, now = () => Date.now(), baseUrl = 'https://certifriedmultitool.com', limits = {}, timers = true,
     twitchFeatures = null, viewerCounts = null, emotes = null, chatPolls = () => null, heartView = null, random = Math.random,
+    upNext = null, autoplayKey = null,
 } = {}) {
     const L = { ...SERVICE_LIMITS, ...limits };
     const log = (level, msg, meta) => { try { logger?.[level]?.(`[StreamBotOverlay] ${msg}`, meta); } catch { /* ignore */ } };
@@ -84,6 +91,9 @@ export function createOverlayService({
     const goalWrites = new Map();     // overlayId -> timer
     const tts = new Map();            // ttsId -> { overlayId, at, promise, buffer }
     const lastNow = new Map();        // overlayId -> now playing signature
+    const lastUpNext = new Map();     // overlayId -> the up next list last sent (JSON)
+    const lastAuto = new Map();       // overlayId -> autoplayKey() when the list was last read
+    const upSeq = new Map();          // overlayId -> newest up next read (an older, slower read is not sent over it)
     const jars = new Map();           // profileId -> { at, list: [{ id, config, total }] }
     const trains = new Map();         // overlayId -> { count, lastAt, last }
     const hype = new Map();           // profileId -> hypeView
@@ -143,7 +153,7 @@ export function createOverlayService({
                     return goalView(o, g ? g.current : Number(o.state?.current) || 0);
                 }
                 case 'counter': return { value: await counterValue(o) };
-                case 'nowplaying': return { now: nowCard(o) };
+                case 'nowplaying': return { now: nowCard(o), upNext: (await readUpNext(o)) || [] };
                 case 'chat': return { messages: (chatRing.get(o.profileId) || []).filter((m) => visibleFor(m, o.config)).slice(-o.config.maxMessages) };
                 case 'scene': return { media: await sceneMedia(o) };
                 case 'train': return { hype: hype.get(o.profileId) || null, sub: trainView(o), blocked: await blockedFor(o) };
@@ -412,6 +422,37 @@ export function createOverlayService({
         };
     }
     const nowSig = (c) => (c ? `${c.title}|${c.artist}|${c.requester}|${c.paused}` : '');
+
+    // ── up next (Now playing with "Show up next"): requests waiting, then autoplay ──
+    const wantsUpNext = (o) => o?.type === 'nowplaying' && o.config?.showUpNext === true && typeof upNext === 'function';
+    const autoKeyOf = (o) => { try { return typeof autoplayKey === 'function' ? String(autoplayKey(o.profileId, o.config.upNextCount) ?? '') : ''; } catch { return ''; } };
+    /** The list for this overlay, remembered as sent; null when a newer read started meanwhile or the read failed. */
+    async function readUpNext(o) {
+        if (!wantsUpNext(o)) { lastUpNext.delete(o.id); lastAuto.delete(o.id); return []; }
+        const seq = (upSeq.get(o.id) || 0) + 1;
+        upSeq.set(o.id, seq);
+        lastAuto.set(o.id, autoKeyOf(o));
+        let items;
+        try { items = await upNext(o.profileId, o.config.upNextCount, { showRequester: o.config.showRequester !== false }); } catch (err) { log('debug', 'up next failed', { overlayId: o.id, error: err?.message }); return null; }
+        if (upSeq.get(o.id) !== seq) return null;
+        items = Array.isArray(items) ? items.slice(0, Math.max(1, Math.min(5, Number(o.config.upNextCount) || 3))) : [];
+        lastUpNext.set(o.id, JSON.stringify(items));
+        return items;
+    }
+    /** Read the list again and send it to the overlay's pages when it changed. → whether a frame went out */
+    async function pushUpNext(e) {
+        if (!wantsUpNext(e.overlay)) return false;
+        const before = lastUpNext.get(e.overlay.id);
+        const items = await readUpNext(e.overlay);
+        if (items == null || JSON.stringify(items) === before) return false;
+        sendAll(e, 'upnext', { items });
+        return true;
+    }
+    async function onQueueChanged(profileId) {
+        for (const e of forProfile(profileId)) {
+            if (wantsUpNext(e.overlay)) await pushUpNext(e).catch((err) => log('warn', 'up next update failed', { overlayId: e.overlay.id, error: err?.message }));
+        }
+    }
 
     // ── connections ──
     async function attach(overlay, client, { preview = false } = {}) {
@@ -739,7 +780,10 @@ export function createOverlayService({
                         }
                         break;
                     case 'nowplaying':
-                        if (ev.type === 'music.song_changed') { const c = nowCard(o); lastNow.set(o.id, nowSig(c)); sendAll(e, 'nowplaying', { now: c }); }
+                        if (ev.type === 'music.song_changed') {
+                            const c = nowCard(o); lastNow.set(o.id, nowSig(c)); sendAll(e, 'nowplaying', { now: c });
+                            await pushUpNext(e);   // the request that started leaves the list, autoplay moved on
+                        }
                         break;
                     case 'train': {
                         if (ev.test) break;
@@ -878,6 +922,8 @@ export function createOverlayService({
                     const c = nowCard(e.overlay);
                     const sig = nowSig(c);
                     if (sig !== lastNow.get(e.overlay.id)) { lastNow.set(e.overlay.id, sig); sendAll(e, 'nowplaying', { now: c }); }
+                    // autoplay found radio songs or loaded a Spotify list: read the up next list again (player state, no Spotify)
+                    if (wantsUpNext(e.overlay) && autoKeyOf(e.overlay) !== lastAuto.get(e.overlay.id)) pushUpNext(e).catch(() => {});
                 }
             }
             if (t - viewersAt >= L.viewersMs) {
@@ -903,7 +949,7 @@ export function createOverlayService({
 
     return {
         attach, isConnected, dispatch, report, onEvent, onChat, testAlert, replayAlert, previewAlert, changeGoal, invalidate, onStudioRequest, ttsAudio, status, labelsSnapshot,
-        testWidget, chatPoll, resetJar, labelValues, labelText, pollState, onHeart,
+        testWidget, chatPoll, resetJar, labelValues, labelText, pollState, onHeart, onQueueChanged,
         resetBoss: (profileId, overlayId) => extra.reset(profileId, overlayId),
         pageConfig, buildAlert, images,
         use(plugin) {

@@ -209,6 +209,9 @@ export const TABLE_MAP = Object.freeze({
     // CertiFried-issued ingest keys and the multicast destinations' third-party keys (stored hashed / encrypted).
     stream_keys: { action: 'secret', columns: ['owner_id'] },
     stream_destinations: { action: 'secret', columns: ['account_id'] },
+    // A streamer's Spotify Web API link (migration 524): encrypted tokens and their Spotify user id; core/stream-bot/music/privacy.js
+    // exports the id, name, scopes and status, and deletes the row with the profile.
+    stream_bot_spotify_accounts: { action: 'secret', columns: ['spotify_user_id'] },
 
     // ── keyed by Twitch / Kick accounts: core/platform-account-privacy.js ─────────────────────────
     twitch_chat_message_samples: M('platform', ['chatter_user_id']),

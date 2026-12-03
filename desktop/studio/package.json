@@ -1,8 +1,8 @@
 {
   "name": "certifried-studio",
   "productName": "CertiFried Studio",
-  "version": "0.2.27",
-  "description": "CertiFried Studio: carries out CertiFried stream bot actions on your PC (OBS, sounds, hotkeys, lights, Voicemeeter, MIDI, files, VTube Studio and other apps, Stream Deck and Loupedeck, game servers, emulators and game mods, receipt printers, captions and chat translation, and AI tools for agents on your PC).",
+  "version": "0.2.30",
+  "description": "CertiFried Studio: carries out CertiFried stream bot actions on your PC (OBS, sounds, hotkeys, lights, Voicemeeter, MIDI, files, VTube Studio and other apps, Stream Deck and Loupedeck, game servers, emulators and game mods, receipt printers, captions and chat translation, a privacy guard for capture sources, and AI tools for agents on your PC).",
   "author": "CertiFried",
   "license": "AGPL-3.0-or-later",
   "private": true,

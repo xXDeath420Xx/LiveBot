@@ -86,6 +86,7 @@ export async function proxyAudio(req, res, upstreamUrl, { fetchImpl = globalThis
     for (const h of PASS) { const v = upstream.headers.get(h); if (v) res.setHeader(h, v); }
     if (!upstream.headers.get('accept-ranges')) res.setHeader('accept-ranges', 'bytes');
     res.setHeader('cache-control', 'no-store');
+    res.setHeader('x-accel-buffering', 'no');
     res.setHeader('x-content-type-options', 'nosniff');
     if (!upstream.body) { res.end(); return true; }
     return new Promise((resolve) => {

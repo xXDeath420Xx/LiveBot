@@ -57,6 +57,8 @@ export const COMMANDS = Object.freeze([
     c('my_top_artists', "A viewer's most requested artists", ['myTopArtists', 'topArtistsUser']),
     c('streamer_top_tracks', 'Most played songs on stream', ['broadcasterTopTracks', 'broadcasterTopSongs'], { input: true }),
     c('streamer_top_artists', 'Most played artists on stream', ['broadcasterTopArtists'], { input: true }),
+    c('spotify_continue', 'Pick up where Spotify left off', ['spotifyContinue'], { mod: true }),
+    c('clear_queue', 'Clear every waiting song', ['clearQueue', 'clearRequests', 'clearSongs'], { mod: true }),
 ]);
 const BY_KEY = new Map(COMMANDS.map((x) => [x.key, x]));
 export const commandDef = (key) => BY_KEY.get(key) || null;
@@ -156,6 +158,12 @@ export const DEFAULT_MESSAGES = Object.freeze({
     top_none: 'There are no stats yet.',
     streamer_top_tracks: 'Most played on stream in {range}: {list}',
     streamer_top_artists: 'Most played artists on stream in {range}: {list}',
+    spotify_continue: 'Picking up where Spotify left off: {playlist}.',
+    spotify_not_linked: 'Spotify is not connected. Connect it on the Music page first.',
+    spotify_nothing: 'There is nothing to pick up from Spotify right now.',
+    queue_cleared: 'Cleared {count} songs from the queue.',
+    queue_cleared_one: 'Cleared 1 song from the queue.',
+    queue_already_empty: 'The queue is already empty.',
 });
 export const MESSAGE_KEYS = Object.freeze(Object.keys(DEFAULT_MESSAGES));
 

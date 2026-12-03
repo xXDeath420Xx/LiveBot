@@ -76,6 +76,19 @@ test('the Music page renders in Dark, Light and Sand with its heading, the tabs,
     assert.match(unlinked, /id="sbm-link-start"/);
     const resting = render('stream-bot/music', locals({ spotify: { linked: true, enabled: true, suspended: { why: 'Your Spotify was taken for Discord.', until: '2026-11-19T18:00:00.000Z' }, note: null } }));
     assert.match(resting, /resting until .*Your Spotify was taken for Discord/);
+    // Clear all: the live count in the in-page confirm, disabled with nothing waiting.
+    const withQueue = render('stream-bot/music', locals());
+    assert.match(withQueue, /id="sbm-clear">Clear all</);
+    assert.match(withQueue, /Clear 2 waiting songs\?/);
+    const empty = render('stream-bot/music', locals({ state: { ...locals().state, pending: [], queued: [] } }));
+    assert.match(empty, /id="sbm-clear" disabled>Clear all</);
+    // The Spotify Web API link: connect when not linked, disconnect when linked; the settings for autoplay.
+    assert.match(withQueue, /href="\/stream\/bot\/music\/spotify\/connect">Connect Spotify</);
+    const linkedWeb = render('stream-bot/music', locals({ spotifyWeb: { configured: true, linked: true, displayName: 'Maple Hollow', status: 'ok' } }));
+    assert.match(linkedWeb, /Connected as Maple Hollow\./);
+    assert.match(linkedWeb, /id="sbm-spweb-disconnect"/);
+    assert.match(withQueue, /id="sbm-radio" name="radio">/);
+    assert.match(withQueue, /id="sbm-spcontinue" name="spotifyContinue" checked/);
     const notReady = render('stream-bot/music', { ...locals(), ready: false });
     assert.match(notReady, /start after the next CertiFried restart/);
 });
@@ -124,7 +137,7 @@ test('routes: sessions on every API route, literal paths first, the overlay with
     assert.ok(routes.length >= 18);
     for (const r of routes) {
         if (r.path.startsWith('/stream/bot/api/music')) assert.equal(r.guard, 'needApi', `${r.method} ${r.path} needs a session`);
-        else if (r.path === '/stream/bot/music') assert.equal(r.guard, 'needPage');
+        else if (r.path === '/stream/bot/music' || r.path.startsWith('/stream/bot/music/spotify/')) assert.equal(r.guard, 'needPage', `${r.path} needs a session`);
         else { assert.match(r.path, /^\/stream\/bot\/overlay\/music\/:key/); assert.match(r.guard, /Limiter$/, `${r.path} is rate limited`); }
     }
     const order = routes.map((r) => `${r.method} ${r.path}`);

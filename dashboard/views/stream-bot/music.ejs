@@ -1,7 +1,8 @@
 <%#
   GET /stream/bot/music (dashboard/routes/stream-bot-music.js). Locals: ready, profile, state { vod, running, overlays, now, pending[], queued[] },
   settings, bans, playlists, history (requestView rows), plays, overlayUrl, commands, commandsMade, defaults, messageVars, approvalModes,
-  sources, sourceLabels, limits, spotifyLinked, musicData (page JSON). Buttons and forms run in /js/stream-bot-music.js, which builds
+  sources, sourceLabels, limits, spotifyLinked, spotify (Spotify-direct), spotifyWeb ({ configured, linked, displayName, status, lastError }:
+  the Spotify Web API link for "pick up where you left off"), musicData (page JSON). Buttons and forms run in /js/stream-bot-music.js, which builds
   every element with createElement and textContent.
 %>
 <%- include('_head', { pageTitle: 'Music', active: 'music' }) %>
@@ -12,6 +13,7 @@
   const _roles = [['broadcaster', 'You'], ['moderator', 'Moderators'], ['vip', 'VIPs'], ['subscriber', 'Subscribers']];
   const _on = (v) => v ? ' checked' : '';
   const _sp = locals.spotify || null;
+  const _spw = locals.spotifyWeb || null;
 %>
 <div class="cf-page-head">
     <div>
@@ -64,8 +66,15 @@
 
 <section class="cf-section" aria-labelledby="sbm-queue-title">
     <header class="cf-section-head"><div><h2 class="cf-section-title" id="sbm-queue-title">Queue</h2>
-        <p class="cf-section-desc">Requests from chat land here. Approve or deny the ones waiting; remove any song before it plays.</p></div></header>
+        <p class="cf-section-desc">Requests from chat land here. Approve or deny the ones waiting; remove any song before it plays.</p></div>
+        <% const _waiting = (state.pending || []).length + (state.queued || []).length; %>
+        <div class="cf-section-actions"><button type="button" class="btn btn-secondary btn-sm" id="sbm-clear"<%= _waiting ? '' : ' disabled' %>>Clear all</button></div></header>
     <div class="cf-rows">
+        <div class="cf-row" id="sbm-clear-confirm" role="group" aria-labelledby="sbm-clear-question" hidden>
+            <div class="cf-row-text"><p class="cf-row-label" id="sbm-clear-question">Clear <%= _waiting %> waiting songs?</p>
+                <p class="cf-row-desc">Every request in the queue and every one waiting for approval is removed. The song playing now keeps playing.</p></div>
+            <div class="cf-row-control sb-checks"><button type="button" class="btn btn-primary btn-sm" id="sbm-clear-yes">Clear</button> <button type="button" class="btn btn-secondary btn-sm" id="sbm-clear-no">Keep them</button></div>
+        </div>
         <div id="sbm-pending" class="cf-list"></div>
         <div id="sbm-queued" class="cf-list"></div>
         <form id="sbm-add-form" class="cf-row" novalidate>
@@ -111,6 +120,9 @@
     <header class="cf-section-head"><div><h2 class="cf-section-title" id="sbm-sp-title">Spotify</h2>
         <p class="cf-section-desc" id="sbm-sp-line"><% if (_sp && _sp.linked) { %><% if (!_sp.enabled) { %>Spotify linked. Spotify requests play from the YouTube Music match until you turn on "Play Spotify requests with my Spotify" under Settings.<% } else if (_sp.suspended) { %>Spotify linked, resting until <time datetime="<%= _sp.suspended.until %>"><%= _when(_sp.suspended.until) %></time>: <%= _sp.suspended.why %><% } else { %>Spotify linked: plays real Spotify audio.<% } %><% } else { %>Spotify is not linked. Songs from Spotify links play from the YouTube Music match.<% } %></p></div></header>
     <div class="cf-rows">
+        <div class="cf-row"><div class="cf-row-text"><p class="cf-row-label">Pick up where you left off</p>
+            <p class="cf-row-desc" id="sbm-spweb-line"><% if (_spw && _spw.linked) { %>Connected<% if (_spw.displayName) { %> as <%= _spw.displayName %><% } %>. When nothing is requested and no playlist is playing, the music continues after the song you last played on Spotify, in the same playlist or album. Mods can jump to it with !spotifyContinue.<% } else if (_spw && _spw.status === 'revoked') { %><%= _spw.lastError || 'Spotify stopped accepting the connection.' %><% } else if (_spw && _spw.configured === false) { %>Not available on this server yet.<% } else { %>Connect Spotify so the music can continue from the playlist or album you last played there. CertiFried only reads what you played and your playlists; it never controls your Spotify app.<% } %></p></div>
+            <div class="cf-row-control"><% if (_spw && _spw.linked) { %><button type="button" class="btn btn-secondary btn-sm" id="sbm-spweb-disconnect">Disconnect</button><% } else if (!_spw || _spw.configured !== false) { %><a class="btn btn-secondary btn-sm" id="sbm-spweb-connect" href="/stream/bot/music/spotify/connect">Connect Spotify</a><% } %></div></div>
         <% if (_sp && _sp.note) { %><div class="cf-row"><div class="cf-row-text"><p class="cf-row-label">Last Spotify song</p><p class="cf-row-desc"><%= _sp.note %></p></div></div><% } %>
         <% if (!_sp || !_sp.linked) { %>
         <form id="sbm-link-form" novalidate>
@@ -172,6 +184,10 @@
             <div class="cf-row-control"><input type="checkbox" id="sbm-card" name="card"<%= _on(settings.card) %>></div></div>
         <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sbm-spdirect">Play Spotify requests with my Spotify</label><p class="cf-row-desc">Real Spotify audio from your linked account. Off: the YouTube Music match.</p></div>
             <div class="cf-row-control"><input type="checkbox" id="sbm-spdirect" name="spotifyDirect"<%= _on(settings.spotifyDirect) %>></div></div>
+        <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sbm-spcontinue">Start from what I last played on Spotify</label><p class="cf-row-desc">When nothing is requested and no playlist is set. Needs Spotify connected under Spotify.</p></div>
+            <div class="cf-row-control"><input type="checkbox" id="sbm-spcontinue" name="spotifyContinue"<%= _on(settings.spotifyContinue) %>></div></div>
+        <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sbm-radio">When the music runs out, keep going with similar songs</label><p class="cf-row-desc">Songs like the last ones played, found with Deezer's free music data and matched on Spotify. Banned songs are skipped, and explicit ones when they are not allowed.</p></div>
+            <div class="cf-row-control"><input type="checkbox" id="sbm-radio" name="radio"<%= _on(settings.radio) %>></div></div>
         <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sbm-mention">Start replies with @viewer</label></div>
             <div class="cf-row-control"><input type="checkbox" id="sbm-mention" name="mention"<%= _on(settings.mention) %>></div></div>
         <details class="cf-expand">

@@ -61,8 +61,8 @@ test('matching: the wake phrase at the start (one word before it allowed), and t
     assert.equal(stripWake('I said hey studio earlier').found, false, 'not in the middle of a sentence');
     assert.deepEqual(stripWake('computer reset counters', 'computer'), { found: true, rest: 'reset counters' });
     const p = biasPrompt(['Pokeycheck', 'Run Bitch Run!', '', '  ']);
-    assert.equal(p, 'Pokeycheck. Run Bitch Run!');
-    assert.ok(biasPrompt(Array.from({ length: 300 }, (_, i) => `phrase number ${i}`)).length <= 620, 'kept within Whisper\'s prompt size');
+    assert.equal(p, 'Bitch, Pokeycheck.');
+    assert.ok(biasPrompt(Array.from({ length: 300 }, (_, i) => `phrase number${i}`)).length <= 620, 'kept within Whisper\'s prompt size');
 });
 
 // ── the segmenter ──
@@ -195,7 +195,7 @@ function fakeVad(probFor = () => 0.01) {
 function fakeWhisper(answers) {
     const r = { calls: [], prompts: [], started: 0, fail: null };
     r.start = async () => { if (r.fail) throw Object.assign(new Error(r.fail), { code: 'start_failed' }); r.started += 1; return { device: 'cuda', model: 'large-v3-turbo-q5_0', gpuName: 'Test GPU' }; };
-    r.transcribe = async (samples, { prompt }) => { r.calls.push(samples.length); r.prompts.push(prompt); const a = typeof answers === 'function' ? answers(r.calls.length) : answers.shift(); return { text: a ?? '', ms: 5, noSpeech: 0, avgLogprob: -0.1 }; };
+    r.transcribe = async (samples, { prompt }) => { r.calls.push(samples.length); r.prompts.push(prompt); const a = typeof answers === 'function' ? answers(r.calls.length) : answers.shift(); const o = a && typeof a === 'object' ? a : { text: a }; return { text: o.text ?? '', ms: 5, noSpeech: o.noSpeech ?? 0, avgLogprob: o.avgLogprob ?? -0.1 }; };
     r.stop = () => {};
     r.status = () => ({});
     return r;
@@ -230,7 +230,7 @@ test('pipeline: silence and clicks never reach Whisper; speech does, with the ph
     assert.equal(x.logs.filter((l) => l.outcome === 'short').length, 1, 'the click is logged as ignored');
     await x.say(1);
     assert.equal(x.rec.calls.length, 1);
-    assert.match(x.rec.prompts[0], /Pokeycheck\. Run Bitch Run! /);
+    assert.match(x.rec.prompts[0], /\bBitch, .*\bPokeycheck\b/);
     assert.deepEqual(x.fired, ['Pokeycheck']);
     const e = x.logs.find((l) => l.outcome === 'fired');
     assert.equal(e.heard, 'Pokey check.');
@@ -287,7 +287,7 @@ test('pipeline: wake phrase in the same breath, wake then command, no wake, wind
     await x.say(); assert.equal(x.logs.at(-1).outcome, 'wake');
     x.tick(WAKE_WINDOW_MS + 1);
     await x.say(); assert.equal(x.logs.at(-1).outcome, 'nowake', 'too long after the wake phrase');
-    assert.match(x.rec.prompts[0], /^hey studio\. /, 'the wake phrase is in the prompt too');
+    assert.match(x.rec.prompts[0], /\bhey\b.*\bstudio\b/, 'the wake phrase is in the prompt too');
 });
 
 test('pipeline: push to talk uses audio only while the key is held; release ends the phrase; a tap listens once', async () => {
@@ -439,4 +439,17 @@ test('0.2.12: the page, settings, main process and packaging', () => {
     assert.ok(fs.existsSync(path.join(ROOT, 'src', 'voice', 'silero_vad.LICENSE.txt')));
     const worklet = fs.readFileSync(path.join(ROOT, 'src', 'renderer', 'voice-worklet.js'), 'utf8');
     assert.match(worklet, /new Int16Array\(512\)/, '32 ms capture chunks');
+});
+
+test('pipeline (0.2.28): a command phrase written back word for word with no speech behind it is dropped, not fired', async () => {
+    const x = await setup([{ text: 'Time for a Break.', noSpeech: 0.72 }, { text: 'Time for a break.', noSpeech: 0.02 }, { text: 'okay so time for a break now', noSpeech: 0.7 }]);
+    await x.say();
+    assert.deepEqual(x.fired, [], 'Whisper said there was no speech: a made-up phrase');
+    assert.equal(x.logs.at(-1).outcome, 'noise');
+    x.tick(20000);
+    await x.say();
+    assert.deepEqual(x.fired, ['Time for a Break'], 'the same words, really said, still fire');
+    x.tick(20000);
+    await x.say();
+    assert.equal(x.fired.length, 2, 'more words than the phrase are not a copy of the hint, so the guard leaves them alone');
 });

@@ -87,10 +87,14 @@ async function noticeSpotifyBusy(queue, userId) {
  * releaseGuild() only frees a session this guild still holds.
  */
 export function spotifyBumpedStop(queue) {
-  return async () => {
+  return async (info = {}) => {
     try {
       const ch = queue.metadata?.channelId && await queue.guild.client.channels.fetch(queue.metadata.channelId).catch(() => null);
-      ch?.send?.('⏸️ The owner started Spotify on the shared account — **`/spotify link`** your own to keep playing here.').catch(() => {});
+      // 2026-12-02: a stream (holder "stream:<profile>") takes its streamer's own account first
+      const text = String(info?.by || '').startsWith('stream:')
+        ? '⏸️ This Spotify account is now playing its owner\'s stream music, which comes first — **`/spotify link`** your own to keep playing here.'
+        : '⏸️ The owner started Spotify on the shared account — **`/spotify link`** your own to keep playing here.';
+      ch?.send?.(text).catch(() => {});
     } catch {}
     try { queue.delete(); } catch {}
   };

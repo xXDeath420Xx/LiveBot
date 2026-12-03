@@ -56,6 +56,8 @@ export const SECRET_TABLES = new Set([
     'stream_bot_overlays',
     // Govee / LIFX cloud keys (encrypted); core/stream-bot/devices/privacy.js exports provider, hint and status (migration 461).
     'stream_bot_light_accounts',
+    // The streamer's Spotify Web API tokens (encrypted); core/stream-bot/music/privacy.js exports user id, name, scopes, status (migration 524).
+    'stream_bot_spotify_accounts',
     // Twitch, Kick and YouTube sign-ins (encrypted tokens), keyed by owner_discord_id: core/stream-bot/platform-accounts-privacy.js
     // and youtube/privacy.js export them without tokens and delete them (tokens revoked first), with the multicast
     // destinations made from them (H-820).
