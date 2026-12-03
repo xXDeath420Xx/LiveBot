@@ -82,9 +82,15 @@ export function createCommands(svc) {
             case 'queue': {
                 const n = Math.max(1, Math.min(10, /^\d{1,2}$/.test(text) ? Number(text) : 3));
                 const q = await mstore.requestsWithStatus(profileId, 'queued');
-                if (!q.length) return say('queue_empty');
-                const shown = q.slice(0, n);
-                return say('queue', { count: shown.length, list: shown.map((r, i) => `[${i + 1}] '${r.title}' - ${r.artist || '?'}${r.viewerName ? ` (requested by ${r.viewerName})` : ''}`).join(', ').slice(0, 420) });
+                // 2026-12-02: after the requests, the songs autoplay has lined up (Spotify continuation, radio); before, an
+                // empty request queue said "The queue is empty." while the next Spotify songs were already chosen
+                const auto = q.length >= n || typeof player.upcoming !== 'function' ? [] : player.upcoming(profileId, n - q.length);
+                if (!q.length && !auto.length) return say('queue_empty');
+                const lines = [
+                    ...q.slice(0, n).map((r) => `'${r.title}' - ${r.artist || '?'}${r.viewerName ? ` (requested by ${r.viewerName})` : ''}`),
+                    ...auto.map((a) => `'${a.item.title}' - ${a.item.artist || '?'} (${a.from === 'Similar songs' ? 'similar song' : `from ${String(a.from).replace(/^Spotify: /, '')}`})`),
+                ];
+                return say('queue', { count: lines.length, list: lines.map((l, i) => `[${i + 1}] ${l}`).join(', ').slice(0, 420) });
             }
             case 'my_queue': {
                 const q = await mstore.requestsWithStatus(profileId, 'queued');
@@ -268,6 +274,17 @@ export function createCommands(svc) {
                     list = [...m.values()].sort((a, b) => b.n - a.n).slice(0, TOP).map((e, i) => artistLine(e, i + 1, false));
                 }
                 return list.length ? say(key, { list: list.join(SEP), range: range.label, streamer }) : say('top_none');
+            }
+            case 'clear_queue': {
+                const r = await svc.clearQueue(profileId, by);
+                return say(r.count === 0 ? 'queue_already_empty' : r.count === 1 ? 'queue_cleared_one' : 'queue_cleared', { count: r.count });
+            }
+            case 'spotify_continue': {
+                const r = await player.continueSpotify(profileId);
+                if (r.result === 'not_linked') return say('spotify_not_linked');
+                if (r.result === 'nothing') return say('spotify_nothing');
+                if (r.result === 'held') return say('requests_paused');
+                return say('spotify_continue', { playlist: r.label || 'Spotify' });
             }
             default:
                 return { reply: null, detail: `unknown command ${key}` };

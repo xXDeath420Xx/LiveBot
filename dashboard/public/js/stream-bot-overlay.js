@@ -396,7 +396,7 @@
     function drawNow(c) {
         if (!np) return;
         if (npTimer) { clearInterval(npTimer); npTimer = null; }
-        if (!c) { np.card.hidden = true; return; }
+        if (!c) { np.card.hidden = true; showUpNext(); return; }
         np.title.textContent = c.title || '';
         np.artist.textContent = c.artist || '';
         np.by.textContent = c.requester ? 'Requested by ' + c.requester : '';
@@ -404,6 +404,7 @@
         if (thumb && cfg.showArt !== false) { np.art.src = thumb; np.art.hidden = false; } else { np.art.removeAttribute('src'); np.art.hidden = true; }
         if (np.blur) { if (thumb) { np.blur.src = thumb; np.blur.hidden = false; } else { np.blur.removeAttribute('src'); np.blur.hidden = true; } }
         np.card.hidden = false;
+        showUpNext();
         var pos = Number(c.positionMs) || 0;
         var dur = Number(c.durationMs) || 0;
         var t0 = Date.now();
@@ -414,6 +415,29 @@
         };
         tick();
         if (!c.paused && dur) npTimer = setInterval(tick, 1000);
+    }
+    // "Show up next" (2026-12-02): the next songs under the card, from 'upnext' frames { items: [{ title, artist, label }] }.
+    // Shown only while a song plays and the list has something in it.
+    function showUpNext() {
+        if (!np || !np.up) return;
+        np.up.hidden = np.card.hidden || !np.upCount;
+    }
+    function drawUpNext(items) {
+        if (!np || !np.up) return;
+        var list = Array.isArray(items) ? items.slice(0, 5) : [];
+        clear(np.upList);
+        list.forEach(function (it, i) {
+            var row = el('li', 'sbo-upnext-row');
+            row.appendChild(el('span', 'sbo-upnext-n', String(i + 1)));
+            var t = el('div', 'sbo-upnext-text');
+            t.appendChild(el('p', 'sbo-upnext-title', (it && it.title) || 'Unknown'));
+            var meta = [it && it.artist, it && it.label].filter(function (x) { return x; }).join(' · ');
+            t.appendChild(el('p', 'sbo-upnext-meta', meta));
+            row.appendChild(t);
+            np.upList.appendChild(row);
+        });
+        np.upCount = list.length;
+        showUpNext();
     }
 
     // ── build the widget for the type ──
@@ -470,10 +494,22 @@
             } else {
                 card.appendChild(barWrap);
             }
-            if (cfg.titleSize) card.style.setProperty('--sbo-np-title', cfg.titleSize + 'px');
-            if (cfg.barColor) card.style.setProperty('--sbo-np-bar', cfg.barColor);
-            widget.appendChild(placed(cfg.position, card, cfg.width || 440));
+            // the card's own box (placed) also holds the up next panel, so both read the title size and bar colour
+            var stack = placed(cfg.position, card, cfg.width || 440);
+            if (cfg.titleSize) stack.style.setProperty('--sbo-np-title', cfg.titleSize + 'px');
+            if (cfg.barColor) stack.style.setProperty('--sbo-np-bar', cfg.barColor);
+            if (cfg.showUpNext) {
+                np.up = el('div', 'sbo-upnext' + (cfg.background === 'cover' ? ' sbo-upnext--cover' : ''));
+                np.up.hidden = true;
+                np.up.appendChild(el('p', 'sbo-upnext-head', 'Up next'));
+                np.upList = el('ol', 'sbo-upnext-list');
+                np.up.appendChild(np.upList);
+                np.upCount = 0;
+                stack.appendChild(np.up);
+            }
+            widget.appendChild(stack);
             drawNow(state && state.now);
+            drawUpNext(state && state.upNext);
         } else if (type === 'scene') {
             buildScene(state || {});
         } else if (WIDGETS[type]) {
@@ -1337,6 +1373,7 @@
         goal: drawGoal,
         counter: function (d) { drawCounter(d.value, true); },
         nowplaying: function (d) { drawNow(d.now); },
+        upnext: function (d) { drawUpNext(d.items); },
         train: function (d) { if (type === 'train') WIDGETS.train.frame(d); },
         tipjar: function (d) { if (type === 'tipjar') WIDGETS.tipjar.frame(d); },
         credits: function (d) { if (type === 'credits') WIDGETS.credits.frame(d); },

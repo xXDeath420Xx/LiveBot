@@ -15,7 +15,8 @@
  *                     integrations (VTube Studio, Voicemod, Wave Link, Lumia Stream, T.I.T.S., OBSBOT); all off until turned on
  *   tools.js          0.2.23 (Wave F): animated OBS moves and fades, questions on this PC, app windows and per-app volume,
  *                     receipt printers and serial devices, reading text from OBS sources, live captions and chat translation
- *                     (local pages on 127.0.0.1 only), the Loupedeck plugin's key file; all off until turned on
+ *                     (local pages on 127.0.0.1 only), the Loupedeck plugin's key file; all off until turned on;
+ *                     0.2.30: the privacy guard (privacy-guard.js) hides a watched source that shows a private word on stream
  *   mcp.js            0.2.24 (Wave H): a local MCP server (127.0.0.1 only, its own token, a switch per tool) so AI agents on
  *                     this PC can use CertiFried tools; each call goes to CertiFried as 'mcp.call' (mcp-server.js, mcp-tools.js)
  *   uio.js            0.2.15: the one uiohook shared by push to talk and the mouse triggers
@@ -81,6 +82,7 @@ const { SD_PLUGIN_FILE } = require('./site');
 const { createExtras } = require('./extras');
 const { createGames, scriptFile } = require('./games');
 const { createTools } = require('./tools');
+const { createDefaultPlayback } = require('./audio-endpoint');
 const { createMcp } = require('./mcp');
 const { shareRecogniser } = require('./captions');
 const { remoteHandlers } = require('./remote-control');
@@ -1062,9 +1064,10 @@ async function setVoice(p) {
     return { enabled: !!v.enabled, state: voice ? voice.status().state : 'off', threshold: clampThreshold(v.threshold), thresholdSet: !!v.thresholdSetAt };
 }
 
-function onVoicePhrase({ text, confidence }) {
+function onVoicePhrase({ text, confidence, asr, vad }) {
     const sent = engine?.supports('event') ? engine.sendEvent({ type: 'voice.phrase', metadata: { phrase: text, confidence } }) : false;
-    log.info('voice command', { phrase: text, confidence, sent: !!sent });   // the command only, never other speech
+    // the command only, never other speech; 0.2.28 adds Whisper's and the voice detector's numbers to check a false fire by
+    log.info('voice command', { phrase: text, confidence, sent: !!sent, ...(asr ? { noSpeech: asr.noSpeech, avgLogprob: asr.avgLogprob } : {}), ...(vad ? { vadProb: vad.prob, speechMs: vad.speechMs } : {}) });
     addActivity({ kind: 'event', title: `Heard "${text}"`, detail: `${Math.round(confidence * 100)}% sure${sent ? '' : ' · not sent: not connected to CertiFried'}`, ok: !!sent });
 }
 
@@ -1886,6 +1889,8 @@ app.whenReady().then(() => {
         // Song requests on (the server's automations.list says so) before VOD protection touches OBS; null = not told yet.
         enforced: config.get().music.songRequests === true,
         obs, logger: log, getSettings: () => config.get().music, saveSettings: (p) => config.update({ music: p }), getMusicUrl,
+        // 0.2.30: the monitoring loop check asks Windows for its default playback device only when it needs it (cached).
+        getDefaultPlayback: (() => { const d = createDefaultPlayback(); return () => d.get(); })(),
         backupProfile: async () => {
             const pl = await obs.call('GetProfileList');
             return backupProfileIni({ dir: obsDir(), profileName: pl.currentProfileName });
@@ -1911,6 +1916,8 @@ app.whenReady().then(() => {
     // 0.2.23 (Wave F): the Tools tab. Only 'desktop.chat' (new chat lines while translation is on) is asked of CertiFried.
     tools = createTools({
         config, obs, logger: log, onChange: () => pushState(),
+        // 0.2.30: the privacy guard's lines (source names only, never the words) in Recent activity.
+        onActivity: (e) => addActivity(e),
         request: (method, params) => (engine?.supports('request') ? engine.request(method, params, 10000) : Promise.reject(Object.assign(new Error('not connected'), { code: 'not_connected' }))),
         showPrompt: (p) => showPromptWindow(p),
         onMicrophone: () => applyVoice(),
@@ -2035,6 +2042,7 @@ app.whenReady().then(() => {
             vodSafe.ensure('connect').catch(() => {});
         }
         if (st !== 'connected') vodSafe.ensure('obs gone').catch(() => {});
+        tools?.onObsStatus(st);
         if (st === 'auth_failed') addActivity({ kind: 'info', title: 'OBS did not accept the password. Check it in Settings.', ok: false });
         updateTray();
         pushState();
@@ -2043,6 +2051,7 @@ app.whenReady().then(() => {
     obs.on('state', () => { reportState(); pushState(); updateTray(); });
     obs.on('obs-event', (name, data) => {
         vodSafe.onObsEvent(name, data);
+        tools?.onObsEvent(name, data);
         if (bridge && BRIDGE_OBS_EVENTS.has(name)) {
             if (name === 'SceneItemEnableStateChanged') {
                 // OBS names the item by id only; look its source name up for the plugin (cached).

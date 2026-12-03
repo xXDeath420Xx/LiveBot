@@ -76,6 +76,18 @@ export function createMusicStore({ db, prefix = 'stream_bot_', playLogTable = 'm
             if (finished) sets.push('finished_at = NOW()');
             return (await q(`UPDATE ${T('music_requests')} SET ${sets.join(', ')} WHERE profile_id = ? AND id = ?`, [...params, profileId, id])).affectedRows > 0;
         },
+        /**
+         * Clear the queue: every waiting request (queued, and pending approval) becomes 'removed' with reason 'cleared'.
+         * Rows are kept (history and stats read them); the song playing is not touched. → { count, trackKeys }
+         */
+        async clearWaiting(profileId, { by = null } = {}) {
+            const rows = await q(`SELECT id, track_key FROM ${T('music_requests')} WHERE profile_id = ? AND status IN ('pending', 'queued') ORDER BY id LIMIT 5000`, [profileId]);
+            if (!rows.length) return { count: 0, trackKeys: [] };
+            const ids = rows.map((r) => Number(r.id));
+            const res = await q(`UPDATE ${T('music_requests')} SET status = 'removed', reason = 'cleared', decided_by = ?, decided_at = NOW(), finished_at = NOW()
+                                 WHERE profile_id = ? AND status IN ('pending', 'queued') AND id IN (${inList(ids)})`, [clip(by, 100), profileId, ...ids]);
+            return { count: Number(res.affectedRows) || 0, trackKeys: [...new Set(rows.map((r) => r.track_key).filter(Boolean))] };
+        },
         /** Requests left 'playing' by a restart are finished; returns how many. */
         async closePlaying(profileId = null) {
             return (await q(`UPDATE ${T('music_requests')} SET status = 'played', finished_at = COALESCE(finished_at, NOW()) WHERE status = 'playing'${profileId ? ' AND profile_id = ?' : ''}`, profileId ? [profileId] : [])).affectedRows;

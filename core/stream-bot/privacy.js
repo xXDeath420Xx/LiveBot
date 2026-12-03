@@ -26,7 +26,7 @@
  */
 import { removeProfileSounds } from './sounds.js';
 import { importExport } from './import/privacy.js';
-import { musicExport, musicDelete } from './music/privacy.js';
+import { musicExport, musicDelete, spotifyAccountDelete } from './music/privacy.js';
 import { overlaysExport, overlaysDelete } from './overlays/privacy.js';
 import { devicesExport, devicesDelete } from './devices/privacy.js';
 import { viewersExport, viewersDelete } from './viewers/privacy.js';
@@ -212,6 +212,7 @@ export function createStreamBotPrivacy({ store, db, rowLimit = 1000, soundsDir =
             const wave4bRows = own?.id ? await wave4bDelete(db, own.id, store.prefix) : {};   // custom widget kill-switch rows (before the overlays go)
             const overlayRows = own?.id ? { ...wave4bRows, ...(await overlaysDelete(db, own.id, store.prefix, { mediaDir })) } : {};
             const deviceRows = own?.id ? await devicesDelete(db, own.id, store.prefix) : {};   // cloud light keys (migration 461)
+            if (own?.id) Object.assign(deviceRows, await spotifyAccountDelete(db, own.id, store.prefix));   // the Spotify Web API link (migration 524)
             const viewerRows = own?.id ? await viewersDelete(db, { profileId: own.id, prefix: store.prefix }) : {};   // the profile's viewer records (migration 464)
             Object.assign(viewerRows, own?.id ? await communityDelete(db, { profileId: own.id, prefix: store.prefix }) : {});   // quotes, store, media share (migration 475)
             const youtubeRows = own?.id ? await youtubeDelete(db, own.id, store.prefix) : {};   // YouTube live state and quota use (migration 470)

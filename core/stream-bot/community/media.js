@@ -323,6 +323,7 @@ export function createMediaShare({
         });
         await cstore.setMediaStatus(profile.id, row.id, 'queued', { musicRequestId: musicId, decidedBy: by || undefined, decided: true });
         m.service?.player?.nudge?.(profile.id)?.catch?.(() => {});
+        try { m.service?.queueChanged?.(profile.id); } catch { /* the Now playing overlay's Up next only */ }
         ensureTimers();   // follow its status (played, skipped, removed) even while no Media Share page is open
         return { ok: true, musicId };
     }

@@ -14,8 +14,15 @@
  *   matchCommands(transcript, cmds)  { best: { cmd, ...scoreCommand } | null, second } over the commands (objects with .text)
  *   stripWake(transcript, wake)      { found, rest } whether the transcript starts with the wake phrase ("hey studio"),
  *                                    allowing one word before it, and what was said after it
- *   biasPrompt(phrases, aliases)     Whisper's initial prompt: the phrases as written, so it spells them that way, then
- *                                    (0.2.13) the most frequent "heard as" aliases while there is room (PROMPT_MAX)
+ *   biasPrompt(phrases, aliases)     Whisper's initial prompt. 0.2.28: the distinct words of the phrases, then of the most
+ *                                    frequent "heard as" aliases (0.2.13), common words left out, sorted A to Z and
+ *                                    joined by commas, within PROMPT_MAX. Before 0.2.28 it was every phrase in full:
+ *                                    54 phrases overflowed the 600 characters (the last 20 got no hint at all), and on
+ *                                    a noise Whisper sometimes wrote one of the prompt's sentences back, word for word,
+ *                                    which then fired as a command nobody said ("Camera zoom out", "Ban this song").
+ *                                    A word list still teaches the spelling (Pokeycheck, CertiFried) but holds no
+ *                                    sentence to copy.
+ *   promptWords(text)                the hint words of one phrase (what biasPrompt adds for it)
  *
  * 0.2.13, learning how the streamer says each command:
  *   scoreCommand(transcript, cmd)    { score, how, via, alias, phraseScore, negScore, penalty } for one command with
@@ -149,25 +156,49 @@ function stripWake(transcript, wake = WAKE_DEFAULT) {
 
 // Whisper keeps at most 224 prompt tokens (half its text context); 600 characters of plain words stay well under that.
 const PROMPT_MAX = 600;
+// 0.2.28: words Whisper writes correctly without help; leaving them out keeps room for the words that need it.
+// 0.2.29: everyday English too: with 119 phrases the 0.2.28 list ran out of room and left out "emote" and "raid".
+const PROMPT_SKIP = new Set(('a an and are at be but by do for from get go got i im is it its me my of off on or our out over '
+    + 'so the them then there this to up us we what with you your ill ive lets thats whats were dont cant all now right some '
+    + 'back time turn make put give into just can will '
+    + 'about after again against another any away bad before begin best better big bit body both break bring call came cancel '
+    + 'change check clean close come comes coming could day did down each end even every few find first five four full gave going '
+    + 'good great had has have he her here hide him his how if join just keep kill know last left let like line little live long look '
+    + 'lot made many mark may maybe mine minute minutes more most much must name need never new next nice normal not number '
+    + 'old once one only open other over own part people place play playing please pull push quick quiet read ready real red '
+    + 'run said same save say screen see seen set she should show side sleep small sound start still stop sure take tell than '
+    + 'thank that their these they thing things think those three throw through today too took top try two under until upper use '
+    + 'very wait wake want was way well went were when where which while who why wide work would yes yet').split(' '));
+
+/** The hint words of one phrase: its words as written (outer punctuation off), common ones left out. */
+function promptWords(text) {
+    const out = [];
+    for (const raw of String(text ?? '').split(/\s+/)) {
+        const w = raw.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '');
+        const k = normalise(w).replace(/\s+/g, '');
+        if (!w || !k || PROMPT_SKIP.has(k) || (k.length < 3 && !/\d/.test(k))) continue;
+        out.push({ word: w, key: k });
+    }
+    return out;
+}
 
 function biasPrompt(phrases, aliases = []) {
-    const list = [];
-    const seen = new Set();
+    const kept = new Map();   // key -> the word as first written
     let len = 0;
+    let full = false;
     const add = (p) => {
-        const s = String(p ?? '').replace(/\s+/g, ' ').trim();
-        const k = normalise(s);
-        if (!s || !k || seen.has(k)) return true;
-        if (len + s.length > PROMPT_MAX) return false;
-        seen.add(k);
-        list.push(/[.!?]$/.test(s) ? s : `${s}.`);
-        len += s.length + 2;
-        return true;
+        for (const { word, key } of promptWords(p)) {
+            if (kept.has(key)) continue;
+            if (len + word.length + 2 > PROMPT_MAX) { full = true; return; }
+            kept.set(key, word);
+            len += word.length + 2;
+        }
     };
-    for (const p of Array.isArray(phrases) ? phrases : []) if (!add(p)) break;
-    // then the aliases, most frequent first (the caller sorts them), while there is room
-    for (const a of Array.isArray(aliases) ? aliases : []) if (!add(typeof a === 'string' ? a : a?.text)) break;
-    return list.join(' ');
+    for (const p of Array.isArray(phrases) ? phrases : []) { add(p); if (full) break; }
+    // then the aliases' words, most frequent alias first (the caller sorts them), while there is room
+    if (!full) for (const a of Array.isArray(aliases) ? aliases : []) { add(typeof a === 'string' ? a : a?.text); if (full) break; }
+    const words = [...kept.values()].sort((x, y) => x.localeCompare(y, 'en', { sensitivity: 'base' }));
+    return words.length ? `${words.join(', ')}.` : '';
 }
 
 // ── 0.2.13: aliases, negatives and calibration ──
@@ -260,4 +291,4 @@ function calibrate({ cmd, takes, negatives = [] }) {
 }
 
 module.exports = { normalise, similarity, editDistance, scorePhrase, scoreWhole, scoreCommand, matchCommands, stripWake, biasPrompt, calibrate, sameText, WAKE_DEFAULT,
-    NEG_MIN, NEG_MARGIN, NEG_WEIGHT, CAL_MARGIN, CAL_FLOOR, CAL_MAX, CAL_CEIL, PROMPT_MAX };
+    NEG_MIN, NEG_MARGIN, NEG_WEIGHT, CAL_MARGIN, CAL_FLOOR, CAL_MAX, CAL_CEIL, PROMPT_MAX, promptWords };

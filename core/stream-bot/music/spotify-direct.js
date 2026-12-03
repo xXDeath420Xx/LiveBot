@@ -26,13 +26,57 @@
  * Tested in tests/stream-bot-music-direct.test.js with a fake manager and encoder (no Spotify account is touched).
  */
 import { spawn } from 'node:child_process';
-import { PassThrough } from 'node:stream';
+import { PassThrough, Transform } from 'node:stream';
+
+// 48 kHz, 16-bit, stereo WAV out of streamTrack (core/spotify-connect-manager.js)
+export const WAV_BYTES_PER_SEC = 48_000 * 2 * 2;
+
+/**
+ * 2026-12-02: lets audio through at playback speed, leadMs ahead. Without it the OBS player pulled the song as fast as the
+ * network allowed, go-librespot decoded it in seconds, and Spotify showed the song (and its progress) far ahead of what
+ * was heard. The clock runs only between clockStart() and clockPause() / after clockResume(): before the player asks for the audio only
+ * the lead goes through, and a pause does not bank time for a burst afterwards.
+ *   createPacer({ bytesPerSec, leadMs, now, setTimer }) → Transform & { clockStart(), clockPause(), clockResume(), playedMs() }
+ */
+export function createPacer({ bytesPerSec = WAV_BYTES_PER_SEC, leadMs = 4000, now = () => Date.now(), setTimer = (fn, ms) => setTimeout(fn, ms) } = {}) {
+    let banked = 0;          // ms of play time before the current run
+    let runningSince = null; // when the clock last started (null: stopped)
+    let sent = 0;            // bytes let through
+    const playedMs = () => banked + (runningSince == null ? 0 : now() - runningSince);
+    const t = new Transform({
+        transform(chunk, enc, cb) {
+            const go = () => {
+                const allowedBytes = ((playedMs() + leadMs) / 1000) * bytesPerSec;
+                if (sent + chunk.length <= allowedBytes || t.destroyed) { sent += chunk.length; cb(null, chunk); return; }
+                // wait until the clock reaches this chunk (or poll while the clock is stopped)
+                const wait = runningSince == null ? 200 : Math.max(5, Math.ceil(((sent + chunk.length) / bytesPerSec) * 1000 - leadMs - playedMs()));
+                const h = setTimer(go, Math.min(wait, 1000));
+                h?.unref?.();
+            };
+            go();
+        },
+    });
+    // own names: a stream's pause() / resume() drive its flow and must not be replaced
+    t.clockStart = () => { if (runningSince == null) runningSince = now(); };
+    t.clockPause = () => { if (runningSince != null) { banked += now() - runningSince; runningSince = null; } };
+    t.clockResume = t.clockStart;
+    t.playedMs = playedMs;
+    return t;
+}
 
 export const DIRECT_LIMITS = Object.freeze({
     bufferBytes: 30 * 24 * 1024,      // about 30 s of MP3 at 192 kbps held while nothing reads
     attachWaitMs: 20_000,             // the player must ask for the audio within this, or the song is closed
+    leadMs: 10_000,                   // 2026-12-02: was 4 s; proxies on the way to OBS hold chunks back and 4 s ran dry
+    minStartMs: 3_000,                // 2026-12-02: a start part-way below this starts the song at the top instead                    // 2026-12-02: audio let through ahead of playback (createPacer); Spotify's progress is this far ahead
     earlyEndSlackMs: 20_000,          // ending this much before the song's length, not by us: someone else took the account
     suspendMs: 30 * 60_000,           // then Spotify-direct rests for this long (YouTube Music meanwhile)
+    // 2026-12-02: the stream comes first on the streamer's own account. Another app taking playback costs one song (it
+    // carries on with the YouTube Music match) and the next song takes the account back; only when that happens
+    // takebackMax times within takebackWindowMs does Spotify-direct rest for fightRestMs, so the two never cut each other off.
+    takebackMax: 3,
+    takebackWindowMs: 10 * 60_000,
+    fightRestMs: 10 * 60_000,
 });
 
 const SP_TRACK = /^sp:([A-Za-z0-9]{22})$/;
@@ -68,8 +112,21 @@ export function createSpotifyDirect({ manager = null, encode = ffmpegMp3, logger
         return s;
     }
     function suspend(profileId, why, ms = L.suspendMs) { suspended.set(profileId, { why, until: now() + ms }); }
+    const taken = new Map();   // profileId -> times another app took the account (within takebackWindowMs)
+    function noteTaken(profileId) {
+        const list = (taken.get(profileId) || []).filter((t) => now() - t < L.takebackWindowMs);
+        list.push(now());
+        taken.set(profileId, list);
+        if (list.length >= L.takebackMax) {
+            taken.delete(profileId);
+            suspend(profileId, 'Another Spotify app kept taking your account, so the stream leaves it alone for 10 minutes.', L.fightRestMs);
+        }
+    }
 
-    async function open({ profileId, discordUserId, item }) {
+    async function open({ profileId, discordUserId, item, startMs = 0 }) {
+        // 2026-12-02: start part-way (streamTrack loads it paused and seeks before any audio); under 3 s, from the top
+        const asked = Math.max(0, Math.round(Number(startMs) || 0));
+        const from = asked >= L.minStartMs ? asked : 0;
         const idMatch = String(item?.trackKey || '').match(SP_TRACK);
         if (!idMatch) return { ok: false, reason: 'not_spotify' };
         if (suspension(profileId)) return { ok: false, reason: 'suspended' };
@@ -82,23 +139,32 @@ export function createSpotifyDirect({ manager = null, encode = ffmpegMp3, logger
         // never play a streamer's requests on someone else's account.
         if (!session || (el.why === 'linked' && session.id === 'owner')) return { ok: false, reason: 'no_audio' };
         const holder = `stream:${profileId}`;
+        // 2026-12-02: the song before this one may still be pausing go-librespot (a skip or "back" closes it a moment before
+        // this opens). Let that pause land first, or it pauses THIS song at 0:00.
+        if (session._directPause) await session._directPause;
+        const gen = (session._directGen = (session._directGen || 0) + 1);   // newer songs on this session have a higher gen
+        const mine = () => session._directGen === gen;
         let ended = null;
         let closing = false;
         let preempted = false;
         let finish = () => {};
-        if (!m.acquire(session, holder, { owner: false, stopHolder: () => { preempted = true; finish('preempted'); } })) return { ok: false, reason: 'busy' };
+        // 2026-12-02: takeover — the stream comes first on its streamer's own account (Discord holders are bumped)
+        if (!m.acquire(session, holder, { owner: false, takeover: true, stopHolder: () => { preempted = true; finish('preempted'); } })) return { ok: false, reason: 'busy' };
         let wav;
-        try { wav = await m.streamTrack(session, `spotify:track:${idMatch[1]}`); } catch { wav = null; }
+        try { wav = await m.streamTrack(session, `spotify:track:${idMatch[1]}`, { positionMs: from }); } catch { wav = null; }
         if (!wav) { m.release(session, holder); return { ok: false, reason: preempted ? 'busy' : 'no_audio' }; }
 
         const enc = encode();
         wav.on('error', () => {});
+        const pacer = createPacer({ leadMs: L.leadMs });   // real speed, so Spotify shows what the stream plays
+        pacer.on('error', () => {});
         enc.stdin.on('error', () => {});
-        wav.pipe(enc.stdin);
+        wav.pipe(pacer).pipe(enc.stdin);
         const startedAt = now();
         const out = new PassThrough({ highWaterMark: L.bufferBytes });
         let consumer = null;
         let resolveDone;
+        let endedEarly = false;
         const done = new Promise((r) => { resolveDone = r; });
         let attachTimer = null;
 
@@ -115,10 +181,11 @@ export function createSpotifyDirect({ manager = null, encode = ffmpegMp3, logger
             // holder and then calls our stopHolder (since H-760; before, it called the new holder's). Whichever arrives
             // first, another holder on the session is how a preemption shows.
             if (!preempted && session.busyGuildId && session.busyGuildId !== holder) preempted = true;
-            const short = item.durationMs ? (now() - startedAt) < item.durationMs - L.earlyEndSlackMs : false;
+            const short = item.durationMs ? (now() - startedAt) < item.durationMs - from - L.earlyEndSlackMs : false;
             const early = !closing && (why !== 'ended' || short);
+            endedEarly = early && !preempted;
             if (preempted) suspend(profileId, 'Your Spotify was taken for Discord.');
-            else if (early) suspend(profileId, 'Spotify stopped early, so it may be playing somewhere else on your account.');
+            else if (early) noteTaken(profileId);   // another app took playback: the next song takes it back
             try { out.end(); } catch { /* ignore */ }
             if (why === 'ended' && !closing) enc.kill();
             else if (preempted) {
@@ -127,11 +194,15 @@ export function createSpotifyDirect({ manager = null, encode = ffmpegMp3, logger
                 enc.kill();
             } else {
                 // Pause first, then retire the readers: go-librespot must never write into a pipe nobody reads (EPIPE).
-                Promise.resolve(m.pause(session)).catch(() => {}).finally(() => {
-                    setTimeout(() => { try { wav.destroy?.(); } catch { /* gone */ } enc.kill(); }, 250);
+                // only while no newer song has opened (its go-librespot play must not be paused by us); open() awaits this
+                const paused = mine() ? Promise.resolve(m.pause(session)).catch(() => {}) : Promise.resolve();
+                session._directPause = paused;
+                paused.finally(() => {
+                    if (session._directPause === paused) session._directPause = null;
+                    setTimeout(() => { try { wav.destroy?.(); pacer.destroy(); } catch { /* gone */ } enc.kill(); }, 250);
                 });
             }
-            m.release(session, holder);
+            if (mine()) m.release(session, holder);   // a newer song holds it under the same name: never release that
             clearTimeout(attachTimer);
             resolveDone({ why, early, preempted });
         };
@@ -149,8 +220,13 @@ export function createSpotifyDirect({ manager = null, encode = ffmpegMp3, logger
             startedAt,
             done,
             get ended() { return ended; },
+            /** Where in the song this audio starts (ms): the player adds it to the OBS player's 0-based positions. */
+            fromMs: from,
+            /** Spotify stopped before the song's end, not by us: another app on the account took playback. */
+            get early() { return endedEarly; },
             /** Stream to one player at a time; a newer request takes over (an MP3 stream can start mid-way). */
             attach(req, res) {
+                pacer.clockStart();
                 if (ended && !out.readableLength) { res.status(410).json({ ok: false, error: 'gone' }); return Promise.resolve(false); }
                 if (consumer) { try { out.unpipe(consumer); consumer.end(); } catch { /* gone */ } }
                 consumer = res;
@@ -159,6 +235,7 @@ export function createSpotifyDirect({ manager = null, encode = ffmpegMp3, logger
                 res.setHeader('content-type', 'audio/mpeg');
                 res.setHeader('cache-control', 'no-store');
                 res.setHeader('accept-ranges', 'none');
+                res.setHeader('x-accel-buffering', 'no');   // proxies pass it on as it comes (it arrives at playback speed)
                 res.setHeader('x-content-type-options', 'nosniff');
                 out.pipe(res);
                 return new Promise((resolve) => res.on('close', () => {
@@ -167,15 +244,15 @@ export function createSpotifyDirect({ manager = null, encode = ffmpegMp3, logger
                 }));
             },
             // Only while this song still holds the session: after a preemption it plays someone else's music.
-            pause: () => (session.busyGuildId === holder ? Promise.resolve(m.pause(session)).catch(() => {}) : Promise.resolve()),
-            resume: () => (session.busyGuildId === holder ? Promise.resolve(m.resume(session)).catch(() => {}) : Promise.resolve()),
+            pause: () => { pacer.clockPause(); return session.busyGuildId === holder ? Promise.resolve(m.pause(session)).catch(() => {}) : Promise.resolve(); },
+            resume: () => { pacer.clockResume(); return session.busyGuildId === holder ? Promise.resolve(m.resume(session)).catch(() => {}) : Promise.resolve(); },
             seek: (ms) => (session.busyGuildId === holder ? Promise.resolve(typeof m.seek === 'function' ? m.seek(session, Math.max(0, Math.round(ms))) : null).catch(() => {}) : Promise.resolve()),
             close(why = 'closed') { if (!ended) { closing = true; finish(why); } return done; },
         };
         return { ok: true, live };
     }
 
-    return { eligible, open, suspend, suspension, _suspended: suspended };
+    return { eligible, open, suspend, suspension, _suspended: suspended, _taken: taken };
 }
 
 export default { createSpotifyDirect, ffmpegMp3, DIRECT_LIMITS };

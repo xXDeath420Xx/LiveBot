@@ -15,6 +15,7 @@
  *     .lookup(parsed, { max })  parseRequestInput() result → { ok: true, items[], playlist } | { ok: false, error }
  *     .audioFor(item)           → { url, playback, matchedVia, matchedTitle }  (throws when nothing plays)
  *     .prefetch(item)           start resolving a song's audio in the background
+ *     .dropPrefetch(keys)       forget prefetched (bridged) audio for these track keys (the queue was cleared)
  *
  * An item: { source, title, artist, url, trackKey, durationMs, explicit (true/false/null), thumbnail, bridge? }
  * where `bridge` ({ query, track: { title, artist, explicit } }) marks a Spotify song that plays from YouTube Music.
@@ -181,7 +182,13 @@ export function createResolver({ pipeline = null, logger = null, now = () => Dat
         } catch (err) { log('debug', 'prefetch failed', { error: err?.message }); }
     }
 
-    return { lookup, audioFor, prefetch, _bridged: bridged };
+    function dropPrefetch(keys = []) {
+        let n = 0;
+        for (const k of keys) if (bridged.delete(k)) n++;
+        return n;
+    }
+
+    return { lookup, audioFor, prefetch, dropPrefetch, _bridged: bridged };
 }
 
 export default { createResolver, itemFromEntry, itemFromSpotify };

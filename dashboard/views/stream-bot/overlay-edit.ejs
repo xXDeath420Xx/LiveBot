@@ -200,6 +200,10 @@
             <div class="cf-row-control"><input type="color" id="sbo-npbar" data-cfg="barColor" value="<%= c.barColor %>"></div></div>
         <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="sbo-nptimes">Times beside the bar</label></div>
             <div class="cf-row-control"><input type="checkbox" id="sbo-nptimes" data-cfg="showTimes"<%= _on(c.showTimes) %>></div></div>
+        <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="sbo-npup">Show up next</label><p class="cf-row-desc">The next songs under the card: requests first, then what autoplay has lined up (your Spotify list or similar songs). Hidden when nothing is lined up.</p></div>
+            <div class="cf-row-control"><input type="checkbox" id="sbo-npup" data-cfg="showUpNext"<%= _on(c.showUpNext) %>></div></div>
+        <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sbo-npupn">Songs up next</label><p class="cf-row-desc">1 to 5.</p></div>
+            <div class="cf-row-control"><input type="number" id="sbo-npupn" data-cfg="upNextCount" min="1" max="5" value="<%= c.upNextCount ?? 3 %>"></div></div>
         <% } %>
         <% if (t === 'train') { %>
         <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="sbo-tr-hype">Hype train (Twitch)</label><p class="cf-row-desc">Level, progress to the next level and time left, while a hype train runs.</p></div>

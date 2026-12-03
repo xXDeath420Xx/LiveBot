@@ -24,6 +24,7 @@
  *       ingest.youtubeRaw              YouTube chat lines, Super Chats, deletions and bans (youtube/service.js hands every
  *                                      liveChatMessage over before normalising it; nothing arrives until YouTube is set up)
  *       hub.use({ onRequest })         CertiFried Studio's 'overlays.list'; every other method goes where it went before
+ *       music onQueueChanged           song request queue changes reach Now playing overlays showing "Up next"
  *     and registers the overlay actions with actions.js registerActionType().
  */
 import fs from 'node:fs/promises';
@@ -97,6 +98,9 @@ export async function attachOverlays(box, { onRequest = null } = {}) {
     const service = createOverlayService({
         store, ostore, media, sounds: box.sounds, render: box.render, images, logger, emotes,
         nowPlaying: (profileId) => box.music?.service?.player?.nowPlaying(profileId) || null,
+        // 2026-12-02: Now playing's "Show up next" (requests waiting, then autoplay; core/stream-bot/music/upnext.js)
+        upNext: async (profileId, n, opts) => (typeof box.music?.service?.upNext === 'function' ? box.music.service.upNext(profileId, n, opts) : []),
+        autoplayKey: (profileId, n) => (typeof box.music?.service?.autoplayKey === 'function' ? box.music.service.autoplayKey(profileId, n) : ''),
         synthesize: piperSynthesizer(logger),
         baseUrl: process.env.DASHBOARD_URL || 'https://certifriedmultitool.com',
         twitchFeatures: (profileId) => twitchFeatures({ store, pool, profileId }),
@@ -106,6 +110,9 @@ export async function attachOverlays(box, { onRequest = null } = {}) {
     });
     const serviceRef = { current: service };
     registerOverlayActions(actionsMod, { serviceRef });
+    // A request added, approved, removed or cleared: Now playing overlays showing "Up next" read the list again.
+    box.music?.service?.onQueueChanged?.((profileId) => service.onQueueChanged(profileId)
+        .catch((err) => logger?.warn?.(`[StreamBotOverlay] up next failed: ${err?.message}`)));
 
     const dispatch = hub.dispatch.bind(hub);
     hub.dispatch = (d) => (d?.target === 'overlay' ? service.dispatch(d) : dispatch(d));

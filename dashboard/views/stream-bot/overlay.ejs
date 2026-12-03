@@ -16,7 +16,7 @@
 <meta name="referrer" content="no-referrer">
 <title>CertiFried overlay</title>
 <link rel="icon" href="data:,">
-<link rel="stylesheet" href="/css/stream-bot-overlay.css">
+<link rel="stylesheet" href="/css/stream-bot-overlay.css?v=2026120201">
 <link rel="stylesheet" href="/css/stream-bot-overlay-fx.css">
 <% if (type === 'leaderboard' || type === 'widget' || type === 'alerts') { %><link rel="stylesheet" href="/css/stream-bot-overlay-ext.css"><% } %>
 <% if (type === 'nowplaying') { %><link rel="stylesheet" href="/css/stream-bot-music-overlay.css"><% } %>
@@ -32,7 +32,7 @@
 <script type="application/json" id="sbo-data"><%- pageData %></script>
 <% if (type === 'leaderboard' || type === 'widget' || type === 'alerts') { %><script src="/js/stream-bot-overlay-ext.js" defer></script><% } %>
 <% if (_waveD) { %><script src="/js/stream-bot-overlay-media.js" defer></script><% } %>
-<script src="/js/stream-bot-overlay.js" defer></script>
+<script src="/js/stream-bot-overlay.js?v=2026120201" defer></script>
 <script src="/js/stream-bot-overlay-fx.js" defer></script>
 <% } else { %>
 <p class="sbo-gone">This overlay link is not valid any more. Copy the current one from the Overlays tab on the CertiFried dashboard.</p>

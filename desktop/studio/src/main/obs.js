@@ -163,8 +163,9 @@ function createObs({ OBSWebSocket, EventSubscription, logger = null, getPassword
             c.on(evName, () => { if (gen === generation) refreshSoon(); });
         }
         c.on('ExitStarted', () => { if (gen === generation) log('info', 'OBS is closing'); });
-        // Raw events for VOD-safe music (src/main/vod-safe.js), which re-checks its tracks on these.
-        for (const evName of ['CurrentSceneCollectionChanged', 'CurrentProfileChanged', 'InputCreated', 'InputRemoved', 'InputNameChanged', 'SceneListChanged', 'SceneCreated', 'InputAudioTracksChanged', 'InputSettingsChanged', 'StreamStateChanged', 'RecordStateChanged']) {
+        // Raw events for VOD-safe music (src/main/vod-safe.js), which re-checks its tracks on these; the privacy guard
+        // (privacy-guard.js) uses the stream and recording ones.
+        for (const evName of ['CurrentSceneCollectionChanged', 'CurrentProfileChanged', 'InputCreated', 'InputRemoved', 'InputNameChanged', 'SceneListChanged', 'SceneCreated', 'InputAudioTracksChanged', 'InputSettingsChanged', 'InputAudioMonitorTypeChanged', 'StreamStateChanged', 'RecordStateChanged']) {
             c.on(evName, (d) => { if (gen === generation) em.emit('obs-event', evName, d || {}); });
         }
     }

@@ -484,6 +484,16 @@
                 try { await call('vod:keepOut', { name: w.name }); setMsg('vod-msg', `${w.name} is now kept out of the VOD.`, 'ok'); } catch (err) { setMsg('vod-msg', err.message, 'bad'); }
             } })))));
         $('vod-desktop').hidden = !v.desktopWarning;
+        // 0.2.30: the OBS monitoring loop. While enforced its text is already the reason above; otherwise it is shown here.
+        const loop = v.monitorLoop;
+        const loopIsReason = !!loop && !off && v.reason === loop.text;
+        $('vod-loop').textContent = loop && !loopIsReason ? loop.text : '';
+        $('vod-loop').hidden = !loop || loopIsReason;
+        $('vod-loop-device').textContent = loop ? `OBS Monitoring Device now: ${loop.device}. Source that records it on the VOD track: ${loop.capture}.` : '';
+        $('vod-loop-device').hidden = !loop;
+        const echo = v.monitorEcho || [];
+        $('vod-echo').textContent = echo.length ? `${echo.map((e) => `"${e.capture}"`).join(', ')} ${echo.length === 1 ? 'records' : 'record'} the OBS Monitoring Device (${echo[0].device}) on the streaming track, so monitored sounds play twice on stream (not in the VOD). To fix it, pick a Monitoring Device that no OBS source records in OBS Settings, Audio, Advanced.` : '';
+        $('vod-echo').hidden = !echo.length;
         if (document.activeElement !== $('vod-kick')) $('vod-kick').value = v.kickMusic || 'unknown';
         $('vod-record').checked = !!v.recordWithoutMusic;
     }

@@ -99,7 +99,7 @@ test.before(async () => {
     hub = fakeHub();
     events = [];
     music = createMusic({ db: pool, store, hub, ingest: { studio: async (pid, ev) => { events.push(ev); return 1; } }, encryption: { encrypt: (s) => ({ v: Buffer.from(s).toString('base64') }), decrypt: (o) => Buffer.from(o.v, 'base64').toString() },
-        resolver: fakeResolver, direct: null, signer: createSigner({ secret: 'x'.repeat(40), now }), playLogTable: PL, now });
+        resolver: fakeResolver, direct: null, spotifyWeb: null, radio: null, signer: createSigner({ secret: 'x'.repeat(40), now }), playLogTable: PL, now });
 });
 test.after(async () => {
     music?.service.close();
@@ -144,7 +144,7 @@ test('volume, list numbers, waits, ranges, and placeholders are never read twice
     assert.equal(formatWait(0), '0 seconds');
     assert.equal(topRange('short').days, 28);
     assert.equal(fill("'{song}' for {user}", { song: '{user}', user: 'Juniper' }), "'{user}' for Juniper");
-    assert.equal(COMMANDS.length, 39);
+    assert.equal(COMMANDS.length, 41);
     for (const c of COMMANDS) assert.ok(c.names.length && c.label, c.key);
     for (const name of ['sr', 'song', 'songLink', 'skip', 'back', 'play', 'pause', 'vol', 'lastSong', 'queue', 'banSong', 'bannedSongs', 'unbanSong', 'changeDevice', 'devices',
         'playPlaylist', 'playlists', 'addSong', 'voteskip', 'remove', 'myQueue', 'requests', 'wrongsong', 'playlist', 'topSongs', 'topArtists', 'myTopSongs', 'myTopArtists',
@@ -542,4 +542,34 @@ test('the overlay key: made once, read back, rotated (the old one stops working)
     const out = await music.service.onStudioRequest({ profileId: profile.id, deviceId: 7 }, 'music.overlay', {});
     assert.match(out.url, /\/stream\/bot\/overlay\/music\/sbm_[A-Za-z0-9_-]{32}$/);
     await assert.rejects(music.service.onStudioRequest({ profileId: profile.id, deviceId: 7 }, 'music.nope', {}), /Unknown method/);
+});
+
+test('clearing the queue: every waiting request (queued and pending) becomes removed (cleared), the playing one and other profiles are untouched', async () => {
+    const a = await makeProfile(store, `sbca${Date.now()}`);   // owner_discord_id is VARCHAR(20)
+    const b = await makeProfile(store, `sbcb${Date.now()}`);
+    const m = music.mstore;
+    const req = (n, status) => ({ platform: 'twitch', viewerId: `30${n}`, viewerName: `Viewer${n}`, source: 'search', title: `Clear Song ${n}`, artist: 'Clear Band', url: `https://www.youtube.com/watch?v=clear${String(n).padStart(6, '0')}`, trackKey: `yt:clear${String(n).padStart(6, '0')}`, durationMs: 100_000, status });
+    const playing = await m.insertRequest(a.id, req(1, 'playing'));
+    for (let i = 2; i <= 4; i++) await m.insertRequest(a.id, req(i, 'queued'));
+    await m.insertRequest(a.id, req(5, 'pending'));
+    const played = await m.insertRequest(a.id, req(6, 'played'));
+    const otherQueued = await m.insertRequest(b.id, req(7, 'queued'));
+
+    const r = await music.service.clearQueue(a.id, 'ModJuniper');
+    assert.equal(r.count, 4, 'three queued and one waiting for approval');
+    assert.equal((await m.getRequest(a.id, playing)).status, 'playing', 'the song playing keeps playing');
+    assert.equal((await m.getRequest(a.id, played)).status, 'played');
+    const gone = (await m.history(a.id, { status: 'removed' })).filter((x) => x.title.startsWith('Clear Song'));
+    assert.equal(gone.length, 4, 'rows are kept, marked removed');
+    assert.ok(gone.every((x) => x.reason === 'cleared' && x.decidedBy === 'ModJuniper' && x.finishedAt));
+    assert.equal((await m.getRequest(b.id, otherQueued)).status, 'queued', "another streamer's queue is untouched");
+    assert.equal((await music.service.clearQueue(a.id, 'ModJuniper')).count, 0, 'already empty');
+
+    // The chat command (mods; the automation's role condition decides who may run it).
+    await m.insertRequest(a.id, req(8, 'queued'));
+    await m.insertRequest(a.id, req(9, 'queued'));
+    const profA = await store.getProfile(a.id);
+    assert.equal((await music.commands.run(profA, 'clear_queue', { ev: {}, input: '' })).reply, 'Cleared 2 songs from the queue.');
+    assert.equal((await music.commands.run(profA, 'clear_queue', { ev: {}, input: '' })).reply, 'The queue is already empty.');
+    assert.equal((await m.getRequest(b.id, otherQueued)).status, 'queued');
 });

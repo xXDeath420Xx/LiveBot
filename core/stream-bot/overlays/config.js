@@ -386,7 +386,9 @@ const DEFAULTS = {
     goal: () => ({ ...COMMON, position: 'bottom', width: 720, font: 'system', fontSize: 22, textColor: '#ffffff', barColor: '#b4e04f', plate: 'soft',
         title: 'Follower goal', metric: 'followers', target: 100, showNumbers: true, tiers: [] }),
     counter: () => ({ ...COMMON, position: 'top-left', font: 'system', fontSize: 40, textColor: '#ffffff', accentColor: '#b4e04f', plate: 'none', key: 'deaths', label: 'Deaths' }),
-    nowplaying: () => ({ ...COMMON, showArt: true, showRequester: true, width: 440, titleSize: 16, barColor: '#2fbf71', background: 'panel', showTimes: false }),
+    // showUpNext (2026-12-02): the next songs under the card; off by default so no existing overlay changes by itself
+    nowplaying: () => ({ ...COMMON, showArt: true, showRequester: true, width: 440, titleSize: 16, barColor: '#2fbf71', background: 'panel', showTimes: false,
+        showUpNext: false, upNextCount: 3 }),
     canvas: () => ({ font: 'system', textColor: '#ffffff', fontSize: 56, plate: 'none' }),
     train: () => ({ ...COMMON, position: 'top', width: 720, font: 'system', fontSize: 22, textColor: '#ffffff', accentColor: '#b4e04f', barColor: '#9146ff', plate: 'soft',
         showHype: true, showSubTrain: true, subTrainSec: 60, subTrainMin: 2, hypeTitle: 'Hype train', subTitle: 'Sub train' }),
@@ -696,7 +698,8 @@ export function withDefaults(type, raw, ids = {}, errors = null) {
         case 'nowplaying':
             return { ...cleanBox(r, d), showArt: bool(r.showArt, d.showArt), showRequester: bool(r.showRequester, d.showRequester),
                 width: clampInt(r.width, [240, 1920], d.width), titleSize: clampInt(r.titleSize, [12, 48], d.titleSize), barColor: color(r.barColor, d.barColor),
-                background: pick(r.background, NOWPLAYING_BACKGROUNDS, d.background), showTimes: bool(r.showTimes, d.showTimes) };
+                background: pick(r.background, NOWPLAYING_BACKGROUNDS, d.background), showTimes: bool(r.showTimes, d.showTimes),
+                showUpNext: bool(r.showUpNext, d.showUpNext), upNextCount: clampInt(r.upNextCount, [1, 5], d.upNextCount) };
         case 'canvas':
             return { ...textStyle(r, d) };
         case 'scene':

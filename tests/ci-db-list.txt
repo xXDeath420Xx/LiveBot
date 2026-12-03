@@ -100,6 +100,7 @@ tests/stream-bot-link.test.js
 tests/stream-bot-live-tools.test.js
 tests/stream-bot-music-direct.test.js
 tests/stream-bot-music-prepare.test.js
+tests/stream-bot-music-spotify-db.test.js
 tests/stream-bot-music.test.js
 tests/stream-bot-overlay-widgets.test.js
 tests/stream-bot-overlays-page.test.js

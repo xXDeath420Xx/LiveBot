@@ -37,7 +37,10 @@ function freshState() {
         stream: false, record: false, recordPaused: false, replay: false, vcam: false,
         replaySaves: 0, hotkeys: ['OBSBasic.StartStreaming', 'OBSBasic.Screenshot'], hotkeysPressed: [], screenshots: [],
         profileName: 'Default',
-        profile: { 'Output.Mode': 'Advanced', 'AdvOut.TrackIndex': '1', 'AdvOut.VodTrackEnabled': 'true', 'AdvOut.VodTrackIndex': '2', 'AdvOut.RecTracks': '1' },
+        // Monitoring on its own device (headphones), so the default-device Desktop captures here are no monitoring loop
+        // (vod-safe.js); a test that wants the loop sets Audio.MonitoringDeviceId to '' (default) or the capture's device.
+        profile: { 'Output.Mode': 'Advanced', 'AdvOut.TrackIndex': '1', 'AdvOut.VodTrackEnabled': 'true', 'AdvOut.VodTrackIndex': '2', 'AdvOut.RecTracks': '1',
+            'Audio.MonitoringDeviceId': '{0.0.0.00000000}.{22222222-2222-4222-8222-222222222222}', 'Audio.MonitoringDeviceName': 'Headphones (mock)' },
         profileWrites: [],
         uuidSeq: 0,
     };
