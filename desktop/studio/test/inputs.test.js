@@ -41,6 +41,10 @@ function fakeSpawn(reply) {
 }
 const tick = (ms = 10) => new Promise((r) => setTimeout(r, ms));
 
+// The built Windows binaries (*.exe, *.dll) are kept out of git, so GitHub's runner checks out a
+// tree without them. There these checks skip; on a machine that builds Studio they still run.
+const SOURCE_ONLY = !!process.env.GITHUB_ACTIONS;
+
 test('midi: parse every channel message, note on with velocity 0 is off', () => {
     assert.deepEqual(parseMidi([0x90, 60, 100]), { kind: 'note_on', channel: 1, number: 60, value: 100 });
     assert.deepEqual(parseMidi([0x93, 60, 0]), { kind: 'note_off', channel: 4, number: 60, value: 0 });
@@ -208,7 +212,7 @@ test('input helper source: winmm and xinput only, no network or file writes, bui
     const src = fs.readFileSync(path.join(root, 'src', 'input', 'input-helper.cs'), 'utf8');
     assert.doesNotMatch(src, /System\.Net|HttpClient|WebClient|Socket|File\.Write|StreamWriter|Process\.Start/);
     for (const dll of src.match(/DllImport\("([^"]+)"/g)) assert.match(dll, /winmm\.dll|xinput1_4\.dll/);
-    assert.ok(fs.existsSync(path.join(root, 'src', 'input', 'input-helper.exe')), 'the helper is built');
+    if (!SOURCE_ONLY) assert.ok(fs.existsSync(path.join(root, 'src', 'input', 'input-helper.exe')), 'the helper is built');
     const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
     assert.ok(pkg.build.asarUnpack.includes('src/input/**/*'));
 });

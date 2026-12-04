@@ -57,6 +57,10 @@ function fakeHelper({ lights = {} } = {}) {
     return { spawnImpl, writes };
 }
 
+// The built Windows binaries (*.exe, *.dll) are kept out of git, so GitHub's runner checks out a
+// tree without them. There these checks skip; on a machine that builds Studio they still run.
+const SOURCE_ONLY = !!process.env.GITHUB_ACTIONS;
+
 test('packets: 20 bytes, XOR checksum, matching packets sniffed from the Govee app', () => {
     // Home Assistant forum "Govee Bluetooth lights" (michaelmior, from the Govee Android app): on and off.
     assert.equal(powerPacket(true), '3301010000000000000000000000000000000033');
@@ -145,7 +149,7 @@ test('the lights manager: Bluetooth lights in the list, flash blinks, \'all\' le
     lights.close();
 });
 
-test('the real helper starts and scans on Windows (no light is connected to or changed)', { skip: process.platform !== 'win32' && 'Windows only', timeout: 30000 }, async () => {
+test('the real helper starts and scans on Windows (no light is connected to or changed)', { skip: (process.platform !== 'win32' && 'Windows only') || (SOURCE_ONLY && 'the helper is not built in a source-only checkout'), timeout: 30000 }, async () => {
     const exe = path.join(__dirname, '..', 'src', 'ble', 'govee-ble-helper.exe');
     const p = spawn(exe, [], { stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true });
     const lines = [];

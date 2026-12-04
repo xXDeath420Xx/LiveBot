@@ -92,6 +92,10 @@ function fakeHelper({ devices = [{ address: 'C0FFEE123456', name: 'Galaxy Watch8
 const tick = () => new Promise((r) => setImmediate(r));
 
 // ── parser ──
+// The built Windows binaries (*.exe, *.dll) are kept out of git, so GitHub's runner checks out a
+// tree without them. There these checks skip; on a machine that builds Studio they still run.
+const SOURCE_ONLY = !!process.env.GITHUB_ACTIONS;
+
 test('0x2A37: uint8 and uint16 values, contact, energy and RR intervals', () => {
     assert.deepEqual(parseHeartRate(Buffer.from([0x00, 72])), { bpm: 72, sixteenBit: false, contactSupported: false, contact: null, energy: null, rr: [] });
     assert.equal(parseHeartRate(Buffer.from([0x01, 0x8c, 0x00])).bpm, 140, 'uint16 little endian');
@@ -508,7 +512,7 @@ test('wiring: main process, preload, window, help text, build and packaging', ()
     assert.doesNotMatch(read('src/renderer/app.js'), /innerHTML/);
     const pkg = JSON.parse(read('package.json'));
     assert.ok(pkg.build.asarUnpack.includes('src/ble/**/*'), 'the helper is unpacked next to app.asar');
-    assert.ok(fs.existsSync(path.join(root, 'src/ble/heart-ble-helper.exe')), 'the built helper ships');
+    if (!SOURCE_ONLY) assert.ok(fs.existsSync(path.join(root, 'src/ble/heart-ble-helper.exe')), 'the built helper ships');
     const cs = read('src/ble/heart-ble-helper.cs');
     assert.match(cs, /FromShortId\(0x180D\)/);
     assert.match(cs, /FromShortId\(0x2A37\)/);

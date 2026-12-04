@@ -1019,6 +1019,16 @@ async function deleteAnnouncement(client, channelId, messageId) {
 }
 
 /**
+ * The ended post's text. "VODs not enabled" is only said for Twitch, where getLatestVod actually checked; Kick and
+ * YouTube without a replay just say the stream ended (core/stream-end-vod.js, 2026-12-03).
+ */
+export function streamEndedDescription(platform, vod) {
+    if (vod?.url) return `**[${vod.label || 'Watch the VOD'}](${vod.url})**${vod.title ? `\n${vod.title}` : ''}`;
+    if (String(platform || '').toLowerCase() === 'twitch') return 'This streamer does not have VODs enabled — sorry you missed the stream!';
+    return 'The stream has ended — sorry you missed it!';
+}
+
+/**
  * Edits an announcement to show "stream has ended" with optional VOD link.
  * Used instead of deleting for specific guild/channel combos.
  *
@@ -1059,11 +1069,7 @@ async function editAnnouncementStreamEnded(client, channelId, messageId, usernam
 
         if (existingEmbed?.url) embed.setURL(existingEmbed.url);
 
-        if (vod) {
-            embed.setDescription(`**[Watch the VOD](${vod.url})**\n${vod.title}`);
-        } else {
-            embed.setDescription('This streamer does not have VODs enabled — sorry you missed the stream!');
-        }
+        embed.setDescription(streamEndedDescription(platform, vod));
 
         // The live card has "LIVE" painted into the image, so it must not survive the stream.
         // Replace it with a greyed-out OFFLINE card; if that can't be rendered, drop the image
