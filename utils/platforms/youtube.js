@@ -61,31 +61,156 @@ const KNOWN_VIDEO_MAX_AGE_MS = 24 * 3600_000;
 const liveMemo = new Map();     // channelId -> { at, promise }
 const knownLive = new Map();    // channelId -> { videoId, at }
 
+/*
+ * Which video a channel's /live page is about (2026-12-03). The rendered page also carries the "up next" sidebar, which is
+ * often other channels' 24/7 streams; taking the first /watch?v= in the page posted their title, thumbnail and a start
+ * time months back ("Deep Work Music…" for ForsakenPNAY, "Tranquil Autumn Cafe Jazz…" for TeddGaming1), and the
+ * known-video re-check then kept the streamer "live" on that stream for up to 24 h.
+ */
+const VIDEO_ID = '[a-zA-Z0-9_-]{11}';
+
+/** The page's own video: the canonical watch link, then the player's videoDetails, then og:url; null on a channel page. */
+export function pageVideoId(html) {
+    const s = String(html || '');
+    const m = s.match(new RegExp(`<link rel="canonical" href="https://www\\.youtube\\.com/watch\\?v=(${VIDEO_ID})"`))
+        || s.match(new RegExp(`"videoDetails"\\s*:\\s*\\{\\s*"videoId"\\s*:\\s*"(${VIDEO_ID})"`))
+        || s.match(new RegExp(`<meta property="og:url" content="https://www\\.youtube\\.com/watch\\?v=(${VIDEO_ID})"`));
+    return m ? m[1] : null;
+}
+
+/** The channel (UC…) a page belongs to: canonical /channel/ link, the player's channelId, or the itemprop identifier. */
+export function pageChannelId(html) {
+    const s = String(html || '');
+    const m = s.match(/<link rel="canonical" href="https:\/\/www\.youtube\.com\/channel\/(UC[\w-]{22})"/)
+        || s.match(/"videoDetails"\s*:\s*\{[^{}]*?"channelId"\s*:\s*"(UC[\w-]{22})"/)
+        || s.match(/<meta itemprop="(?:identifier|channelId)" content="(UC[\w-]{22})"/);
+    return m ? m[1] : null;
+}
+
+/** Every distinct watch id in the page, in order (at most `max`). */
+export function pageWatchIds(html, max = 50) {
+    return [...new Set([...String(html || '').matchAll(new RegExp(`/watch\\?v=(${VIDEO_ID})`, 'g'))].map((m) => m[1]))].slice(0, max);
+}
+
+/** videos.list for up to 50 ids (1 quota unit); the items, or null when the API could not answer. */
+async function fetchVideos(ids, { key, fetchImpl }) {
+    if (!key || !ids.length) return null;
+    try {
+        const url = `https://www.googleapis.com/youtube/v3/videos?part=snippet,liveStreamingDetails&id=${ids.map(encodeURIComponent).join(',')}&key=${encodeURIComponent(key)}`;
+        const res = await fetchImpl(url, { signal: AbortSignal.timeout(10_000) });
+        if (!res.ok) return null;
+        return (await res.json())?.items || [];
+    } catch {
+        return null;
+    }
+}
+
+/*
+ * The UC… id behind a handle (channels.list forHandle, 1 quota unit), cached. The rendered /live page cannot be trusted
+ * for it: YouTube's app sets the canonical link to "undefined" and drops the player data once the page is running.
+ * A stored UC… id is used as is. null when the API has no such handle; undefined when it could not answer.
+ */
+const handleToUc = new Map();   // handle (lowercase) -> UC… id
+export async function channelUcFor(handle, { key = process.env.YOUTUBE_API_KEY, fetchImpl = globalThis.fetch, cache = handleToUc } = {}) {
+    const h = String(handle || '').trim().replace(/^@/, '');
+    if (/^UC[\w-]{22}$/.test(h)) return h;
+    if (!h) return null;
+    const hit = cache.get(h.toLowerCase());
+    if (hit) return hit;
+    if (!key) return undefined;
+    try {
+        const url = `https://www.googleapis.com/youtube/v3/channels?part=id&forHandle=${encodeURIComponent('@' + h)}&key=${encodeURIComponent(key)}`;
+        const res = await fetchImpl(url, { signal: AbortSignal.timeout(10_000) });
+        if (!res.ok) return undefined;
+        const id = (await res.json())?.items?.[0]?.id || null;
+        if (id) cache.set(h.toLowerCase(), id);
+        return id;
+    } catch {
+        return undefined;
+    }
+}
+
+const isLiveItem = (item) => item?.snippet?.liveBroadcastContent === 'live' && item.liveStreamingDetails && !item.liveStreamingDetails.actualEndTime;
+
+/** A live-check result from a videos.list item. */
+function liveResultFromItem(channelId, item) {
+    const lsd = item.liveStreamingDetails;
+    const thumbs = item.snippet?.thumbnails || {};
+    const viewers = Number(lsd.concurrentViewers);
+    return {
+        isLive: true, platform: 'youtube', username: channelId, url: `https://www.youtube.com/@${channelId}`,
+        title: item.snippet?.title || null, thumbnailUrl: (thumbs.maxres || thumbs.high || thumbs.medium || thumbs.default)?.url || null,
+        game: null, viewers: Number.isFinite(viewers) ? viewers : 'N/A', profileImageUrl: null,
+        startedAt: lsd.actualStartTime || null, videoId: item.id, source: 'api',
+    };
+}
+
+/**
+ * Confirm a /live page with the Data API. When the page names its own video, that video must be live. Otherwise a live
+ * video in the page counts only when it belongs to the tracked channel (the handle's UC… id, else the page's). A result,
+ * null (not live), or undefined when the API could not answer (no key, error): the caller then decides from the page.
+ */
+export async function confirmLiveFromPage(channelId, html, { key = process.env.YOUTUBE_API_KEY, fetchImpl = globalThis.fetch, cache } = {}) {
+    if (!key) return undefined;
+    const own = pageVideoId(html);
+    let owner = null;
+    if (!own) {
+        owner = await channelUcFor(channelId, { key, fetchImpl, ...(cache ? { cache } : {}) });
+        if (owner === undefined) return undefined;
+        owner = owner || pageChannelId(html);
+        if (!owner) return null;
+    }
+    const ids = own ? [own] : pageWatchIds(html);
+    if (!ids.length) return null;
+    const items = await fetchVideos(ids, { key, fetchImpl });
+    if (!items) return undefined;
+    const hit = items.find((it) => isLiveItem(it) && (own ? it.id === own : it.snippet?.channelId === owner));
+    return hit ? liveResultFromItem(channelId, hit) : null;
+}
+
+/**
+ * The replay of a channel's most recent finished live stream, for the "stream has ended" edit: { url, title, label }
+ * or null. Uploads playlist (newest 10) + videos.list, about 2 quota units (plus the cached handle lookup). Only a
+ * broadcast that has ended counts, and when `startedAt` is known it must have started no earlier than 15 minutes
+ * before it (so an older replay is never passed off as this stream's). Private or removed replays are not in the
+ * playlist, so they give null. Never throws.
+ */
+export async function getLatestLiveReplay(handle, { startedAt = null, key = process.env.YOUTUBE_API_KEY, fetchImpl = globalThis.fetch, now = Date.now(), cache } = {}) {
+    try {
+        if (!key) return null;
+        const uc = await channelUcFor(handle, { key, fetchImpl, ...(cache ? { cache } : {}) });
+        if (!uc) return null;
+        const res = await fetchImpl(`https://www.googleapis.com/youtube/v3/playlistItems?part=contentDetails&maxResults=10&playlistId=UU${uc.slice(2)}&key=${encodeURIComponent(key)}`,
+            { signal: AbortSignal.timeout(10_000) });
+        if (!res.ok) return null;
+        const ids = ((await res.json())?.items || []).map((i) => i?.contentDetails?.videoId).filter(Boolean);
+        const items = await fetchVideos(ids, { key, fetchImpl });
+        if (!items) return null;
+        const startedMs = startedAt ? Date.parse(startedAt) : NaN;
+        const earliest = Number.isFinite(startedMs) ? startedMs - 15 * 60_000 : now - 12 * 3600_000;
+        const ended = items
+            .filter((it) => it.liveStreamingDetails?.actualStartTime && it.liveStreamingDetails.actualEndTime)
+            .filter((it) => Date.parse(it.liveStreamingDetails.actualStartTime) >= earliest)
+            .sort((a, b) => Date.parse(b.liveStreamingDetails.actualStartTime) - Date.parse(a.liveStreamingDetails.actualStartTime));
+        const hit = ended[0];
+        return hit ? { url: `https://www.youtube.com/watch?v=${hit.id}`, title: hit.snippet?.title || null, label: 'Watch the replay' } : null;
+    } catch {
+        return null;
+    }
+}
+
 /** The Data API's view of a video we saw live; a live-check result while it is still live, else null. */
 export async function checkKnownLiveVideo(channelId, { key = process.env.YOUTUBE_API_KEY, fetchImpl = globalThis.fetch, known = knownLive, now = Date.now() } = {}) {
     const k = known.get(channelId);
     if (!k || !key || now - k.at > KNOWN_VIDEO_MAX_AGE_MS) return null;
-    try {
-        const url = `https://www.googleapis.com/youtube/v3/videos?part=snippet,liveStreamingDetails&id=${encodeURIComponent(k.videoId)}&key=${encodeURIComponent(key)}`;
-        const res = await fetchImpl(url, { signal: AbortSignal.timeout(10_000) });
-        if (!res.ok) return null;
-        const item = (await res.json())?.items?.[0];
-        const lsd = item?.liveStreamingDetails;
-        if (!item || item.snippet?.liveBroadcastContent !== 'live' || !lsd || lsd.actualEndTime) {
-            known.delete(channelId);
-            return null;
-        }
-        const thumbs = item.snippet?.thumbnails || {};
-        const viewers = Number(lsd.concurrentViewers);
-        return {
-            isLive: true, platform: 'youtube', username: channelId, url: `https://www.youtube.com/@${channelId}`,
-            title: item.snippet?.title || null, thumbnailUrl: (thumbs.maxres || thumbs.high || thumbs.medium || thumbs.default)?.url || null,
-            game: null, viewers: Number.isFinite(viewers) ? viewers : 'N/A', profileImageUrl: null,
-            startedAt: lsd.actualStartTime || null, videoId: k.videoId, source: 'api',
-        };
-    } catch {
+    const items = await fetchVideos([k.videoId], { key, fetchImpl });
+    if (!items) return null;
+    const item = items[0];
+    if (!isLiveItem(item)) {
+        known.delete(channelId);
         return null;
     }
+    return liveResultFromItem(channelId, { ...item, id: item.id || k.videoId });
 }
 
 async function liveCheck(channelId) {
@@ -190,15 +315,15 @@ async function checkYouTube(channelId) {
             }
         }
 
-        // Fallback: Check HTML for live stream data with additional validation
+        // Fallback: the page stayed on /live. Check HTML for live stream data with additional validation
         const html = await page.content();
         const hasIsLive = html.includes('"isLive":true') || html.includes('"isLiveContent":true');
-        const watchUrlMatch = html.match(/\/watch\?v=([a-zA-Z0-9_-]{11})/);
+        const hasWatchUrl = /\/watch\?v=[a-zA-Z0-9_-]{11}/.test(html);
 
-        logger.info(`[YouTube Check] HTML detection - hasIsLive: ${hasIsLive}, hasWatchUrl: ${!!watchUrlMatch}`);
+        logger.info(`[YouTube Check] HTML detection - hasIsLive: ${hasIsLive}, hasWatchUrl: ${hasWatchUrl}`);
 
         // Additional validation: Check for actual active live stream indicators
-        if (hasIsLive && watchUrlMatch) {
+        if (hasIsLive && hasWatchUrl) {
             // Check for specific indicators that the stream is CURRENTLY live (not just a video of ended stream)
             const hasWatchingNow = html.includes('watching now') || html.includes('viewers watching');
             const hasStartedStreaming = html.includes('Started streaming');
@@ -206,9 +331,26 @@ async function checkYouTube(channelId) {
 
             logger.info(`[YouTube Check] Additional validation - hasWatchingNow: ${hasWatchingNow}, hasStartedStreaming: ${hasStartedStreaming}, hasBadgeLive: ${hasBadgeLive}`);
 
-            // Only consider it live if there are active stream indicators (not just cached HTML)
+            // Only consider it live if there are active stream indicators (not just cached HTML). These markers can come
+            // from the "up next" sidebar too, so which video is live (and whether it is this channel's) is the Data
+            // API's call. Asking only here keeps the cost to the few checks a day that look live (3 of ~6,260 on 2026-12-03).
             if (hasWatchingNow || hasStartedStreaming || hasBadgeLive) {
-                const watchUrl = `https://www.youtube.com${watchUrlMatch[0]}`;
+                const confirmed = await confirmLiveFromPage(channelId, html);
+                if (confirmed) {
+                    logger.info(`[YouTube Check] Channel ${channelId} is LIVE (confirmed by the Data API, video ${confirmed.videoId}): ${confirmed.title}`);
+                    return { ...confirmed, profileImageUrl, startedAt: confirmed.startedAt || parseLiveStartTime(html) };
+                }
+                if (confirmed === null) {
+                    logger.info(`[YouTube Check] Channel ${channelId} is not live (Data API: no live video of this channel on the page)`);
+                    return { ...defaultResponse, profileImageUrl };
+                }
+                // No API answer: only the page's own video may be announced, never a sidebar link.
+                const ownVideoId = pageVideoId(html);
+                if (!ownVideoId) {
+                    logger.info(`[YouTube Check] Channel ${channelId}: page looks live but names no video of its own and the Data API did not answer; not announcing`);
+                    return { ...defaultResponse, profileImageUrl };
+                }
+                const watchUrlMatch = [`/watch?v=${ownVideoId}`, ownVideoId];
                 const handleUrl = `https://www.youtube.com/@${channelId}`;
                 const title = await page.title().then(t => t.replace(' - YouTube', '').trim());
                 const thumbnailUrl = await page.locator('meta[property="og:image"]').getAttribute('content').catch(() => null);

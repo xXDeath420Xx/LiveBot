@@ -318,6 +318,8 @@ tests/mysql2-json-strings.test.js
 tests/utf8mb4-migration.test.js
 tests/integration-fixes-2026-11-22.test.js
 tests/youtube-title-live-channel.test.js
+tests/youtube-live-video-pick.test.js
+tests/stream-end-vod.test.js
 tests/fortnite-news-fallback.test.js
 tests/gemini-client.test.js
 tests/wave-a-defaults.test.js

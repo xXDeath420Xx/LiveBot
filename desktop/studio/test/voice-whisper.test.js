@@ -33,6 +33,10 @@ const OWNER = ["Let's Get Into The Game", "Let's Have a Chat", 'Time for a Break
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'cfs-whisper-'));
 
 // ── matching ──
+// The built Windows binaries (*.exe, *.dll) are kept out of git, so GitHub's runner checks out a
+// tree without them. There these checks skip; on a machine that builds Studio they still run.
+const SOURCE_ONLY = !!process.env.GITHUB_ACTIONS;
+
 test('matching: Whisper spellings of the owner\'s phrases score high, other sentences stay low', () => {
     assert.equal(normalise("  Let's  GET into the game!! "), 'lets get into the game');
     assert.equal(normalise('Uh, pokey check.'), 'pokey check');
@@ -434,7 +438,7 @@ test('0.2.12: the page, settings, main process and packaging', () => {
     assert.equal(pkg.dependencies['onnxruntime-node'], '1.31.1');
     assert.ok(pkg.build.asarUnpack.includes('node_modules/onnxruntime-node/bin/**/*'));
     assert.ok(pkg.build.asarUnpack.includes('src/voice/**/*'));
-    for (const f of ['whisper-server.exe', 'whisper.dll', 'ggml-base.dll', 'ggml-cpu-x64.dll', 'ggml-cpu-haswell.dll', 'msvcp140.dll', 'vcomp140.dll', 'LICENSE.whisper.cpp.txt']) assert.ok(fs.existsSync(path.join(ROOT, 'src', 'voice', 'whisper', f)), f);
+    if (!SOURCE_ONLY) for (const f of ['whisper-server.exe', 'whisper.dll', 'ggml-base.dll', 'ggml-cpu-x64.dll', 'ggml-cpu-haswell.dll', 'msvcp140.dll', 'vcomp140.dll', 'LICENSE.whisper.cpp.txt']) assert.ok(fs.existsSync(path.join(ROOT, 'src', 'voice', 'whisper', f)), f);
     assert.equal(fs.existsSync(path.join(ROOT, 'src', 'voice', 'whisper', 'ggml-cuda.dll')), false, 'the 88 MB graphics card part is downloaded, not bundled');
     assert.ok(fs.existsSync(path.join(ROOT, 'src', 'voice', 'silero_vad.LICENSE.txt')));
     const worklet = fs.readFileSync(path.join(ROOT, 'src', 'renderer', 'voice-worklet.js'), 'utf8');

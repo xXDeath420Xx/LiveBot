@@ -6,6 +6,7 @@ import * as tiktokApi from '../utils/platforms/tiktok.js';
 import * as rumbleApi from '../utils/platforms/rumble.js';
 import logger from '../utils/logger.js';
 import { updateAnnouncement, deleteAnnouncement, editAnnouncementStreamEnded } from '../utils/announcer.js';
+import { getEndedStreamVod } from './stream-end-vod.js';
 import { reportRoleAssignmentFailure } from './role-hierarchy-notifier.js';
 import platformCache from '../utils/platformCache.js';
 import { resolveRoutedChannel } from './live-channel-routing.js';
@@ -359,10 +360,7 @@ async function cleanupUntrackedDiscordMessages(client, { deep = false } = {}) {
                                 const username = match?.[1] || 'Unknown';
                                 const platform = (match?.[2] || 'unknown').toLowerCase();
 
-                                let vod = null;
-                                if (platform === 'twitch') {
-                                    try { vod = await twitchApi.getLatestVod(username); } catch { /* ignore */ }
-                                }
+                                const vod = await getEndedStreamVod(platform, username);
 
                                 const editSuccess = await editAnnouncementStreamEnded(
                                     guildClient, announcement_channel_id, messageId,
@@ -459,10 +457,7 @@ async function cleanupStaleAnnouncementsByAge(client) {
                 let cleanupSuccess = true;
                 if (announcement.edit_on_end) {
                     // edit_on_end: edit to "stream ended" instead of deleting
-                    let vod = null;
-                    if (announcement.platform === 'twitch') {
-                        vod = await twitchApi.getLatestVod(announcement.username);
-                    }
+                    const vod = await getEndedStreamVod(announcement.platform, announcement.username, { startedAt: announcement.stream_started_at });
                     cleanupSuccess = await editAnnouncementStreamEnded(
                         guildClient || client, announcement.channel_id, announcement.message_id,
                         announcement.username, announcement.platform, vod
@@ -1764,10 +1759,7 @@ async function processUniqueStreamer(
 
                                             // Orphaned — clean it up
                                             if (editOnEnd) {
-                                                let vod = null;
-                                                if (streamer.platform === 'twitch') {
-                                                    try { vod = await twitchApi.getLatestVod(streamer.username); } catch { /* ignore */ }
-                                                }
+                                                const vod = await getEndedStreamVod(streamer.platform, streamer.username);
                                                 await editAnnouncementStreamEnded(guildClient, channelId, oldMsgId, streamer.username, streamer.platform, vod);
                                             } else if (deleteOnEnd) {
                                                 await deleteAnnouncement(guildClient, channelId, oldMsgId);
@@ -1915,11 +1907,8 @@ async function processUniqueStreamer(
                                     // Edit announcement to "stream ended" — works regardless of deleteOnEnd
                                     const guildClient = global.botManager ? global.botManager.getClientForGuild(guild.id) : client;
 
-                                    // Fetch VOD for Twitch streamers
-                                    let vod = null;
-                                    if (streamer.platform === 'twitch') {
-                                        vod = await twitchApi.getLatestVod(streamer.username);
-                                    }
+                                    // The replay to link: Twitch VOD, YouTube replay, Kick videos page (never throws)
+                                    const vod = await getEndedStreamVod(streamer.platform, streamer.username, { startedAt: announcementData.startedAt });
 
                                     const editSuccess = await editAnnouncementStreamEnded(
                                         guildClient, channelId, announcementData.messageId,
