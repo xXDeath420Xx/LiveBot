@@ -69,6 +69,7 @@ import replaceBots from './replace-bots.js';
 import taskLists from './task-lists.js';
 import remindersUtilities from './reminders-utilities.js';
 import weatherTimezones from './weather-timezones.js';
+import translation from './translation.js';
 
 /** Docs hub sections (the feature areas on /docs), in page order. */
 export const AREAS = Object.freeze([
@@ -93,7 +94,7 @@ const ORDER = [
     // community
     welcome, orientation, reactionRoles, levels, rolesTools, community, achievements, giveawaysPolls, confessionsQotd,
     // music
-    music, watchTogether, voiceChannels, aiAssistant,
+    music, watchTogether, voiceChannels, aiAssistant, translation,
     // games
     economy, chatGames, collectingGames, critters, greenhouse,
     // tools

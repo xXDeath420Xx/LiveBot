@@ -407,3 +407,17 @@ tests/vault-in-client.test.js
 tests/bot-server-profile.test.js
 tests/bot-profile-route.test.js
 tests/bot-profile-page.test.js
+tests/translate-text.test.js
+tests/translator.test.js
+tests/translate-config.test.js
+tests/feature-config-checks.test.js
+tests/translate-config-store.test.js
+tests/translate-message.test.js
+tests/reaction-translate.test.js
+tests/auto-translate.test.js
+tests/translate-member-commands.test.js
+tests/whisper-multilingual.test.js
+tests/voice-captions-translated.test.js
+tests/translate-voice-speak.test.js
+tests/translate-voice-optouts.test.js
+tests/reader-speech.test.js

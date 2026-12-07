@@ -3,6 +3,7 @@ import { shouldIgnoreGuild } from '../utils/custom-bot-check.js';
 import logger from '../utils/logger.js';
 import { sendLogEmbed } from '../core/log-manager.js';
 import { handleTimeReaction } from '../core/timezone-manager.js';
+import { handleTranslateReaction } from '../core/translate/reaction-translate.js';
 import { updateChallengeProgress } from '../core/daily-challenges-manager.js';
 
 export default {
@@ -22,6 +23,11 @@ export default {
       // 🕰️ on a time we detected — DM the clicker their conversion. Returning here also
       // keeps a bot-provided UI affordance out of the reaction log.
       if (await handleTimeReaction(reaction, user)) return;
+
+      // Flag reaction (🇬🇧 🇩🇪 🇪🇸 ...): translation replies in the background. The event carries on
+      // (challenges, starboard, logging), and a translation problem can never break it.
+      handleTranslateReaction(reaction, user)
+        .catch(err => { try { logger.warn(`[Translate] reaction handler failed: ${err.message}`); } catch { /* logging must never throw */ } });
 
       // Daily challenges: reactions given in a server
       if (reaction.message.guildId) {

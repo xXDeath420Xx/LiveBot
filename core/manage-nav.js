@@ -251,6 +251,7 @@ export const SPEC_OVERRIDES = Object.freeze({
     'tts': 'media',
     'voice-reader': 'media',
     'voice-transcription': 'media',
+    'translation': 'media',
     'cinema': 'media',
     'jellyfin': 'media',
     // replies

@@ -183,7 +183,7 @@ const fcSample = JSON.stringify({
         var type = node.getAttribute('data-type');
         if (type === 'toggle') return node.checked;
         if (type === 'channels' || type === 'roles') return Array.prototype.slice.call(node.selectedOptions).map(function(o) { return o.value; });
-        if (type === 'days') {
+        if (type === 'days' || type === 'checks') {
             // Each child is a <label> whose first element is its checkbox.
             var out = [];
             Array.prototype.forEach.call(node.children, function(lab) { var b = lab.children[0]; if (b && b.checked) out.push(b.value); });
@@ -337,6 +337,17 @@ const fcSample = JSON.stringify({
                 });
                 return group;
             }
+            case 'checks': {
+                delete common['aria-describedby'];
+                var cgroup = el('div', Object.assign({ className: 'fc-days', role: 'group', 'aria-label': f.label }, common));
+                var cpicked = toList(value);
+                (f.options || []).forEach(function(o) {
+                    var cbox = el('input', { type: 'checkbox', id: common.id + '-' + o.value, value: o.value });
+                    cbox.checked = cpicked.indexOf(o.value) !== -1;
+                    cgroup.appendChild(el('label', { className: 'fc-day', 'for': cbox.id }, cbox, o.label));
+                });
+                return cgroup;
+            }
             case 'time': {
                 var tm = el('input', Object.assign({ type: 'time', className: 'form-control', step: 60 }, common));
                 tm.value = value ? String(value).slice(0, 5) : '';
@@ -386,7 +397,7 @@ const fcSample = JSON.stringify({
 
     /** The row label. A unit written in the label stays in its text (screen readers, search) but is hidden visually. */
     function labelNode(f, ctl, unit) {
-        if (f.type === 'days') return el('span', { className: 'cf-row-label', text: f.label });
+        if (f.type === 'days' || f.type === 'checks') return el('span', { className: 'cf-row-label', text: f.label });
         if (!unit || !unit.inLabel) return el('label', { className: 'cf-row-label', 'for': ctl.id, text: f.label });
         var shown = String(f.label).slice(0, String(f.label).length - unit.inLabel.length);
         return el('label', { className: 'cf-row-label', 'for': ctl.id, text: shown }, el('span', { className: 'visually-hidden', text: unit.inLabel }));
@@ -395,7 +406,7 @@ const fcSample = JSON.stringify({
     function fieldRow(f, value, scope) {
         var ctl = control(f, value, scope);
         var unit = unitOf(f);
-        var kind = f.type === 'toggle' ? ' cf-row--switch' : (f.type === 'multiline' || f.type === 'message') ? ' cf-row--stack' : (f.type === 'channels' || f.type === 'roles' || f.type === 'days') ? ' cf-row--wide' : '';
+        var kind = f.type === 'toggle' ? ' cf-row--switch' : (f.type === 'multiline' || f.type === 'message') ? ' cf-row--stack' : (f.type === 'channels' || f.type === 'roles' || f.type === 'days' || f.type === 'checks') ? ' cf-row--wide' : '';
         var text = el('div', { className: 'cf-row-text' },
             labelNode(f, ctl, unit),
             f.wired === false ? el('span', { className: 'cf-pill is-warn', title: 'Saved, but the bot does not act on it yet', text: 'Not yet enforced' }) : null,

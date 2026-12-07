@@ -280,6 +280,7 @@ export const PAGE_HELP = Object.freeze({
     'vc-sounds': { help: 'Plays a random sound clip in busy voice channels now and then, on an interval or schedule you set.' },
     'voice-reader': { help: 'Reads a text channel aloud in a voice channel, for members who are listening rather than reading.' },
     'voice-recording': { help: 'Lets staff record the voice channel they are in. Everyone in the channel is told, and the bot shows that it is recording.' },
+    translation: { help: 'Translates messages between the languages your members speak, with a right-click, a flag reaction, or automatically in channels you choose. Voice captions can be translated too.' },
     'voice-transcription': { help: 'Live captions of what is said in voice, and a written transcript afterwards.' },
     jellyfin: { help: 'Streams a film or episode from your Jellyfin library into a voice channel for a watch party.' },
 

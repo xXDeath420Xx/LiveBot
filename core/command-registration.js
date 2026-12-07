@@ -93,6 +93,9 @@ export const TEXT_ALIASES = Object.freeze({
 export const PRIVATE_TEXT_PATHS = new Set([
     'tools generate password',
     'arcade greenhouse link',   // a link code joins another sign-in to the save
+    'tools translate my-language',   // member translation prefs: confirmations stay private
+    'tools translate opt-out',
+    'tools translate opt-in',
 ]);
 
 // Every path under these commands, too. Self-care (/habit, /tasks, /challenges, /wellness typed as text) answers

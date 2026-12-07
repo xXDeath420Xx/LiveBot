@@ -44,6 +44,7 @@ import { isIgnoredChannel } from '../core/protection-exempt.js';
 import { handleCountdownUrlInMessage } from '../core/holiday-auto-reply.js';
 import { recordNetworkMessage } from '../core/network-intel.js';
 import { scanMessage as scanSecrets } from '../core/secret-scanner.js';
+import { handleAutoTranslate } from '../core/translate/auto-translate.js';
 
 // Fancy channel names (small caps, bold maths letters, lookalikes) are folded to plain ASCII by the
 // shared folder in utils/text-fold.js before the self-promo keyword check.
@@ -232,6 +233,13 @@ export default {
 
       // Prefix command handling — runs before all other message processing
       if (await handlePrefixCommand(message)) return;
+
+      // Auto-translate channels: fire and forget, never changes this event's flow. Prefix commands already
+      // returned above; a leading `/` (pasted slash command) is skipped inside the handler too. If automod
+      // deletes the message below, messageDelete removes the translation reply.
+      if (!message.author?.bot && !message.webhookId && !message.content?.startsWith('/')) {
+        handleAutoTranslate(message).catch((err) => { try { logger.warn(`[Translate] auto-translate failed: ${err?.message}`); } catch { /* never break the event */ } });
+      }
 
       // Modmail staff channels: relay staff replies to the member's DMs (`//` = staff-only note).
       // After the bot / custom-bot-guild checks above, so exactly one client relays each message.

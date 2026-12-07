@@ -13,6 +13,8 @@ import logger from '../../../../utils/logger.js';
 import { FEATURE_SPECS, getSpec } from '../../../../core/feature-config-spec.js';
 import { getConfig, setConfig } from '../../../../core/feature-config.js';
 import { getVoiceInfo, getVoiceOptions } from '../../../../utils/piper-tts.js';
+import { invalidateTranslationConfig } from '../../../../core/translate/config.js';
+import { coerceChecks } from '../../../../core/feature-config-checks.js';
 import { parseDays, normaliseTime, isValidTimeZone } from '../../../../core/qotd-poster.js';
 import { MOUNTS } from '../../../../core/command-mounts.js';
 import { customBotWatchNotice } from '../../../../core/activities/watch/guild-config.js';
@@ -142,6 +144,11 @@ router.put('/:feature', async (req, res) => {
  *   (guildId, before, after) -> Promise<string>
  */
 const AFTER_SAVE = {
+    // Translation: getTranslationConfig caches for 60 s per process; drop it so the change applies at once.
+    translation: async (guildId) => {
+        invalidateTranslationConfig(guildId);
+        return '';
+    },
     // Staff contact: "Contact panel channel" is where the bot posts (and keeps) the contact panel.
     'staff-contact': async (guildId, before, after) => {
         const prev = before?.contact_channel_id ? String(before.contact_channel_id) : null;
@@ -339,6 +346,9 @@ function coerce(field, raw) {
             const info = /^[A-Za-z0-9_-]{1,64}$/.test(id) ? getVoiceInfo(id) : null;
             return info && info.installed !== false ? id : undefined;
         }
+
+        case 'checks':
+            return coerceChecks(field, raw);
 
         case 'days': {
             // Weekdays as full lowercase names in week order, stored as a JSON array.

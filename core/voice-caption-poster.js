@@ -18,6 +18,7 @@
 
 import { escapeMarkdown, PermissionFlagsBits } from 'discord.js';
 import logger from '../utils/logger.js';
+import { captionContent, MAX_CAPTION } from './translate/captions.js';
 
 const WEBHOOK_NAME = 'CertiFried Captions';
 const COMPACT_FLUSH_MS = 1_500;
@@ -68,16 +69,16 @@ export class CaptionPoster {
         this.channel = channel;
         this.client = client;
         this.style = style === 'compact' ? 'compact' : 'webhook';
-        this.queue = [];                 // { name, avatarURL, text }
+        this.queue = [];                 // { name, avatarURL, text, translations }
         this.sending = false;
         this.compactTimer = null;
         this.closed = false;
     }
 
     /** Queue one caption. Never throws. */
-    add({ name, avatarURL, text }) {
+    add({ name, avatarURL, text, translations = [] }) {
         if (this.closed) return;
-        this.queue.push({ name, avatarURL, text });
+        this.queue.push({ name, avatarURL, text, translations });
         if (this.style === 'compact') {
             if (!this.compactTimer) this.compactTimer = setTimeout(() => this.pump(), COMPACT_FLUSH_MS);
         } else {
@@ -99,7 +100,7 @@ export class CaptionPoster {
         const blocks = [];
         let current = '';
         for (const item of items) {
-            const line = `**${escapeMarkdown(item.name)}:** ${escapeMarkdown(item.text)}`.slice(0, MAX_CONTENT);
+            const line = `**${escapeMarkdown(item.name)}:** ${captionContent(item)}`.slice(0, MAX_CONTENT);
             if (current && current.length + line.length + 1 > MAX_CONTENT) {
                 blocks.push(current);
                 current = '';
@@ -125,7 +126,7 @@ export class CaptionPoster {
         }
         try {
             await hook.send({
-                content: escapeMarkdown(item.text).slice(0, MAX_CONTENT),
+                content: captionContent(item).slice(0, MAX_CAPTION),
                 username: webhookUsername(item.name),
                 avatarURL: item.avatarURL || undefined,
                 allowedMentions: { parse: [] },
@@ -158,7 +159,9 @@ export class CaptionPoster {
                 }
                 // Merge consecutive phrases from the same speaker into one post.
                 const item = this.queue.shift();
+                // Translated phrases stay separate so each keeps its own sub-lines.
                 while (this.queue.length && this.queue[0].name === item.name
+                    && !item.translations?.length && !this.queue[0].translations?.length
                     && item.text.length + this.queue[0].text.length < MAX_CONTENT - 2) {
                     item.text += ` ${this.queue.shift().text}`;
                 }

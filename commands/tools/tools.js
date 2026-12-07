@@ -4,6 +4,7 @@ import * as convertHandlers from './tools-convert-handler.js';
 import * as colorHandlers from './tools-color-handler.js';
 import * as qrHandlers from './tools-qr-handler.js';
 import * as translateHandlers from './tools-translate-handler.js';
+import * as translatePrefs from './tools-translate-prefs.js';
 import * as codeHandlers from './tools-code-handler.js';
 import * as ttsHandlers from './tools-tts-handler.js';
 import { themeColor } from '../../core/guild-theme.js';
@@ -331,6 +332,22 @@ export default {
                             opt.setName('text').setDescription('Text to detect language').setRequired(true)
                         )
                 )
+                .addSubcommand(sub =>
+                    sub.setName('my-language')
+                        .setDescription('Choose the language translations are shown to you in')
+                        .addStringOption(opt =>
+                            opt.setName('language').setDescription('Any of 50 languages by name or code, e.g. French, Deutsch, pt-BR, or "auto"').setRequired(true)
+                                .setMaxLength(40)
+                        )
+                )
+                .addSubcommand(sub =>
+                    sub.setName('opt-out')
+                        .setDescription('Stop your messages being translated or read aloud')
+                )
+                .addSubcommand(sub =>
+                    sub.setName('opt-in')
+                        .setDescription('Let your messages be translated again')
+                )
         )
 
         // ── Code group (from old code.js) ──
@@ -585,6 +602,9 @@ export default {
                     switch (subcommand) {
                         case 'text': return await translateHandlers.handleTranslateText(interaction);
                         case 'detect': return await translateHandlers.handleTranslateDetect(interaction);
+                        case 'my-language': return await translatePrefs.handleMyLanguage(interaction);
+                        case 'opt-out': return await translatePrefs.handleOptOut(interaction);
+                        case 'opt-in': return await translatePrefs.handleOptIn(interaction);
                     }
                     break;
 
