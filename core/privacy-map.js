@@ -178,6 +178,7 @@ export const TABLE_MAP = Object.freeze({
     vault_members: K(['user_id'], 'services_you_run'),
     vault_uploads: K(['owner_id'], 'services_you_run'),
     voice_channel_guards: K(['allowed_user_id', 'allowed_user_ids'], 'server_config'),
+    translation_user_prefs: K(['user_id'], 'privacy_records'),
     voice_transcription_optouts: K(['user_id'], 'privacy_records'),
     windrose_users: K(['discord_id'], 'services_you_run'),
     word_game_sessions: K(['host_user_id'], 'others_content'),

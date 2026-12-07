@@ -49,6 +49,7 @@
  */
 import { LANGUAGES as EVIL_INSULT_LANGUAGES } from './evil-insults.js';
 import { jellyfinLibraryOptions } from './activities/watch/library-options.js';
+import { LANGS, LANGUAGE_META, voiceLangs } from './translate/langs.js';
 
 /**
  * @typedef {Object} Field
@@ -680,6 +681,35 @@ export const FEATURE_SPECS = {
             { key: 'max_length', label: 'Maximum characters read', type: 'number', min: 40, max: 1000, default: 600,
               hint: 'Longer messages stop at the end of a sentence, never mid-word.' },
             { key: 'allowed_roles', label: 'Only read these roles', type: 'roles', hint: 'Leave empty to read everyone.' },
+        ],
+    },
+
+    'translation': {
+        label: 'Translation',
+        category: 'Community',
+        icon: 'fa-language',
+        colour: 'blue',
+        blurb: 'Translate messages and voice captions between your members\' languages',
+        commands: ['Right-click a message → Apps → Translate', '/tools translate my-language', '/tools translate opt-out'],
+        note: 'Text is translated by CertiFried\'s own translator on this server; only if it is down does it go to Google Translate. Voice audio never leaves the server. Members can opt out with /tools translate opt-out.',
+        storage: { kind: 'table', table: 'translation_config', key: 'guild_id' },
+        fields: [
+            { key: 'enabled', label: 'Turn on translation features', type: 'toggle', default: 0,
+              hint: 'Right-click Translate works without this.' },
+            { key: 'languages', label: 'Languages your members use', type: 'checks',
+              options: LANGS.map((code) => ({ value: code, label: LANGUAGE_META[code].label })),
+              hint: 'Pick at least two; with fewer, English, German and Spanish are used. Auto-translate replies into at most 5 of these (in the order of this list), and a flag reaction needs a language that has a flag.' },
+            { key: 'reactions', label: 'Translate when someone reacts with a flag', type: 'toggle', default: 1 },
+            { key: 'reaction_delete_after_min', label: 'Remove flag translations after (minutes)', type: 'number', min: 0, max: 1440, default: 10,
+              hint: '0 keeps them.' },
+            { key: 'auto_channels', label: 'Translate every message in these channels', type: 'channels' },
+            { key: 'voice_captions', label: 'Translate voice captions', type: 'toggle', default: 0,
+              hint: 'Needs /voice transcribe. Each caption is translated into at most 5 of the server languages (the first 5 in the list above, the read-aloud language always included).' },
+            { key: 'voice_speak', label: 'Read translated captions aloud', type: 'toggle', default: 0 },
+            { key: 'voice_speak_language', label: 'Language to read aloud in', type: 'select', default: 'en',
+              options: voiceLangs().map((code) => ({ value: code, label: LANGUAGE_META[code].label })),
+              hint: 'Only languages that have a voice are listed.',
+              showIf: { voice_speak: true } },
         ],
     },
 

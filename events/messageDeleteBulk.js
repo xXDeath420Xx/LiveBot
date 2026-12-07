@@ -9,10 +9,18 @@ import { renderEmbedSummary, summarizeEmbeds } from '../utils/embed-summary.js';
 import { themeColor } from '../core/guild-theme.js';
 import { getEvidenceConfig, preserveBulkDeletedAttachments } from '../core/evidence-capture.js';
 import { redactSecrets } from '../core/secret-scan-logic.js';
+import { handleAutoTranslateDelete } from '../core/translate/auto-translate.js';
 
 export default {
   name: Events.MessageBulkDelete,
   async execute(messages, channel) {
+    // Auto-translate: purged source messages take their translation replies with them (fire and forget, never
+    // changes this event's flow).
+    try {
+      for (const message of messages.values()) {
+        handleAutoTranslateDelete(message).catch((err) => { try { logger.warn(`[Translate] auto-translate bulk delete failed: ${err?.message}`); } catch { /* never break the event */ } });
+      }
+    } catch { /* never break the event */ }
     try {
       if (!channel.guild) return;
       // Same rule as messageCreate / messageDelete: a custom bot logs its own guilds.

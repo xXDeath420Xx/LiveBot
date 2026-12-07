@@ -313,9 +313,9 @@ test('generated pages: the renderer keeps fc-f-<key> controls, data-key/data-typ
             const ctl = document.getElementById(`fc-f-${f.key}`);
             assert.ok(ctl, `${key}: #fc-f-${f.key}`);
             assert.equal(ctl.getAttribute('data-key'), f.key, `${key}.${f.key}: data-key`);
-            const want = ['toggle', 'number', 'select', 'color', 'channel', 'role', 'channels', 'roles', 'multiline', 'message', 'voice', 'days', 'time', 'timezone'].includes(f.type) ? f.type : 'text';
+            const want = ['toggle', 'number', 'select', 'color', 'channel', 'role', 'channels', 'roles', 'multiline', 'message', 'voice', 'days', 'checks', 'time', 'timezone'].includes(f.type) ? f.type : 'text';
             assert.equal(ctl.getAttribute('data-type'), want, `${key}.${f.key}: data-type`);
-            const tag = { toggle: 'INPUT', number: 'INPUT', color: 'INPUT', select: 'SELECT', channel: 'SELECT', role: 'SELECT', channels: 'SELECT', roles: 'SELECT', multiline: 'TEXTAREA', message: 'TEXTAREA', voice: 'SELECT', days: 'DIV', timezone: 'SELECT' }[f.type] || 'INPUT';
+            const tag = { toggle: 'INPUT', number: 'INPUT', color: 'INPUT', select: 'SELECT', channel: 'SELECT', role: 'SELECT', channels: 'SELECT', roles: 'SELECT', multiline: 'TEXTAREA', message: 'TEXTAREA', voice: 'SELECT', days: 'DIV', checks: 'DIV', timezone: 'SELECT' }[f.type] || 'INPUT';
             assert.equal(ctl.tagName, tag, `${key}.${f.key}: control`);
             if (f.type === 'toggle') assert.equal(ctl.type, 'checkbox');
             if (f.type === 'channels' || f.type === 'roles') assert.equal(ctl.multiple, true);
@@ -323,6 +323,10 @@ test('generated pages: the renderer keeps fc-f-<key> controls, data-key/data-typ
                 // A checkbox group: named by aria-label, each day box labelled by its own <label>.
                 assert.equal(ctl.getAttribute('aria-label'), f.label, `${key}.${f.key}: group named "${f.label}"`);
                 assert.equal(ctl.children.length, 7, `${key}.${f.key}: seven days`);
+            } else if (f.type === 'checks') {
+                // A checkbox group like days: named by aria-label, one labelled box per option.
+                assert.equal(ctl.getAttribute('aria-label'), f.label, `${key}.${f.key}: group named "${f.label}"`);
+                assert.equal(ctl.children.length, f.options.length, `${key}.${f.key}: one box per option`);
             } else {
                 const label = labels.find((l) => l.getAttribute('for') === `fc-f-${f.key}`);
                 assert.ok(label && label.textContent === f.label, `${key}.${f.key}: labelled "${f.label}"`);
@@ -363,7 +367,7 @@ test('generated pages: the renderer keeps fc-f-<key> controls, data-key/data-typ
         assert.deepEqual(Object.keys(body).sort(), spec.fields.map((f) => f.key).sort(), `${key}: payload keys`);
         for (const f of spec.fields) {
             if (f.type === 'toggle') assert.equal(typeof body[f.key], 'boolean', `${key}.${f.key}: boolean`);
-            else if (f.type === 'channels' || f.type === 'roles' || f.type === 'days') assert.ok(Array.isArray(body[f.key]), `${key}.${f.key}: array`);
+            else if (f.type === 'channels' || f.type === 'roles' || f.type === 'days' || f.type === 'checks') assert.ok(Array.isArray(body[f.key]), `${key}.${f.key}: array`);
             else assert.equal(typeof body[f.key], 'string', `${key}.${f.key}: string`);
         }
         assert.equal(document.getElementById('fc-status').textContent, 'Saved', `${key}: status after save`);

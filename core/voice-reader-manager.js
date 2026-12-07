@@ -203,6 +203,12 @@ async function spokenNameFor(message) {
         || 'Someone';
 }
 
+// The connection/render/play primitives, looked up through one object so tests can swap them.
+const speechDeps = { renderAudio, playOnce, acquireVoice, getGuildConnection, isConnectionBusy };
+export function _setSpeechDepsForTests(over) { Object.assign(speechDeps, over); }
+/** Tests: drop every guild's queue and state. */
+export function _resetReaderForTests() { guildState.clear(); }
+
 function stateFor(guildId) {
     let s = guildState.get(guildId);
     if (!s) {
@@ -299,8 +305,8 @@ async function drain(guildId) {
     try {
         while (state.queue.length) {
             const item = state.queue.shift();
-            await speakItem(state, item).catch(err =>
-                logger.warn(`[VoiceReader] Could not read message ${item.message.id} in ${guildId}: ${err.message}`));
+            await (item.run ? item.run(state) : speakItem(state, item)).catch(err =>
+                logger.warn(`[VoiceReader] Could not read ${item.message ? `message ${item.message.id}` : 'spoken text'} in ${guildId}: ${err.message}`));
         }
     } finally {
         state.busy = false;
@@ -376,33 +382,13 @@ async function speakItem(state, { message, target, config, chunks }) {
         // They may have opted out while this was waiting in the queue.
         if (isOptedOut(message.author.id)) return;
 
-        const guildId = message.guild.id;
-        const existing = getGuildConnection(message.client, guildId);
-        if (existing && isConnectionBusy(existing, state.player)) return;   // music is playing — stay quiet
-
-        const transcribing = getTranscriptionSession(guildId);
-        clearTimeout(state.idleTimer);
-        const { connection, created } = await acquireVoice(message.client, target, {
-            // Never deafen a connection the transcriber is listening on.
-            selfDeaf: !transcribing,
-            // Don't drag the bot out of a room that is being transcribed.
-            allowMove: !transcribing,
-        });
-        if (created) state.ownsConnection = true;
-        if (isConnectionBusy(connection, state.player)) return;
-
         const react = truthy(config.reactions);
-        if (react) await message.react(REACT_SPEAKING).catch(() => {});
-        // Sentence by sentence: the next one is usually ready before this one ends.
-        let outcome = 'finished';
-        while (wavPath) {
-            outcome = await playOnce(state, connection, wavPath);
-            unlinkQuietly(wavPath);
-            wavPath = null;
-            if (outcome !== 'finished') break;
-            const next = await reader.next();
-            if (!next.done) wavPath = next.value;
-        }
+        const first = wavPath;
+        wavPath = null;   // from here joinAndPlay owns the file
+        const outcome = await joinAndPlay(state, message.client, target, message.guild.id, reader, first, {
+            onPlaying: async () => { if (react) await message.react(REACT_SPEAKING).catch(() => {}); },
+        });
+        if (outcome === null) return;
         if (react) {
             await message.reactions.cache.get(REACT_SPEAKING)?.users.remove(message.client.user.id).catch(() => {});
             // 🙊 only when it was read to the end — a skip or music cutting in leaves no "done" mark.
@@ -413,6 +399,100 @@ async function speakItem(state, { message, target, config, chunks }) {
         // Sentences not read (skipped, interrupted, or still being made) are deleted as they land.
         chunks.discard(unlinkQuietly);
         scheduleIdleLeave(message.client, message.guild.id, state);
+    }
+}
+
+/** True while music (or anything else) owns the guild's voice connection, so speech must stay quiet. */
+export function isMusicBusy(guild) {
+    const existing = speechDeps.getGuildConnection(guild.client, guild.id);
+    return !!(existing && speechDeps.isConnectionBusy(existing, stateFor(guild.id).player));
+}
+
+/** Items the reader still has to say in this guild: the one being spoken plus those waiting. */
+export function pendingSpeech(guild) {
+    const state = guildState.get(guild.id);
+    return state ? state.queue.length + (state.busy ? 1 : 0) : 0;
+}
+
+/**
+ * Say `text` in `voice` in the voice channel `channel`, through the reader's own per-guild queue,
+ * connection sharing and player, so it never overlaps a read chat message and yields to music.
+ * Resolves true when it was played to the end, false when skipped, interrupted or not possible.
+ */
+export function speakTextInVoice({ client, guild, channel, text, voice, authorId = null }) {
+    const state = stateFor(guild.id);
+    if (state.queue.length >= MAX_QUEUE) return Promise.resolve(false);
+    return new Promise((resolve) => {
+        const chunks = speechDeps.renderAudio(text, voice);
+        state.queue.push({
+            chunks,
+            cancel: () => resolve(false),
+            run: async (st) => {
+                try { resolve(await speakText(st, { client, guild, channel, chunks, authorId })); }
+                catch (err) { resolve(false); throw err; }
+            },
+        });
+        drain(guild.id);
+    });
+}
+
+/** Reads a spoken item (not a chat message). True when it was played to the end. */
+async function speakText(state, { client, guild, channel, chunks, authorId }) {
+    const reader = chunks[Symbol.asyncIterator]();
+    let first = null;
+    try {
+        const r = await reader.next();
+        first = r.done ? null : r.value;
+        if (!first) return false;
+        // They may have opted out while this was waiting in the queue.
+        if (authorId && isOptedOut(authorId)) return false;
+        const file = first;
+        first = null;
+        return (await joinAndPlay(state, client, channel, guild.id, reader, file)) === 'finished';
+    } finally {
+        if (first) unlinkQuietly(first);
+        chunks.discard(unlinkQuietly);
+        scheduleIdleLeave(client, guild.id, state);
+    }
+}
+
+/**
+ * The reader's shared join-and-play path: stay quiet when music is playing, join (or share) the voice
+ * connection, then play the WAV chunks one after another. Returns 'finished' / 'interrupted', or null
+ * when nothing was played. Owns (and deletes) every file it is handed or pulls from `reader`.
+ * `onPlaying` runs once the connection is ours, just before the first chunk plays.
+ */
+async function joinAndPlay(state, client, target, guildId, reader, firstWav, { onPlaying } = {}) {
+    let wavPath = firstWav;
+    try {
+        const existing = speechDeps.getGuildConnection(client, guildId);
+        if (existing && speechDeps.isConnectionBusy(existing, state.player)) return null;   // music is playing — stay quiet
+
+        const transcribing = getTranscriptionSession(guildId);
+        clearTimeout(state.idleTimer);
+        const { connection, created } = await speechDeps.acquireVoice(client, target, {
+            // Never deafen a connection the transcriber is listening on.
+            selfDeaf: !transcribing,
+            // Don't drag the bot out of a room that is being transcribed.
+            allowMove: !transcribing,
+        });
+        if (created) state.ownsConnection = true;
+        if (speechDeps.isConnectionBusy(connection, state.player)) return null;
+
+        await onPlaying?.();
+        // Sentence by sentence: the next one is usually ready before this one ends.
+        let outcome = 'finished';
+        while (wavPath) {
+            outcome = await speechDeps.playOnce(state, connection, wavPath);
+            unlinkQuietly(wavPath);
+            wavPath = null;
+            if (outcome !== 'finished') break;
+            const next = await reader.next();
+            if (!next.done) wavPath = next.value;
+        }
+        return outcome;
+    } finally {
+        if (wavPath) unlinkQuietly(wavPath);
     }
 }
 
@@ -500,7 +580,7 @@ export function skipReader(guildId) {
     const state = guildState.get(guildId);
     if (!state) return false;
     // Queued items were already synthesised (or are being); drop their files as they land.
-    for (const item of state.queue.splice(0)) item.chunks.discard(unlinkQuietly);
+    for (const item of state.queue.splice(0)) { item.chunks.discard(unlinkQuietly); item.cancel?.(); }
     state.interrupted = true;
     state.player?.stop(true);
     return true;

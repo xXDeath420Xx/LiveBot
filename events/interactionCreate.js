@@ -560,6 +560,12 @@ export default {
         return;
       }
 
+      // Right-click Translate: language buttons (translate:<messageId>:<lang>).
+      if (interaction.customId?.startsWith("translate:")) {
+        const { handleTranslateButton } = await import("../commands/context/translate-message.js");
+        if (await handleTranslateButton(interaction)) return;
+      }
+
       // Check pre-loaded handler registry first (eliminates dynamic imports)
       const registryHandler = getButtonHandler(interaction.customId);
       if (registryHandler) {

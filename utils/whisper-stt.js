@@ -1,9 +1,10 @@
 /*
  * Speech-to-text against the local whisper.cpp servers (ecosystem.whisper.config.cjs).
  *
- * Audio never leaves this machine. Two servers, chosen per guild:
+ * Audio never leaves this machine. Three servers, chosen per guild:
  *   fast      base.en on 127.0.0.1:8178 — ~1s for a 6s phrase; the default, keeps captions live
  *   accurate  small.en on 127.0.0.1:8179 — ~3s for a 6s phrase; better with names and slang
+ *   multilingual  small (multilingual) on 127.0.0.1:8180 — detects the spoken language; used for translated captions
  *
  * Whisper is trained on subtitled video, so given near-silence or noise it confidently "hears"
  * subtitle boilerplate ("Thank you.", "[BLANK_AUDIO]", "Thanks for watching!"). Those are
@@ -15,6 +16,7 @@ import logger from './logger.js';
 const SERVERS = {
     fast: process.env.WHISPER_FAST_URL || 'http://127.0.0.1:8178/inference',
     accurate: process.env.WHISPER_ACCURATE_URL || 'http://127.0.0.1:8179/inference',
+    multilingual: process.env.WHISPER_MULTI_URL || 'http://127.0.0.1:8180/inference',
 };
 
 // Per server, how many requests may run at once. whisper-server processes one at a time anyway;
@@ -23,7 +25,9 @@ const MAX_CONCURRENT = 1;
 const MAX_QUEUED = 30;
 const REQUEST_TIMEOUT_MS = 30_000;
 
-const queues = { fast: { active: 0, waiting: [] }, accurate: { active: 0, waiting: [] } };
+const queues = { fast: { active: 0, waiting: [] }, accurate: { active: 0, waiting: [] }, multilingual: { active: 0, waiting: [] } };
+
+const modelKey = model => (model === 'accurate' || model === 'multilingual' ? model : 'fast');
 
 const HALLUCINATIONS = [
     /^\[.*\]$/,                       // [BLANK_AUDIO], [MUSIC], [ Silence ]
@@ -122,30 +126,49 @@ async function runQueued(model, task) {
 }
 
 /**
- * Transcribe 16 kHz mono s16le PCM.
+ * Transcribe 16 kHz mono s16le PCM and report the spoken language.
  * @param {Buffer} pcm
- * @param {'fast'|'accurate'} model
- * @returns {Promise<string>} cleaned text, '' when nothing real was said
+ * @param {'fast'|'accurate'|'multilingual'} model
+ * @param {{ language?: string, fetchImpl?: typeof fetch }} [opts]
+ *   language: multilingual only — 'auto' to detect, or a code ('de', 'es') to pin it, which beats
+ *   misdetection of short phrases. fast/accurate are English-only and ignore it.
+ * @returns {Promise<{ text: string, language: string|null }>} text '' when nothing real was said;
+ *   language is the pinned code when one was passed, null for 'auto' (multilingual), 'en' for fast/accurate.
  */
-export async function transcribePcm(pcm, model = 'fast') {
-    const key = model === 'accurate' ? 'accurate' : 'fast';
+export async function transcribePcmDetailed(pcm, model = 'fast', { language = 'auto', fetchImpl = fetch } = {}) {
+    const key = modelKey(model);
+    const multi = key === 'multilingual';
     return runQueued(key, async () => {
         const form = new FormData();
         form.append('file', new Blob([wavFromPcm16kMono(pcm)], { type: 'audio/wav' }), 'speech.wav');
         form.append('response_format', 'json');
         form.append('temperature', '0');
+        if (multi) form.append('language', language || 'auto');
 
-        const res = await fetch(SERVERS[key], { method: 'POST', body: form, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
+        const res = await fetchImpl(SERVERS[key], { method: 'POST', body: form, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
         if (!res.ok) throw new Error(`Whisper (${key}) HTTP ${res.status}`);
         const body = await res.json();
         const text = String(body?.text || '').replace(/\s+/g, ' ').trim();
-        return isHallucination(text) ? '' : text;
+        // plain json does not name the detected language (verbose_json does, but its word timestamps
+        // cost ~5 s a phrase), so 'auto' reports null and the caller detects it from the text.
+        const spoken = multi ? (language && language !== 'auto' ? language : null) : 'en';
+        return { text: isHallucination(text) ? '' : text, language: spoken };
     });
+}
+
+/**
+ * Transcribe 16 kHz mono s16le PCM.
+ * @param {Buffer} pcm
+ * @param {'fast'|'accurate'|'multilingual'} model
+ * @returns {Promise<string>} cleaned text, '' when nothing real was said
+ */
+export async function transcribePcm(pcm, model = 'fast') {
+    return (await transcribePcmDetailed(pcm, model)).text;
 }
 
 /** Is the server for this model answering? Used by /voice transcribe status and before starting. */
 export async function whisperAvailable(model = 'fast') {
-    const url = SERVERS[model === 'accurate' ? 'accurate' : 'fast'].replace(/\/inference$/, '/');
+    const url = SERVERS[modelKey(model)].replace(/\/inference$/, '/');
     try {
         const res = await fetch(url, { signal: AbortSignal.timeout(2000) });
         return res.ok;
@@ -155,4 +178,4 @@ export async function whisperAvailable(model = 'fast') {
     }
 }
 
-export default { transcribePcm, whisperAvailable, downmixTo16kMono, rmsLevel, isHallucination, isFiller };
+export default { transcribePcm, transcribePcmDetailed, whisperAvailable, downmixTo16kMono, rmsLevel, isHallucination, isFiller };

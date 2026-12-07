@@ -147,3 +147,11 @@ test('the /privacy delete prompt shows every kept category in whole lines under 
     for (const f of fields) assert.ok(f.value.length <= 1024);
     assert.equal(fields.map((f) => f.value).join('\n').split('\n').length, KEPT_CATEGORIES.length, 'no category cut');
 });
+
+// ---- translation opt-out is a privacy record: /privacy delete keeps it, so the opt-out survives ----
+test('translation_user_prefs is kept as a privacy record (the opt-out must survive /privacy delete)', () => {
+    assert.equal(TABLE_MAP.translation_user_prefs.action, 'keep');
+    assert.equal(TABLE_MAP.translation_user_prefs.kept, 'privacy_records');
+    assert.deepEqual(TABLE_MAP.translation_user_prefs.columns, ['user_id']);
+    assert.equal(TABLE_MAP.voice_transcription_optouts.kept, TABLE_MAP.translation_user_prefs.kept);
+});

@@ -19,10 +19,13 @@ import { isMessageLoggingOptedOut } from '../core/privacy-settings.js';
 import { checkMessage as checkWordFilter } from '../core/word-filter.js';
 import { scanMessage as scanSecrets } from '../core/secret-scanner.js';
 import { containsSecret } from '../core/secret-scan-logic.js';
+import { handleAutoTranslateEdit } from '../core/translate/auto-translate.js';
 
 export default {
   name: Events.MessageUpdate,
   async execute(oldMessage, newMessage) {
+    // Auto-translate: keep the translation reply in step with the edit (fire and forget, handles partials itself).
+    handleAutoTranslateEdit(oldMessage, newMessage).catch((err) => { try { logger.warn(`[Translate] auto-translate edit failed: ${err?.message}`); } catch { /* never break the event */ } });
     try {
       // Deliberately NOT fetching a partial oldMessage: it is a detached clone, so
       // fetch() patches the cached (already-updated) message and leaves the clone
