@@ -79,7 +79,7 @@ export function parseStreamElements(obj, { platform = 'twitch' } = {}) {
         if (c.enabledOnline === false || c.enabledOffline === false) notes.push(`It only answered while ${c.enabledOnline === false ? 'offline' : 'live'} in StreamElements; here it answers at any time`);
         const e = commandEntry({
             sourceId: c._id || c.command, name: c.command, aliases: list(c.aliases), reply: c.reply, enabled: c.enabled !== false, roles: r.roles,
-            cooldown: { global: num(c.cooldown?.global, 0), user: num(c.cooldown?.user, 0) }, uses: c.count ?? null, notes, gaps, translate: translateStreamElements,
+            cooldown: { global: num(c.cooldown?.global, 0), user: num(c.cooldown?.user, 0) }, uses: c.count ?? null, notes, gaps, translate: translateStreamElements, updatedAt: c.updatedAt,
         });
         if (!e) { bundle.dropped.push({ category: 'commands', name: str(c.command, 100), reason: 'Its name has a space or is empty, so it cannot be a chat command' }); continue; }
         bundle.commands.push(e.entry);

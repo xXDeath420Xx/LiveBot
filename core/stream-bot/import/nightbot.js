@@ -44,7 +44,7 @@ export function parseNightbot(obj) {
         if (c.alias) notes.push(`In Nightbot it also ran ${str(c.alias, 60)}; that link was not kept`);
         const e = commandEntry({
             sourceId: c._id || c.name, name: c.name, reply: c.message, enabled: true, roles, cooldown: { global: num(c.coolDown, 0) },
-            uses: c.count ?? null, notes, translate: translateNightbot,
+            uses: c.count ?? null, notes, translate: translateNightbot, updatedAt: c.updatedAt,
         });
         if (!e) { bundle.dropped.push({ category: 'commands', name: str(c.name, 100), reason: 'Its name has a space or is empty, so it cannot be a chat command' }); continue; }
         bundle.commands.push(e.entry);

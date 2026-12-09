@@ -8,7 +8,49 @@
 // We never persist access tokens — only the user's refresh token, encrypted at rest
 // (utils/encryption.js). See migration 136 / dashboard/routes/sprites.js.
 import crypto from 'node:crypto';
+import { execFile } from 'node:child_process';
 import logger from '../utils/logger.js';
+
+// ── Account-service edge transport (curl) ────────────────────────────────────
+// 2026-12-08: Epic's Akamai edge in front of account-public-service-prod began
+// returning an empty/HTML "403 Forbidden" to Node's undici TLS fingerprint on
+// EVERY oauth/token + sessions call (so all background syncs froze ~09:00 UTC),
+// while curl from the same box, IP and creds returns 200. The block is scoped to
+// this ONE host — the catalog/magpie/athena game-backend hosts still accept
+// native fetch — so we route ONLY account-service calls through curl, whose
+// ClientHello the edge accepts. Keep the fetch-shaped return so call sites are
+// unchanged. Secrets (Basic/bearer headers, device secret, tokens) go in via a
+// curl `--config -` file on stdin, never argv (no `ps` exposure). If Epic later
+// drops the block this stays correct; if it blocks curl too we revisit.
+const EDGE_STATUS_MARK = '\nEDGE_STATUS:';
+function edgeFetch(url, { method = 'GET', headers = {}, body } = {}) {
+  return new Promise((resolve, reject) => {
+    const esc = (s) => String(s).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+    let cfg = `url = "${esc(url)}"\nrequest = "${method}"\n`;
+    for (const [k, v] of Object.entries(headers)) cfg += `header = "${esc(k)}: ${esc(v)}"\n`;
+    if (body != null) cfg += `data-binary = "${esc(body)}"\n`;
+    const child = execFile(
+      'curl',
+      ['-sS', '--max-time', '30', '-w', EDGE_STATUS_MARK + '%{http_code}', '--config', '-'],
+      { maxBuffer: 16 * 1024 * 1024, timeout: 35000 },
+      (err, stdout, stderr) => {
+        if (err && !stdout) return reject(new Error(`edge transport (curl) failed: ${err.message} ${stderr || ''}`.trim()));
+        const i = stdout.lastIndexOf(EDGE_STATUS_MARK);
+        const status = i >= 0 ? parseInt(stdout.slice(i + EDGE_STATUS_MARK.length), 10) : 0;
+        const text = i >= 0 ? stdout.slice(0, i) : stdout;
+        resolve({
+          ok: status >= 200 && status < 300,
+          status,
+          statusText: '',
+          text: () => Promise.resolve(text),
+          json: () => Promise.resolve(text ? JSON.parse(text) : {}),
+        });
+      },
+    );
+    child.stdin.on('error', () => {});
+    child.stdin.end(cfg);
+  });
+}
 
 // fortniteAndroidGameClient — the only practical client for exchanging a Fortnite auth code.
 const ANDROID = { id: '3f69e56c7649492c8cc29f1af08a8a12', secret: 'b51ee9cb12234f50a69efa67ef53812e' };
@@ -32,17 +74,33 @@ const FN_DEPLOYMENT = '62a9473a2dca46b29ccf17577fcf42d7';
 // boot capture — the game cut the active rotation over to it, locking Override
 // like Override locked the Garden). Override (828c9446) is now legacy, its last
 // state snapshotted per-account into override_json. Three parallel modules now:
-// Treasure Hunters (active) / Override (legacy) / Garden (legacy).
-const SPRITE_MODULE = '05b7e211-c684-4622-a9e2-10e6ede94d60';   // CH7 Treasure Hunters mini-season (active)
-export const OVERRIDE_MODULE = '828c9446-3eb8-497e-a282-d95b92243c14'; // CH7S4 Override (legacy, snapshotted to override_json)
-export const GARDEN_MODULE = '70329e8f-f377-4a73-90cf-76b7ace87a07'; // CH7S3 (Sprite Garden, legacy)
+// Fortnite Infinite/CH7S4 (active, 2026-12-07) / Treasure Hunters (legacy) / Garden (legacy).
+// ⚠ 2026-12-08 RE-CUTOVER: the Dec-7 cutover to 828c9446 was WRONG. 828c9446 is
+// the S4 Override module, NOT the live in-game "Fortnite Infinite Season 1"
+// collection (launched ~Dec 5). A fresh mitmproxy capture (2026-12-08) of the
+// collection book proved the live book is TWO modules: the 10 NEW Infinite
+// families on 9cdd0076, PLUS a curated UNVAULTED subset (Water/Ghost/Peely)
+// re-enabled on the legacy Garden module 70329e8f. buildModel is module-agnostic,
+// so fetchCatalog merges both catalogs and fetchSpriteData queries both
+// inventories. See reference_fortnite_sprite_ch7s4_infinite.
+const SPRITE_MODULE = '9cdd0076-97b9-428c-913a-acb19654245e';   // Fortnite Infinite S1 — 10 NEW families (ACTIVE 2026-12-08)
+// Unvaulted Garden overlay. WHICH Garden families are currently unvaulted is an
+// Epic rotation NOT derivable from the backend (ownership persists across seasons),
+// so it is a hand-curated allow-list — refresh at each rotation (next wave reportedly
+// Air/Seven/Aura/ZeroPoint ~Dec 12). Only these families merge from 70329e8f.
+const UNVAULTED_MODULE = '70329e8f-f377-4a73-90cf-76b7ace87a07';
+const UNVAULTED_VERSION = 17;
+const UNVAULTED_FAMILIES = new Set(['water', 'ghostsprite', 'peelysprite']);
+export const OVERRIDE_MODULE = '828c9446-3eb8-497e-a282-d95b92243c14'; // S4 Override (LEGACY as of 2026-12-08 re-cutover; snapshot in override_json)
+export const TREASURE_MODULE = '05b7e211-c684-4622-a9e2-10e6ede94d60'; // CH7 Treasure Hunters (legacy, treasure_json)
+export const GARDEN_MODULE = '70329e8f-f377-4a73-90cf-76b7ace87a07'; // CH7S3 Garden (== UNVAULTED_MODULE; partially re-activated 2026-12-08)
 
 // URL the user opens to obtain an authorization code (Epic returns a small JSON blob).
 export const LOGIN_URL = `https://www.epicgames.com/id/api/redirect?clientId=${ANDROID.id}&responseType=code`;
 
 // ── OAuth ──────────────────────────────────────────────────────────────────
 async function tokenRequest(body) {
-  const res = await fetch(OAUTH_TOKEN, {
+  const res = await edgeFetch(OAUTH_TOKEN, {
     method: 'POST',
     headers: { Authorization: ANDROID_BASIC, 'Content-Type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams(body).toString(),
@@ -68,7 +126,7 @@ const DEVICE_AUTH_URL = (accountId) =>
   `https://account-public-service-prod.ol.epicgames.com/account/api/public/account/${accountId}/deviceAuth`;
 
 export async function createDeviceAuth(accountId, eg1) {
-  const res = await fetch(DEVICE_AUTH_URL(accountId), {
+  const res = await edgeFetch(DEVICE_AUTH_URL(accountId), {
     method: 'POST',
     headers: {
       Authorization: `bearer ${eg1}`,
@@ -104,7 +162,7 @@ const SESSIONS_KILL_URL = (accessToken) =>
 export async function killSession(accessToken) {
   if (!accessToken) return false;
   try {
-    const res = await fetch(SESSIONS_KILL_URL(accessToken), {
+    const res = await edgeFetch(SESSIONS_KILL_URL(accessToken), {
       method: 'DELETE',
       headers: { Authorization: `bearer ${accessToken}` },
     });
@@ -143,7 +201,7 @@ export function authorizeUrl(redirectUri, state) {
 export async function signInViaEpic(code, redirectUri) {
   if (!EAS_CONFIGURED) throw new Error('Epic OAuth client not configured');
   const OUR_BASIC = 'basic ' + Buffer.from(`${process.env.EPIC_OAUTH_CLIENT_ID}:${process.env.EPIC_OAUTH_CLIENT_SECRET}`).toString('base64');
-  const res = await fetch(OAUTH_TOKEN, {
+  const res = await edgeFetch(OAUTH_TOKEN, {
     method: 'POST',
     headers: { Authorization: OUR_BASIC, 'Content-Type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams({ grant_type: 'authorization_code', code, redirect_uri: redirectUri, token_type: 'eg1' }).toString(),
@@ -162,7 +220,7 @@ export async function connectViaOAuth(code, redirectUri) {
   if (!EAS_CONFIGURED) throw new Error('Epic OAuth client not configured');
   const OUR_BASIC = 'basic ' + Buffer.from(`${process.env.EPIC_OAUTH_CLIENT_ID}:${process.env.EPIC_OAUTH_CLIENT_SECRET}`).toString('base64');
   // 1) our-client authorization_code -> account session token
-  const acctRes = await fetch(OAUTH_TOKEN, {
+  const acctRes = await edgeFetch(OAUTH_TOKEN, {
     method: 'POST',
     headers: { Authorization: OUR_BASIC, 'Content-Type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams({ grant_type: 'authorization_code', code, redirect_uri: redirectUri, token_type: 'eg1' }).toString(),
@@ -173,7 +231,7 @@ export async function connectViaOAuth(code, redirectUri) {
     e.epicCode = acctTok.errorCode; throw e;
   }
   // 2) mint an exchange code from that account session
-  const exRes = await fetch(EXCHANGE_URL, { headers: { Authorization: `bearer ${acctTok.access_token}` } });
+  const exRes = await edgeFetch(EXCHANGE_URL, { headers: { Authorization: `bearer ${acctTok.access_token}` } });
   const ex = await exRes.json().catch(() => ({}));
   if (!exRes.ok || !ex.code) throw new Error(`exchange-code mint failed (${exRes.status}): ${ex.errorMessage || ex.errorCode || exRes.statusText}`);
   // 3) redeem it as the first-party Fortnite client -> game token (+ refresh) that can read sprites
@@ -254,7 +312,10 @@ let cachedCatalogVariantCount = 0;
 // sprites.js persists the DB catalog_version — that row was reset 21→10 at the
 // module cutover (a stale 21 would 404 the MS module forever, since the probe
 // never walks backward).
-let currentCatalogVersion = 10;
+// 2026-12-08 re-cutover: 9cdd0076 (Fortnite Infinite) is live at v18 (v19 = HTTP 500).
+// Migration 528 resets the persisted DB value 21→18 so the forward-only probe starts
+// at a version this module actually serves (a stale 21 would 500 forever).
+let currentCatalogVersion = 18;
 export function getCatalogVersion() { return currentCatalogVersion; }
 export function setCatalogVersion(v) {
   // Only ever move FORWARD — never regress below what we've already discovered.
@@ -266,6 +327,26 @@ async function tryCatalogVersion(v, eg1) {
   const catUrl = `https://mcp-gc.live.fngw.ol.epicgames.com/fortnite/api/game/v2/extractablerelics/${SPRITE_MODULE}/${v}/getBackendCatalog/`;
   const res = await fetch(catUrl, { headers: { Authorization: `bearer ${eg1}`, Accept: 'application/json' } });
   return res;
+}
+// Unvaulted Garden overlay cache. The legacy Garden module (70329e8f) stays at a
+// fixed version (v17); we fetch its catalog, keep only UNVAULTED_FAMILIES, and cache
+// for the same TTL as the primary catalog so it isn't refetched every sync.
+let cachedOverlay = null;
+let cachedOverlayAt = 0;
+async function fetchUnvaultedOverlay(eg1) {
+  const now = Date.now();
+  if (cachedOverlay && (now - cachedOverlayAt) < CATALOG_TTL_MS) return cachedOverlay;
+  const url = `https://mcp-gc.live.fngw.ol.epicgames.com/fortnite/api/game/v2/extractablerelics/${UNVAULTED_MODULE}/${UNVAULTED_VERSION}/getBackendCatalog/`;
+  const res = await fetch(url, { headers: { Authorization: `bearer ${eg1}`, Accept: 'application/json' } });
+  if (!res.ok) throw new Error(`overlay catalog HTTP ${res.status} at v${UNVAULTED_VERSION}`);
+  const full = await res.json();
+  const out = {};
+  for (const [name, entry] of Object.entries(full || {})) {
+    if (UNVAULTED_FAMILIES.has(parseVariant(name).familyToken)) out[name] = entry;
+  }
+  cachedOverlay = out;
+  cachedOverlayAt = now;
+  return out;
 }
 async function fetchCatalog(eg1) {
   const now = Date.now();
@@ -306,6 +387,19 @@ async function fetchCatalog(eg1) {
     }
   }
   if (!fresh) throw new Error(`sprite catalog failed (${res.status}) at v${currentCatalogVersion}`);
+  // ── Unvaulted Garden overlay ──────────────────────────────────────────────
+  // Merge the curated unvaulted families (UNVAULTED_FAMILIES) from the legacy
+  // Garden module into the live Infinite catalog, so the model reflects the full
+  // in-game book. buildModel iterates the merged map verbatim — the second module
+  // is invisible to it. Best-effort: a failed overlay fetch falls back to the
+  // primary catalog rather than breaking the whole sync.
+  try {
+    const overlay = await fetchUnvaultedOverlay(eg1);
+    const n = Object.keys(overlay).length;
+    if (n) { fresh = { ...fresh, ...overlay }; logger.info(`[sprite-catalog] merged ${n} unvaulted overlay variants from ${UNVAULTED_MODULE} v${UNVAULTED_VERSION}`); }
+  } catch (e) {
+    logger.warn(`[sprite-catalog] unvaulted overlay fetch failed (continuing primary-only): ${e.message}`);
+  }
   // catalog is a plain-object map of `${Family}_Variant_${Tier}` → catalog entry.
   // Log the count every fetch (INFO level) + family-count on change so patch-day
   // rollouts are visible in server logs.
@@ -329,14 +423,31 @@ async function fetchCatalog(eg1) {
 // Returns { catalog, inventory, athena } raw JSON for buildModel().
 export async function fetchSpriteData(accountId, eg1) {
   const eos = await eosConnectToken(eg1);
-  const invUrl = `https://gc.svc.live.fngw.ol.epicgames.com/api/magpie/v2/deployment/${FN_DEPLOYMENT}/domain/FN1/account/${accountId}/workspace/default/linkMode/live/inventory?moduleFilters=${encodeURIComponent(SPRITE_MODULE + ':*')}&includeMetadata=true`;
+  // Query BOTH the live Infinite module (all of it) and the Garden module (for the
+  // unvaulted overlay) in one call, exactly as the game client does.
+  const filter = `${SPRITE_MODULE}:*,${UNVAULTED_MODULE}:*`;
+  const invUrl = `https://gc.svc.live.fngw.ol.epicgames.com/api/magpie/v2/deployment/${FN_DEPLOYMENT}/domain/FN1/account/${accountId}/workspace/default/linkMode/live/inventory?moduleFilters=${encodeURIComponent(filter)}&includeMetadata=true`;
   const [catalog, invRes, athena] = await Promise.all([
     fetchCatalog(eg1),
     fetch(invUrl, { headers: { Authorization: `Bearer ${eos}`, Accept: 'application/json' } }),
     fetchAthenaProfile(accountId, eg1),
   ]);
   if (!invRes.ok) throw new Error(`sprite inventory failed (${invRes.status})`);
-  return { catalog, inventory: await invRes.json(), athena };
+  const inventory = await invRes.json();
+  // The Garden module returns the account's FULL Garden ownership (100+ variants
+  // carried over from past seasons). Only the curated unvaulted families are in the
+  // merged catalog, so drop every count not present in the catalog — otherwise
+  // carryover would pollute observations and the global ledger with families that
+  // aren't in the current rotation. (Keys are `${Family}_Variant_${Tier}`.)
+  const block = Array.isArray(inventory?.inventory)
+    ? inventory.inventory.find((b) => b && b.counts)
+    : null;
+  if (block && block.counts) {
+    const kept = {};
+    for (const k of Object.keys(block.counts)) if (k in catalog) kept[k] = block.counts[k];
+    block.counts = kept;
+  }
+  return { catalog, inventory, athena };
 }
 
 // Families that are currently **vaulted** in Battle Royale. Populated
@@ -681,6 +792,22 @@ export const FAMILY_LABEL = {
   // Lucky Locator / looted from players), yet owned by 12+ tracked accounts.
   // Verbatim StringTable name; supersedes the DELIBERATELY-absent note above.
   yortmelee: 'Zee',
+  // ── Fortnite Infinite Season 1 (module 9cdd0076, 2026-12-08 re-cutover) ──
+  // Each codename decoded via the sprite's in-game ability (guides + capture).
+  // In-game names verbatim; Epic codenames deliberately misleading as always.
+  nox: 'Nox',               // Nox Haste — cooldown/recharge reduction
+  bookwyrm: 'Specks',       // Shared Wisdom — inventory sprites share your Sprite XP
+  triage: 'Stitchup',       // First Aid — healing effects heal more
+  motorhead: 'Fixem',       // Suped Up — vehicle health + fuel economy
+  burdee: 'Burdie',         // Shared Snacks — allies share your healing consumables
+  knight: 'Maddival',       // Knight's Resolve — shield-break spawns a bubble jr.
+  forageable: 'Durry',      // Hearty Gains — food from containers + bonus healing
+  commando: 'Cammo',        // Full Armory — ammo per level / per elim at max
+  assassin: 'Dirk',         // Silent Infil — crouch grants cloak
+  infinity: 'Fin',          // equip two Infinite-rarity items at max
+  // Unvaulted Garden family re-enabled in the Infinite rotation (module 70329e8f).
+  // (water -> 'Water', ghostsprite -> 'Ghost' already mapped above.)
+  peelysprite: 'Peely',     // Peeky Peely — pings nearby rare-sprite holders
 };
 // Tier order matters: it drives the column order in the sprite grid.
 // Basic/Gold/Gummy/Galaxy are the four the game has actually shipped so far.
@@ -693,6 +820,12 @@ export const FAMILY_LABEL = {
 // with the unknown token so we can add it quickly.
 export const TIERS = [
   { key: 'basic', label: 'Basic', match: ['a', 'base'], color: '#9aa6b2' },
+  // Fortnite Infinite S1 (module 9cdd0076, 2026-12-08). Catalog tokens 'I' (Infinite)
+  // and 'Special' (Nox "Out of Time"). Declared explicitly (not auto-discovered) so
+  // they render LIVE immediately with proper labels/colors instead of being treated
+  // as unreleased-until-observed.
+  { key: 'infinite', label: 'Infinite', match: ['i'], color: '#38bdf8' },
+  { key: 'special', label: 'Out of Time', match: ['special'], color: '#f472b6' },
   // CH7 Treasure Hunters mini-season (2026-11-01) — two premium tiers on module
   // 05b7e211. Catalog tokens 'Cursed' / 'Jeweled' (lowercased to match). Cursed
   // was disabled at launch per the patch notes; the live availability signal

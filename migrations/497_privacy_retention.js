@@ -57,10 +57,12 @@ export const RETENTION = [
     ['vault_audit', 'created_at', 90, 'File vault audit (IP, user agent): 90 days (497).'],
     ['kbd_link_offenses', 'last_offense_at', 365, 'KumaBot Defender link offences: 365 days after the last one (497).'],
     // Twitch analytics: viewer-level events 90 days, moderation-related 180, channel history 365 (privacy page).
+    // Channel point redemptions were 90 days here; migration 527 (owner, 2026-12-08) keeps them 365 days so per-viewer
+    // redemption counts cover a year. The row below says 365 so re-running 497 does not shorten it again.
     ['twitch_ai_mod_queue', 'created_at', 90, 'Twitch AI-mod review queue (message text): 90 days (497).'],
     ['twitch_chat_notifications', 'occurred_at', 90, 'Twitch chat notifications (message text): 90 days (497).'],
     ['twitch_chatter_sightings', 'last_seen_at', 90, 'Twitch chatter sightings: 90 days after last seen (497).'],
-    ['twitch_redemption_events', 'redeemed_at', 90, 'Twitch channel point redemptions: 90 days (497).'],
+    ['twitch_redemption_events', 'redeemed_at', 365, 'Twitch channel point redemptions: 365 days (527).'],
     ['twitch_shoutout_events', 'occurred_at', 90, 'Twitch shoutouts: 90 days (497).'],
     ['twitch_follower_changes', 'observed_at', 90, 'Twitch follow / unfollow changes: 90 days (497).'],
     ['twitch_sub_endings', 'occurred_at', 90, 'Twitch subscription endings: 90 days (497).'],

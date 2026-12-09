@@ -7,6 +7,9 @@
  *   Page  GET  /stream/bot/import                              upload, preview (mapping report), import, saved rewards, history
  *   API   POST /stream/bot/api/import/upload?name=…            the file (or a pasted Streamer.bot import string) as the body;
  *                                                              parsed on the server (core/stream-bot/import), kept as a preview
+ *         POST /stream/bot/api/import/public                   no body: looks up the public command lists of the profile's own
+ *                                                              connected Twitch channel (Nightbot, StreamElements, Moobot); kept as a preview
+ *         POST /stream/bot/api/import/prefer                   { name, source } which bot's version of a shared command to import
  *         GET  /stream/bot/api/import/preview                  the current preview
  *         DELETE /stream/bot/api/import/preview                start over
  *         POST /stream/bot/api/import/run                      { categories: [], viewers: bool } → everything created switched off
@@ -116,6 +119,8 @@ router.get('/stream/bot/import', needPage, pageRoute(async (req, res) => {
         sb.store.listChannels(profile.id), importStore.listImports(profile.id, 20), importStore.listItems(profile.id, { kind: 'reward' }),
         svc.preview(profile.id), sb.store.getTwitchGrant(profile.id), wordLists(importStore, svc, profile.id),
     ]);
+    // The lookup itself is a browser POST (no outside request on render); the page only says whether to run it on open.
+    const twitch = channels.find((c) => c.platform === 'twitch' && c.login) || null;
     res.render('stream-bot/import', {
         user: req.user, active: 'import', pageTitle: 'Import', profile, channels,
         history, rewards: rewardItems.map(rewardView), categories: CATEGORIES, words,
@@ -123,6 +128,7 @@ router.get('/stream/bot/import', needPage, pageRoute(async (req, res) => {
         // H-763: "Add to Twitch blocked terms" needs the Stream bot grant with moderator:manage:blocked_terms (re-approve adds it).
         twitchTerms: { connected: !!grant && grant.status === 'active', scopeOk: !!grant && (grant.scopes || []).includes(BLOCKED_TERMS_SCOPE) },
         uploadMb: UPLOAD_MAX_BYTES / 1048576,
+        publicLookup: { login: twitch ? String(twitch.login) : null, auto: !!twitch && !preview && (req.query.from === 'bots' || history.length === 0) },
         importData: pageJson({ preview, categories: CATEGORIES }),
     });
 }));
@@ -135,6 +141,35 @@ const uploadLimiter = rateLimit({
     handler: (req, res) => res.status(429).json({ ok: false, error: 'Too many uploads. Wait a minute and try again.' }),
 });
 const uploadBody = express.raw({ type: () => true, limit: UPLOAD_MAX_BYTES + 1024 });
+
+const publicLimiter = rateLimit({
+    windowMs: 60 * 1000, max: 6, standardHeaders: true, legacyHeaders: false,
+    keyGenerator: (req) => `sbimppub:${req.user?.id || req.ip}`,
+    handler: (req, res) => res.status(429).json({ ok: false, error: 'Too many lookups. Wait a minute and try again.' }),
+});
+
+// Looks up the signed-in profile's own connected Twitch channel only; nothing in the request says whose.
+router.post('/stream/bot/api/import/public', needApi, publicLimiter, apiRoute(async (req, res) => {
+    const { profile, svc } = await load(req);
+    const r = await svc.fromPublic(profile.id);
+    if (r.error === 'no_twitch') return res.status(400).json({ ok: false, error: 'Connect your Twitch channel first' });
+    const statuses = Object.values(r.status);
+    if (statuses.every((x) => x === 'unreachable')) {
+        logger.warn(`${LOG} public lookup: no bot reachable`, { profileId: profile.id, status: r.status });
+        return res.status(502).json({ ok: false, error: 'None of your other bots could be reached. Try again in a minute.' });
+    }
+    logger.info(`${LOG} public lookup`, { profileId: profile.id, status: r.status, counts: r.counts });
+    res.json({ ok: true, preview: r.preview, status: r.status, counts: r.counts, login: r.login });
+}));
+
+router.post('/stream/bot/api/import/prefer', needApi, apiRoute(async (req, res) => {
+    const { profile, svc } = await load(req);
+    const name = typeof req.body?.name === 'string' ? req.body.name.slice(0, 200) : '';
+    const source = typeof req.body?.source === 'string' ? req.body.source.slice(0, 40) : '';
+    const preview = name && source ? await svc.prefer(profile.id, name, source) : null;
+    if (!preview) return res.status(400).json({ ok: false, error: 'That choice is no longer available — look up your commands again.' });
+    res.json({ ok: true, preview });
+}));
 
 router.get('/stream/bot/api/import/preview', needApi, apiRoute(async (req, res) => {
     const { profile, svc } = await load(req);

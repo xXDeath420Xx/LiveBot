@@ -175,6 +175,7 @@ tests/steam-workshop.test.js
 tests/sticky-roles.test.js
 tests/stream-alerts-accuracy.test.js
 tests/stream-bot-events.test.js
+tests/stream-bot-import-public.test.js
 tests/stream-bot-import.test.js
 tests/stream-bot-music-audio.test.js
 tests/stream-bot-music-autoplay.test.js

@@ -33,7 +33,7 @@ export function bang(name) {
  * A command for the mapper (same shape as the Firebot parser's): one chat reply, with roles and cooldowns.
  * translate(text, ctx) → { text, unsupported, changes }.
  */
-export function commandEntry({ sourceId, name, aliases = [], reply, enabled = true, roles = [], cooldown = {}, uses = null, notes = [], gaps = [], translate, platforms = undefined }) {
+export function commandEntry({ sourceId, name, aliases = [], reply, enabled = true, roles = [], cooldown = {}, uses = null, notes = [], gaps = [], translate, platforms = undefined, updatedAt = null }) {
     const trig = bang(name);
     if (!trig) return null;
     const countKey = slugKey(`count_${trig.slice(1)}`);
@@ -42,7 +42,7 @@ export function commandEntry({ sourceId, name, aliases = [], reply, enabled = tr
     const counters = /\{sdb:incr:/.test(text) ? [{ sourceId: `count:${sourceId}`, name: `${trig} uses`, key: countKey, value: Math.max(0, Math.round(num(uses, 0))), gaps: [] }] : [];
     const entry = {
         sourceId: String(sourceId), name: trig, triggers: [trig, ...aliases.map(bang).filter(Boolean)].filter((v, i, a) => a.indexOf(v) === i),
-        regex: false, anywhere: false, enabled: enabled !== false,
+        regex: false, anywhere: false, enabled: enabled !== false, updatedAt: updatedAt == null ? null : str(updatedAt, 40),
         cooldown: { global: Math.max(0, num(cooldown.global, 0)), user: Math.max(0, num(cooldown.user, 0)) }, roles,
         actions: text ? [{ type: 'chat.send', platform: 'event', text }] : [], gaps, notes: [...notes, ...t.changes], vars: t.unsupported, uses: uses == null ? null : num(uses, 0),
     };

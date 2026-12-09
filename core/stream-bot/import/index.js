@@ -22,10 +22,13 @@ import { readZip, isZip, looksExecutable, ImportError } from './zip.js';
 import { stripSecrets, scanForSecrets } from './secrets.js';
 import { parseFirebot } from './firebot.js';
 import { parseStreamerbot, decodeImportString } from './streamerbot.js';
-import { buildPlan } from './mapper.js';
+import { buildPlan, SOURCE_LABEL } from './mapper.js';
+import { dedupeCommands } from './dedupe.js';
 import { reportOf } from './report.js';
 import { applyPlan } from './apply.js';
 import { isNightbot, parseNightbot } from './nightbot.js';
+import { parseMoobot } from './moobot.js';
+import { fetchPublicLists, PUBLIC_SOURCES } from './public-lists.js';
 import { isStreamElements, parseStreamElements, parseLoyaltyCsv } from './streamelements.js';
 import { looksLikeLoyaltyCsv, mergeLoyalty } from './bot-common.js';
 import { recordActivity, currentActor } from '../activity/log.js';
@@ -132,7 +135,7 @@ export async function readUpload({ name = '', buffer, wantViewers = false } = {}
 
 /** Sources whose exports come as several files (commands, timers, points …): a second upload adds to the first. */
 export const MERGEABLE = new Set(['nightbot', 'streamelements']);
-export const SOURCES = Object.freeze(['firebot', 'streamerbot', 'nightbot', 'streamelements']);
+export const SOURCES = Object.freeze(['firebot', 'streamerbot', 'nightbot', 'streamelements', 'moobot']);
 
 /** Two bundles of the same source as one: a later item with the same source id wins; loyalty rows merge by name. */
 export function mergeBundles(a, b) {
@@ -161,7 +164,7 @@ export function createPreviewCache({ ttlMs = PREVIEW_TTL_MS, now = () => Date.no
         get(profileId) { sweep(); return map.get(profileId) || null; },
         add(profileId, { bundle, fileName, kind, skipped }) {
             sweep();
-            const cur = map.get(profileId) || { id: crypto.randomBytes(6).toString('hex'), bundles: {}, files: {}, at: now() };
+            const cur = map.get(profileId) || { id: crypto.randomBytes(6).toString('hex'), bundles: {}, files: {}, prefer: {}, at: now() };
             cur.bundles[bundle.source] = MERGEABLE.has(bundle.source) && cur.bundles[bundle.source] ? mergeBundles(cur.bundles[bundle.source], bundle) : bundle;
             cur.files[bundle.source] = { name: String(fileName || '').slice(0, 120), kind, skipped: (skipped || []).slice(0, 200) };
             cur.at = now();
@@ -187,7 +190,7 @@ export async function channelBuiltins(db) {
     return out;
 }
 
-export function createImportService({ store, importStore, db, cache = createPreviewCache(), resolveLogins = null, activity = recordActivity } = {}) {
+export function createImportService({ store, importStore, db, cache = createPreviewCache(), resolveLogins = null, activity = recordActivity, scan = scanForSecrets } = {}) {
     async function context(profileId, { wantViewers = false } = {}) {
         const channels = (await store.listChannels(profileId)).map((c) => ({ platform: c.platform, platformUserId: c.platform_user_id, login: c.login }));
         const channelBots = await importStore.channelBotsFor(channels);
@@ -207,16 +210,56 @@ export function createImportService({ store, importStore, db, cache = createPrev
         async preview(profileId, { wantViewers = false, pending = null } = {}) {
             const p = pending || cache.get(profileId);
             if (!p) return null;
-            const plan = buildPlan(order(p), await context(profileId, { wantViewers }));
+            const d = dedupeCommands(order(p), p.prefer || {});
+            const plan = buildPlan(d.bundles, await context(profileId, { wantViewers }));
             const report = reportOf(plan);
-            return { id: p.id, files: p.files, stripped: Object.fromEntries(Object.entries(p.bundles).map(([k, b]) => [k, b.stripped])), report,
+            return { id: p.id, files: p.files, duplicates: d.duplicates, stripped: Object.fromEntries(Object.entries(p.bundles).map(([k, b]) => [k, b.stripped])), report,
                 viewers: Object.fromEntries(Object.entries(p.bundles).map(([k, b]) => [k, b.viewers ? { count: b.viewers.count, fields: b.viewers.fields } : null])) };
         },
         clear(profileId) { cache.clear(profileId); },
+        /**
+         * Look up the public command lists of the profile's own connected Twitch channel (never a typed login).
+         * → { error: 'no_twitch' } with no request, or { preview, status, counts, login } (counts: commands read per bot). A lookup that finds at least one bot
+         * replaces any earlier preview; one that finds none leaves it alone (preview is then null).
+         */
+        async fromPublic(profileId, { fetchImpl } = {}) {
+            const ch = (await store.listChannels(profileId)).find((c) => c.platform === 'twitch' && c.login);
+            if (!ch) return { error: 'no_twitch' };
+            const login = String(ch.login).toLowerCase();
+            const lists = await fetchPublicLists({ login, twitchUserId: ch.platform_user_id }, fetchImpl ? { fetchImpl } : {});
+            const status = { ...lists.status };
+            const parse = { nightbot: (d) => parseNightbot(d), streamelements: (d) => parseStreamElements({ commands: d }), moobot: (d) => parseMoobot(d) };
+            const found = [];
+            const counts = { nightbot: 0, streamelements: 0, moobot: 0 };
+            for (const src of PUBLIC_SOURCES) {
+                if (status[src] !== 'found') continue;
+                // The same stripping and scanning as an upload; a list that still looks like it holds a credential is dropped.
+                const again = stripSecrets(parse[src](lists[src]));
+                const clean = again.value;
+                clean.stripped = { fields: again.stripped.fields, values: again.stripped.values };
+                if (scan(clean).length) { status[src] = 'withheld'; continue; }
+                counts[src] = clean.commands.length;
+                found.push({ bundle: clean, fileName: `${SOURCE_LABEL[src]} public command list`, kind: `${src}-public` });
+            }
+            if (!found.length) return { preview: null, status, counts, login };
+            cache.clear(profileId);
+            for (const f of found) cache.add(profileId, f);
+            return { preview: await this.preview(profileId), status, counts, login };
+        },
+        /** Pick which bot's version of a command that several bots have; null when there is no preview or the choice is not valid. */
+        async prefer(profileId, name, source, { wantViewers = false } = {}) {
+            const p = cache.get(profileId);
+            if (!p || !SOURCES.includes(source)) return null;
+            const key = String(name ?? '');
+            const d = dedupeCommands(order(p), p.prefer || {}).duplicates;
+            if (!d.some((x) => x.name === key && (x.kept === source || x.others.includes(source)))) return null;
+            p.prefer = { ...(p.prefer || {}), [key]: source };
+            return this.preview(profileId, { wantViewers, pending: p });
+        },
         async run(profileId, { categories, wantViewers = false, channelPageHref }) {
             const p = cache.get(profileId);
             if (!p) return null;
-            const plan = buildPlan(order(p), await context(profileId, { wantViewers }));
+            const plan = buildPlan(dedupeCommands(order(p), p.prefer || {}).bundles, await context(profileId, { wantViewers }));
             const sources = order(p).map((b) => b.source).join(',');
             const fileNames = Object.values(p.files).map((f) => f.name).filter(Boolean).join(', ');
             const out = await applyPlan({ store, importStore, profileId, plan, categories, meta: { sources, fileNames }, channelPageHref, resolveLogins });
