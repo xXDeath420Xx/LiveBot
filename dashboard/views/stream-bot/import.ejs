@@ -3,25 +3,45 @@
   createdAt }], rewards [{ id, title, kind, cost, costUnit, prompt, enabled, createdBy, recreated, source }], categories, canRecreate,
   words [{ id, source, words, wasOn, channels: [{ id, channelId, name, pending, applied }], twitch: { at, added, skipped, failed } | null }]
   (saved banned word lists, H-742), twitchTerms { connected, scopeOk } (the Stream bot grant for "Add to Twitch blocked terms", H-763),
-  uploadMb, importData (page JSON: { preview, categories }). The preview, the import and the reward buttons run in
+  uploadMb, publicLookup { login, auto } (the connected Twitch login, and whether the page looks up the other bots' public command
+  lists when it opens; the lookup is a browser POST, never made while rendering), importData (page JSON: { preview, categories }). The preview, the import and the reward buttons run in
   /js/stream-bot-import.js, which builds every element with createElement and textContent.
 %>
 <%- include('_head', { pageTitle: 'Import', active: 'import' }) %>
 <%
   const _when = (iso) => iso ? new Date(iso).toISOString().slice(0, 16).replace('T', ' ') + ' UTC' : '';
-  const _src = { firebot: 'Firebot', streamerbot: 'Streamer.bot', nightbot: 'Nightbot', streamelements: 'StreamElements' };
+  const _src = { firebot: 'Firebot', streamerbot: 'Streamer.bot', nightbot: 'Nightbot', streamelements: 'StreamElements', moobot: 'Moobot' };
+  const _pl = (typeof publicLookup !== 'undefined' && publicLookup) || { login: null, auto: false };
   const _sources = (s) => String(s || '').split(',').filter(Boolean).map((x) => _src[x] || x).join(' and ');
   const _total = (sum) => { let n = 0; for (const c of Object.values((sum && sum.counts) || {})) n += (c.created || 0); return n; };
 %>
 <div class="cf-page-head">
     <div>
         <h1 class="cf-page-title">Import</h1>
-        <p class="cf-page-sub">Bring your commands, events, timers, counters and rewards over from Firebot, Streamer.bot, Nightbot or StreamElements. Everything arrives switched off, so nothing answers chat twice while your old bot is still running. Turn things on when you switch over.</p>
+        <p class="cf-page-sub">Bring your commands, events, timers, counters and rewards over from Firebot, Streamer.bot, Nightbot, StreamElements or Moobot. Everything arrives switched off, so nothing answers chat twice while your old bot is still running. Turn things on when you switch over.</p>
     </div>
 </div>
 <%- include('_tabs', { active: 'import' }) %>
 
 <div class="cf-notice" id="sbi-msg" role="status" aria-live="polite" hidden><div class="cf-notice-body" id="sbi-msg-text"></div></div>
+
+<section class="cf-section" id="sbi-bots" aria-labelledby="sbi-bots-title" data-auto="<%= _pl.login && _pl.auto ? '1' : '' %>">
+    <header class="cf-section-head"><div><h2 class="cf-section-title" id="sbi-bots-title">From your other bots</h2>
+<% if (_pl.login) { %>
+        <p class="cf-section-desc">We look up the commands on your public Nightbot, StreamElements and Moobot pages for <%= _pl.login %>. Nothing is saved until you click Import.</p></div>
+        <div class="cf-section-actions"><span class="cf-muted" id="sbi-bots-replace" hidden>This replaces the preview below.</span> <button type="button" class="btn btn-primary btn-sm" id="sbi-bots-go">Look up my commands</button></div></header>
+    <div class="cf-rows">
+        <div class="cf-list" id="sbi-bots-list"></div>
+        <div class="cf-section-foot"><span class="cf-status-line" id="sbi-bots-status" role="status" aria-live="polite"></span></div>
+    </div>
+<% } else { %>
+        <p class="cf-section-desc">Connect your Twitch channel first</p></div>
+        <div class="cf-section-actions"><a class="btn btn-secondary btn-sm" href="/stream/bot/connections">Go to Connections</a></div></header>
+    <div class="cf-rows">
+        <p class="cf-list-body">Once Twitch is connected, we look up the commands on your public Nightbot, StreamElements and Moobot pages. Nothing is saved until you click Import.</p>
+    </div>
+<% } %>
+</section>
 
 <section class="cf-section" aria-labelledby="sbi-switch-title">
     <header class="cf-section-head"><div><h2 class="cf-section-title" id="sbi-switch-title">Switch over from Firebot or Streamer.bot</h2>
@@ -95,6 +115,8 @@
         <p class="cf-section-desc" id="sbi-prev-desc">What was found, and where each part goes in CertiFried.</p></div></header>
     <div class="cf-rows">
         <div class="cf-list" id="sbi-files"></div>
+        <div class="cf-list" id="sbi-dups" hidden></div>
+        <p class="cf-status-line" id="sbi-dups-status" role="status" aria-live="polite"></p>
         <div class="cf-table-wrap">
             <table class="cf-table cf-table--stack">
                 <caption class="sr-only">What was found, by category</caption>

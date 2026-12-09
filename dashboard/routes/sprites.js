@@ -80,6 +80,7 @@ const USERNAME_RE = /^[a-z0-9](?:[a-z0-9_-]{1,30}[a-z0-9])?$/;
 const RESERVED_USERNAMES = new Set([
   'admin', 'root', 'login', 'logout', 'auth', 'credentials', 'callback', 'connect',
   'browse', 'compare', 'api', 'img', 'profile', 'account', 'u', 'resync', 'forget',
+  'treasure', 'override', 'garden', 'cards',
 ]);
 function validateUsername(input) {
   const raw = String(input ?? '').trim();
@@ -4706,6 +4707,14 @@ router.get('/override', async (req, res) => {
     res.status(500).send(shell('Error', chrome() + '<main id="main-content" tabindex="-1" class="st-main"><div class="card"><h2>Override archive unavailable</h2><p class="sub">Try again in a minute.</p></div></main>'));
   }
 });
+router.get('/treasure', async (req, res) => {
+  try {
+    res.send(await renderCardsCatalogue(req.query, { column: 'treasure_json', legacy: true, collLabel: 'Treasure Hunters', formAction: '/sprites/treasure' }));
+  } catch (e) {
+    logger.warn(`[sprites] /treasure render failed: ${e.message}`);
+    res.status(500).send(shell('Error', chrome() + '<main id="main-content" tabindex="-1" class="st-main"><div class="card"><h2>Treasure Hunters archive unavailable</h2><p class="sub">Try again in a minute.</p></div></main>'));
+  }
+});
 router.get('/garden', async (req, res) => {
   try {
     res.send(await renderCardsCatalogue(req.query, { column: 'garden_json', legacy: true, collLabel: 'Sprite Garden', formAction: '/sprites/garden' }));
@@ -4803,7 +4812,7 @@ async function renderCardsCatalogue(query = {}, opts = {}) {
   // views read the per-account snapshots frozen at each module cutover
   // (override_json = CH7S4 Override, garden_json = CH7S3 Garden). Whitelisted —
   // the column name is interpolated, not bound, so it can never be user-driven.
-  const COLUMN = ({ state_json: 1, override_json: 1, garden_json: 1 }[opts.column]) ? opts.column : 'state_json';
+  const COLUMN = ({ state_json: 1, override_json: 1, garden_json: 1, treasure_json: 1 }[opts.column]) ? opts.column : 'state_json';
   const legacy = !!opts.legacy;
   const collLabel = opts.collLabel || null;
   const formAction = opts.formAction || '/sprites/cards';
@@ -4882,13 +4891,13 @@ async function renderCardsCatalogue(query = {}, opts = {}) {
   // Cross-link live + both legacy collections; mark the one you're on.
   const here = (p) => formAction === p ? ' aria-current="page"' : '';
   const nav = `<a class="navlink" href="/sprites/cards"${here('/sprites/cards')}>Live catalogue</a>
-               <a class="navlink" href="/sprites/override"${here('/sprites/override')}>Override archive</a>
+               <a class="navlink" href="/sprites/treasure"${here('/sprites/treasure')}>Treasure Hunters archive</a>
                <a class="navlink" href="/sprites/garden"${here('/sprites/garden')}>Garden archive</a>`;
   // Legacy collections get a distinct (muted) banner + an archived note so nobody
   // mistakes a frozen snapshot for the live, collectable set.
   const badge = legacy
     ? `<span class="st-eyebrow">LEGACY${collLabel ? ' · ' + esc(collLabel.toUpperCase()) : ''}</span>`
-    : `<span class="st-eyebrow">Catalogue</span>`;
+    : `<span class="st-eyebrow">Catalogue · Fortnite Infinite</span>`;
   const heading = legacy ? `The ${esc(collLabel)} collection — archived` : 'The complete Sprite card catalogue';
   const blurb = legacy
     ? `A frozen snapshot of the <b>${esc(collLabel)}</b> sprite collection as it stood when Epic rotated it out of the active lineup. Preserved read-only — it no longer live-syncs. Your current collection is on the <a href="/sprites/cards" style="color:var(--cf-accent-fg)">live catalogue →</a>`

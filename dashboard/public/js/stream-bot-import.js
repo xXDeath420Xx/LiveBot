@@ -49,8 +49,8 @@
     var data = readData();
     var categories = data.categories || [];
     var preview = data.preview || null;
-    var SRC = { firebot: 'Firebot', streamerbot: 'Streamer.bot', nightbot: 'Nightbot', streamelements: 'StreamElements' };
-    var KIND = { 'firebot-profile': 'Firebot profile', 'firebot-setup': 'Firebot setup', 'streamerbot-data': 'Streamer.bot data folder', 'streamerbot-export': 'Streamer.bot export', 'nightbot-json': 'Nightbot export', 'streamelements-json': 'StreamElements export', 'loyalty-csv': 'Points and watch time (CSV)' };
+    var SRC = { firebot: 'Firebot', streamerbot: 'Streamer.bot', nightbot: 'Nightbot', streamelements: 'StreamElements', moobot: 'Moobot' };
+    var KIND = { 'firebot-profile': 'Firebot profile', 'firebot-setup': 'Firebot setup', 'streamerbot-data': 'Streamer.bot data folder', 'streamerbot-export': 'Streamer.bot export', 'nightbot-json': 'Nightbot export', 'streamelements-json': 'StreamElements export', 'nightbot-public': 'Nightbot public command list', 'streamelements-public': 'StreamElements public command list', 'moobot-public': 'Moobot public command list', 'loyalty-csv': 'Points and watch time (CSV)' };
     var PHASE = { '2b': 'CertiFried Studio update', '3': 'Phase 3 (overlays)', '4': 'Phase 4 (chat and stream tools)', '5': 'Phase 5 (lights)', '6': 'Phase 6', never: 'Not planned', done: 'Available now', importer: 'Available, not imported yet', '-': 'Under review' };
 
     function item(title, meta, body) {
@@ -62,7 +62,14 @@
 
     // ── preview ───────────────────────────────────────────────────────────────────────────────
     function renderPreview(p) {
+        // the same preview shown again (a different choice of bot for a command): keep the streamer's ticks
+        var ticks = {};
+        if (p && preview && preview.id === p.id) {
+            Array.prototype.forEach.call(document.querySelectorAll('#sbi-counts input[data-cat]'), function (b) { ticks[b.getAttribute('data-cat')] = b.checked; });
+        }
         preview = p;
+        var rep0 = $('sbi-bots-replace');
+        if (rep0) rep0.hidden = !p;
         var box = $('sbi-preview');
         $('sbi-clear').hidden = !p;
         if (!p) { box.hidden = true; return; }
@@ -81,6 +88,8 @@
             files.appendChild(item(SRC[src] + (f.name ? ': ' + f.name : ''), meta));
         });
 
+        renderDuplicates(p.duplicates || []);
+
         var tbody = $('sbi-counts');
         clear(tbody);
         categories.forEach(function (c) {
@@ -90,6 +99,7 @@
             var id = 'sbi-cat-' + c.key;
             var box2 = el('input', { attrs: { type: 'checkbox', id: id, 'data-cat': c.key } });
             box2.checked = importable > 0 && !c.optIn;
+            if (Object.prototype.hasOwnProperty.call(ticks, c.key) && importable > 0) box2.checked = ticks[c.key];
             box2.disabled = importable === 0;
             tbody.appendChild(el('tr', {}, [
                 el('td', {}, [box2]),
@@ -160,6 +170,84 @@
             ml.appendChild(item(name, [m.kind, 'Used by ' + (m.usedBy || ''), SRC[m.source] || m.source], [m.path]));
         });
         setStatus($('sbi-run-status'), '');
+    }
+
+    // ── commands that several bots share: one is imported, the others can be chosen instead ───
+    function botList(srcs) {
+        var names = srcs.map(function (s) { return SRC[s] || s; });
+        return names.length > 1 ? names.slice(0, -1).join(', ') + ' and ' + names[names.length - 1] : names[0];
+    }
+    function renderDuplicates(dups) {
+        var box = $('sbi-dups');
+        clear(box);
+        box.hidden = !dups.length;
+        dups.forEach(function (d) {
+            var same = d.othersSame || [];
+            var all = [d.kept].concat(d.others || []).sort(function (a, b) { return (Object.keys(SRC).indexOf(a)) - (Object.keys(SRC).indexOf(b)); });
+            var row;
+            if (d.same) {
+                row = item(d.name, [], [d.name + ' is in ' + botList(all) + ' with the same reply \u2014 imported once']);
+            } else {
+                row = item(d.name, [], [d.name + ' is in ' + botList(all) + ' with different replies \u2014 using ' + (SRC[d.kept] || d.kept) + ' (' + (d.why === 'choice' ? 'your choice' : d.why === 'newer' ? 'newer' : 'listed first') + ')'
+                    + (same.length ? '. ' + botList(same) + (same.length > 1 ? ' have' : ' has') + ' the same reply as ' + (SRC[d.kept] || d.kept) : '')]);
+                var acts = el('div', { className: 'cf-list-actions' });
+                (d.others || []).filter(function (src) { return same.indexOf(src) < 0; }).forEach(function (src) {
+                    var b = el('button', { className: 'btn btn-secondary btn-sm', text: "Use " + (SRC[src] || src) + "'s instead", attrs: { type: 'button' } });
+                    b.addEventListener('click', function () {
+                        b.disabled = true;
+                        send('POST', '/stream/bot/api/import/prefer', JSON.stringify({ name: d.name, source: src }), 'application/json').then(function (r) {
+                            if (!r.ok) { b.disabled = false; setStatus($('sbi-dups-status'), errorText(r, 'That choice could not be saved. Look up your commands again.'), 'bad'); return; }
+                            setStatus($('sbi-dups-status'), '');
+                            renderPreview(r.data.preview);
+                        });
+                    });
+                    acts.appendChild(b);
+                });
+                row.appendChild(acts);
+            }
+            box.appendChild(row);
+        });
+    }
+
+    // ── From your other bots: look up the public command lists of the connected Twitch channel ───
+    var botsGo = $('sbi-bots-go');
+    function botLine(src, status, n) {
+        var label = SRC[src];
+        var text = status === 'found' ? 'Found ' + plural(n || 0, 'command')
+            : status === 'not_found' ? 'Not found on ' + label
+            : status === 'empty' ? 'No commands on ' + label
+            : status === 'withheld' ? label + "'s list was left out: it looked like it held a password or key"
+            : label + ' could not be reached';
+        return item(label, [text]);
+    }
+    function lookUpBots() {
+        var status = $('sbi-bots-status');
+        var list = $('sbi-bots-list');
+        botsGo.disabled = true;
+        setStatus(status, 'Looking…', 'busy');
+        send('POST', '/stream/bot/api/import/public').then(function (r) {
+            botsGo.disabled = false;
+            if (!r.ok) { setStatus(status, errorText(r, 'The lookup did not finish. Try again in a minute.'), 'bad'); return; }
+            var st = r.data.status || {};
+            clear(list);
+            ['nightbot', 'streamelements', 'moobot'].forEach(function (src) { list.appendChild(botLine(src, st[src], (r.data.counts || {})[src])); });
+            var any = ['nightbot', 'streamelements', 'moobot'].some(function (src) { return st[src] === 'found'; });
+            if (any && r.data.preview) {
+                setStatus(status, 'Found. Check the preview below.', 'ok');
+                renderPreview(r.data.preview);
+            } else {
+                setStatus(status, 'No commands were found. You can still upload a file below.', 'warn');
+            }
+        });
+    }
+    if (botsGo) {
+        botsGo.addEventListener('click', lookUpBots);
+        var botsBox = $('sbi-bots');
+        if (botsBox && botsBox.getAttribute('data-auto') === '1') {
+            // once per visit: a refresh must not run the lookup again and replace an upload or refill after Import
+            try { window.history.replaceState(null, '', window.location.pathname); } catch (e) { /* keep the address */ }
+            lookUpBots();
+        }
     }
 
     function chosen() {

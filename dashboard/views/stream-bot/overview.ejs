@@ -1,7 +1,8 @@
 <%#
   GET /stream/bot (dashboard/routes/stream-bot.js). Locals: channels [{ id, platform, platformLabel, login, displayName,
   live (true|false|null), liveSince, ok (true|false|null) }], devicesOnline [{ deviceId, kind, name, connectedAt }],
-  counts [{ type, label, n, total }], events [eventView], automationCount, enabledCount, grant ({ login, status } | null).
+  counts [{ type, label, n, total }], events [eventView], automationCount, enabledCount, grant ({ login, status } | null),
+  showImportNudge (optional: a Twitch channel is connected and nothing has been imported yet).
   The live feed (#sb-feed) is filled by /js/stream-bot.js from GET /stream/bot/api/feed. The title and category editor
   (#sb-chan-forms) and the Redemptions list (#sb-redeem-list) are filled by /js/stream-bot-live.js from
   /stream/bot/api/channel/* and /stream/bot/api/redemptions (dashboard/routes/stream-bot-live.js).
@@ -22,6 +23,15 @@
     </div>
 </div>
 <%- include('_tabs', { active: 'overview' }) %>
+
+<% if (typeof showImportNudge !== 'undefined' && showImportNudge) { %>
+<div class="cf-notice is-accent">
+    <div class="cf-notice-body">
+        <span class="cf-notice-title">Moving from Nightbot, StreamElements or Moobot?</span>
+        <p><a href="/stream/bot/import?from=bots">Bring your commands over</a></p>
+    </div>
+</div>
+<% } %>
 
 <% if (!channels.length) { %>
 <div class="cf-notice is-accent">

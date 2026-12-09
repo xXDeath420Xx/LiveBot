@@ -240,6 +240,21 @@ export function translateNightbot(text, ctx = {}) { return translateWith(text, '
 /** StreamElements ${…} variables → CertiFried tokens. */
 export function translateStreamElements(text, ctx = {}) { return translateWith(text, '$', '{', '}', seToken, '$', ctx); }
 
+/** Moobot <tag> variables → CertiFried tokens (same targets as StreamElements). Any other <word> is kept as written and reported. */
+const MOOBOT_TAGS = Object.freeze({
+    uptime: '{stream.uptime}', user: '{user.name}', sender: '{user.name}', channel: '{channel.name}', game: '{stream.category}', title: '{stream.title}',
+});
+export function translateMoobot(text) {
+    const unsupported = new Set();
+    const out = String(text ?? '').replace(/<([A-Za-z][A-Za-z0-9_.:-]*)>/g, (whole, tag) => {
+        const key = tag.toLowerCase();
+        if (Object.hasOwn(MOOBOT_TAGS, key)) return MOOBOT_TAGS[key];
+        unsupported.add(whole);
+        return whole;
+    });
+    return { text: out, unsupported: [...unsupported], changes: [] };
+}
+
 /** A storage key for a name: lower case, [a-z0-9_.-], at most 64 characters. */
 export function slugKey(name) {
     const k = String(name ?? '').normalize('NFKD').replace(/[̀-ͯ]/g, '').toLowerCase().trim()
@@ -264,4 +279,4 @@ export function toChannelCommand(template) {
     return missing.length ? { ok: false, missing } : { ok: true, text };
 }
 
-export default { translateFirebot, translateStreamerbot, translateNightbot, translateStreamElements, toChannelCommand, slugKey };
+export default { translateFirebot, translateStreamerbot, translateNightbot, translateStreamElements, translateMoobot, toChannelCommand, slugKey };

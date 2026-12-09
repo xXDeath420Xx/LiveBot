@@ -232,7 +232,18 @@ router.get('/stream/bot', needPage, pageRoute(async (req, res) => {
     const health = (await within(4000, connectionHealth(pool, store, profile))) || [];
     const okById = new Map(health.map((h) => [h.channel.id, h.ok]));
     const withLive = await liveState(store, profile.id, channels);
+    // Nudge towards the Import page: a Twitch channel and no import yet. A database read only, no outside request.
+    let showImportNudge = false;
+    if (channels.some((c) => c.platform === 'twitch')) {
+        // Loaded on demand: importing the import module at the top would register the overlay action types as a
+        // side effect for everything that imports this router (tests/stream-bot-studio.test.js caught it).
+        try {
+            const { createImportStore } = await import('../../core/stream-bot/import/apply.js');
+            showImportNudge = !(await createImportStore({ db: pool, prefix: store.prefix }).listImports(profile.id, 1)).length;
+        } catch { showImportNudge = false; }
+    }
     res.render('stream-bot/overview', {
+        showImportNudge,
         user: req.user, active: 'overview', pageTitle: 'Overview', profile,
         channels: withLive.map((c) => ({ id: c.id, platform: c.platform, platformLabel: PLATFORM_LABEL[c.platform] || c.platform, login: c.login, displayName: c.display_name || c.login,
             live: c.live, liveSince: c.liveSince, ok: okById.has(c.id) ? okById.get(c.id) : null })),

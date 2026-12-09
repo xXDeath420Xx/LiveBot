@@ -40,7 +40,7 @@ import { COMMANDS as MUSIC_COMMANDS } from '../music/text.js';
 import { NAME_PREFIX as MUSIC_PREFIX } from '../music/seed.js';
 import { youtubeOnlyTrigger, dropRewardSteps } from '../youtube/policy.js';
 
-export const SOURCE_LABEL = Object.freeze({ firebot: 'Firebot', streamerbot: 'Streamer.bot', nightbot: 'Nightbot', streamelements: 'StreamElements', pack: 'A pack' });
+export const SOURCE_LABEL = Object.freeze({ firebot: 'Firebot', streamerbot: 'Streamer.bot', nightbot: 'Nightbot', streamelements: 'StreamElements', moobot: 'Moobot', pack: 'A pack' });
 
 // The overlay text and media steps (design doc §9) are registered when the stream bot starts; a command-line re-run or a
 // test validates imported steps without it, so register those two here (registerActionType leaves an existing type alone).
@@ -196,11 +196,21 @@ export function buildPlan(bundles, ctx = {}) {
 
     // ── commands ──
     for (const b of bundles) {
-        for (const cmd of b.commands || []) {
+        for (const cmd0 of b.commands || []) {
+            // stripSecrets drops a reply that looked like a key; a reply step left with no text must not become an empty command
+            const usable = (cmd0.actions || []).filter((s) => !(s.type === 'chat.send' && !String(s.text ?? '').trim()));
+            const blanked = (cmd0.actions || []).length - usable.length;
+            const cmd = blanked ? { ...cmd0, actions: usable } : cmd0;
             const base = { category: 'commands', source: b.source, kind: 'command', sourceId: cmd.sourceId, name: cmd.name, sourceOn: cmd.enabled !== false };
             const gaps = gapKeys(cmd.gaps);
             const why = [...uniq(cmd.notes || [])];
             if (cmd.vars?.length) why.push(`These variables have no CertiFried equivalent and were kept as written: ${cmd.vars.join(', ')}`);
+            const blankedWhy = 'Its reply looked like it held a key or password, so it was left out';
+            if (blanked && !usable.length) {
+                items.push({ ...base, status: 'skipped', why: [blankedWhy, ...why], gaps, target: null });
+                continue;
+            }
+            if (blanked) why.push(blankedWhy);
             const bare = String(cmd.name || '').replace(/^!/, '').toLowerCase();
             if (builtins.has(bare)) {
                 items.push({ ...base, status: 'skipped', why: [`CertiFried's channel bot has a built-in !${bare}. Turn it on on your channel's Commands page instead.`], gaps, target: null });
