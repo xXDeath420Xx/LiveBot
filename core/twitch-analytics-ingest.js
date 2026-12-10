@@ -308,18 +308,28 @@ export function ingestShoutout(broadcasterId, direction, data) {
         `shoutout.${direction}`);
 }
 
+/**
+ * Column order: broadcaster_id, reward_id, reward_title, reward_cost, redeemer_user_login,
+ * redeemer_user_id, redeemer_user_name, user_input, status, redeemed_at, redemption_id.
+ */
+export function redemptionParams(broadcasterId, data) {
+    return [String(broadcasterId), data.reward?.id || null, data.reward?.title || null,
+        Number(data.reward?.cost) || null, data.user_login || null,
+        data.user_id ? String(data.user_id).slice(0, 64) : null,
+        data.user_name ? String(data.user_name).slice(0, 100) : null,
+        data.user_input || null, data.status || null, toSql(data.redeemed_at),
+        data.id ? String(data.id) : null];
+}
+
 /** channel.channel_points_custom_reward_redemption.add. */
 export function ingestRedemption(broadcasterId, data) {
     if (!broadcasterId || !data) return;
     safeInsert(
         `INSERT INTO twitch_redemption_events
          (broadcaster_id, reward_id, reward_title, reward_cost, redeemer_user_login,
-          user_input, status, redeemed_at, redemption_id)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [String(broadcasterId), data.reward?.id || null, data.reward?.title || null,
-         Number(data.reward?.cost) || null, data.user_login || null,
-         data.user_input || null, data.status || null, toSql(data.redeemed_at),
-         data.id ? String(data.id) : null],
+          redeemer_user_id, redeemer_user_name, user_input, status, redeemed_at, redemption_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        redemptionParams(broadcasterId, data),
         'redemption.add');
 }
 

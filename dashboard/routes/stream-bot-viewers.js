@@ -7,6 +7,7 @@
  *   GET    /stream/bot/viewers/settings              points name, earning, ranks, give and gamble, not counted, the commands
  *   GET    /stream/bot/viewers/:id                   one viewer: totals, linked account, point history, edit points
  *   GET    /stream/bot/api/viewers                   the table as JSON (same filters)
+ *   GET    /stream/bot/api/viewers/redemptions       ?reward=<id>&days=30|90|365  who redeemed one reward on the profile's own Twitch channel
  *   POST   /stream/bot/api/viewers/settings          save the settings
  *   POST   /stream/bot/api/viewers/commands          add the chat commands as automations (switched off)
  *   POST   /stream/bot/api/viewers/:id/points        { mode: add|remove|set, amount, note }
@@ -25,6 +26,7 @@ import { createViewerStore } from '../../core/stream-bot/viewers/store.js';
 import { withDefaults, validateSettings, currencyCommand } from '../../core/stream-bot/viewers/settings.js';
 import { seedCommands, commandDrafts } from '../../core/stream-bot/viewers/seed.js';
 import { CHATTERS_SCOPE } from '../../core/stream-bot/viewers/service.js';
+import { createRedemptionCounts, periodDays } from '../../core/twitch-redemption-counts.js';
 import * as V from '../services/stream-bot-viewers-view.js';
 
 const router = express.Router();
@@ -47,6 +49,7 @@ const apiRoute = (fn) => async (req, res) => {
 };
 const idOf = (v) => (/^\d{1,15}$/.test(String(v ?? '')) ? Number(v) : null);
 
+const redemptionCounts = createRedemptionCounts({ db: pool });
 let vstoreRef = null;
 const vstore = () => (vstoreRef ||= createViewerStore({ db: pool }));
 
@@ -55,6 +58,12 @@ async function load(req) {
     const profile = await sb.store.ensureProfile(req.user.id, req.user.global_name || req.user.username || null);
     const settings = withDefaults(profile.settings?.viewers);
     return { sb, profile, settings, ready: await vstore().available() };
+}
+
+/** The Twitch user id of the profile's own Twitch channel, or null when none is linked. */
+async function twitchChannelId(sb, profile) {
+    const ch = (await sb.store.listChannels(profile.id)).find((c) => c.platform === 'twitch');
+    return ch?.platform_user_id ? String(ch.platform_user_id) : null;
 }
 
 /** What the page says about watch time: the grant's chatters scope, and the last sample. */
@@ -87,6 +96,8 @@ router.get('/stream/bot/viewers', needPage, async (req, res) => {
         const f = V.listQuery(req.query);
         const list = ready ? await vstore().list(profile.id, { q: f.q, platform: f.platform, seenDays: f.seen, sort: f.sort, dir: f.dir, page: f.page, perPage: V.PER_PAGE }) : { total: 0, rows: [], page: 1, perPage: V.PER_PAGE };
         const pages = Math.max(1, Math.ceil(list.total / V.PER_PAGE));
+        const twitchId = await twitchChannelId(sb, profile);
+        const redemptionRewards = twitchId ? await redemptionCounts.rewards(twitchId, { days: 365 }).catch((err) => { logger.warn(`${LOG} redemption rewards failed`, { profileId: profile.id, error: err?.message }); return []; }) : [];
         res.render('stream-bot/viewers', {
             user: req.user, active: 'viewers', pageTitle: 'Viewers', ready, settings, filters: f,
             rows: list.rows.map((r) => V.rowView(r, settings)), total: list.total, pages,
@@ -95,7 +106,7 @@ router.get('/stream/bot/viewers', needPage, async (req, res) => {
                 sort: Object.fromEntries(Object.keys(V.SORT_LABEL).map((k) => [k, V.listHref(f, { sort: k, dir: f.sort === k ? (f.dir === 'asc' ? 'desc' : 'asc') : (k === 'name' ? 'asc' : 'desc') })])),
                 prev: f.page > 1 ? V.listHref(f, { page: f.page - 1 }) : null, next: f.page < pages ? V.listHref(f, { page: f.page + 1 }) : null,
             },
-            seenChoices: V.SEEN_CHOICES, sortLabels: V.SORT_LABEL,
+            seenChoices: V.SEEN_CHOICES, sortLabels: V.SORT_LABEL, hasTwitchChannel: !!twitchId, redemptionRewards,
         });
     } catch (err) {
         logger.error(`${LOG} page failed`, { error: err?.message });
@@ -160,6 +171,21 @@ router.get('/stream/bot/api/viewers', needApi, apiRoute(async (req, res) => {
     const f = V.listQuery(req.query);
     const list = await vstore().list(profile.id, { q: f.q, platform: f.platform, seenDays: f.seen, sort: f.sort, dir: f.dir, page: f.page, perPage: V.PER_PAGE });
     res.json({ ok: true, total: list.total, page: list.page, rows: list.rows.map((r) => V.rowView(r, settings)) });
+}));
+
+// Who redeemed one reward on the signed-in profile's own Twitch channel (same JSON as the server analytics endpoint).
+router.get('/stream/bot/api/viewers/redemptions', needApi, apiRoute(async (req, res) => {
+    const { sb, profile } = await load(req);
+    const bid = await twitchChannelId(sb, profile);
+    if (!bid) return res.status(404).json({ ok: false, error: 'no_channel' });
+    const reward = String(req.query.reward ?? '').trim().slice(0, 100);
+    if (!reward) return res.status(400).json({ ok: false, error: 'no_reward' });
+    const days = periodDays(req.query.days);
+    const found = await redemptionCounts.byViewer(bid, reward, { days, limit: 100 });
+    res.json({
+        ok: true, days, reward: { id: reward, title: null }, total: found.total,
+        viewers: found.viewers.map((v) => ({ name: v.display_name || v.login, login: v.login, count: v.count, last_at: v.last_at })),
+    });
 }));
 
 router.post('/stream/bot/api/viewers/settings', needApi, apiRoute(async (req, res) => {

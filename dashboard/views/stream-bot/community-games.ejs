@@ -1,6 +1,6 @@
 <%#
   GET /stream/bot/community/games (dashboard/routes/stream-bot-community.js). Locals: ready (the games loaded), pointsReady, settings
-  (gamesWithDefaults), heistTargets [{ value, label }], limits, currency, commands, live { lineup, raffle, heist } | null.
+  (gamesWithDefaults), heistTargets [{ value, label }], limits, currency, commands, live { lineup, panel, raffle, heist } | null.
   Save, the raffle and line-up buttons run in /js/stream-bot-community.js (createElement and textContent only).
 %>
 <%- include('_head', { pageTitle: 'Chat games', active: 'community', sbPage: 'community-games' }) %>
@@ -83,8 +83,10 @@
         <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sbc-raffle-max">Most tickets each</label></div><div class="cf-row-control"><%- _num('sbc-raffle-max', settings.raffle.maxTickets, 1, limits.tickets[1]) %></div></div>
         <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sbc-raffle-winners">Winners</label></div><div class="cf-row-control"><%- _num('sbc-raffle-winners', settings.raffle.winners, 1, limits.winners[1]) %></div></div>
         <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sbc-raffle-auto">Draw by itself after (seconds)</label><p class="cf-row-desc">0: a moderator draws with <code>!raffle draw</code>.</p></div><div class="cf-row-control"><%- _num('sbc-raffle-auto', settings.raffle.autoDrawSec, 0, limits.raffleSec[1]) %></div></div>
-        <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sbc-lineup-max">Line-up size</label><p class="cf-row-desc">Viewers join with <code>!join</code>; moderators use <code>!lineup open</code>, <code>!lineup next</code>, <code>!lineup close</code> and <code>!lineup clear</code>.</p></div><div class="cf-row-control"><%- _num('sbc-lineup-max', settings.lineup.max, 1, limits.lineupMax[1]) %></div></div>
+        <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sbc-lineup-max">Most people waiting</label><p class="cf-row-desc">Viewers join with <code>!join</code> and see their spot with <code>!pos</code>; moderators use <code>!lineup open</code>, <code>!lineup next</code>, <code>!lineup rotate</code>, <code>!lineup move @name 3</code>, <code>!lineup add name</code>, <code>!lineup remove @name</code>, <code>!lineup close</code> and <code>!lineup clear</code>.</p></div><div class="cf-row-control"><%- _num('sbc-lineup-max', settings.lineup.max, 1, limits.lineupMax[1]) %></div></div>
         <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="sbc-lineup-subs">Subscribers go ahead of everyone else</label></div><div class="cf-row-control"><input type="checkbox" class="cf-switch" role="switch" id="sbc-lineup-subs"<%= _on(settings.lineup.subsFirst) %>></div></div>
+        <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sbc-lineup-size">Players per group</label><p class="cf-row-desc">How many people play together when you take the next group, from 1 to <%= limits.liveSize[1] %>.</p></div><div class="cf-row-control"><%- _num('sbc-lineup-size', settings.lineup.liveSize, limits.liveSize[0], limits.liveSize[1]) %></div></div>
+        <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="sbc-lineup-note">Ask for a note when joining</label><p class="cf-row-desc">Viewers type it after !join, such as their in-game name. Up to 80 characters.</p></div><div class="cf-row-control"><input type="checkbox" class="cf-switch" role="switch" id="sbc-lineup-note"<%= _on(settings.lineup.requireNote) %>></div></div>
         <div class="cf-section-foot">
             <span class="cf-status-line" id="sbc-save-status" role="status" aria-live="polite"></span>
             <button type="submit" class="btn btn-primary btn-sm"<%= ready ? '' : ' disabled' %>>Save</button>
@@ -111,17 +113,63 @@
             <div class="cf-row-control sbc-actions">
                 <button type="button" class="btn btn-secondary btn-sm" data-lineup="open"<%= ready ? '' : ' disabled' %>>Open</button>
                 <button type="button" class="btn btn-secondary btn-sm" data-lineup="close" hidden>Close</button>
-                <button type="button" class="btn btn-primary btn-sm" data-lineup="next"<%= ready ? '' : ' disabled' %>>Take the next one</button>
+                <button type="button" class="btn btn-primary btn-sm" data-lineup="next"<%= ready ? '' : ' disabled' %>>Take the next group</button>
+                <button type="button" class="btn btn-secondary btn-sm" data-lineup="rotate"<%= ready ? '' : ' disabled' %>>Send the group to the back</button>
                 <button type="button" class="btn btn-secondary btn-sm" data-lineup="clear"<%= ready ? '' : ' disabled' %>>Empty it</button>
             </div>
         </div>
-        <ol class="sbc-lineup" id="sbc-lineup-list" aria-label="People in the line-up"></ol>
+        <div class="cf-row cf-row--stack">
+            <div class="cf-row-text"><p class="cf-row-label" id="sbc-playing-title">Playing now</p><p class="cf-row-desc" id="sbc-playing-empty">Nobody is playing.</p></div>
+            <ol class="sbc-lineup" id="sbc-lineup-playing" aria-labelledby="sbc-playing-title"></ol>
+        </div>
+        <div class="cf-row cf-row--stack">
+            <div class="cf-row-text"><p class="cf-row-label" id="sbc-waiting-title">Waiting</p><p class="cf-row-desc" id="sbc-list-empty">Nobody is waiting.</p></div>
+            <ol class="sbc-lineup" id="sbc-lineup-list" aria-labelledby="sbc-waiting-title"></ol>
+        </div>
+        <form class="cf-row cf-row--stack" id="sbc-add-form" novalidate>
+            <div class="cf-row-text"><p class="cf-row-label">Add someone</p><p class="cf-row-desc">Puts a viewer at the back of the line by name, even when chat is quiet. The note is optional.</p></div>
+            <div class="cf-row-control sbc-actions sbc-add">
+                <label class="sbc-field" for="sbc-add-name">Name</label>
+                <input type="text" id="sbc-add-name" maxlength="25" autocomplete="off"<%= ready ? '' : ' disabled' %>>
+                <label class="sbc-field" for="sbc-add-note">Note</label>
+                <input type="text" id="sbc-add-note" maxlength="80" autocomplete="off"<%= ready ? '' : ' disabled' %>>
+                <button type="submit" class="btn btn-secondary btn-sm" id="sbc-add-go"<%= ready ? '' : ' disabled' %>>Add</button>
+            </div>
+        </form>
         <p class="cf-status-line" id="sbc-live-status" role="status" aria-live="polite"></p>
+    </div>
+</section>
+
+<section class="cf-section" aria-labelledby="sbc-panel-title">
+    <header class="cf-section-head"><div><h2 class="cf-section-title" id="sbc-panel-title">Discord panel</h2>
+        <p class="cf-section-desc">One message in your Discord server that updates itself with the game, who is playing now, who is up next and whether the line-up is open. Post it once; CertiFried keeps it current.</p></div></header>
+    <div class="cf-rows">
+        <div class="cf-row cf-row--stack">
+            <div class="cf-row-text">
+                <p class="cf-row-label">Panel</p>
+                <p class="cf-row-desc" id="sbc-panel-state" role="status">No panel is posted.</p>
+                <a class="sbc-panel-link" id="sbc-panel-link" href="#" target="_blank" rel="noopener noreferrer" hidden>Open the message in Discord</a>
+            </div>
+            <div class="cf-row-control sbc-actions">
+                <button type="button" class="btn btn-secondary btn-sm" id="sbc-panel-remove" hidden<%= ready ? '' : ' disabled' %>>Remove the panel</button>
+            </div>
+        </div>
+        <details class="cf-row cf-row--stack sbc-pick" id="sbc-panel-pick">
+            <summary>Post or move the panel</summary>
+            <div class="sbc-actions sbc-add">
+                <label class="sbc-field" for="sbc-panel-guild">Server</label>
+                <select id="sbc-panel-guild"><option value="">Pick a server</option></select>
+                <label class="sbc-field" for="sbc-panel-channel">Channel</label>
+                <select id="sbc-panel-channel" disabled><option value="">Pick a server first</option></select>
+                <button type="button" class="btn btn-primary btn-sm" id="sbc-panel-post" disabled>Post the panel</button>
+            </div>
+            <p class="cf-row-desc">Only servers you manage that CertiFried is in are listed. Posting again moves the panel.</p>
+        </details>
     </div>
 </section>
 
 <%- include('_community-commands', { commands, group: 'games', title: 'Chat commands' }) %>
 
-<script type="application/json" id="sbc-data"><%- _js({ page: 'games', live, currency: _cur }) %></script>
+<script type="application/json" id="sbc-data"><%- _js({ page: 'games', live, currency: _cur, ready: !!ready }) %></script>
 <script src="/js/stream-bot-community.js" defer></script>
 <%- include('_foot') %>

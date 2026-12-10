@@ -2,6 +2,7 @@ import logger from '../utils/logger.js';
 import pool from '../utils/db.js';
 import { EmbedBuilder } from 'discord.js';
 import { getConfig } from '../core/feature-config.js';
+import { keepRowsWithFeatureOn } from '../core/opt-in-features.js';
 
 const REMINDER_TYPES = {
     water: { emoji: '', name: 'Water Your Plants', color: '#3498DB' },
@@ -32,7 +33,7 @@ async function checkGrowReminders(client) {
 
         // message = custom text, frequency_hours = repeat interval (NULL = one-time),
         // channel_id NULL = deliver by DM.
-        const [reminders] = await pool.execute(
+        const [dueReminders] = await pool.execute(
             `SELECT gr.*, gr.message AS custom_message, gr.frequency_hours AS repeat_interval_hours,
                     gj.title as journal_title, gj.strain_name
              FROM grow_reminders gr
@@ -41,6 +42,8 @@ async function checkGrowReminders(client) {
             params
         );
 
+        // Servers with Grow off: reminders stay due and go out once it is switched back on.
+        const { on: reminders } = await keepRowsWithFeatureOn('grow', dueReminders);
         if (reminders.length === 0) return;
 
         const botInfo = client.isDefaultBot ? 'default bot' : `custom bot ${client.botId}`;

@@ -101,6 +101,7 @@ tests/kick/defaults.test.js
 tests/kick/first-chatter.test.js
 tests/kick/game-toggles.test.js
 tests/kick/kick-events.test.js
+tests/kick/lineup-join.test.js
 tests/kick/resolve-kick-user.test.js
 tests/kick/resolve-owned-channel.test.js
 tests/kick/timer-send.test.js
@@ -177,6 +178,9 @@ tests/stream-alerts-accuracy.test.js
 tests/stream-bot-events.test.js
 tests/stream-bot-import-public.test.js
 tests/stream-bot-import.test.js
+tests/stream-bot-lineup.test.js
+tests/stream-bot-lineup-panel.test.js
+tests/stream-bot-community-lineup-script.test.js
 tests/stream-bot-music-audio.test.js
 tests/stream-bot-music-autoplay.test.js
 tests/stream-bot-music-page.test.js
@@ -209,6 +213,7 @@ tests/trade-offer.test.js
 tests/twitch-ai-endpoints.test.js
 tests/twitch-harassment-window.test.js
 tests/twitch-integrity-viewer-link.test.js
+tests/twitch-chat-channel-source.test.js
 tests/twitch-scope-rules.test.js
 tests/twitter-api.test.js
 tests/x-fallback.test.js
@@ -422,3 +427,16 @@ tests/voice-captions-translated.test.js
 tests/translate-voice-speak.test.js
 tests/translate-voice-optouts.test.js
 tests/reader-speech.test.js
+tests/redemption-counts.test.js
+tests/redemption-writers.test.js
+tests/redemption-privacy.test.js
+tests/redemptions-by-viewer-page.test.js
+tests/redeems-chat-command.test.js
+tests/redeems-discord-command.test.js
+tests/stream-bot-own-bot-automations.test.js
+tests/smoke-opt-in.test.js
+tests/opt-in-features.test.js
+tests/grow-opt-in-surfaces.test.js
+tests/holiday-fourtwenty-default.test.js
+tests/takeover-cannabis-optin.test.js
+tests/migration-531-smoke-grandfather.test.js

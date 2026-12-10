@@ -35,6 +35,7 @@ import { ACTION_TYPES, actionType, validateActions, childLists } from '../../cor
 import { reapproveNeeded } from '../../core/stream-bot/scopes.js';
 import { templateWarnings } from '../../core/stream-bot/render.js';
 import { linkableChannels, connectionHealth } from '../../core/stream-bot/live.js';
+import { unlinkChatChannel, forgetUnlinkedChatChannel } from '../../core/stream-bot/unlinked-chat-channels.js';
 import { normaliseAllowList } from '../../core/stream-bot/webhook-out.js';
 import { newPairingCode, newDeviceToken, hashSecret, tokenHint, normaliseCode, isTokenShape, CODE_TTL_MS } from '../../core/stream-bot/pairing.js';
 import { SOUND_LIMITS } from '../../core/stream-bot/sounds.js';
@@ -47,7 +48,7 @@ const automationsChanged = (sb, profileId) => { try { sb.hub.notify(profileId, '
 import fs from 'node:fs';
 import crypto from 'node:crypto';
 import {
-    PLATFORM_LABEL, TIP_LABEL, managedGuilds, eventView, catalog, guildIdsIn, automationSummary, runView, dispatchView, deviceView,
+    PLATFORM_LABEL, TIP_LABEL, managedGuilds, postableGuilds, postableChannels, eventView, catalog, guildIdsIn, automationSummary, runView, dispatchView, deviceView,
     tipSourceView, throneHookStatus, connectionNotice, scopeRows, studioView, soundView, youtubePanel,
 } from '../services/stream-bot-view.js';
 import { youtubeGate } from '../../core/stream-bot/youtube/gate.js';
@@ -116,31 +117,6 @@ async function load(req) {
 
 const idOf = (v) => (/^\d{1,15}$/.test(String(v ?? '')) ? Number(v) : null);
 const str = (v, max) => String(v ?? '').trim().slice(0, max);
-
-// ── Discord servers the user manages ────────────────────────────────────────────────────────
-
-const botIn = (guildId) => {
-    try { return !!globalThis.botManager?.getClientForGuild?.(guildId)?.guilds?.cache?.has(guildId); } catch { return false; }
-};
-
-/** Servers the user manages and CertiFried is in (the Discord post action's picker). */
-function postableGuilds(user) {
-    return managedGuilds(user).filter((g) => botIn(g.id)).sort((a, b) => a.name.localeCompare(b.name));
-}
-
-/** Text and announcement channels the bot can see and post in. */
-function postableChannels(guildId) {
-    const guild = globalThis.botManager?.getClientForGuild?.(guildId)?.guilds?.cache?.get(guildId);
-    if (!guild) return [];
-    const me = guild.members?.me || null;
-    const out = [];
-    for (const c of guild.channels.cache.values()) {
-        if (c.type !== 0 && c.type !== 5) continue;
-        try { if (me && !c.permissionsFor(me)?.has(['ViewChannel', 'SendMessages'])) continue; } catch { continue; }
-        out.push({ id: String(c.id), name: String(c.name), position: c.rawPosition ?? 0 });
-    }
-    return out.sort((a, b) => a.position - b.position).map(({ id, name }) => ({ id, name }));
-}
 
 // ── reads for the pages ─────────────────────────────────────────────────────────────────────
 
@@ -728,12 +704,17 @@ router.post('/stream/bot/api/channels/link', needApi, apiRoute(async (req, res) 
     if (!c) return res.status(400).json({ ok: false, error: 'You can only link a channel you signed in with. Connect it first.' });
     const r = await sb.store.linkChannel(profile.id, { platform, platformUserId: c.id, login: c.login, displayName: c.displayName, verifiedVia: c.via });
     if (!r.ok) return res.status(409).json({ ok: false, error: 'That channel is linked to another CertiFried account.' });
+    // Linked again: off the profile's list of unlinked channels; a row that unlink switched off comes back on (reEnable).
+    const wasUnlinked = platform === 'twitch' || platform === 'kick' ? await forgetUnlinkedChatChannel(sb.store, profile.id, { platform, channelId: c.id }, { log: logger }) : false;
     let kick = null;
     if (platform === 'youtube') {
         sb.youtube?.service?.checkNow(profile.id).catch((err) => logger.warn(`${LOG} YouTube check after link failed`, { error: err?.message }));
     } else if (platform === 'twitch') {
         import('../../core/twitch-eventsub-manager.js').then((m) => m.subscribeBroadcaster(c.id, c.login))
             .catch((err) => logger.warn(`${LOG} EventSub subscribe after link failed`, { error: err?.message }));
+        // Task 6b (owner: everyone who connects Twitch): the channel gets the chat bot, commands off. Never throws.
+        const { ensureTwitchChatChannel } = await import('../../services/certifried-bot/chat-channels.js');
+        await ensureTwitchChatChannel({ twitchUserId: c.id, login: c.login, displayName: c.displayName }, { reEnable: wasUnlinked });
     } else {
         try {
             const m = await import('../../services/certifried-bot/kick-event-subscriptions.js');
@@ -758,6 +739,15 @@ router.delete('/stream/bot/api/channels/:id', needApi, apiRoute(async (req, res)
     if (!ok) return res.status(404).json({ ok: false, error: 'That channel is not linked.' });
     sb.ingest.invalidate(profile.id);
     sb.io.invalidate(profile.id);
+    if (before && (before.platform === 'twitch' || before.platform === 'kick')) {
+        // Task 6b: the chat bot row made when the channel was connected is switched off and the bot leaves; its commands, switches
+        // and stats are kept, and linking the channel again switches it back on. A sign-in with a token is not touched.
+        // The kept row is remembered on the profile so /privacy still reaches it (core/stream-bot/unlinked-chat-channels.js).
+        // Remembered when a row was kept or the switch-off failed (unlinkChatChannel); never throws.
+        const { pauseProvisionedChatChannel } = await import('../../services/certifried-bot/chat-channels.js');
+        await unlinkChatChannel({ store: sb.store, profileId: profile.id, platform: before.platform, channelId: before.platform_user_id, log: logger,
+            pause: () => pauseProvisionedChatChannel(pool, { platform: before.platform, channelId: before.platform_user_id }) });
+    }
     if (before?.platform === 'youtube') {
         // YouTube Live (H-741): stop reading it now, and drop the sign-in (revoked at Google) unless multicast still uses it.
         sb.youtube?.service?.reload().catch(() => {});

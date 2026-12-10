@@ -35,7 +35,7 @@
     function setStatus(n, text, tone) {
         if (typeof n === 'string') n = $(n);
         if (!n) return;
-        n.textContent = text || '';
+        if (n.textContent !== (text || '')) n.textContent = text || '';
         n.classList.remove('is-ok', 'is-bad', 'is-warn', 'is-busy');
         if (tone) n.classList.add('is-' + tone);
     }
@@ -88,50 +88,166 @@
                 duel: { enabled: checked('sbc-duel-on'), min: num('sbc-duel-min'), max: num('sbc-duel-max'), expirySec: num('sbc-duel-exp') },
                 heist: { enabled: checked('sbc-heist-on'), target: val('sbc-heist-target'), min: num('sbc-heist-min'), max: num('sbc-heist-max'), joinSec: num('sbc-heist-join'), cooldownMin: num('sbc-heist-cool') },
                 raffle: { ticketCost: num('sbc-raffle-cost'), maxTickets: num('sbc-raffle-max'), winners: num('sbc-raffle-winners'), autoDrawSec: num('sbc-raffle-auto') },
-                lineup: { max: num('sbc-lineup-max'), subsFirst: checked('sbc-lineup-subs') },
+                lineup: { max: num('sbc-lineup-max'), subsFirst: checked('sbc-lineup-subs'), liveSize: num('sbc-lineup-size'), requireNote: checked('sbc-lineup-note') },
             }).then(function (r) {
                 if (!r.ok) { setStatus('sbc-save-status', 'Not saved.', 'bad'); showErrors(r.data.errors || [errorText(r, 'Not saved.')]); return; }
                 setStatus('sbc-save-status', 'Saved.', 'ok');
             });
         });
 
-        var renderLive = function (live) {
-            if (!live) return;
-            var cur = D.currency || 'points';
-            var rf = live.raffle;
-            $('sbc-raffle-state').textContent = rf
-                ? 'Open: ' + (rf.cost ? rf.cost.toLocaleString('en-US') + ' ' + cur + ' a ticket' : 'free tickets') + ', ' + rf.entries + (rf.entries === 1 ? ' person' : ' people') + ' with ' + rf.tickets + ' ticket' + (rf.tickets === 1 ? '' : 's') + ', ' + rf.winners + ' winner' + (rf.winners === 1 ? '' : 's') + '.'
-                : 'No raffle is open.';
-            document.querySelector('[data-raffle="open"]').hidden = !!rf;
-            document.querySelector('[data-raffle="draw"]').hidden = !rf;
-            document.querySelector('[data-raffle="cancel"]').hidden = !rf;
-            var lu = live.lineup || { open: false, list: [] };
-            $('sbc-lineup-state').textContent = (lu.open ? 'Open' : 'Closed') + ', ' + lu.list.length + (lu.list.length === 1 ? ' person.' : ' people.') + (live.heist ? ' A heist on the ' + live.heist.target + ' is being planned (' + live.heist.crew + ' in the crew).' : '');
-            document.querySelector('[data-lineup="open"]').hidden = lu.open;
-            document.querySelector('[data-lineup="close"]').hidden = !lu.open;
-            var ol = $('sbc-lineup-list');
-            while (ol.firstChild) ol.removeChild(ol.firstChild);
-            lu.list.forEach(function (p, i) {
-                var li = document.createElement('li');
-                var name = document.createElement('span');
-                name.textContent = p.name + (p.platform !== 'twitch' ? ' (' + (p.platform === 'kick' ? 'Kick' : 'YouTube') + ')' : '') + (p.sub ? ', subscriber' : '');
-                var rm = document.createElement('button');
-                rm.type = 'button';
-                rm.className = 'btn btn-secondary btn-sm';
-                rm.textContent = 'Take out';
-                rm.setAttribute('aria-label', 'Take ' + p.name + ' out of the line-up');
-                rm.addEventListener('click', function () { lineup('remove', i); });
-                li.appendChild(name);
-                li.appendChild(rm);
-                ol.appendChild(li);
+        // ── the line-up: people are named by key, never by list position ──
+        var ready = D.ready !== false;
+        var cur = D.live || null;   // the last line-up, raffle and panel the page was shown
+        var busy = false;           // an action is running: buttons are off
+        var seq = 0;                // bumped by every action, so a poll that started earlier is dropped
+        var shown = '';             // what the lists were last drawn from
+        var focusAfter = null;
+        var raffleBtn = function (a) { return document.querySelector('[data-raffle="' + a + '"]'); };
+        var lineBtn = function (a) { return document.querySelector('[data-lineup="' + a + '"]'); };
+
+        var syncButtons = function () {
+            Array.prototype.forEach.call(document.querySelectorAll('[data-lineup], [data-lu], #sbc-add-go, #sbc-add-name, #sbc-add-note'), function (b) {
+                b.disabled = busy || !ready || b.getAttribute('data-off') === '1';
             });
         };
-        var lineup = function (action, index) {
+        var setBusy = function (on) { busy = on; syncButtons(); };
+
+        var rowButton = function (kind, text, label, key, run, off) {
+            var b = document.createElement('button');
+            b.type = 'button';
+            b.className = 'btn btn-secondary btn-sm';
+            b.textContent = text;
+            b.setAttribute('aria-label', label);
+            b.setAttribute('data-lu', kind);
+            b.setAttribute('data-key', key);
+            if (off) b.setAttribute('data-off', '1');
+            b.addEventListener('click', run);
+            return b;
+        };
+        var personRow = function (p, i, count, waiting) {
+            var li = document.createElement('li');
+            var main = document.createElement('span');
+            main.className = 'sbc-person';
+            var nm = document.createElement('span');
+            nm.className = 'sbc-person-name';
+            nm.textContent = p.name;
+            main.appendChild(nm);
+            main.appendChild(document.createTextNode((p.platform === 'kick' ? ' (Kick)' : p.platform === 'youtube' ? ' (YouTube)' : '') + (p.sub ? ', subscriber' : '')));
+            if (p.note) {
+                var note = document.createElement('span');
+                note.className = 'sbc-note';
+                note.textContent = p.note;
+                main.appendChild(note);
+            }
+            var btns = document.createElement('span');
+            btns.className = 'sbc-person-buttons';
+            if (waiting) {
+                btns.appendChild(rowButton('up', 'Up', 'Move ' + p.name + ' up', p.key, function () { lineup('move', { key: p.key, spot: i }, { key: p.key, kind: 'up' }); }, i === 0));
+                btns.appendChild(rowButton('down', 'Down', 'Move ' + p.name + ' down', p.key, function () { lineup('move', { key: p.key, spot: i + 2 }, { key: p.key, kind: 'down' }); }, i === count - 1));
+                btns.appendChild(rowButton('play', 'Play now', 'Play now: ' + p.name, p.key, function () { lineup('play', { key: p.key }); }));
+            } else {
+                btns.appendChild(rowButton('back', 'Back to the front of the line', 'Back to the front of the line: ' + p.name, p.key, function () { lineup('move', { key: p.key, spot: 1 }); }));
+            }
+            btns.appendChild(rowButton('out', 'Take out', 'Take out: ' + p.name, p.key, function () { lineup('remove', { key: p.key }); }));
+            li.appendChild(main);
+            li.appendChild(btns);
+            return li;
+        };
+        var fillList = function (ol, emptyId, people, waiting) {
+            while (ol.firstChild) ol.removeChild(ol.firstChild);
+            people.forEach(function (p, i) { ol.appendChild(personRow(p, i, people.length, waiting)); });
+            $(emptyId).hidden = people.length > 0;
+        };
+        // After an up or down the list is drawn again: give the keyboard back the same person's button.
+        var restoreFocus = function () {
+            var want = focusAfter;
+            focusAfter = null;
+            if (!want) return;
+            var mine = Array.prototype.filter.call(document.querySelectorAll('[data-lu]'), function (b) { return b.getAttribute('data-key') === want.key && !b.disabled; });
+            var hit = mine.filter(function (b) { return b.getAttribute('data-lu') === want.kind; })[0] || mine[0];
+            if (hit && hit.focus) hit.focus();
+        };
+
+        // ── the Discord panel: status line, link, remove ──
+        var PANEL_WORDS = {
+            ok: 'The panel is posted and updates itself.',
+            gone: 'The panel message was deleted in Discord.',
+            no_access: 'CertiFried cannot see or post in that channel.',
+            no_bot: 'The bot that posted the panel is not running.',
+            error: 'Discord did not accept the panel. Try again in a minute.'
+        };
+        var panelNow = null;
+        // While a panel action or load runs, and after it failed, the status line belongs to that flow: a poll must not overwrite it.
+        var panelHold = false;
+        var panelError = function (r, fallback) {
+            if (r.status === 429) return 'Too many changes in a minute. Wait a moment and try again.';
+            if (r.status === 503) return (r.data && r.data.error) || 'The panel is not available right now. Try again in a minute.';
+            return errorText(r, fallback);
+        };
+        var renderPanel = function (p) {
+            panelNow = p || null;
+            var link = $('sbc-panel-link');
+            var rm = $('sbc-panel-remove');
+            if (!p) {
+                setStatus('sbc-panel-state', 'No panel is posted.', '');
+                link.hidden = true;
+                rm.hidden = true;
+                return;
+            }
+            setStatus('sbc-panel-state', p.status === 'ok' ? PANEL_WORDS.ok : (p.error || PANEL_WORDS[p.status] || PANEL_WORDS.error), p.status === 'ok' ? 'ok' : p.status === 'error' ? 'bad' : 'warn');
+            var url = typeof p.messageUrl === 'string' && p.messageUrl.indexOf('https://discord.com/channels/') === 0 ? p.messageUrl : '';
+            if (url) link.setAttribute('href', url);
+            link.hidden = !url;
+            rm.hidden = false;
+        };
+
+        var renderLive = function (live) {
+            if (!live) return;
+            cur = live;
+            var cnt = D.currency || 'points';
+            var rf = live.raffle;
+            $('sbc-raffle-state').textContent = rf
+                ? 'Open: ' + (rf.cost ? rf.cost.toLocaleString('en-US') + ' ' + cnt + ' a ticket' : 'free tickets') + ', ' + rf.entries + (rf.entries === 1 ? ' person' : ' people') + ' with ' + rf.tickets + ' ticket' + (rf.tickets === 1 ? '' : 's') + ', ' + rf.winners + ' winner' + (rf.winners === 1 ? '' : 's') + '.'
+                : 'No raffle is open.';
+            raffleBtn('open').hidden = !!rf;
+            raffleBtn('draw').hidden = !rf;
+            raffleBtn('cancel').hidden = !rf;
+            var lu = live.lineup || { open: false, playing: [], list: [] };
+            var playing = lu.playing || [];
+            var list = lu.list || [];
+            $('sbc-lineup-state').textContent = (lu.open ? 'Open' : 'Closed') + ', ' + playing.length + ' playing, ' + list.length + ' waiting'
+                + (lu.liveSize ? ', ' + lu.liveSize + ' to a group.' : '.') + (live.heist ? ' A heist on the ' + live.heist.target + ' is being planned (' + live.heist.crew + ' in the crew).' : '');
+            lineBtn('open').hidden = !!lu.open;
+            lineBtn('close').hidden = !lu.open;
+            // Draw the lists again only when they changed, so a poll never takes the keyboard's place away.
+            var sig = JSON.stringify([playing, list]);
+            if (sig !== shown) {
+                shown = sig;
+                fillList($('sbc-lineup-playing'), 'sbc-playing-empty', playing, false);
+                fillList($('sbc-lineup-list'), 'sbc-list-empty', list, true);
+            }
+            if (live.panel !== undefined && !panelHold) renderPanel(live.panel);
+            syncButtons();
+        };
+
+        // One action at a time. A stale or refused answer still carries the current line-up, so it is shown again.
+        var lineup = function (action, extra, focus) {
+            if (busy || !ready) return null;
+            var body = Object.assign({ action: action }, extra || {});
+            // next and rotate say which playing group the page saw; a changed group answers 409 instead of skipping people.
+            if ((action === 'next' || action === 'rotate') && cur && cur.lineup) body = Object.assign({ expect: cur.lineup.token }, body);
+            seq++;
+            focusAfter = focus || null;
+            setBusy(true);
             setStatus('sbc-live-status', 'Working…', 'busy');
-            call('POST', API + '/lineup', { action: action, index: index }).then(function (r) {
-                if (!r.ok) { setStatus('sbc-live-status', errorText(r, 'That did not work.'), 'bad'); return; }
+            return call('POST', API + '/lineup', body).then(function (r) {
+                if (r.data && r.data.lineup) renderLive(r.data);
+                setBusy(false);
+                restoreFocus();
+                if (r.status === 409 && r.data && r.data.lineup) { setStatus('sbc-live-status', 'The line-up changed, here it is again. Try that once more.', 'warn'); return r; }
+                if (!r.ok) { setStatus('sbc-live-status', errorText(r, 'That did not work.'), 'bad'); return r; }
                 setStatus('sbc-live-status', r.data.note || 'Done.', 'ok');
-                renderLive(r.data);
+                return r;
             });
         };
         Array.prototype.forEach.call(document.querySelectorAll('[data-lineup]'), function (b) {
@@ -139,6 +255,19 @@
                 var a = b.getAttribute('data-lineup');
                 if (a === 'clear' && !window.confirm('Empty the line-up? Everyone in it is taken out.')) return;
                 lineup(a);
+            });
+        });
+        var addForm = $('sbc-add-form');
+        if (addForm) addForm.addEventListener('submit', function (e) {
+            e.preventDefault();
+            var name = val('sbc-add-name');
+            if (!name) { $('sbc-add-name').focus(); setStatus('sbc-live-status', 'Type a name to add.', 'bad'); return; }
+            var p = lineup('add', { name: name, note: val('sbc-add-note') });
+            if (p) p.then(function (r) {
+                if (!r.ok) return;
+                $('sbc-add-name').value = '';
+                $('sbc-add-note').value = '';
+                $('sbc-add-name').focus();
             });
         });
         Array.prototype.forEach.call(document.querySelectorAll('[data-raffle]'), function (b) {
@@ -153,11 +282,143 @@
                 });
             });
         });
+        // ── keep the page current: /live every 10 seconds, only while the tab is visible, never over an action ──
+        var POLL_MS = 10000;
+        var POLL_MAX = 60000;
+        var timer = null;
+        var polling = false;
+        var lost = false;
+        var signedOut = false;
+        var delay = POLL_MS;   // doubles after a failure, up to a minute; back to 10 seconds after a success
+        var skip = 0;          // ticks of the 10 second timer still to skip
+        var pollOnce = function () {
+            if (signedOut || document.visibilityState !== 'visible' || busy || polling) return;
+            if (skip > 0) { skip--; return; }
+            polling = true;
+            var mine = seq;
+            call('GET', API + '/live').then(function (r) {
+                polling = false;
+                if (mine !== seq || busy) return;   // an action ran meanwhile: its answer is newer
+                if (r.ok) {
+                    delay = POLL_MS; skip = 0;
+                    renderLive(r.data);
+                    if (lost) { lost = false; setStatus('sbc-live-status', 'Up to date.', 'ok'); }
+                    return;
+                }
+                if (r.status === 401) {
+                    signedOut = true;
+                    stopPolling();
+                    setStatus('sbc-live-status', errorText(r, 'You are signed out. Sign in again and retry.'), 'bad');
+                    return;
+                }
+                delay = Math.min(POLL_MAX, delay * 2);
+                skip = delay / POLL_MS - 1;
+                if (!lost) {
+                    lost = true;
+                    setStatus('sbc-live-status', 'Could not refresh. Trying again.', 'warn');
+                }
+            });
+        };
+        var startPolling = function () { if (!timer && !signedOut) timer = setInterval(pollOnce, POLL_MS); };
+        var stopPolling = function () { if (timer) { clearInterval(timer); timer = null; } };
         var refresh = $('sbc-live-refresh');
         if (refresh) refresh.addEventListener('click', function () {
             call('GET', API + '/live').then(function (r) { if (r.ok) { renderLive(r.data); setStatus('sbc-live-status', 'Up to date.', 'ok'); } else setStatus('sbc-live-status', errorText(r, 'Could not refresh.'), 'bad'); });
         });
+        document.addEventListener('visibilitychange', function () {
+            if (!ready || signedOut) return;
+            if (document.visibilityState === 'visible') { pollOnce(); startPolling(); } else stopPolling();
+        });
+
+        // ── the panel picker: servers on first open, channels when the server changes ──
+        var guildSel = $('sbc-panel-guild');
+        var chanSel = $('sbc-panel-channel');
+        var postBtn = $('sbc-panel-post');
+        var pick = $('sbc-panel-pick');
+        var guildsLoaded = false;
+        var choose = function (sel, v) {
+            Array.prototype.forEach.call(sel.querySelectorAll('option'), function (o) { if (o.value === v) o.selected = true; });
+        };
+        var fillSelect = function (sel, first, items) {
+            while (sel.firstChild) sel.removeChild(sel.firstChild);
+            var o = document.createElement('option');
+            o.value = '';
+            o.textContent = first;
+            sel.appendChild(o);
+            items.forEach(function (it) {
+                var op = document.createElement('option');
+                op.value = it.id;
+                op.textContent = it.name;
+                sel.appendChild(op);
+            });
+        };
+        var syncPost = function () { postBtn.disabled = !ready || !val('sbc-panel-guild') || !val('sbc-panel-channel'); };
+        var loadChannels = function (gid, want) {
+            if (!gid) { fillSelect(chanSel, 'Pick a server first', []); chanSel.disabled = true; panelHold = false; renderPanel(cur && cur.panel !== undefined ? cur.panel : panelNow); syncPost(); return Promise.resolve(); }
+            fillSelect(chanSel, 'Loading…', []);
+            chanSel.disabled = true;
+            panelHold = true;
+            syncPost();
+            return call('GET', '/stream/bot/api/guilds/' + encodeURIComponent(gid) + '/channels').then(function (r) {
+                if (val('sbc-panel-guild') !== gid) return;   // the server changed again meanwhile
+                if (!r.ok) { fillSelect(chanSel, 'Could not load the channels', []); setStatus('sbc-panel-state', panelError(r, 'Could not load the channels.'), 'bad'); return; }
+                panelHold = false;
+                renderPanel(cur && cur.panel !== undefined ? cur.panel : panelNow);
+                fillSelect(chanSel, 'Pick a channel', r.data.channels || []);
+                chanSel.disabled = false;
+                if (want) choose(chanSel, want);
+                syncPost();
+            });
+        };
+        var loadGuilds = function () {
+            if (guildsLoaded) return;
+            guildsLoaded = true;
+            panelHold = true;
+            call('GET', '/stream/bot/api/guilds').then(function (r) {
+                if (!r.ok) { guildsLoaded = false; setStatus('sbc-panel-state', panelError(r, 'Could not load your servers.'), 'bad'); return; }
+                panelHold = false;
+                renderPanel(cur && cur.panel !== undefined ? cur.panel : panelNow);
+                fillSelect(guildSel, 'Pick a server', r.data.guilds || []);
+                var p = panelNow;
+                if (p && p.guildId && (r.data.guilds || []).some(function (g) { return g.id === p.guildId; })) {
+                    choose(guildSel, p.guildId);
+                    loadChannels(p.guildId, p.channelId);
+                }
+            });
+        };
+        if (pick) pick.addEventListener('toggle', function () { if (pick.open || pick.hasAttribute('open')) loadGuilds(); });
+        if (guildSel) guildSel.addEventListener('change', function () { loadChannels(val('sbc-panel-guild')); });
+        if (chanSel) chanSel.addEventListener('change', syncPost);
+        if (postBtn) postBtn.addEventListener('click', function () {
+            var gid = val('sbc-panel-guild');
+            var cid = val('sbc-panel-channel');
+            if (!gid || !cid) return;
+            postBtn.disabled = true;
+            panelHold = true;
+            setStatus('sbc-panel-state', 'Posting…', 'busy');
+            call('POST', API + '/lineup/panel', { guildId: gid, channelId: cid }).then(function (r) {
+                syncPost();
+                if (!r.ok) { setStatus('sbc-panel-state', panelError(r, 'The panel was not posted.'), 'bad'); return; }
+                panelHold = false;
+                renderPanel(r.data.panel);
+            });
+        });
+        var rmBtn = $('sbc-panel-remove');
+        if (rmBtn) rmBtn.addEventListener('click', function () {
+            if (!window.confirm('Take the panel down? Its message is deleted in Discord.')) return;
+            rmBtn.disabled = true;
+            panelHold = true;
+            setStatus('sbc-panel-state', 'Removing…', 'busy');
+            call('DELETE', API + '/lineup/panel').then(function (r) {
+                rmBtn.disabled = !ready;
+                if (!r.ok) { setStatus('sbc-panel-state', panelError(r, 'The panel was not removed.'), 'bad'); return; }
+                panelHold = false;
+                renderPanel(null);
+            });
+        });
+
         renderLive(D.live);
+        if (ready && document.visibilityState === 'visible') startPolling();
     }
 
     // ── the store ──

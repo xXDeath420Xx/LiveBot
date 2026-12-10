@@ -67,6 +67,9 @@ export const MANAGER_METHODS = {
     pollsManager: ['createPoll', 'editPoll', 'endPoll'],
     giveawayManager: ['createGiveaway', 'endGiveaway'],
     reactionRoleManager: ['createReactionPanel'],
+    // The main bot only (index.js): a Cannabis/Grow switch saved in the dashboard asks it to update that server's
+    // per-server slash commands, 3 s after the last request (core/guild-scoped-deploy.js, core/opt-in-features.js).
+    guildScopedDeployer: ['requestDeploy'],
 };
 
 /** The whitelisted RPC methods, run against the real BotManager in this process. */

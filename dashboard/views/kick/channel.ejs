@@ -8,6 +8,7 @@
     { key: 'tokes', label: 'Tokes', desc: '!lit tokes and XP for chatters.' },
     { key: 'spark', label: 'Daily spark', desc: '!spark daily streaks.' },
     { key: 'sessions', label: 'Smoke sessions', desc: '!sesh group smoke circles.' },
+    { key: 'strains', label: 'Strains', desc: '!strain, !lineage and !elevated.' },
     { key: 'trivia', label: 'Trivia', desc: '!trivia questions in chat.' }
   ];
   var cid = channel.channel_id;
@@ -178,8 +179,8 @@
       <div class="cf-rows-head">Games</div>
       <% games.forEach(function (g) { %>
         <div class="cf-row cf-row--switch">
-          <div class="cf-row-text"><label class="cf-row-label" for="feat-<%= g.key %>"><%= g.label %></label><p class="cf-row-desc"><%= g.desc %> Needs chat commands on.</p></div>
-          <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch feat" id="feat-<%= g.key %>" data-feat="<%= g.key %>" <%= feats[g.key] !== false ? 'checked' : '' %>></div>
+          <div class="cf-row-text"><label class="cf-row-label" for="feat-<%= g.key %>"><%= g.label %></label><p class="cf-row-desc"><%= g.desc %> Needs chat commands on. Off until you switch it on.</p></div>
+          <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch feat" id="feat-<%= g.key %>" data-feat="<%= g.key %>" <%= feats[g.key] === true ? 'checked' : '' %>></div>
         </div>
       <% }) %>
       <div class="cf-row cf-row--switch">

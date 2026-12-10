@@ -6,6 +6,7 @@
  *   follow age    GET /helix/channels/followers?broadcaster_id&user_id on the streamer's grant (moderator:read:followers)
  *   account age   GET /helix/users (app token)
  * Rows: migrations/503_wave_a_channel_basics.js. They start off in every channel (command-registry.js DEFAULT_KEYS).
+ * !redeems (migration 529): rewards / forViewer of core/twitch-redemption-counts.js on the shared db pool.
  * Wave G fun defaults pack (!8ball !lovemeter !vanish !winner !emotes; rows: migrations/510_wave_g_economy.js), also off:
  *   vanish        a 1-second timeout of the viewer who asked, on the streamer's own grant (moderator:manage:banned_users)
  *   winner        a random chatter of the last 15 minutes (the channel bot's own in-memory list, services/certifried-bot/giveaway.js)
@@ -16,6 +17,15 @@ import { pageUrlFor } from '../../../core/stream-bot/channel-basics/public-page.
 
 const BASE = (process.env.DASHBOARD_URL || 'https://certifriedmultitool.com').replace(/\/+$/, '');
 const sbOf = async () => (await import('../../../core/stream-bot/index.js')).getStreamBot();
+
+let counts = null;
+async function redemptionCounts() {
+    if (!counts) {
+        const [{ createRedemptionCounts }, { default: db }] = await Promise.all([import('../../../core/twitch-redemption-counts.js'), import('../../../utils/db.js')]);
+        counts = createRedemptionCounts({ db });
+    }
+    return counts;
+}
 
 /** The grant must be the channel's own account, or a title change would land on another channel. */
 async function ownGrant(sb, profileId, channelId) {
@@ -66,6 +76,9 @@ export const defaultHandlers = makeDefaultHandlers({
         await sb.control.twitch.ban(profileId, { userId: String(userId), seconds, reason });
         return { ok: true };
     },
+    // !redeems: per-viewer channel point counts through the shared module (same rules as the dashboard and /redeems).
+    async redemptionRewards(channelId, opts) { return (await redemptionCounts()).rewards(channelId, opts); },
+    async viewerRedemptions(channelId, who, opts) { return (await redemptionCounts()).forViewer(channelId, who, opts); },
     async recentChatters(channelRowId, minutes) { return (await import('../giveaway.js')).giveaways.recentChatters(channelRowId, minutes); },
     async channelEmotes(platform, channelId) {
         if (platform !== 'twitch' || !/^\d{1,20}$/.test(String(channelId))) return [];

@@ -2,9 +2,10 @@
  * Stream bot community features (Wave 2 group B; design §15): the settings a streamer edits on Community, and the pure maths
  * behind the chat games. No database, no I/O. Stored in the profile's settings JSON under their own keys (JSON_SET per key,
  * so a save on one page never overwrites another): `games`, `tts`, `mediashare` (the overlay key lives there too) and
- * `viewerQueue` (the live line-up).
+ * `viewerQueue` (the live line-up; its shape and rules are in ./lineup.js).
  *
- *   gamesWithDefaults(raw) / validateGames(input)       slots, duel, heist, raffle and line-up settings
+ *   gamesWithDefaults(raw) / validateGames(input)       slots, duel, heist, raffle and line-up settings (line-up: max waiting,
+ *                                                       subscribers first, how many play at once, a note required to join)
  *   ttsWithDefaults(raw) / validateTts(input)           text to speech: voice, the profanity mask, length, volume
  *   mediaWithDefaults(raw) / validateMedia(input)       media share: open, approval, longest video, limits, points cost
  *   spin(symbols, rng) / slotsResult(reels, settings)   the slot machine
@@ -37,7 +38,7 @@ export const HEIST_TARGETS = Object.freeze(Object.keys(TARGETS));
 export const HEIST_LABEL = Object.freeze(Object.fromEntries(Object.values(TARGETS).map((t) => [t.key, t.name])));
 export const LIMITS = Object.freeze({
     bet: [1, 1_000_000_000], payout: [1, 100], symbols: [3, 10], symbol: 25, duelSec: [15, 300], heistJoin: [15, 300], heistCooldown: [0, 120],
-    tickets: [1, 1000], ticketCost: [0, 1_000_000_000], winners: [1, 20], raffleSec: [0, 3600], lineupMax: [1, 500], ttsChars: [20, 400],
+    tickets: [1, 1000], ticketCost: [0, 1_000_000_000], winners: [1, 20], raffleSec: [0, 3600], lineupMax: [1, 500], liveSize: [1, 100], lineupNote: 80, ttsChars: [20, 400],
     volume: [0, 100], maskWords: 200, maskWord: 40, mediaSeconds: [15, 900], perUser: [1, 20], mediaQueue: [1, 100], mediaCost: [0, 1_000_000_000],
 });
 export const DEFAULT_SYMBOLS = Object.freeze(['Kappa', 'PogChamp', 'LUL', 'BibleThump', 'SeemsGood']);
@@ -47,7 +48,7 @@ export const GAMES_DEFAULTS = Object.freeze({
     duel: Object.freeze({ enabled: false, min: 10, max: 10000, expirySec: 60 }),
     heist: Object.freeze({ enabled: false, min: 10, max: 5000, joinSec: 60, target: 'easy', cooldownMin: 5 }),
     raffle: Object.freeze({ ticketCost: 10, maxTickets: 10, winners: 1, autoDrawSec: 0 }),
-    lineup: Object.freeze({ max: 50, subsFirst: false }),
+    lineup: Object.freeze({ max: 50, subsFirst: false, liveSize: 4, requireNote: false }),
 });
 
 /** Slot symbols: emote names, letters and numbers, 1-25 characters, 3 to 10 different ones. */
@@ -74,7 +75,8 @@ export function gamesWithDefaults(raw) {
             joinSec: int(he.joinSec, LIMITS.heistJoin, D.heist.joinSec), target: HEIST_TARGETS.includes(he.target) ? he.target : D.heist.target, cooldownMin: int(he.cooldownMin, LIMITS.heistCooldown, D.heist.cooldownMin) },
         raffle: { ticketCost: int(ra.ticketCost, LIMITS.ticketCost, D.raffle.ticketCost), maxTickets: int(ra.maxTickets, LIMITS.tickets, D.raffle.maxTickets),
             winners: int(ra.winners, LIMITS.winners, D.raffle.winners), autoDrawSec: int(ra.autoDrawSec, LIMITS.raffleSec, D.raffle.autoDrawSec) },
-        lineup: { max: int(li.max, LIMITS.lineupMax, D.lineup.max), subsFirst: bool(li.subsFirst, D.lineup.subsFirst) },
+        lineup: { max: int(li.max, LIMITS.lineupMax, D.lineup.max), subsFirst: bool(li.subsFirst, D.lineup.subsFirst),
+            liveSize: int(li.liveSize, LIMITS.liveSize, D.lineup.liveSize), requireNote: bool(li.requireNote, D.lineup.requireNote) },
     };
     for (const k of ['slots', 'duel', 'heist']) if (out[k].max < out[k].min) out[k].max = out[k].min;
     if (out.slots.payout2 > out.slots.payout3) out.slots.payout2 = out.slots.payout3;

@@ -1443,7 +1443,16 @@ export function buildModel(catalog, invJson, athena, opts = {}) {
       // match failed) renders a neutral PENDING label + a `labelPending` flag so
       // the self-audit surfaces it and we can add the mapping. This generalizes
       // the one-off Ironmouse fix into a permanent rule for every future collab.
-      const resolved = cleanPakName || FAMILY_LABEL[familyToken];
+      // ⚠ Ch8S1 "Fortnite Infinite" families: Epic's pak DisplayNames are
+      // unresolved or codename-echoes ("Motorhead Sprite", "OGEBd.", "Assassin
+      // Sprite", ...) — WORSE than our ability-decoded FAMILY_LABEL. For these
+      // families FAMILY_LABEL is authoritative, so a 44.00 pak-scan upload can
+      // never override the correct in-game names (Fixem/Specks/Dirk/Maddival/…).
+      // See reference_fortnite_sprite_ch7s4_infinite.
+      const LABEL_LOCKED = new Set(['nox', 'bookwyrm', 'triage', 'motorhead', 'knight', 'burdee', 'commando', 'assassin', 'forageable', 'infinity']);
+      const resolved = (LABEL_LOCKED.has(familyToken) && FAMILY_LABEL[familyToken])
+        ? FAMILY_LABEL[familyToken]
+        : (cleanPakName || FAMILY_LABEL[familyToken]);
       const g = { familyToken, label: resolved || PENDING_FAMILY_LABEL, variants: {} };
       if (!resolved) g.labelPending = true;
       families.set(familyToken, g);

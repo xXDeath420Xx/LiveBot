@@ -8,8 +8,13 @@
  *       as a streamer: all four tables of the profile (counted here; they also go with the profile by FK cascade);
  *       as a viewer: their redemptions and media requests; quotes they added stay with the streamer without their name
  *
- * The line-up (profile settings `viewerQueue`) holds names only while a stream runs; it is part of the profile's settings,
- * exported and deleted with the profile. Nothing here throws when migration 475 has not run yet.
+ * The line-up (profile settings `viewerQueue`) holds each viewer's platform, account id, login and display name, whether
+ * they subscribe, when they joined, and the note they typed with !join (such as their in-game name). It is kept across
+ * streams until the viewer leaves (!leave) or a moderator takes them out or clears it. It is part of the profile's
+ * settings, exported and deleted with the profile. The optional Discord panel (stream_bot_lineup_panels, no person columns, removed with
+ * the profile by FK cascade) copies viewers' display names and notes into a Discord message in the channel the streamer picked.
+ * A viewer's own places are exported and deleted by ./lineup-privacy.js (called from core/stream-bot/privacy.js).
+ * Nothing here throws when migration 475 has not run yet.
  */
 import { createCommunityStore } from './store.js';
 

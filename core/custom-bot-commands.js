@@ -5,7 +5,7 @@
  */
 export const MAX_SLASH_COMMANDS = 100;
 
-// Off on custom bots: these servers have never shown them, and their commands are visible to every member.
+// Kept out of custom bots' slash payload; typed as messages they follow the Cannabis/Grow switch.
 const CANNABIS_COMMANDS = new Set([
     'cannabis', 'grow', 'cheers', 'dailyjoint', 'endcircle', 'join', 'pass', 'puff', 'smokecircle',
 ]);

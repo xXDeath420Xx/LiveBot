@@ -11,7 +11,10 @@
  *          POST   /stream/bot/api/community/commands               { group } add that group's chat commands (switched off)
  *          POST   /stream/bot/api/community/games                  save the games settings
  *          GET    /stream/bot/api/community/live                   the line-up, the raffle and a heist being planned
- *          POST   /stream/bot/api/community/lineup                 { action: open|close|next|clear|remove, index }
+ *          POST   /stream/bot/api/community/lineup                 { action: open|close|next|rotate|clear|remove|move|play|add, key?, spot?, name?, note?, expect? }
+ *          GET    /stream/bot/api/community/lineup/panel           the Discord line-up panel of this profile (or null)
+ *          POST   /stream/bot/api/community/lineup/panel           { guildId, channelId } post (or move) the panel; a server the user manages and CertiFried is in
+ *          DELETE /stream/bot/api/community/lineup/panel           take the panel down
  *          POST   /stream/bot/api/community/raffle                 { action: open|draw|cancel, cost, winners, maxTickets, autoDrawSec }
  *          POST   /stream/bot/api/community/store/items            add an item;   PUT / DELETE …/store/items/:id
  *          POST   /stream/bot/api/community/store/redemptions/:id/refund
@@ -41,6 +44,8 @@ import { isMediaKeyShape } from '../../core/stream-bot/community/media.js';
 import { ttsVoices, BUILT_IN_COUNT } from '../../core/stream-bot/community/speech.js';
 import { formatQuote } from '../../core/stream-bot/community/quotes.js';
 import { setOverlayHeaders, openSse } from '../../core/stream-bot/overlays/http.js';
+import { playingToken } from '../../core/stream-bot/community/lineup.js';
+import { postableGuilds, postableChannels } from '../services/stream-bot-view.js';
 
 const router = express.Router();
 const LOG = '[StreamBotCommunity]';
@@ -170,9 +175,38 @@ router.post('/stream/bot/api/community/games', needApi, json, apiRoute(async (re
     res.json({ ok: true, settings: await c.games.settingsOf(profile.id) });
 }));
 
+const lineupView = (e) => ({ key: e.key, name: e.name, platform: e.platform, sub: !!e.sub, note: e.note || '', at: e.at });
+const tableMissing = (err) => err?.code === 'ER_NO_SUCH_TABLE' || err?.errno === 1146;
+
+/** What the page shows of the Discord panel; null when there is none (or migration 530 has not run). Throws on other failures. */
+function panelView(row) {
+    if (!row) return null;
+    const url = row.messageId && row.guildId && row.channelId ? `https://discord.com/channels/${row.guildId}/${row.channelId}/${row.messageId}` : null;
+    return { guildId: row.guildId, channelId: row.channelId, status: row.status, error: row.error || null, messageUrl: url, editedAt: row.editedAt || null };
+}
+async function readPanel(c, pid) {
+    if (!c.panel) return { missing: true, panel: null };
+    try { return { missing: false, panel: panelView(await c.panel.status(pid)) }; } catch (err) {
+        if (tableMissing(err)) return { missing: true, panel: null };
+        throw err;
+    }
+}
+
 async function liveState(c, profile) {
-    const lineup = await c.games.lineup.state(profile.id);
-    return { lineup: { open: lineup.open, list: lineup.list.map((e) => ({ name: e.name, platform: e.platform, sub: !!e.sub, at: e.at })) }, raffle: c.games.raffle.status(profile.id), heist: c.games.heistStatus(profile.id) };
+    const [lineup, settings, panel] = await Promise.all([
+        c.games.lineup.state(profile.id),
+        c.games.settingsOf(profile.id),
+        // The panel is a nice-to-have on the live poll: a failed read shows no panel, never a failed page.
+        readPanel(c, profile.id).then((r) => r.panel).catch((err) => { logger.warn(`${LOG} panel status failed`, { error: err?.message }); return null; }),
+    ]);
+    return {
+        lineup: {
+            open: !!lineup.open, liveSize: lineup.liveSize, requireNote: !!settings?.lineup?.requireNote,
+            playing: lineup.playing.map(lineupView), list: lineup.list.map(lineupView), token: playingToken(lineup),
+        },
+        panel,
+        raffle: c.games.raffle.status(profile.id), heist: c.games.heistStatus(profile.id),
+    };
 }
 router.get('/stream/bot/api/community/live', needApi, apiRoute(async (req, res) => {
     const { profile, c } = await load(req);
@@ -180,18 +214,52 @@ router.get('/stream/bot/api/community/live', needApi, apiRoute(async (req, res) 
     res.json({ ok: true, ...(await liveState(c, profile)) });
 }));
 
+// Every action goes through games.lineup.apply: one serialised change per profile, people named by key (never a list
+// position), next / rotate carry the playing group the page saw (a stale one answers 409).
 router.post('/stream/bot/api/community/lineup', needApi, json, apiRoute(async (req, res) => {
     const { profile, c } = await load(req);
     if (!c) return notReady(res);
-    const a = String(req.body?.action || '');
-    const L = c.games.lineup;
-    let note = '';
-    if (a === 'open' || a === 'close') await L.setOpen(profile, a === 'open');
-    else if (a === 'clear') await L.clear(profile);
-    else if (a === 'next') { const r = await L.next(profile, 1); note = r.taken.length ? `Up next: ${r.taken.map((e) => e.name).join(', ')}` : 'Nobody is in the line-up.'; }
-    else if (a === 'remove') { if (!(await L.remove(profile, Number(req.body?.index)))) return res.status(400).json({ ok: false, error: 'That person is no longer in the line-up.' }); }
-    else return res.status(400).json({ ok: false, error: 'Unknown action.' });
-    res.json({ ok: true, note, ...(await liveState(c, profile)) });
+    const r = await c.games.lineup.apply(profile, req.body || {});
+    res.status(r.status).json({ ok: r.ok, note: r.note || '', error: r.error, ...(await liveState(c, profile)) });
+}));
+
+// ── API: the Discord line-up panel (the panel runs in the bot process; /stream/bot/api is bot-only at the edge) ──
+
+// 6 a minute per signed-in user: a post or a remove touches Discord.
+const panelLimiter = rateLimit({
+    windowMs: 60_000, max: 6, standardHeaders: true, legacyHeaders: false,
+    keyGenerator: (req) => `u:${String(req.user?.id || 'anon')}`,
+    message: { ok: false, error: 'Too many changes to the panel. Wait a minute.' },
+});
+const panelNotReady = (res) => res.status(503).json({ ok: false, error: 'This starts after the next CertiFried update.' });
+
+router.get('/stream/bot/api/community/lineup/panel', needApi, apiRoute(async (req, res) => {
+    const { profile, c } = await load(req);
+    if (!c) return notReady(res);
+    const r = await readPanel(c, profile.id);
+    res.json({ ok: true, panel: r.panel });
+}));
+
+router.post('/stream/bot/api/community/lineup/panel', needApi, panelLimiter, json, apiRoute(async (req, res) => {
+    const { profile, c } = await load(req);
+    if (!c?.panel) return notReady(res);
+    const guildId = String(req.body?.guildId ?? '');
+    const channelId = String(req.body?.channelId ?? '');
+    // Server side, whatever the page showed: the user manages that server and a CertiFried bot is in it, and the channel is one the bot can post in.
+    if (!postableGuilds(req.user).some((g) => g.id === guildId)) return res.status(403).json({ ok: false, error: 'Pick a Discord server you manage that CertiFried is in.' });
+    if (!postableChannels(guildId).some((ch) => ch.id === channelId)) return res.status(400).json({ ok: false, error: 'Pick a channel CertiFried can post in.' });
+    if ((await readPanel(c, profile.id)).missing) return panelNotReady(res);
+    const r = await c.panel.post(profile, { guildId, channelId });
+    if (!r.ok) return res.status(409).json({ ok: false, error: r.error });
+    res.json({ ok: true, panel: (await readPanel(c, profile.id)).panel });
+}));
+
+router.delete('/stream/bot/api/community/lineup/panel', needApi, panelLimiter, apiRoute(async (req, res) => {
+    const { profile, c } = await load(req);
+    if (!c?.panel) return notReady(res);
+    if ((await readPanel(c, profile.id)).missing) return panelNotReady(res);
+    await c.panel.remove(profile.id);
+    res.json({ ok: true, panel: null });
 }));
 
 router.post('/stream/bot/api/community/raffle', needApi, json, apiRoute(async (req, res) => {

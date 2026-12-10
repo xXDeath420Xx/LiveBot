@@ -1498,6 +1498,9 @@
   "twitch_raid_events": [
    "other_user_id"
   ],
+  "twitch_redemption_events": [
+   "redeemer_user_id"
+  ],
   "twitch_resub_messages": [
    "user_id"
   ],

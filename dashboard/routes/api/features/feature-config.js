@@ -18,6 +18,7 @@ import { coerceChecks } from '../../../../core/feature-config-checks.js';
 import { parseDays, normaliseTime, isValidTimeZone } from '../../../../core/qotd-poster.js';
 import { MOUNTS } from '../../../../core/command-mounts.js';
 import { customBotWatchNotice } from '../../../../core/activities/watch/guild-config.js';
+import { optInAfterSave, offNotice } from '../../../../core/opt-in-features.js';
 
 const router = express.Router({ mergeParams: true });
 
@@ -47,16 +48,20 @@ router.get('/:feature', async (req, res) => {
         if (!spec) return res.status(404).json({ error: `Unknown feature "${feature}"` });
 
         const client = global.botManager?.getClientForGuild?.(guildId) || req.app?.locals?.client || null;
+        const current = await getConfig(feature, guildId);
         const payload = {
             success: true,
             spec: { ...publicSpec(feature), commandInfo: describeCommands(getSpec(feature).commands || [], client) },
-            config: forPage(feature, await getConfig(feature, guildId)),
+            config: forPage(feature, current),
         };
         // Cinema in a server run by a custom-branded bot: members open Watch Together through their own install.
         if (feature === 'cinema') {
             const notice = customBotWatchNotice(req.app?.locals?.client, guildId);
             if (notice) payload.spec.notices = [notice];
         }
+        // Cannabis / Grow (opt-in): say plainly that nothing works until Enabled is switched on.
+        const off = offNotice(feature, current);
+        if (off) payload.spec.notices = [...(payload.spec.notices || []), off];
 
         // Context menus have no setup command — the menus are defined in code, so the guild's
         // rows are created on demand here. Opening the page is exactly when the list needs to
@@ -144,6 +149,10 @@ router.put('/:feature', async (req, res) => {
  *   (guildId, before, after) -> Promise<string>
  */
 const AFTER_SAVE = {
+    // Cannabis / Grow (opt-in): the per-server slash commands follow the switch (core/opt-in-features.js); the
+    // registration runs in the main bot process, asked over the bot bridge.
+    cannabis: (g, b, a) => optInAfterSave('cannabis', g, b, a),
+    grow: (g, b, a) => optInAfterSave('grow', g, b, a),
     // Translation: getTranslationConfig caches for 60 s per process; drop it so the change applies at once.
     translation: async (guildId) => {
         invalidateTranslationConfig(guildId);
@@ -422,6 +431,8 @@ function publicSpec(key) {
         commands: s.commands || [],
         category: s.category || null,
         note: s.note || null,
+        // Off until switched on in the dashboard (cannabis, grow); a failed read counts as off.
+        optIn: s.optIn === true,
         // Present only when nothing in the runtime reads this feature's table. The page turns
         // it into a banner rather than silently offering controls that do nothing.
         unwired: s.unwired || null,

@@ -343,6 +343,18 @@
         .table-row.clickable:hover .detail-arrow { opacity: 1; }
 
         /* === Timezone + settings dropdown === */
+        /* Redemptions by viewer (operations > monetization) */
+        .rbv-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.75rem; margin: 0.6rem 0; }
+        .rbv-controls select { background: var(--field-bg); color: var(--ink); border: 1px solid var(--panel-border); border-radius: 4px; padding: 4px 8px; font-size: 0.825rem; max-width: 100%; }
+        .rbv-days { display: inline-flex; flex-wrap: wrap; gap: 0.25rem; }
+        .rbv-days button[aria-pressed="true"] { color: var(--ink); background: var(--cf-surface-3); border-color: var(--cf-border-strong); }
+        .rbv-row { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.25rem 0.75rem; padding: 0.5rem 0.25rem; border-bottom: 1px solid var(--panel-border); }
+        .rbv-row:last-child { border-bottom: 0; }
+        .rbv-name { flex: 1 1 10rem; min-width: 0; overflow-wrap: anywhere; color: var(--ink); }
+        .rbv-count { font-variant-numeric: tabular-nums; color: var(--ink); }
+        .rbv-last { color: var(--muted); font-size: 0.75rem; min-width: 8rem; text-align: right; }
+        .rbv-note { color: var(--muted); font-size: 0.85rem; margin: 0.5rem 0 0; }
+        .rbv-note.is-bad { color: var(--cf-danger-ink, var(--bad)); }
         .tz-picker { display: inline-flex; align-items: center; gap: 0.4rem; font-size: 0.75rem; color: var(--muted); }
         .tz-picker select { background: var(--field-bg); color: var(--ink); border: 1px solid var(--panel-border); border-radius: 4px; padding: 2px 6px; font-size: 0.75rem; }
 
@@ -1394,6 +1406,28 @@
             <div class="side"><% if (r.last_redeemed_at) { %><%= relAgo(r.last_redeemed_at) %><% } else { %>—<% } %></div>
         </div>
         <% }) %>
+    </div>
+    <% } %>
+
+    <% if (!locals.shareMode) { const _rbv = d.redemptionRewards || []; %>
+    <div class="card" id="redemptions-by-viewer" style="margin-top: 0.75rem;"<% if (_rbv.length) { %> data-rbv-url="/manage/<%= guildId %>/twitch-analytics/redemptions-by-viewer"<% } %>>
+        <h3>Redemptions by viewer</h3>
+        <p class="sub">How many times each viewer redeemed a reward. Counting started when this channel was connected. Refunded redemptions are not counted.</p>
+        <% if (!_rbv.length) { %>
+        <div class="empty">No channel point redemptions yet.</div>
+        <% } else { %>
+        <div class="rbv-controls">
+            <select id="rbvReward" aria-label="Reward">
+                <% _rbv.forEach((r) => { %><option value="<%= r.reward_id %>"><%= r.title %> (<%= fmt(r.total) %> in the last 365 days)</option><% }) %>
+            </select>
+            <div class="rbv-days" role="group" aria-label="Period">
+                <button type="button" class="btn-ghost" data-rbv-days="30" aria-pressed="false">30 days</button>
+                <button type="button" class="btn-ghost" data-rbv-days="90" aria-pressed="false">90 days</button>
+                <button type="button" class="btn-ghost" data-rbv-days="365" aria-pressed="true">365 days</button>
+            </div>
+        </div>
+        <div id="rbvList" aria-live="polite"></div>
+        <% } %>
     </div>
     <% } %>
 
@@ -3151,6 +3185,8 @@
         try { history.replaceState(null, '', location.pathname + (q.toString() ? '?' + q : '') + location.hash); } catch (e) {}
     })();
     </script>
+
+    <% if (!locals.shareMode) { %><script src="/js/redemptions-by-viewer.js" defer></script><% } %>
 
     <!-- ===== Live hero client (Phase 2) ===== -->
     <script>

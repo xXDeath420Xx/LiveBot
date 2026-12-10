@@ -39,9 +39,18 @@ async function isSlugEnabledHere(guildId, channelId, slug) {
     const rows = await getAutoChannels(guildId);
     const row = rows.find(r => r.channel_id === channelId);
     if (!row) return false;
-    if (!row.enabled_slugs) return true;
+    return slugAllowedByList(row.enabled_slugs, slug);
+}
+
+/**
+ * Does a channel's enabled_slugs value allow this holiday? A named list decides. No list, an empty one or one that
+ * cannot be read means every holiday. 4/20 is not special here: the holiday's own switch (computeGuildCountdown().enabled)
+ * keeps it off until a server turns it on.
+ */
+export function slugAllowedByList(rawList, slug) {
+    if (!rawList) return true;
     let list;
-    try { list = typeof row.enabled_slugs === 'string' ? JSON.parse(row.enabled_slugs) : row.enabled_slugs; }
+    try { list = typeof rawList === 'string' ? JSON.parse(rawList) : rawList; }
     catch { return true; }
     if (!Array.isArray(list) || list.length === 0) return true;
     return list.includes(slug);

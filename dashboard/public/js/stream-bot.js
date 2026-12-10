@@ -1395,7 +1395,10 @@
         });
         Array.prototype.forEach.call(document.querySelectorAll('[data-unlink-channel]'), function (b) {
             b.addEventListener('click', function () {
-                if (!window.confirm('Unlink ' + (b.getAttribute('data-name') || 'this channel') + '? Its events stop reaching your automations.')) return;
+                // Twitch only: the chat bot row the stream bot added is switched off, with its commands kept (Task 6b).
+                var chatBotNote = b.getAttribute('data-platform') === 'twitch'
+                    ? ' CertiFried\'s chat bot leaves its chat if the stream bot added it. Your chat commands are kept: link the channel again to bring them back.' : '';
+                if (!window.confirm('Unlink ' + (b.getAttribute('data-name') || 'this channel') + '? Its events stop reaching your automations.' + chatBotNote)) return;
                 b.disabled = true;
                 call('DELETE', '/stream/bot/api/channels/' + encodeURIComponent(b.getAttribute('data-unlink-channel'))).then(function (r) {
                     if (r.ok) window.location.assign('/stream/bot/connections?ok=unlinked');

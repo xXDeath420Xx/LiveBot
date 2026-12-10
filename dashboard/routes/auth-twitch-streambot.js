@@ -22,6 +22,8 @@ import logger from '../../utils/logger.js';
 import { STREAM_BOT_SCOPES, FORBIDDEN_SCOPES } from '../../core/stream-bot/scopes.js';
 import { getStreamBot } from '../../core/stream-bot/index.js';
 import { TWITCH_BOT_SCOPES, getBotAccounts } from '../../core/stream-bot/channel-basics/bot-accounts.js';
+import { ensureTwitchChatChannel } from '../../services/certifried-bot/chat-channels.js';
+import { forgetUnlinkedChatChannel } from '../../core/stream-bot/unlinked-chat-channels.js';
 
 const router = express.Router();
 const LOG = '[StreamBotGrant]';
@@ -119,6 +121,15 @@ router.get('/auth/twitch/streambot/callback', signedIn, async (req, res) => {
         import('../../core/twitch-eventsub-manager.js')
             .then((m) => m.subscribeBroadcaster(twitchUserId, login))
             .catch((err) => logger.warn(`${LOG} subscribe after grant failed`, { error: err.message }));
+
+        // Owner decision 2026-12-09: the channel gets CertiFried's chat bot (tokes_channels), every ready-made command off until
+        // the streamer turns it on (services/certifried-bot/chat-channels.js). Best-effort: it never throws or blocks this redirect.
+        // Linked again: off the profile's list of unlinked channels (core/stream-bot/unlinked-chat-channels.js), and a row that unlink
+        // switched off comes back on (reEnable). Neither throws.
+        if (linked.ok) {
+            const wasUnlinked = await forgetUnlinkedChatChannel(sb.store, profile.id, { platform: 'twitch', channelId: twitchUserId }, { log: logger });
+            await ensureTwitchChatChannel({ twitchUserId, login, displayName: login }, { reEnable: wasUnlinked });
+        }
 
         return res.redirect(`${BACK}?ok=twitch_grant${linked.ok ? '' : '&warn=channel_taken'}`);
     } catch (err) {

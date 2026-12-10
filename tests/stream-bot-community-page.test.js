@@ -37,7 +37,11 @@ const PAGES = {
     overview: ['stream-bot/community', { active: 'community', section: 'overview', ready: true, counts: { items: 3, quotes: { total: 12, off: 2 }, media: 1 }, currency: 'leaves', gamesOn: ['slots', 'heist'], mediaOpen: true }],
     games: ['stream-bot/community-games', { active: 'community', section: 'games', ready: true, pointsReady: true, settings: gamesWithDefaults({ slots: { enabled: true } }), tablesReady: true,
         heistTargets: HEIST_TARGETS.map((k) => ({ value: k, label: HEIST_LABEL[k] })), limits: LIMITS, currency: 'leaves', commands: cmds('games', 4),
-        live: { lineup: { open: true, list: [{ name: 'MapleFan_88', platform: 'twitch', sub: true, at: when.toISOString() }, { name: 'Pip', platform: 'kick', sub: false, at: when.toISOString() }] }, raffle: { cost: 10, winners: 1, maxTickets: 10, entries: 2, tickets: 5, names: [] }, heist: null } }],
+        live: { lineup: { open: true, liveSize: 2, requireNote: true, token: 'twitch:1',
+            playing: [{ key: 'twitch:1', name: 'MapleFan_88', platform: 'twitch', sub: true, note: 'Maple#1', at: when.toISOString() }],
+            list: [{ key: 'kick:2', name: 'Pip', platform: 'kick', sub: false, note: '', at: when.toISOString() }] },
+            panel: { status: 'gone', error: 'The panel message was deleted in Discord.', guildId: null, channelId: null },
+            raffle: { cost: 10, winners: 1, maxTickets: 10, entries: 2, tickets: 5, names: [] }, heist: null } }],
     store: ['stream-bot/community-store', { active: 'community', section: 'store', ready: true, currency: 'leaves',
         items: [{ id: 1, name: 'Hydrate', description: 'Drink some water', cost: 500, stock: 3, perUserLimit: 1, limitWindow: 'day', cooldownSec: 60, automationId: 9, enabled: true }, { id: 2, name: 'Free hug', description: '', cost: 0, stock: null, perUserLimit: null, limitWindow: 'day', cooldownSec: 0, automationId: null, enabled: false }],
         redemptions: [{ id: 5, itemName: 'Hydrate', platform: 'twitch', viewerName: 'Wren_Reads', cost: 500, status: 'done', createdAt: when }, { id: 4, itemName: 'Hydrate', platform: 'kick', viewerName: 'Pip', cost: 500, status: 'refunded', createdAt: when }],
@@ -139,4 +143,74 @@ test('routes: session on pages and API, literal paths first, mounted after the o
     assert.ok(!server.includes("'/stream/bot/overlay/mediashare/'"), 'no CSRF exemption needed');
     assert.match(read('dashboard/views/stream-bot/_tabs.ejs'), /\['community', '\/stream\/bot\/community', 'Community'\]/);
     assert.match(read('core/stream-bot/index.js'), /attachCommunity\(box\)/);
+});
+
+test('line-up API: keyed actions through the serialised apply; the panel server must be one the user manages', () => {
+    const src = read('dashboard/routes/stream-bot-community.js');
+    for (const p of ["'/stream/bot/api/community/lineup/panel'"]) assert.ok(src.includes(`router.get(${p}`) && src.includes(`router.post(${p}`) && src.includes(`router.delete(${p}`));
+    assert.match(src, /postableGuilds\(req\.user\)/, 'the panel server must be one the user manages and CertiFried is in');
+    assert.match(src, /postableChannels\(/, 'the channel must be one CertiFried can post in');
+    assert.match(src, /lineup\.apply\(profile, req\.body/, 'every line-up action goes through the serialised apply');
+    assert.doesNotMatch(src, /Number\(req\.body\?\.index\)/, 'no list indexes from the page');
+    assert.doesNotMatch(src, /L\.(next|remove|setOpen|clear)\(/, 'the old index based calls are gone');
+    assert.match(read('dashboard/routes/stream-bot.js'), /from '\.\.\/services\/stream-bot-view\.js'[\s\S]*postableGuilds/);
+    assert.doesNotMatch(read('dashboard/routes/stream-bot.js'), /^function postableGuilds|^const botIn/m, 'moved to the view service');
+    // panel writes: 6 a minute per user, after the session check, literal paths only
+    assert.match(src, /max: 6/);
+    assert.match(src, /key.*u:\$\{/s);
+    for (const m of src.matchAll(/router\.(post|delete)\('(\/stream\/bot\/api\/community\/lineup\/panel)', ([^)]*?)apiRoute/g)) {
+        assert.match(m[3], /needApi,\s*panelLimiter/, `${m[1]} ${m[2]}: session, then the rate limit`);
+    }
+    const order = [...src.matchAll(/router\.\w+\('([^']+)'/g)].map((m) => m[1]);
+    assert.ok(order.includes('/stream/bot/api/community/lineup/panel'));
+    assert.ok(!order.some((p) => /lineup\/:/.test(p)), 'no new /:param on the line-up routes');
+    assert.match(src, /import\('\.\.\/\.\.\/core\/stream-bot\/community\/lineup-panel\.js'\)|c\.panel/, 'the panel comes from the running community, not a new import');
+});
+
+test('postableGuilds / postableChannels: a streamer only gets servers they manage and CertiFried is in', async () => {
+    const { postableGuilds, postableChannels } = await import('../dashboard/services/stream-bot-view.js');
+    const G1 = '111111111111111111'; const G2 = '222222222222222222'; const G3 = '333333333333333333';
+    const perms = (ok) => ({ has: () => ok });
+    const mkChan = (id, name, type, pos, ok = true) => ({ id, name, type, rawPosition: pos, permissionsFor: () => perms(ok) });
+    const guild = { members: { me: {} }, channels: { cache: new Map([
+        ['1', mkChan('1', 'general', 0, 2)], ['2', mkChan('2', 'news', 5, 1)], ['3', mkChan('3', 'voice', 2, 0)],
+        ['4', mkChan('4', 'secret', 0, 3, false)],
+    ]) } };
+    const had = globalThis.botManager;
+    globalThis.botManager = { getClientForGuild: (id) => (id === G1 ? { guilds: { cache: new Map([[G1, guild]]) } } : id === G2 ? { guilds: { cache: new Map([[G2, {}]]) } } : null) };
+    try {
+        const user = { guilds: [
+            { id: G1, name: 'Zed', owner: true }, { id: G2, name: 'Alpha', permissions: String(0x20) },
+            { id: G3, name: 'Gamma', owner: true },                       // managed, but CertiFried is not in it
+            { id: '444444444444444444', name: 'Plain', permissions: '0' }, // not managed
+        ] };
+        assert.deepEqual(postableGuilds(user).map((g) => g.id), [G2, G1], 'managed AND bot present, sorted by name');
+        assert.deepEqual(postableChannels(G1).map((c) => c.id), ['2', '1'], 'text and announcement channels the bot can send in, in order');
+        assert.deepEqual(postableChannels(G3), [], 'no bot, no channels');
+    } finally { globalThis.botManager = had; }
+});
+
+
+test('line-up page: labelled controls, keyed buttons, the Discord panel picker, no markup built from strings', () => {
+    const html = render(...PAGES.games);
+    for (const id of ['sbc-lineup-size', 'sbc-lineup-note', 'sbc-add-name', 'sbc-add-note', 'sbc-panel-guild', 'sbc-panel-channel']) assert.match(html, new RegExp(`<label[^>]+for="${id}"`), `${id} has a label`);
+    assert.match(html, /data-lineup="next"[^>]*>Take the next group</);
+    assert.match(html, /data-lineup="rotate"[^>]*>Send the group to the back</);
+    assert.match(html, /id="sbc-lineup-size"[^>]*value="4"/, 'players per group, from the saved settings');
+    assert.match(html, /role="switch" id="sbc-lineup-note"/);
+    assert.match(html, /Ask for a note when joining/);
+    assert.match(html, /Viewers type it after !join, such as their in-game name\. Up to 80 characters\./);
+    for (const id of ['sbc-lineup-playing', 'sbc-lineup-list']) assert.match(html, new RegExp(`<ol[^>]+id="${id}"`), `${id} is an ordered list`);
+    assert.match(html, /<h2[^>]*>Discord panel</);
+    assert.match(html, />Post the panel</);
+    assert.match(html, />Remove the panel</);
+    assert.match(html, /id="sbc-panel-state"[^>]*role="status"|role="status"[^>]*id="sbc-panel-state"/);
+    assert.match(html, /<button[^>]*>Add</, 'the add button');
+    assert.match(html, /Add someone/);
+    const js = read('dashboard/public/js/stream-bot-community.js');
+    assert.doesNotMatch(js, /innerHTML/);
+    assert.match(js, /expect: /);
+    assert.match(js, /visibilityState/);
+    assert.match(js, /Move ' \+ p\.name \+ ' up/);
+    assert.doesNotMatch(js, /\{ action: action, index: index \}/, 'the old index based call is gone');
 });

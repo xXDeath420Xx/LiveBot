@@ -23,6 +23,7 @@ const ROWS = {
     'G-ALL': { enabled: 1, command_names: null },
     'G-KK': { enabled: 1, command_names: JSON.stringify(['ban', 'modreason', 'weekly-recap']) },
     'G-OFF': { enabled: 0, command_names: null },
+    'G-EMPTY': { enabled: 1, command_names: '[]' },   // the row the dashboard adds when a switch goes on
 };
 const MAPPED = new Set(['G-CUSTOM']);
 const fakeDb = {
@@ -35,6 +36,10 @@ const fakeDb = {
     },
 };
 access._setDb(fakeDb);
+// The Cannabis / Grow dashboard switches, as `${guildId}:${feature}`; off unless a test adds one.
+// Set in a hook, not at the top level: a top-level throw under --test-force-exit reports the file as passing.
+const ON = new Set();
+test.before(() => access._setFeatureReader(async (f, g) => ON.has(`${g}:${f}`)));
 
 test('namesFromRow reads a row the way scripts/deploy-guild-scoped-commands.js does', () => {
     assert.equal(access.namesFromRow(null), null);
@@ -46,7 +51,7 @@ test('namesFromRow reads a row the way scripts/deploy-guild-scoped-commands.js d
 
 test('main bot: only opted-in servers, and only the listed commands', async () => {
     const main = { isDefaultBot: true };
-    assert.equal(await access.isScopedCommandAvailable(main, 'G-ALL', 'puff'), true);
+    assert.equal(await access.isScopedCommandAvailable(main, 'G-ALL', 'ban'), true);
     assert.equal(await access.isScopedCommandAvailable(main, 'G-KK', 'ban'), true);
     assert.equal(await access.isScopedCommandAvailable(main, 'G-KK', 'cannabis'), false);
     assert.equal(await access.isScopedCommandAvailable(main, 'G-OFF', 'ban'), false);
@@ -56,9 +61,83 @@ test('main bot: only opted-in servers, and only the listed commands', async () =
 
 test('custom bot: every server it serves, nothing else', async () => {
     const custom = { isDefaultBot: false, assignedGuilds: ['G-CUSTOM', 'G-2'] };
-    assert.equal(await access.isScopedCommandAvailable(custom, 'G-CUSTOM', 'cannabis'), true);
+    assert.equal(await access.isScopedCommandAvailable(custom, 'G-CUSTOM', 'cannabis'), false);   // switch off
     assert.equal(await access.isScopedCommandAvailable(custom, 'G-2', 'ban'), true);
     assert.equal(await access.isScopedCommandAvailable(custom, 'G-NONE', 'ban'), false);
+    ON.add('G-CUSTOM:cannabis');
+    try {
+        assert.equal(await access.isScopedCommandAvailable(custom, 'G-CUSTOM', 'cannabis'), true);
+        assert.equal(await access.isScopedCommandAvailable(custom, 'G-NONE', 'cannabis'), false);
+    } finally { ON.clear(); }
+});
+
+test('NULL row: cannabis and grow only with the switch on', async () => {
+    const main = { isDefaultBot: true };
+    try {
+        assert.equal(await access.isScopedCommandAvailable(main, 'G-ALL', 'puff'), false);
+        assert.equal(await access.isScopedCommandAvailable(main, 'G-ALL', 'ban'), true);
+        ON.add('G-ALL:cannabis'); access.clearScopedCache();
+        assert.equal(await access.isScopedCommandAvailable(main, 'G-ALL', 'puff'), true);
+        assert.equal(await access.isScopedCommandAvailable(main, 'G-ALL', 'join'), true);
+        assert.equal(await access.isScopedCommandAvailable(main, 'G-ALL', 'grow'), false);
+        ON.add('G-OFF:cannabis');
+        assert.equal(await access.isScopedCommandAvailable(main, 'G-OFF', 'puff'), false);   // row disabled by owner
+        ON.add('G-NONE:cannabis');
+        assert.equal(await access.isScopedCommandAvailable(main, 'G-NONE', 'puff'), false);  // no row: main bot never registered it
+    } finally { ON.clear(); access.clearScopedCache(); }
+});
+
+test('a list row: cannabis/grow follow the switch, not the list', async () => {
+    try {
+        assert.equal(await access.isOptedIn('G-KK', 'grow'), false);
+        ON.add('G-KK:grow');
+        assert.equal(await access.isOptedIn('G-KK', 'grow'), true);    // not on G-KK's list, still on
+        assert.equal(await access.isOptedIn('G-KK', 'puff'), false);
+        assert.equal(await access.isOptedIn('G-KK', 'join'), false);
+    } finally { ON.clear(); }
+});
+
+test("a '[]' row: nothing but what the switches turn on", async () => {
+    const all = ['ban', 'modreason', 'weekly-recap', 'cannabis', 'puff', 'join', 'grow'];
+    const row = { enabled: 1, command_names: '[]' };
+    assert.equal(access.scopedNamesToRegister({ row, allScoped: all, featuresOn: new Set() }).size, 0);
+    assert.deepEqual([...access.scopedNamesToRegister({ row, allScoped: all, featuresOn: new Set(['cannabis']) })], ['cannabis', 'puff', 'join']);
+    assert.deepEqual([...access.scopedNamesToRegister({ row, allScoped: all, featuresOn: new Set(['grow']) })], ['grow']);
+    try {
+        assert.equal(await access.isOptedIn('G-EMPTY', 'ban'), false);
+        assert.equal(await access.isOptedIn('G-EMPTY', 'puff'), false);
+        ON.add('G-EMPTY:cannabis');
+        assert.equal(await access.isOptedIn('G-EMPTY', 'puff'), true);
+        assert.equal(await access.isOptedIn('G-EMPTY', 'grow'), false);
+        assert.equal(await access.isOptedIn('G-EMPTY', 'ban'), false);
+    } finally { ON.clear(); }
+});
+
+test('scopedNamesToRegister ignores the list for cannabis/grow', () => {
+    const all = ['ban', 'modreason', 'weekly-recap', 'cannabis', 'puff', 'join', 'grow'];
+    assert.deepEqual([...access.scopedNamesToRegister({ row: { enabled: 1, command_names: null }, allScoped: all, featuresOn: new Set() })], ['ban', 'modreason', 'weekly-recap']);
+    assert.deepEqual([...access.scopedNamesToRegister({ row: { enabled: 1, command_names: '["ban"]' }, allScoped: all, featuresOn: new Set(['grow']) })], ['ban', 'grow']);
+    assert.deepEqual([...access.scopedNamesToRegister({ row: { enabled: 1, command_names: '["ban","puff"]' }, allScoped: all, featuresOn: new Set() })], ['ban']);
+    assert.deepEqual([...access.scopedNamesToRegister({ row: { enabled: 1, command_names: null }, allScoped: all, featuresOn: new Set(['cannabis']) })],
+        ['ban', 'modreason', 'weekly-recap', 'cannabis', 'puff', 'join']);
+    assert.equal(access.scopedNamesToRegister({ row: { enabled: 0 }, allScoped: all, featuresOn: new Set(['cannabis']) }).size, 0);
+    assert.equal(access.scopedNamesToRegister({ row: null, allScoped: all, featuresOn: new Set(['cannabis', 'grow']) }).size, 0);
+});
+
+test('a feature-reader error counts as off', async () => {
+    access._setFeatureReader(async () => { throw new Error('x'); });
+    try {
+        assert.equal(await access.isScopedCommandAvailable({ isDefaultBot: true }, 'G-ALL', 'puff'), false);
+        assert.equal(await access.isScopedCommandAvailable({ isDefaultBot: false, assignedGuilds: ['G-CUSTOM'] }, 'G-CUSTOM', 'grow'), false);
+        assert.equal(await access.isCommandAvailableInGuild('G-CUSTOM', 'cannabis'), false);
+        assert.equal(await access.isScopedCommandAvailable({ isDefaultBot: true }, 'G-ALL', 'ban'), true);
+    } finally {
+        access._setFeatureReader(async (f, g) => ON.has(`${g}:${f}`));
+    }
+});
+
+test('the scoped cache is cleared in every process (cache bus)', () => {
+    assert.match(read('core/guild-scoped-access.js'), /registerInvalidator\('core\/guild-scoped-access\.js#clearScopedCache'/);
 });
 
 test('the dashboard check: a custom bot serving the server, or the main bot opt-in', async () => {
@@ -66,6 +145,14 @@ test('the dashboard check: a custom bot serving the server, or the main bot opt-
     assert.equal(await access.isCommandAvailableInGuild('G-KK', 'ban'), true);
     assert.equal(await access.isCommandAvailableInGuild('G-NONE', 'ban'), false);
     assert.equal(await access.isCommandAvailableInGuild('G-OFF', 'ban'), false);
+    // cannabis/grow: the switch decides, for a custom-bot server too
+    assert.equal(await access.isCommandAvailableInGuild('G-CUSTOM', 'cannabis'), false);
+    assert.equal(await access.isCommandAvailableInGuild('G-ALL', 'grow'), false);
+    ON.add('G-CUSTOM:cannabis'); ON.add('G-ALL:grow');
+    try {
+        assert.equal(await access.isCommandAvailableInGuild('G-CUSTOM', 'cannabis'), true);
+        assert.equal(await access.isCommandAvailableInGuild('G-ALL', 'grow'), true);
+    } finally { ON.clear(); }
 });
 
 test('a database error fails closed', async () => {
@@ -140,6 +227,22 @@ test('chat: the same command runs in an opted-in server and on a custom bot that
     const served = fakeMessage(custom, 'G-CUSTOM');
     assert.equal(await runUniversalCommand(served, ['fascoped'], '!'), true);
     assert.match(served.replies[0] || '', /Missing \*\*what\*\*/);
+});
+
+test('chat: !join falls through when cannabis is off (custom bot)', async () => {
+    const ran = [];
+    const data = new SlashCommandBuilder().setName('join').setDescription('test');
+    const command = { category: 'community', guildScoped: true, data, execute: async () => { ran.push(1); } };
+    const client = fakeClient(command, { isDefaultBot: false, assignedGuilds: ['G-CUSTOM'] });
+    const msg = fakeMessage(client, 'G-CUSTOM');   // guild: null, so the custom-command branch returns false without DB
+    assert.equal(await runUniversalCommand(msg, ['join'], '!'), false);
+    assert.deepEqual(ran, []);
+    assert.deepEqual(msg.replies, []);
+    // With the switch on, !join reaches the smoke-circle command again (handled, no fall-through).
+    ON.add('G-CUSTOM:cannabis');
+    try {
+        assert.equal(await runUniversalCommand(fakeMessage(client, 'G-CUSTOM'), ['join'], '!'), true);
+    } finally { ON.clear(); }
 });
 
 test('chat: a server with a command list gets only the listed commands', async () => {

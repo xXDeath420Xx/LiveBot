@@ -153,7 +153,7 @@ async function showMainHelp(interaction) {
             '• `/tools tts speak` - Text-to-speech\n' +
             '• `/weather` - Weather info\n' +
             '• `/admin support` - Support tickets\n' +
-            '• `/grow journal` - Grow journals',
+            '• `/grow journal` - Grow journals (only in servers that switched Grow on)',
         inline: false
     });
     // AGPL-3.0 section 13: users who interact with the bot over a network are offered its source.

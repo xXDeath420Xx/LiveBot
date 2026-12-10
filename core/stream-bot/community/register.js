@@ -3,7 +3,8 @@
  * events.js and render.js (no community code inside the engine files).
  *
  *   quotes.command   "Quotes: run a command"            !quote, !addquote, !delquote
- *   games.command    "Chat games: run a command"        !slots, !duel, !accept, !decline, !heist, !join, !leave, !lineup, !ticket, !raffle
+ *   games.command    "Chat games: run a command"        !slots, !duel, !accept, !decline, !heist, !join, !leave, !lineup, !pos,
+ *                                                       !rotate, !move, !add, !ticket, !raffle
  *   store.command    "Loyalty store: run a command"     !store, !redeem
  *   media.command    "Media share: run a command"       !media, !mediaqueue, !mediaapprove, !mediadeny, !mediaskip
  *   tts.say          "Speak text on stream"             text (template), voice, volume: read aloud on the CertiFried Media

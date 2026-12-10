@@ -38,7 +38,7 @@ function harness({ live = true, follow = '2024-05-01T00:00:00Z', followErr = nul
 
 test('the set: seven commands, each with a description and a reply; only Twitch scopes the owner allows', () => {
     // Wave G added the fun defaults pack (8ball, emotes, lovemeter, vanish, winner; tests/wave-g-fun-defaults.test.js).
-    assert.deepEqual([...DEFAULT_KEYS].sort(), ['8ball', 'accountage', 'commands', 'emotes', 'followage', 'game', 'lovemeter', 'lurk', 'title', 'uptime', 'vanish', 'winner']);
+    assert.deepEqual([...DEFAULT_KEYS].sort(), ['8ball', 'accountage', 'commands', 'emotes', 'followage', 'game', 'lovemeter', 'lurk', 'redeems', 'title', 'uptime', 'vanish', 'winner']);
     for (const c of DEFAULT_COMMANDS) { assert.ok(c.reply && c.description, c.key); assert.ok(c.cooldown > 0); }
     const src = fs.readFileSync(new URL('../core/stream-bot/channel-basics/defaults.js', import.meta.url), 'utf8');
     for (const s of FORBIDDEN_SCOPES) assert.ok(!src.includes(`'${s}'`), `never ${s}`);

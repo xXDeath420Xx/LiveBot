@@ -58,6 +58,7 @@ export const LOOP_ROUTING = {
     'core/catbot/spawn-manager.js': ['worker', 'spawn timers + message hook for the guilds this process owns'],
     'core/critters/jobs.js': ['bridge', 'guild lookup over every bot'],
     'core/fourtwenty-panel.js': ['bridge', 'the client that posted a panel, wherever it runs'],
+    'core/stream-bot/community/lineup-panel.js': ['bridge', 'the bot that posted a line-up panel edits it, wherever its session runs'],
     'core/departed-message-purge.js': ['bridge', 'present guilds of EVERY bot, or a server we are still in would read as departed and be purged'],
     'core/free-games-manager.js': ['bridge', 'the guild bot via getClient'],
     'core/global-ban-manager.js': ['bridge', 'fleet ids = every bot of ours'],

@@ -135,7 +135,7 @@ export function twitchHistoryEvents(src = {}, { channelId, until = null } = {}) 
     }
     for (const r of src.redemptions || []) {
         if ((r.reward_kind && r.reward_kind !== 'custom') || !before(r.redeemed_at)) continue;
-        out.push(mk('redemption', { ...base, at: r.redeemed_at, user: who(null, r.redeemer_user_login, null), amount: n(r.reward_cost), currency: 'points',
+        out.push(mk('redemption', { ...base, at: r.redeemed_at, user: who(r.redeemer_user_id ?? null, r.redeemer_user_login, r.redeemer_user_name ?? null), amount: n(r.reward_cost), currency: 'points',
             message: r.user_input || null, source: 'twitch_redemption_events', row: r.id,
             key: r.redemption_id ? `tw:redeem:${r.redemption_id}` : `tw:redeem:${bid}:${r.redeemer_user_login ?? 'unknown'}:${r.reward_id ?? ''}:${iso(r.redeemed_at)}`,
             metadata: { reward: s(r.reward_title, 200), rewardId: s(r.reward_id, 64), redemptionId: s(r.redemption_id, 64), status: s(r.status, 20) } }));
@@ -291,7 +291,7 @@ export function createBackfill({ db, store, prefix = 'stream_bot_', logger = nul
                WHERE broadcaster_id = ? AND change_type = 'add' AND followed_at IS NOT NULL AND followed_at < ?`, p),
             q(`SELECT id, user_id, user_login, bits, usage_type, power_up_type, message_text, occurred_at FROM ${S.bits} WHERE broadcaster_id = ? AND occurred_at < ?`, p),
             q(`SELECT id, direction, other_user_id, other_user_login, viewers, occurred_at FROM ${S.raids} WHERE broadcaster_id = ? AND direction = 'in' AND occurred_at < ?`, p),
-            q(`SELECT id, reward_id, reward_title, reward_cost, redeemer_user_login, user_input, status, redeemed_at, redemption_id, reward_kind
+            q(`SELECT id, reward_id, reward_title, reward_cost, redeemer_user_login, redeemer_user_id, redeemer_user_name, user_input, status, redeemed_at, redemption_id, reward_kind
                FROM ${S.redemptions} WHERE broadcaster_id = ? AND reward_kind = 'custom' AND redeemed_at < ?`, p),
             q(`SELECT id, user_id, user_login, tier, cumulative_months, streak_months, duration_months, message, occurred_at FROM ${S.resubs}
                WHERE broadcaster_id = ? AND occurred_at < ?`, p),

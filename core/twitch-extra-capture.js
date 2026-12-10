@@ -217,16 +217,26 @@ const AUTO_REWARD_TITLES = {
     celebration: 'On-screen celebration',
 };
 
-export async function handleAutomaticRedemption(event) {
+/**
+ * Column order: broadcaster_id, reward_id, reward_title, reward_cost, redeemer_user_login,
+ * redeemer_user_id, redeemer_user_name, user_input, redeemed_at, redemption_id.
+ */
+export function automaticRedemptionParams(event) {
     const type = String(event.reward?.type || 'unknown');
+    return [String(event.broadcaster_user_id), clip(`auto:${type}`, 64), AUTO_REWARD_TITLES[type] || type.replace(/_/g, ' '),
+        Number(event.reward?.channel_points ?? event.reward?.cost) || null, event.user_login || null,
+        event.user_id ? String(event.user_id).slice(0, 64) : null,
+        event.user_name ? String(event.user_name).slice(0, 100) : null,
+        clip(event.message?.text, 500), toSql(event.redeemed_at), event.id ? String(event.id) : null];
+}
+
+export async function handleAutomaticRedemption(event) {
     await safe('automatic redemption insert', () => pool.execute(
         `INSERT INTO twitch_redemption_events
-         (broadcaster_id, reward_id, reward_title, reward_cost, redeemer_user_login, user_input, status,
-          redeemed_at, redemption_id, reward_kind)
-         VALUES (?, ?, ?, ?, ?, ?, 'fulfilled', ?, ?, 'automatic')`,
-        [String(event.broadcaster_user_id), clip(`auto:${type}`, 64), AUTO_REWARD_TITLES[type] || type.replace(/_/g, ' '),
-         Number(event.reward?.channel_points ?? event.reward?.cost) || null, event.user_login || null,
-         clip(event.message?.text, 500), toSql(event.redeemed_at), event.id ? String(event.id) : null]));
+         (broadcaster_id, reward_id, reward_title, reward_cost, redeemer_user_login, redeemer_user_id, redeemer_user_name,
+          user_input, status, redeemed_at, redemption_id, reward_kind)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'fulfilled', ?, ?, 'automatic')`,
+        automaticRedemptionParams(event)));
     return 'automatic_redemption_ingested';
 }
 

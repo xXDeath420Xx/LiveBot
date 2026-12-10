@@ -5,6 +5,7 @@ import { PermissionsBitField, EmbedBuilder } from 'discord.js';
 import { runUniversalCommand, DEFAULT_PREFIXES, SLASH_TEXT_PREFIX, isKnownPath, resolve as resolveUniversal, tryAiFallback, ensureIndex, trackChatUse } from './universal-commands.js';
 import { BUILTIN_NAMES } from './command-registration.js';
 import { isScopedCommandAvailable, legacyScopedCommand } from './guild-scoped-access.js';
+import { checkAccess as checkFeatureAccess } from './feature-config.js';
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
 import { dirname, join } from 'path';
@@ -589,6 +590,20 @@ async function handlePrefixCommandInner(message) {
     // per-server (guildScoped): they follow the same rule as the slash commands (core/guild-scoped-access.js, H-711).
     const scopedAs = legacyScopedCommand(commandDef);
     if (scopedAs && !(await isScopedCommandAvailable(message.client, message.guildId, scopedAs))) commandDef = null;
+    // On/off comes from the availability check above; the channel list and age gate the slash path
+    // applies (events/interactionCreate.js) were never checked here. A failed read refuses.
+    if (commandDef && scopedAs) {
+        let access;
+        try {
+            access = await checkFeatureAccess(scopedAs, { guild: message.guild, channelId: message.channelId, member: message.member });
+        } catch {
+            access = { allowed: false, reason: 'That command is unavailable right now.' };
+        }
+        if (!access.allowed) {
+            await message.reply({ content: access.reason, allowedMentions: { repliedUser: false } }).catch(() => {});
+            return true;
+        }
+    }
 
     // A flat legacy command must not shadow a richer slash subsystem. `birthday` is registered
     // here as a one-shot "set your birthday" with a required date, which swallowed

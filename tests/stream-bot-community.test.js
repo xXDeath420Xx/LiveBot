@@ -169,7 +169,7 @@ test('games: off until turned on; slots win and lose; duels; heists settle at th
     const rng = () => (seq.length ? seq.shift() : r0);
     const g = createGames({ store, viewersRef, io: fakeIo, now, rng, timers: false });
     const run = (u, msg, cmd) => g.run(P, cmd, { ev: chat(u, msg), input: input(chat(u, msg)) });
-    assert.deepEqual(GAME_KEYS, ['slots', 'duel', 'accept', 'decline', 'heist', 'join', 'leave', 'lineup', 'ticket', 'raffle']);
+    assert.deepEqual(GAME_KEYS, ['slots', 'duel', 'accept', 'decline', 'heist', 'join', 'leave', 'lineup', 'pos', 'rotate', 'move', 'add', 'ticket', 'raffle']);
     assert.equal((await run(fan, '!slots 100', 'slots')).reply, 'Slots are turned off on this channel.');
     await g.saveSettings(P.id, { slots: { enabled: true, symbols: ['A', 'B', 'C'], payout3: 10, payout2: 1.5 }, duel: { enabled: true }, heist: { enabled: true, joinSec: 30, cooldownMin: 5 } });
     await give(fan, 1000); await give(wren, 1000);
@@ -203,10 +203,10 @@ test('games: off until turned on; slots win and lose; duels; heists settle at th
     assert.equal((await run(wren, '!lineup open', 'lineup')).reply, null, 'only moderators open it');
     assert.equal((await run(mod, '!lineup open', 'lineup')).reply, 'The line-up is open: type !join to get in.');
     assert.equal((await run(wren, '!join', 'join')).reply, 'Wren_Reads joined the line-up at #1.');
-    await g.saveSettings(P.id, { ...(await g.settingsOf(P.id)), lineup: { subsFirst: true } });
+    await g.saveSettings(P.id, { ...(await g.settingsOf(P.id)), lineup: { subsFirst: true, liveSize: 1 } });
     assert.equal((await run(fan, '!join', 'join')).reply, 'MapleFan_88 joined the line-up at #1.', 'subscribers first');
     assert.match((await run(wren, '!lineup', 'lineup')).reply, /^Line-up \(2\): 1\. MapleFan_88, 2\. Wren_Reads\. You are #2\.$/);
-    assert.equal((await run(mod, '!lineup next', 'lineup')).reply, 'Up next: MapleFan_88.');
+    assert.equal((await run(mod, '!lineup next', 'lineup')).reply, 'Playing now: MapleFan_88. 1 waiting in line.');
     assert.equal((await run(wren, '!leave', 'leave')).reply, 'Wren_Reads left the line-up.');
     // raffles: tickets checked when bought, paid at the draw
     assert.equal((await run(fan, '!ticket', 'ticket')).reply, 'No raffle is open right now.');
@@ -412,7 +412,7 @@ test('seeded commands: switched off, valid, made once; no song request words; th
         const b = await seedCommands(store, profile.id, g);
         assert.deepEqual([a.created, b.created], [d.length, 0], g);
     }
-    assert.equal(total, 21);
+    assert.equal(total, 25);
     assert.ok(commandDrafts('tts')[0].conditions[0].roles.includes('vip'), 'chat TTS starts limited to moderators and VIPs');
     for (const s of FORBIDDEN_SCOPES) assert.equal(STREAM_BOT_SCOPES.includes(s), false);
 });

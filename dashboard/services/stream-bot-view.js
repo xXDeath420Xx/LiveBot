@@ -1,6 +1,6 @@
 /*
  * Stream bot dashboard: the pure view-model helpers behind dashboard/routes/stream-bot.js and its views.
- * No database, no Discord client: the theme audit, the guide screenshots (scripts/site-shots/stream-bot-demo.mjs)
+ * No database and no Discord client of its own (the Discord picker helpers read globalThis.botManager only when called): the theme audit, the guide screenshots (scripts/site-shots/stream-bot-demo.mjs)
  * and tests/stream-bot-pages.test.js build demo pages with the same functions the route uses.
  */
 import { EVENT_TYPES, ROLES, eventType, publicEvent, describeEvent } from '../../core/stream-bot/events.js';
@@ -31,6 +31,30 @@ export function managedGuilds(user) {
         if (manage) out.push({ id: String(g.id), name: String(g.name || 'Server').slice(0, 100), icon: g.icon || null });
     }
     return out;
+}
+
+/** True when a CertiFried bot (the main one or a custom one) is in the server. Reads the bot manager only when called. */
+export const botIn = (guildId) => {
+    try { return !!globalThis.botManager?.getClientForGuild?.(guildId)?.guilds?.cache?.has(guildId); } catch { return false; }
+};
+
+/** Servers the user manages and CertiFried is in (the Discord post action's and the line-up panel's picker). */
+export function postableGuilds(user) {
+    return managedGuilds(user).filter((g) => botIn(g.id)).sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/** Text and announcement channels the bot can see and post in. */
+export function postableChannels(guildId) {
+    const guild = globalThis.botManager?.getClientForGuild?.(guildId)?.guilds?.cache?.get(guildId);
+    if (!guild) return [];
+    const me = guild.members?.me || null;
+    const out = [];
+    for (const c of guild.channels.cache.values()) {
+        if (c.type !== 0 && c.type !== 5) continue;
+        try { if (me && !c.permissionsFor(me)?.has(['ViewChannel', 'SendMessages'])) continue; } catch { continue; }
+        out.push({ id: String(c.id), name: String(c.name), position: c.rawPosition ?? 0 });
+    }
+    return out.sort((a, b) => a.position - b.position).map(({ id, name }) => ({ id, name }));
 }
 
 /** An event as the pages show it (no raw payload). */

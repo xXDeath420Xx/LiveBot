@@ -9,6 +9,7 @@
  *   !followage   how long the viewer (or a named viewer) has followed                  Twitch only: GET /helix/channels/followers
  *                with broadcaster_id + user_id on the streamer's own grant (moderator:read:followers). Never user:read:follows.
  *   !accountage  how old the viewer's (or a named viewer's) account is                 Twitch only (GET /helix/users, app token)
+ *   !redeems     how many times the viewer redeemed a channel point reward, or their top rewards   Twitch only (core/twitch-redemption-counts.js)
  *   !lurk        a friendly line for viewers who are watching quietly                  everywhere
  *   !commands    the commands this channel answers, and the public page when it is on  everywhere
  *   (!so already existed: services/certifried-bot/commands/shoutout.js)
@@ -26,11 +27,13 @@
  *   DEFAULT_KEYS                             Set of their command keys
  *   renderReply(template, vars)              {{name}} → value for the variables a default knows
  *   formatAge(fromMs, toMs)                  '2 years, 3 months'
- *   makeDefaultHandlers(deps)                { uptime, game, title, followage, accountage, lurk, commands } (command-handler ctx)
+ *   makeDefaultHandlers(deps)                { uptime, game, title, followage, accountage, lurk, commands, … redeems } (command-handler ctx)
+ *   TWITCH_ONLY_DEFAULTS                     Set of the commands the Kick starter set skips (followage, accountage, redeems)
  *
  * Tested in tests/wave-a-defaults.test.js with fakes (no chat, no Twitch).
  */
 import { formatUptime } from '../stream-info.js';
+import { matchReward } from '../../twitch-redemption-counts.js';
 
 export const DEFAULT_COMMANDS = Object.freeze([
     { key: 'uptime', aliases: [], category: 'utility', cooldown: 10, modOnly: false, description: 'How long the stream has been live',
@@ -58,7 +61,18 @@ export const DEFAULT_COMMANDS = Object.freeze([
         reply: 'And the winner is… {{winner}}!', none: 'Nobody else has chatted in the last 15 minutes.' },
     { key: 'emotes', aliases: [], category: 'fun', cooldown: 30, modOnly: false, description: 'This channel\'s own emotes (Twitch)',
         reply: '{{channel_name}}\'s emotes: {{list}}', none: '{{channel_name}} has no channel emotes yet.' },
+    // Per-viewer channel point redemption counts (migration 529 row). Off until switched on, Twitch only.
+    { key: 'redeems', aliases: [], category: 'utility', cooldown: 10, modOnly: false, description: 'How many times you redeemed a channel point reward (Twitch)',
+        reply: '{{username}} has redeemed {{reward}} {{times}} in the last year.',
+        zero: '{{username}} has not redeemed {{reward}} in the last year.',
+        top: '{{username}}\'s top rewards this year: {{list}}',
+        nothing: '{{username}} has not redeemed any channel point rewards here in the last year.',
+        noData: 'CertiFried has no channel point redemptions recorded for {{channel_name}} yet.',
+        noMatch: 'There is no reward called "{{args}}" here.',
+        which: 'Which reward? {{list}}' },
 ]);
+/** Commands that only exist on Twitch (Kick has no follow dates, account dates or channel points for bots). The Kick starter set skips them. */
+export const TWITCH_ONLY_DEFAULTS = new Set(['followage', 'accountage', 'redeems']);
 /** The 8-ball's own answers (a channel can replace them: its reply text with answers separated by |). Original wording. */
 export const EIGHT_BALL_ANSWERS = Object.freeze([
     'Yes, without a doubt.', 'It looks that way.', 'Signs point to yes.', 'Count on it.', 'Most likely.', 'Yes.',
@@ -76,7 +90,7 @@ export const DEFAULT_KEYS = new Set(DEFAULT_COMMANDS.map((c) => c.key));
 export const defaultByKey = (k) => DEFAULT_COMMANDS.find((c) => c.key === k) || null;
 
 /** The {{variables}} a default reply may use (besides the channel bot's own {{username}}, {{channel_name}} …). */
-export const REPLY_VARS = Object.freeze(['username', 'channel_name', 'target', 'uptime', 'game', 'title', 'followage', 'accountage', 'list', 'page_url', 'args', 'answer', 'percent', 'winner']);
+export const REPLY_VARS = Object.freeze(['username', 'channel_name', 'target', 'uptime', 'game', 'title', 'followage', 'accountage', 'list', 'page_url', 'args', 'answer', 'percent', 'winner', 'reward', 'count', 'times']);
 
 export function renderReply(template, vars) {
     return String(template ?? '').replace(/\{\{(\w+)\}\}/g, (m, name) => {
@@ -110,6 +124,8 @@ const LOGIN = /^@?[a-zA-Z0-9_]{1,25}$/;
  *   timeoutUser({ platform, channelId, profileId, userId, seconds, reason })   → { ok, error }   (!vanish; Twitch)
  *   recentChatters(channelRowId, minutes)            → [{ id, name }] who chatted recently (!winner)
  *   channelEmotes(platform, channelId)               → ['emoteName', …] (!emotes; Twitch, app token)
+ *   redemptionRewards(channelId, { days })           → [{ reward_id, title, kind, total, last_at }] (!redeems; core/twitch-redemption-counts.js)
+ *   viewerRedemptions(channelId, { userId, login }, { rewardId, days, limit }) → [{ reward_id, title, count, last_at }] (!redeems)
  *   now(), rng()
  */
 export function makeDefaultHandlers(deps) {
@@ -238,6 +254,35 @@ export function makeDefaultHandlers(deps) {
             while (shown.length > 420 && shown.includes(' ')) shown = shown.slice(0, shown.lastIndexOf(' '));
             return say(ctx, renderReply(tmpl(ctx, 'emotes'), { ...base(ctx), list: `${shown}${shown.split(' ').length < names.length ? ' …' : ''}` }));
         },
+        async redeems(ctx) {
+            if (ctx.platform !== 'twitch') return say(ctx, 'Channel points are a Twitch feature, so !redeems only works on Twitch.');
+            const d = def('redeems');
+            const channelId = String(ctx.channelId);
+            // The viewer is the platform user id; the login is only a fallback for old rows, and only when the name is a plain login (not a display name with spaces or symbols).
+            const login = LOGIN.test(String(ctx.username || '')) ? String(ctx.username).replace(/^@/, '').toLowerCase() : null;
+            const who = { userId: ctx.userId ? String(ctx.userId) : null, login };
+            const days = 365;
+            const vars = { ...base(ctx), channel_name: ctx.channelName || ctx.channel?.channel_name || '' };
+            let rewards;
+            try { rewards = await deps.redemptionRewards(channelId, { days }); } catch { return say(ctx, 'CertiFried could not read the redemptions just now. Try again in a minute.'); }
+            if (!rewards?.length) return say(ctx, renderReply(d.noData, vars));
+            try {
+                const query = (ctx.args || []).join(' ').trim();
+                if (!query) {
+                    const rows = await deps.viewerRedemptions(channelId, who, { days, limit: 3 });
+                    if (!rows?.length) return say(ctx, renderReply(d.nothing, vars));
+                    return say(ctx, renderReply(d.top, { ...vars, list: rows.slice(0, 3).map((r) => `${r.title} (${r.count})`).join(', ') }));
+                }
+                const m = matchReward(rewards, query);
+                if (m.none) return say(ctx, renderReply(d.noMatch, { ...vars, args: query.slice(0, 60) }));
+                if (m.ambiguous) return say(ctx, renderReply(d.which, { ...vars, list: m.ambiguous.slice(0, 4).map((r) => r.title).join(' · ') }));
+                const rows = await deps.viewerRedemptions(channelId, who, { rewardId: m.reward.reward_id, days, limit: 1 });
+                const count = Number(rows?.[0]?.count) || 0;
+                const rv = { ...vars, reward: m.reward.title, count, times: count === 1 ? 'once' : `${count} times` };
+                // A channel's own reply text replaces the main reply only; the zero answer stays CertiFried's.
+                return say(ctx, renderReply(count ? tmpl(ctx, 'redeems') : d.zero, rv));
+            } catch { return say(ctx, 'CertiFried could not read the redemptions just now. Try again in a minute.'); }
+        },
         async commands(ctx) {
             const prefix = ctx.channel?.command_prefix || '!';
             const list = await deps.listCommands(ctx.channel?.id, prefix).catch(() => []);
@@ -254,4 +299,4 @@ export function makeDefaultHandlers(deps) {
     };
 }
 
-export default { DEFAULT_COMMANDS, DEFAULT_KEYS, REPLY_VARS, renderReply, formatAge, makeDefaultHandlers, defaultByKey, EIGHT_BALL_ANSWERS, lovePercent };
+export default { DEFAULT_COMMANDS, DEFAULT_KEYS, TWITCH_ONLY_DEFAULTS, REPLY_VARS, renderReply, formatAge, makeDefaultHandlers, defaultByKey, EIGHT_BALL_ANSWERS, lovePercent };

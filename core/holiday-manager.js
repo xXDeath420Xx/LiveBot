@@ -39,7 +39,7 @@ export const HOLIDAY_CATALOG = Object.freeze([
     { slug: 'halloween',       label: 'Halloween',           emoji: '🎃', kind: 'fixed-date',  month: 10, day: 31 },
     { slug: 'valentines',      label: "Valentine's Day",     emoji: '💝', kind: 'fixed-date',  month: 2,  day: 14 },
     { slug: 'st-patricks',     label: "St. Patrick's Day",   emoji: '☘️', kind: 'fixed-date',  month: 3,  day: 17 },
-    { slug: 'fourtwenty',      label: '4/20',                emoji: '🌿', kind: 'fixed-date',  month: 4,  day: 20 },
+    { slug: 'fourtwenty',      label: '4/20',                emoji: '🌿', kind: 'fixed-date',  month: 4,  day: 20, defaultEnabled: false },
     { slug: 'independence-us', label: 'Independence Day',    emoji: '🇺🇸', kind: 'fixed-date',  month: 7,  day: 4 },
     { slug: 'canada-day',      label: 'Canada Day',          emoji: '🇨🇦', kind: 'fixed-date',  month: 7,  day: 1 },
     { slug: 'juneteenth',      label: 'Juneteenth',          emoji: '🎊', kind: 'fixed-date',  month: 6,  day: 19 },
@@ -59,6 +59,11 @@ export const HOLIDAY_CATALOG = Object.freeze([
 ]);
 
 export const CATALOG_BY_SLUG = new Map(HOLIDAY_CATALOG.map(h => [h.slug, h]));
+
+/** Is this holiday on in a server that has not chosen? Everything except 4/20 (defaultEnabled: false). */
+export function holidayOnByDefault(slug) {
+    return CATALOG_BY_SLUG.get(String(slug || '').trim().toLowerCase())?.defaultEnabled !== false;
+}
 
 export function listCatalog() {
     return HOLIDAY_CATALOG;
@@ -275,7 +280,7 @@ function colorForHoliday(slug) {
 
 /**
  * Return the per-guild config for every holiday. Rows that haven't been
- * written to DB yet default to `enabled: true` (announce-on-day only comes
+ * written to DB yet default to on, except 4/20 which is off (announce-on-day only comes
  * into effect when a channel is configured). We merge DB rows into the full
  * catalog so the UI always shows every holiday whether configured or not.
  * `label`/`emoji` are what the bot posts; `defaultLabel`/`defaultEmoji` are the
@@ -293,7 +298,7 @@ export async function listGuildConfig(guildId) {
         const r = byslug.get(h.slug);
         return {
             ...h,
-            enabled: r ? !!r.enabled : true,
+            enabled: r ? !!r.enabled : holidayOnByDefault(h.slug),
             announceChannelId: r?.announce_channel_id || null,
             announceOnDay: r ? !!r.announce_on_day : true,
             mentionRoleId: r?.mention_role_id || null,
@@ -330,7 +335,7 @@ export function applyGuildHolidayConfig(info, row) {
         ...info,
         label: row?.label_override || info.label,
         emoji: row?.emoji_override || info.emoji,
-        enabled: row ? !!row.enabled : true,
+        enabled: row ? !!row.enabled : holidayOnByDefault(info.slug),
     };
 }
 
@@ -372,6 +377,12 @@ export async function upsertGuildConfig(guildId, slug, patch = {}) {
     // UPSERT via ON DUPLICATE KEY UPDATE on (guild_id, slug).
     const insertCols = ['guild_id', 'slug', ...cols.map(([c]) => c)];
     const insertVals = [guildId, slug, ...cols.map(([, v]) => v)];
+    // The column defaults to 1, so a first save that does not mention Enabled would switch 4/20 on. Insert only:
+    // an existing row keeps its own choice (not in the UPDATE list).
+    if (patch.enabled === undefined && !holidayOnByDefault(slug)) {
+        insertCols.push('enabled');
+        insertVals.push(0);
+    }
     const placeholders = insertCols.map(() => '?').join(', ');
     const updates = cols.map(([c]) => `${c} = VALUES(${c})`).join(', ');
     await pool.execute(

@@ -222,6 +222,7 @@ export const TABLE_MAP = Object.freeze({
     twitch_sub_endings: M('platform', ['user_id']),
     twitch_bits_usage: M('platform', ['user_id']),
     twitch_resub_messages: M('platform', ['user_id']),
+    twitch_redemption_events: M('platform', ['redeemer_user_id']),
     twitch_shoutout_events: M('platform', ['counterpart_user_id']),
     twitch_vip_mod_changes: M('platform', ['target_user_id']),
     twitch_account_cache: M('platform', ['user_id']),

@@ -1,51 +1,29 @@
 /*
- * Registers the guildScoped commands (cannabis features) to the guilds that opted in.
+ * Registers the main bot's guildScoped commands (cannabis, grow, /ban, /modreason) in the servers that use them.
  *
- * These commands are held back from the main bot's global payload by deploy-commands.js,
- * because cannabis content is not eligible for the App Directory. This puts them back for
- * the servers that actually use them.
+ * These commands are held back from the main bot's global payload by deploy-commands.js, because cannabis
+ * content is not eligible for the App Directory. This puts them back per server. The work is
+ * deployScopedForGuild (core/guild-scoped-deploy.js), the same function the main bot runs when a server switches
+ * Cannabis or Grow in the dashboard: an enabled guild_scoped_commands row gets its listed commands (NULL = every
+ * one except cannabis/grow), and cannabis/grow commands only where their dashboard switch is on.
  *
- * Guild registration is a bulk overwrite, so anything already registered in a guild that is
- * NOT one of ours is read first and passed through -- otherwise a deploy here would silently
- * delete unrelated guild commands (CertiFried has /jellyfin and /spotify, for example).
+ * It never replaces a server's whole list: it creates, updates and deletes guildScoped names only, so /jellyfin
+ * and the per-server shortcuts (core/guild-shortcuts.js) are never touched.
  *
- * Usage: node scripts/deploy-guild-scoped-commands.js [--dry-run]
+ * Usage: node scripts/deploy-guild-scoped-commands.js [--dry-run] [--guild=ID]
+ *   --dry-run   print what would change, write nothing
+ *   --guild=ID  only this server (also one without an enabled row: its guildScoped commands are removed)
  */
 import 'dotenv/config';
-import { REST, Routes } from 'discord.js';
+import { REST } from 'discord.js';
 import mysql from 'mysql2/promise';
-import fs from 'fs';
-import { join, dirname } from 'path';
-import { fileURLToPath } from 'url';
-import { forSlashDeploy } from '../core/command-registration.js';
+import { deployScopedForGuild, loadScopedCommands, loadOptInSwitches, isMissingAccess } from '../core/guild-scoped-deploy.js';
 
-const __dirname = dirname(fileURLToPath(import.meta.url));
-const root = join(__dirname, '..');
 const dryRun = process.argv.includes('--dry-run');
-
-// Every guildScoped command name, registered or not: a text-only one (core/command-registration.js)
-// must still be removed from the guilds it was registered in before the split.
-const allScopedNames = new Set();
-async function loadScopedCommands() {
-    const out = [];
-    const commandsPath = join(root, 'commands');
-    for (const folder of fs.readdirSync(commandsPath)) {
-        const folderPath = join(commandsPath, folder);
-        if (!fs.statSync(folderPath).isDirectory()) continue;
-        for (const file of fs.readdirSync(folderPath).filter(f => f.endsWith('.js'))) {
-            try {
-                const mod = await import(`file://${join(folderPath, file)}`);
-                if (mod.default?.guildScoped && mod.default?.data) {
-                    allScopedNames.add(mod.default.data.name);
-                    const slash = forSlashDeploy(mod.default);
-                    if (slash) out.push(slash.data.toJSON());
-                }
-            } catch (err) {
-                console.error(`  load failed ${folder}/${file}: ${err.message}`);
-            }
-        }
-    }
-    return out;
+const onlyGuild = (process.argv.find(a => a.startsWith('--guild=')) || '').slice('--guild='.length) || null;
+if (onlyGuild && !/^\d{17,20}$/.test(onlyGuild)) {
+    console.error(`--guild=${onlyGuild} is not a server id`);
+    process.exit(2);
 }
 
 const db = await mysql.createConnection({
@@ -57,37 +35,38 @@ const db = await mysql.createConnection({
 });
 
 try {
-    const scoped = await loadScopedCommands();
-    const scopedNames = new Set([...scoped.map(c => c.name), ...allScopedNames]);
-    console.log(`guild-scoped commands: ${scoped.map(c => '/' + c.name).join(' ')}`);
+    const commands = await loadScopedCommands({ log: { warn: (m) => console.error(`  ${m}`) } });
+    console.log(`guild-scoped commands: ${commands.scoped.map(c => '/' + c.name).join(' ')}`);
 
-    // command_names (migration 436): the commands this server gets, as a JSON array; NULL = all of them.
-    const [guilds] = await db.query('SELECT * FROM guild_scoped_commands WHERE enabled = 1');
-    console.log(`opted-in guilds: ${guilds.length}${dryRun ? '  (DRY RUN)' : ''}\n`);
+    // command_names (migration 436): the commands this server gets, as a JSON array; NULL = all of them
+    // (cannabis/grow excepted: their dashboard switch decides).
+    const [rows] = onlyGuild
+        ? await db.execute('SELECT * FROM guild_scoped_commands WHERE guild_id = ?', [onlyGuild])
+        : await db.execute('SELECT * FROM guild_scoped_commands WHERE enabled = 1');
+    const guilds = onlyGuild ? [rows[0] || { guild_id: onlyGuild, enabled: 0, command_names: null, note: '(no row)' }] : rows;
+    const switches = await loadOptInSwitches(db, onlyGuild);
+    console.log(`servers: ${guilds.length}${dryRun ? '  (DRY RUN)' : ''}\n`);
 
     const rest = new REST().setToken(process.env.DISCORD_TOKEN);
     const appId = process.env.DISCORD_CLIENT_ID;
     let ok = 0, failed = 0, skipped = 0;
 
-    for (const { guild_id: guildId, note, command_names: commandNames } of guilds) {
-        let only = null;
-        try { only = commandNames ? new Set(JSON.parse(commandNames)) : null; } catch { only = null; }
-        const label = `${guildId} ${(note || '').slice(0, 34).padEnd(36)}`;
+    for (const row of guilds) {
+        const guildId = String(row.guild_id);
+        const label = `${guildId} ${(row.note || '').slice(0, 34).padEnd(36)}`;
         try {
-            const existing = await rest.get(Routes.applicationGuildCommands(appId, guildId));
-            const keep = existing.filter(c => !scopedNames.has(c.name));
-            const body = [...keep, ...scoped.filter(c => !only || only.has(c.name))];
-            if (dryRun) {
-                console.log(`  ${label} would PUT ${body.length} (keep ${keep.length}: ${keep.map(c => c.name).join(',') || 'none'})`);
-            } else {
-                const res = await rest.put(Routes.applicationGuildCommands(appId, guildId), { body });
-                console.log(`  ${label} ok -> ${res.length} guild commands (kept ${keep.length})`);
-            }
+            const r = await deployScopedForGuild({
+                rest, clientId: appId, guildId, dryRun, db, commands,
+                row: Number(row.enabled) ? row : null, featuresOn: switches.get(guildId) || new Set(),
+            });
+            const diff = `add ${r.added.join(',') || '-'}; update ${r.updated.join(',') || '-'}; remove ${r.removed.join(',') || '-'}`;
+            const verb = dryRun ? (r.changed ? 'would' : 'unchanged:') : (r.changed ? 'ok ->' : 'unchanged:');
+            console.log(`  ${label} ${verb} ${r.changed ? diff : r.names.join(',') || 'none'} (others kept ${r.kept.length}: ${r.kept.join(',') || 'none'})`);
             ok++;
         } catch (err) {
             // 50001 Missing Access: the main bot is not in this server. A custom bot serves it, and that
             // bot's own deploy (core/bot-manager.js) registers its per-server commands; not a failure.
-            if (err.code === 50001 || err.rawError?.code === 50001) {
+            if (isMissingAccess(err)) {
                 console.log(`  ${label} skipped: the main bot is not in this server (a custom bot serves it)`);
                 skipped++;
             } else {

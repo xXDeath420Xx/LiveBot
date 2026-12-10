@@ -121,6 +121,44 @@ export function createStore({ db, prefix = 'stream_bot_', encryption = null } = 
             const p = await store.getProfile(profileId);
             return p?.settings?.[key] ?? null;
         },
+        /**
+         * Read-modify-write of one settings key under a row lock, so concurrent changes (this process or another)
+         * cannot lose each other: fn(current) → { value?, result }. `value` undefined writes nothing, null removes
+         * the key. Resolves to `result`.
+         * - fn must be synchronous and do no I/O: it runs while the profile row is locked and a pool connection is
+         *   held, so anything slow there stalls every other change to that profile (and a query of its own on that
+         *   row would wait on this very lock). A returned promise is awaited only so a throw in it still rolls back.
+         * - No profile row: fn still runs (on null) and its result comes back, but nothing is written. With
+         *   { withRow: true } it resolves to { result, found, written } instead of `result`, so a caller can tell
+         *   (games.js does: a line-up change on a deleted profile is not reported as done).
+         * - A settings column that is not valid JSON throws (and rolls back) before fn runs: JSON_SET on it would
+         *   null the whole column (or fail, depending on the SQL mode) and lose every other key.
+         */
+        async updateSettingsKey(profileId, key, fn, { withRow = false } = {}) {
+            if (!/^[a-z][a-zA-Z0-9_]{0,40}$/.test(String(key))) throw new Error('bad settings key');
+            const path = `$.${key}`;
+            const conn = await db.getConnection();
+            try {
+                await conn.beginTransaction();
+                const [rows] = await conn.query(`SELECT IF(settings IS NULL OR JSON_VALID(settings), 0, 1) AS bad,
+                    IF(settings IS NULL OR JSON_VALID(settings), JSON_EXTRACT(COALESCE(settings, '{}'), ?), NULL) AS v
+                    FROM ${T('profiles')} WHERE id = ? FOR UPDATE`, [path, profileId]);
+                if (rows.length && Number(rows[0].bad)) throw new Error(`the settings of stream bot profile ${Number(profileId)} are not valid JSON; not changing them`);
+                const out = await fn(parseJson(rows[0]?.v, null));
+                const written = !!(rows.length && out && out.value !== undefined);
+                if (written) {
+                    if (out.value === null) await conn.query(`UPDATE ${T('profiles')} SET settings = JSON_REMOVE(COALESCE(settings, '{}'), ?) WHERE id = ?`, [path, profileId]);
+                    else await conn.query(`UPDATE ${T('profiles')} SET settings = JSON_SET(COALESCE(settings, '{}'), ?, JSON_EXTRACT(?, '$')) WHERE id = ?`, [path, json(out.value), profileId]);
+                }
+                await conn.commit();
+                return withRow ? { result: out?.result, found: rows.length > 0, written } : out?.result;
+            } catch (err) {
+                try { await conn.rollback(); } catch { /* connection already gone */ }
+                throw err;
+            } finally {
+                conn.release();
+            }
+        },
         /** The enabled profile whose public tip links page has this key and is switched on (tip-links.js), or null. */
         async getProfileByTipKey(key) {
             if (!/^[A-Za-z0-9_-]{16}$/.test(String(key || ''))) return null;
@@ -154,6 +192,11 @@ export function createStore({ db, prefix = 'stream_bot_', encryption = null } = 
             return (await q(`SELECT p.id, p.store_chat, p.enabled, c.login FROM ${T('channels')} c JOIN ${T('profiles')} p ON p.id = c.profile_id
                               WHERE c.platform = ? AND c.platform_user_id = ? AND p.enabled = 1`, [platform, String(platformUserId)]))
                 .map((r) => ({ profileId: Number(r.id), storeChat: !!r.store_chat, login: r.login }));
+        },
+        /** Every profile a platform channel is linked to, switched off or not (ids). Privacy uses it: a link is a claim either way. */
+        async profileIdsForChannel(platform, platformUserId) {
+            return (await q(`SELECT profile_id FROM ${T('channels')} WHERE platform = ? AND platform_user_id = ?`, [platform, String(platformUserId)]))
+                .map((r) => Number(r.profile_id));
         },
         async linkedTwitchChannels() {
             return q(`SELECT DISTINCT platform_user_id AS id, login FROM ${T('channels')} WHERE platform = 'twitch'`);

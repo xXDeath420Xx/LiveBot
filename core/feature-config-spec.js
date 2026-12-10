@@ -764,16 +764,20 @@ export const FEATURE_SPECS = {
         colour: 'green',
         blurb: 'Calculators, strain database, journals, timers and competitions',
         commands: ['/grow'],
-        // guildScoped: the main bot registers /grow only for guild_scoped_commands rows.
-        note: 'On the main bot, /grow is only registered in servers on the bot owner\'s per-server list, because it is kept out of the App Directory.',
+        // guildScoped: the main bot registers /grow only in servers that switch it on (core/guild-scoped-deploy.js).
+        optIn: true,
+        note: 'Off until you switch it on. On the main bot, switching it on adds /grow to this server (it is kept out of the App Directory). Custom bots have no /grow slash command: members type it as a message, for example !startgrow.',
         storage: { kind: 'managed', feature: 'grow' },
         fields: [
-            { key: 'enabled', label: 'Enabled', type: 'toggle', default: true },
+            { key: 'enabled', label: 'Enabled', type: 'toggle', default: false,
+              hint: 'Off by default. Nothing here works in this server until you switch it on.' },
             { key: 'require_age_gate', label: 'Require an 18+ role', type: 'toggle', default: false },
             { key: 'age_role_id', label: '18+ role', type: 'role' },
             { key: 'allowed_channels', label: 'Restrict to channels', type: 'channels', hint: 'Leave empty to allow anywhere.' },
             { key: 'journal_channel_id', label: 'Journal posts channel', type: 'channel', channelKind: 'text',
               hint: 'Updates from public journals (a new journal, daily logs, milestones, the harvest) are copied here. Private journals are never posted.' },
+            { key: 'tips_channel_id', label: 'Daily grow tips channel', type: 'channel', channelKind: 'text',
+              hint: 'One grow tip is posted here every day at 14:00 UTC. Leave empty for no tips.' },
             { key: 'competition_channel_id', label: 'Competition announcements', type: 'channel', channelKind: 'text',
               hint: 'New competitions and their results are posted here. Leave empty to post where the command is used.' },
             { key: 'reminder_dm', label: 'Send reminders by DM', type: 'toggle', default: true,
@@ -811,13 +815,15 @@ export const FEATURE_SPECS = {
         icon: 'fa-cannabis',
         colour: 'green',
         blurb: 'Smoke circles, tokes, strains, trivia and stats',
-        commands: ['/cannabis', '/smokecircle', '/puff', '/pass', '/cheers', '/dailyjoint'],
-        // guildScoped commands: the main bot registers them only for guild_scoped_commands rows
-        // (scripts/deploy-guild-scoped-commands.js); typed as messages they follow the same rule (H-711).
-        note: '/cannabis is typed as a message. On the main bot, /cannabis, /smokecircle, /puff, /pass, /cheers and /dailyjoint only work in servers on the bot owner\'s per-server list, because they are kept out of the App Directory. Custom bots have them in every server they serve.',
+        commands: ['/cannabis', '/smokecircle', '/join', '/puff', '/pass', '/cheers', '/endcircle', '/dailyjoint'],
+        // guildScoped commands: the main bot registers them only where the switch is on (core/guild-scoped-deploy.js);
+        // typed as messages they follow the same rule (H-711).
+        optIn: true,
+        note: 'Off until you switch it on. On the main bot, switching it on adds the slash commands /smokecircle, /join, /puff, /pass, /cheers, /endcircle and /dailyjoint to this server (they are kept out of the App Directory). /cannabis is typed as a message, never a slash command. Custom bots have no cannabis slash commands: members type them as messages, for example !puff.',
         storage: { kind: 'managed', feature: 'cannabis' },
         fields: [
-            { key: 'enabled', label: 'Enabled', type: 'toggle', default: true },
+            { key: 'enabled', label: 'Enabled', type: 'toggle', default: false,
+              hint: 'Off by default. Nothing here works in this server until you switch it on.' },
             { key: 'require_age_gate', label: 'Require an 18+/21+ role', type: 'toggle', default: false },
             { key: 'age_role_id', label: 'Age-verified role', type: 'role' },
             { key: 'allowed_channels', label: 'Restrict to channels', type: 'channels' },
@@ -1413,6 +1419,24 @@ export function featureForCommand(commandName, subKey) {
     return typeof entry === 'string'
         ? { feature: entry, enabledKey: 'enabled' }
         : { enabledKey: 'enabled', ...entry };
+}
+
+/** Features that are off until the dashboard switch is turned on; a failed read counts as off. */
+export const OPT_IN_FEATURES = new Set(
+    Object.entries(FEATURE_SPECS).filter(([, s]) => s.optIn === true).map(([k]) => k)
+);
+
+/** The opt-in feature ('cannabis' | 'grow') a command name belongs to, or null. */
+export function optInFeatureOf(commandName) {
+    const gate = featureForCommand(commandName);
+    return gate && OPT_IN_FEATURES.has(gate.feature) ? gate.feature : null;
+}
+
+/** Refusal for when the feature gate itself threw: opt-in features fail closed, the rest stay open. */
+export function featureGateFailure(gate) {
+    return gate?.feature && OPT_IN_FEATURES.has(gate.feature)
+        ? 'That command is unavailable right now. Try again in a minute.'
+        : null;
 }
 
 export function getSpec(key) {
