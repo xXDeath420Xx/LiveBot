@@ -3,9 +3,10 @@
  * Posts daily grow tips to designated channels
  */
 
-import { EmbedBuilder } from 'discord.js';
+import { EmbedBuilder, ChannelType, PermissionFlagsBits } from 'discord.js';
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
+import { getConfig, listGuildsWithFeatureOn } from '../core/feature-config.js';
 
 // Track last tip posted per guild to avoid duplicates
 const lastTipPosted = new Map();
@@ -62,7 +63,11 @@ async function checkAndPostTips(client) {
     // Check if we already posted today
     const today = now.toISOString().split('T')[0];
 
-    for (const guild of client.guilds.cache.values()) {
+    // Only servers that switched Grow on in the dashboard
+    const growOn = await listGuildsWithFeatureOn('grow');
+    for (const guildId of growOn) {
+        const guild = client.guilds.cache.get(guildId);
+        if (!guild) continue;
         const lastPosted = lastTipPosted.get(guild.id);
         if (lastPosted === today) continue;
 
@@ -75,15 +80,32 @@ async function checkAndPostTips(client) {
     }
 }
 
-async function postDailyTip(guild) {
-    // Find grow tips channel
-    const tipChannel = guild.channels.cache.find(c =>
-        c.name.includes('grow-tips') ||
-        c.name.includes('daily-tips') ||
-        c.name.includes('grow-help')
-    );
+/**
+ * The channel chosen as "Daily grow tips channel" in the dashboard, or null. Never found by name.
+ * @param {import('discord.js').Guild} guild
+ * @param {{ tips_channel_id?: string }|null} cfg The server's grow config
+ */
+export function tipChannelFor(guild, cfg) {
+    const id = cfg?.tips_channel_id;
+    if (!id) return null;
+    const channel = guild.channels.cache.get(String(id));
+    const ok = channel && (channel.type === ChannelType.GuildText || channel.type === ChannelType.GuildAnnouncement);
+    return ok ? channel : null;
+}
 
-    if (!tipChannel || !tipChannel.isTextBased()) return;
+/** Can the bot see, send and embed in the channel? A misconfigured channel is skipped quietly. */
+export function botCanPostIn(channel, guild) {
+    const perms = channel.permissionsFor?.(guild.members?.me);
+    return !!perms?.has([PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.EmbedLinks]);
+}
+
+async function postDailyTip(guild) {
+    const tipChannel = tipChannelFor(guild, await getConfig('grow', guild.id));
+    if (!tipChannel) return;
+    if (!botCanPostIn(tipChannel, guild)) {
+        logger.debug(`[GrowTips] Missing permissions in the tips channel of ${guild.name}, skipping`);
+        return;
+    }
 
     // Get random tip from database
     const [tips] = await pool.execute(

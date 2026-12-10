@@ -4,6 +4,7 @@ import { ActionRowBuilder, ButtonBuilder, ButtonStyle, StringSelectMenuBuilder, 
 import { generateWelcomeCard } from '../utils/welcomeCard.js';
 import { accessibleAttachment, welcomeCardAltText } from '../utils/accessible-attachment.js';
 import { themeColor } from './guild-theme.js';
+import { isFeatureOn } from './feature-config.js';
 import { capacityFor } from './reaction-role-bulk.js';
 import { buildPanelEmbed, applyPanelEmbedExtras, cleanPanelEmbedFields, nonDefaultEmbedFields, writablePanelEmbedFields } from './reaction-role-embed.js';
 
@@ -760,7 +761,8 @@ class ReactionRoleManager {
         // Check if this is a verification role and send welcome message
         // Only for grow community guilds that have this feature explicitly configured
         const GROW_GUILDS = ['1452972683867459657', '1452698337152336067'];
-        if (role.name.toLowerCase().includes('verified') && GROW_GUILDS.includes(message.guild.id)) {
+        if (role.name.toLowerCase().includes('verified') && GROW_GUILDS.includes(message.guild.id)
+            && await isFeatureOn('grow', message.guild.id)) {
           await this.sendGrowWelcomeMessage(message.guild, member);
         }
       }

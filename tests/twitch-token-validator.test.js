@@ -132,6 +132,8 @@ test('the real table adapters: refresh rotates and stores, refused refreshes mar
     await pool.query(`INSERT INTO \`${tables.platform}\` (platform, access_token, refresh_token) VALUES ('twitch', ?, ?), ('kick', ?, ?)`, [J('dead-mc'), J('rt-bad-mc'), J('dead-kick'), J('rt-bad-kick')]);
     await pool.query(`INSERT INTO \`${tables.tokes}\` (platform, access_token, refresh_token) VALUES ('twitch', ?, ?), ('kick', ?, ?)`,
         [fakeTokenEnc.encryptToken('dead-cb'), fakeTokenEnc.encryptToken('rt-good-cb'), fakeTokenEnc.encryptToken('dead-k'), fakeTokenEnc.encryptToken('rt-bad-k')]);
+    // Task 6b: a channel the stream bot provisioned for the chat bot has a connection row with no token ('').
+    await pool.query(`INSERT INTO \`${tables.tokes}\` (platform, access_token, refresh_token) VALUES ('twitch', '', NULL)`);
 
     const sources = createTokenSources({ encryption: fakeEncryption, tokenEncryption: fakeTokenEnc, env: { TWITCH_BOT_OAUTH: 'oauth:ok-bot' }, tables });
     assert.deepEqual(sources.map((s) => s.key), ['stream_bot_grant', 'server_analytics', 'server_write', 'linked_twitch', 'multicast_twitch', 'channel_bot_twitch', 'chat_bot_env']);
@@ -156,6 +158,7 @@ test('the real table adapters: refresh rotates and stores, refused refreshes mar
     assert.deepEqual(mc.map((x) => [x.platform, x.status]), [['twitch', 'needs_reconnect'], ['kick', 'active']]);
     const [cb] = await pool.query(`SELECT platform, access_token, needs_relink FROM \`${tables.tokes}\` ORDER BY id`);
     assert.deepEqual([fakeTokenEnc.decryptToken(cb[0].access_token), cb[0].needs_relink, cb[1].needs_relink], ['ok-new-rt-good-cb', 0, 0]);
+    assert.deepEqual([cb[2].access_token, cb[2].needs_relink], ['', 0], 'a tokenless connection is not checked, counted or marked');
 
     // Marked grants wait for a reconnect: the next pass leaves them out.
     const again = await createTokenValidator({ db: pool, sources, fetchImpl: fakeTwitch().fetchImpl }).runAll();

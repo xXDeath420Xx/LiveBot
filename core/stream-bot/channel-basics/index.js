@@ -27,6 +27,7 @@ import { createAutoShoutouts } from './auto-shoutouts.js';
 import { createFirstWave } from './first-wave.js';
 import { createSocialChat, setSocialChat } from './social-chat.js';
 import { primeBotAccounts } from './bot-accounts.js';
+import { wrapSendChatWithOwnBot } from './own-bot-send.js';
 
 export async function attachChannelBasics(box) {
     const { store, feed, logger, pool, hub } = box;
@@ -34,16 +35,11 @@ export async function attachChannelBasics(box) {
     const [actionsMod, renderMod] = await Promise.all([import('../actions.js'), import('../render.js')]);
     const log = (level, msg, meta) => { try { logger?.[level]?.(`[StreamBotWaveA] ${msg}`, meta); } catch { /* ignore */ } };
 
-    // Own bot accounts: every Twitch / Kick send of the stream bot tries the streamer's own bot first.
+    // Own bot accounts: every Twitch / Kick send of the stream bot tries the streamer's own bot first (the one routing layer,
+    // own-bot-send.js; live.js sendChat is the shared bot only and is the fallback).
     let bots = null;
     try { bots = await primeBotAccounts(); } catch (err) { log('warn', `own bot accounts did not load: ${err?.message}`); }
-    const shared = box.io.sendChat.bind(box.io);
-    box.io.sendChat = async (msg) => {
-        if (!bots || !['twitch', 'kick'].includes(msg?.platform)) return shared(msg);
-        const r = await bots.send({ platform: msg.platform, channelId: String(msg.channelId), text: msg.text, fallback: (m) => shared({ ...msg, text: m }) });
-        if (r.via === 'own') box.ingest?.noteSent(msg.platform, String(msg.channelId), String(msg.text).slice(0, 500));
-        return r.via === 'none' ? { ok: false, error: r.error } : r;
-    };
+    wrapSendChatWithOwnBot(box.io, { bots, ingest: { noteSent: (...a) => box.ingest?.noteSent(...a) } });
 
     const tools = createChannelTools({ helix: box.helix });
     const basics = createBasicsSteps({ tools, hub, store, helix: box.helix });

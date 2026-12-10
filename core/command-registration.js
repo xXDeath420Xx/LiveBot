@@ -101,7 +101,8 @@ export const PRIVATE_TEXT_PATHS = new Set([
 // Every path under these commands, too. Self-care (/habit, /tasks, /challenges, /wellness typed as text) answers
 // privately when the server keeps its replies private (Self-Care page, H-718); only replies the command marks
 // private go by DM, so with that setting off its progress posts stay in the channel.
-export const PRIVATE_TEXT_COMMANDS = new Set(['selfcare']);
+// /redeems (channel point counts per viewer) always answers privately, so typed as text it answers by DM.
+export const PRIVATE_TEXT_COMMANDS = new Set(['selfcare', 'redeems']);
 
 /** Does this text path send its private replies by DM? */
 export function isPrivateTextPath(path) {

@@ -27,6 +27,7 @@ export const PLATFORM_TABLES = Object.freeze([
     { table: 'twitch_sub_endings', column: 'user_id', platform: 'twitch', kind: 'delete' },
     { table: 'twitch_bits_usage', column: 'user_id', platform: 'twitch', kind: 'delete' },
     { table: 'twitch_resub_messages', column: 'user_id', platform: 'twitch', kind: 'delete' },
+    { table: 'twitch_redemption_events', column: 'redeemer_user_id', platform: 'twitch', kind: 'delete' },
     { table: 'twitch_shoutout_events', column: 'counterpart_user_id', platform: 'twitch', kind: 'delete' },
     { table: 'twitch_vip_mod_changes', column: 'target_user_id', platform: 'twitch', kind: 'delete' },
     { table: 'twitch_account_cache', column: 'user_id', platform: 'twitch', kind: 'delete' },

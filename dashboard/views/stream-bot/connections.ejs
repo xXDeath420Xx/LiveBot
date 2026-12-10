@@ -48,7 +48,7 @@
                 </div>
                 <div class="cf-list-actions">
                     <% if (h && h.ok) { %><span class="cf-pill is-ok">Receiving events</span><% } else if (h) { %><span class="cf-pill is-warn">Needs attention</span><% } %>
-                    <button type="button" class="btn btn-secondary btn-sm" data-unlink-channel="<%= c.id %>" data-name="<%= c.displayName || c.login %>">Unlink</button>
+                    <button type="button" class="btn btn-secondary btn-sm" data-unlink-channel="<%= c.id %>" data-platform="<%= c.platform %>" data-name="<%= c.displayName || c.login %>">Unlink</button>
                 </div>
             </div>
             <% if (h && c.platform === 'twitch') { %>

@@ -17,6 +17,7 @@ import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
 import { getCannabisSettings } from '../core/cannabis-settings.js';
 import { themeColor } from '../core/guild-theme.js';
+import { keepRowsWithFeatureOn, splitRowsByFeatureState } from '../core/opt-in-features.js';
 
 const TURN_CHECK_MS = 10_000;
 const LEADERBOARD_MS = 10 * 60_000;
@@ -58,7 +59,22 @@ export async function checkTurns() {
                FROM smoke_circles
               WHERE status = 'active' AND expires_at IS NOT NULL AND expires_at <= NOW()`
         );
-        for (const circle of circles) {
+        // Circles in a server where Cannabis is confirmed off are closed without a word; the rest run as before.
+        // A server whose switch could not be read (database blip) is left alone this tick: neither advanced nor closed.
+        const { on, off } = await splitRowsByFeatureState('cannabis', circles);
+        for (const circle of off) {
+            try {
+                await pool.execute(
+                    `UPDATE smoke_circles SET status = 'completed', ended_at = NOW(), expires_at = NULL
+                      WHERE id = ? AND status = 'active'`,
+                    [circle.id]
+                );
+                idle.delete(Number(circle.id));
+            } catch (err) {
+                logger.error(`[Cannabis] Closing circle ${circle.id} (Cannabis off) failed: ${err.message}`);
+            }
+        }
+        for (const circle of on) {
             try { await advanceTurn(circle); } catch (err) {
                 logger.error(`[Cannabis] Turn timeout failed for circle ${circle.id}: ${err.message}`);
             }
@@ -200,7 +216,8 @@ async function refreshAllLeaderboards() {
               WHERE feature_key = 'cannabis'
                 AND JSON_UNQUOTE(JSON_EXTRACT(config, '$.leaderboard_channel_id')) REGEXP '^[0-9]{17,20}$'`
         );
-        for (const { guild_id: guildId } of rows) {
+        const { on } = await keepRowsWithFeatureOn('cannabis', rows);
+        for (const { guild_id: guildId } of on) {
             try {
                 const settings = await getCannabisSettings(guildId);
                 if (settings.leaderboardChannelId) await refreshLeaderboard(guildId, settings.leaderboardChannelId);

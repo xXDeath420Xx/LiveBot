@@ -22,6 +22,7 @@ import { isOwnBotSync, ownBotReply } from '../../core/stream-bot/channel-basics/
 import { EDIT_WORDS, runChatEdit, profileForChannelRow } from './command-edit.js';
 import { isExpired, whenAllows, createCrowdGate, styleText } from './command-options.js';
 import { renderCommandReply } from './command-reply.js';
+import { lineupJoinOn } from './lineup-join.js';
 
 // Wave H (#45): "fires after N viewers type it" counts, in memory.
 const crowdGate = createCrowdGate();
@@ -342,7 +343,13 @@ export async function handleMessage(context) {
 
     // Defender commands: self-contained in-memory dispatch with manager/admin
     // tiers, BEFORE the DB-backed registry. Returns when handled.
-    const defCmd = resolveDefenderCommand(commandName);
+    // Kick only (owner decision 2026-12-09): they are Kick Defender's commands, and on Twitch !ping, !join, !kbd-info and
+    // !check-ban answered every viewer ahead of the channel's "Chat commands" switch. On Twitch the line goes on below.
+    const defCmd = platform === 'kick' ? resolveDefenderCommand(commandName) : null;
+    // The stream bot's line-up answers !join in this channel (its "Games: !join" automation is on): Defender's !join (an
+    // "enroll your channel" line) stays quiet, so the viewer gets one reply, the line-up's (lineup-join.js, cached 30 s).
+    // Only for the literal !join: the line-up automation matches "!join", so with another prefix (?join) Defender still answers.
+    if (defCmd && commandName === 'join' && prefix === '!' && await lineupJoinOn(platform, channelId)) return;
     if (defCmd) {
         const permCtx = await resolvePermissionContext({ platform, userId, isBroadcaster });
         if (!meetsMinRole(defCmd.minRole, permCtx)) {
@@ -403,13 +410,13 @@ export async function handleMessage(context) {
         return;
     }
 
-    const command = await getCommand(channel.id, commandName);
+    const command = await getCommand(channel.id, commandName, { feats: channelFeats });
     if (!command) {
         return; // Command not found or disabled
     }
 
-    // Game switches on the channel page (Tokes, Daily spark, Smoke sessions, Trivia): a game switched
-    // off keeps all of its commands silent. Custom commands never belong to a game.
+    // Game switches on the channel pages (Tokes, Daily spark, Smoke sessions, Strains, Trivia; all off until switched on):
+    // getCommand already skips an off game's names, this is the backstop. A game that is off keeps all of its commands silent. Custom commands never belong to a game.
     if (!command.isCustom && isGameSwitchedOff(channelFeats, command.key)) {
         return;
     }

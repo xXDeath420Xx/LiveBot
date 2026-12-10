@@ -77,6 +77,8 @@ async function build() {
     const render = createRenderer({ variableStore: store.variableStore, fetcher: (url) => safeFetch(url), onError: (err) => logger.debug?.(`[StreamBot] template: ${err?.message}`) });
     const ignoreLogins = [process.env.TWITCH_BOT_USERNAME, process.env.TWITCH_USERNAME].filter(Boolean);
     const box = { store, feed, hub, render, logger, pool, backfill };
+    let ownBotSync = () => false;   // the own-bot account set loads lazily (channel-basics/bot-accounts.js); no own bots until then
+    import('./channel-basics/bot-accounts.js').then((m) => { ownBotSync = m.isOwnBotSync; }).catch(() => {});
     const io = createIo({ store, hub, ingest: { noteSent: (...a) => box.ingest?.noteSent(...a) }, logger });
     // Stream management (Phase 4 pulled forward): the grant's token refreshed before use, Helix and Kick calls, stream info.
     const auth = createGrantAuth({ store, logger });
@@ -91,7 +93,8 @@ async function build() {
         return pick ? streamInfo.get({ profileId, ...pick }) : null;
     };
     const engine = createEngine({ store, render, io, logger });
-    const ingest = createIngest({ store, engine, feed, hub, logger, ignoreLogins, onChatLine: noteChatLine });
+    const ingest = createIngest({ store, engine, feed, hub, logger, ignoreLogins, onChatLine: noteChatLine,
+        isOwnBot: (p, id) => ownBotSync(p, id) });
     const sounds = createSoundLibrary({ store });
     const studio = createStudioServices({ store, engine, ingest, sounds, logger });
     // Studio's music.* requests (music.overlay: the "CertiFried Music" source URL) go to song requests; the rest as before.
@@ -329,6 +332,7 @@ export async function startStreamBot(server) {
     sb.tts?.start().catch((err) => sb.logger.warn?.(`[StreamBot] wave F did not start: ${err.message}`));   // TTS points a restart cut off
     sb.economy?.start();                                   // Wave G: held bets a restart cut off go back; drops, store refills, point resets
     sb.waveH?.start();                                     // Wave H: scheduled giveaways, commands past their end date, prize key sweep
+    sb.community?.panel?.start();                          // the line-up Discord panels: a check a minute, and edits a few seconds after each change
     sb.heart?.start().catch((err) => sb.logger.warn?.(`[StreamBot] Pulsoid did not start: ${err.message}`));   // only profiles with a Pulsoid token
     sb.tipFeeds = createTipFeeds({ store: sb.store, ingest: sb.ingest, logger: sb.logger });
     sb.tipFeeds.start().catch((err) => sb.logger.warn?.(`[StreamBot] tip feeds did not start: ${err.message}`));

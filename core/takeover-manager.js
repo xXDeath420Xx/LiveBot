@@ -29,6 +29,8 @@ import {
   resolveBotMeta, featuresOf, nameKey,
 } from './takeover-bots.js';
 import { resolveOwner } from './takeover-owner.js';
+import { isFeatureOn } from './feature-config.js';
+import { enableOptInFeature } from './opt-in-features.js';
 import { asList } from './takeover-classifier.js';
 
 /** X-Audit-Log-Reason must be ASCII — anything above 0x7E is rejected outright. */
@@ -1233,16 +1235,15 @@ export async function plan(guild, opts = {}) {
   }
 
   // ── Cannabis (CannaFriend) ──
-  // A full parity replacement (commit 572ec89): seven top-level commands — /puff /pass /cheers /join
-  // /smokecircle /endcircle /dailyjoint — word-for-word matched, plus /cannabis and /grow. Like the
-  // emoji tools these are STANDING commands deployed on the bot, so there is nothing per-guild to
-  // configure; parity is that they exist, which for a custom bot they do from startup.
+  // Cannabis Community is off in every server until it is switched on, so replacing CannaFriend switches it on
+  // here (core/opt-in-features.js); the commands /puff /pass /cheers /join /smokecircle /endcircle /dailyjoint
+  // (+ /cannabis, /grow) are word-for-word matches. Done once the switch is on.
   if (byFeature.has('cannabis')) {
     push('cannabis_ready', {
       label: 'Cannabis commands',
-      done: true,
-      note: '/puff /pass /cheers /join /smokecircle /endcircle /dailyjoint (+ /cannabis, /grow) replace ' +
-        'CannaFriend word-for-word — standing commands, already deployed',
+      done: await isFeatureOn('cannabis', guildId),
+      note: 'Switches on Cannabis Community for this server (it is off by default) so /puff /pass /cheers /join ' +
+        '/smokecircle /endcircle /dailyjoint work',
       replaces: byFeature.get('cannabis').name,
     });
   }
@@ -2186,9 +2187,14 @@ async function runStep(guild, step) {
       return;
 
     case 'emoji_ready':
+      // Nothing to configure — a standing command (/emoji). The step exists only so the parity gate has
+      // something to verify as done.
+      return;
+
     case 'cannabis_ready':
-      // Nothing to configure — these are standing commands (/emoji, and the seven cannabis aliases).
-      // The step exists only so the parity gate has something to verify as done.
+      // Cannabis Community is off by default; replacing CannaFriend switches it on for this server (and asks the
+      // main bot to add its slash commands).
+      await enableOptInFeature(g, 'cannabis', 'takeover');
       return;
 
     case 'protection': {

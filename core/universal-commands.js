@@ -27,7 +27,7 @@ import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
 import { isSuperAdmin } from '../utils/constants.js';
 import { getRestriction, evaluate, replyPolicy } from './command-restrictions.js';
-import { featureForCommand } from './feature-config-spec.js';
+import { featureForCommand, featureGateFailure } from './feature-config-spec.js';
 import { checkAccess as checkFeatureAccess } from './feature-config.js';
 import { flagGateFor } from './feature-flags.js';
 import { translatorFor, tMaybe } from '../utils/i18n.js';
@@ -482,8 +482,9 @@ async function checkAccess(message, entry, path) {
   // 3. Per-feature settings, same gate the slash path applies. Without this a server could
   // disable /grow or lock it to one channel and `!grow` would sail straight past — the same
   // class of bypass the restriction gate above was written to close.
+  let gate = null;
   try {
-    const gate = featureForCommand(cmdName, subKey);
+    gate = featureForCommand(cmdName, subKey);
     if (gate) {
       const access = await checkFeatureAccess(gate.feature, {
         guild: message.guild,
@@ -497,6 +498,8 @@ async function checkAccess(message, entry, path) {
     if (flaggedOff) return `**${flaggedOff.name}** is turned off in this server.`;
   } catch (err) {
     logger.error(`[UniversalCommands] Feature-access check failed for ${path}: ${err.message}`);
+    const refuse = featureGateFailure(gate);
+    if (refuse) return refuse;
   }
 
   return null;

@@ -30,7 +30,7 @@ const OWNER = {
         { id: 3259, direction: 'out', other_user_id: '412729734', other_user_login: 'forsakenpnay', viewers: 3, occurred_at: D('2026-11-09T01:50:49Z') },
     ],
     redemptions: [
-        { id: 115, reward_id: '69aaa8ef', reward_title: 'Lizard', reward_cost: 500, redeemer_user_login: 'therealgingersquatch', user_input: null, status: 'unfulfilled', redeemed_at: D('2026-11-06T01:43:57Z'), redemption_id: 'd72aaeaf-5d38', reward_kind: 'custom' },
+        { id: 115, reward_id: '69aaa8ef', reward_title: 'Lizard', reward_cost: 500, redeemer_user_login: 'therealgingersquatch', redeemer_user_id: '555', redeemer_user_name: 'Ginger', user_input: null, status: 'unfulfilled', redeemed_at: D('2026-11-06T01:43:57Z'), redemption_id: 'd72aaeaf-5d38', reward_kind: 'custom' },
         { id: 999, reward_id: null, reward_title: 'Highlight my message', reward_cost: 100, redeemer_user_login: 'someone', user_input: 'hi', status: 'fulfilled', redeemed_at: D('2026-11-06T01:44:00Z'), redemption_id: 'auto-1', reward_kind: 'automatic' },
     ],
     resubs: [],
@@ -78,7 +78,7 @@ test('Twitch history: one row per thing that happened, each type mapped like the
 
     const red = one('redemption');
     assert.deepEqual([red.user.login, red.user.id, red.amount, red.currency, red.metadata.reward, red.metadata.redemptionId, red.metadata.status, red.dedupeKey],
-        ['therealgingersquatch', null, 500, 'points', 'Lizard', 'd72aaeaf-5d38', 'unfulfilled', 'bf:tw:redeem:d72aaeaf-5d38']);
+        ['therealgingersquatch', '555', 500, 'points', 'Lizard', 'd72aaeaf-5d38', 'unfulfilled', 'bf:tw:redeem:d72aaeaf-5d38']);
 
     const s = one('sub');
     assert.equal(s.user, null, 'the sub\'s name was never stored: none is made up');

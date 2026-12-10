@@ -49,7 +49,7 @@ export const FEATURES = Object.freeze({
   catbot:          { label: 'Cat Bot',                replacement: '/cat',                    kind: 'config' },
   growtree:        { label: 'Grow a Tree',            replacement: '/arcade tree',                   kind: 'config' },
   owo:             { label: 'OwO',                    replacement: '/owo (and the owo prefix)', kind: 'config' },
-  cannabis:        { label: 'Cannabis commands',      replacement: '/puff /pass /cheers …',   kind: 'standing' },
+  cannabis:        { label: 'Cannabis commands',      replacement: '/puff /pass /cheers … (switched on for this server)', kind: 'config' },
   emoji:           { label: 'Emoji tools',            replacement: '/emoji steal|add|remove|list', kind: 'standing' },
   custom_commands: { label: 'Custom chat replies',    replacement: 'the Command Center',      kind: 'manual' },
   throne:          { label: 'Throne wishlist',        replacement: '/creator throne',                 kind: 'config' },

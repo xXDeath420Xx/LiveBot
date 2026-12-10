@@ -127,6 +127,8 @@ tests/theme-footer-h719.test.js
 tests/ticket-alert-h714.test.js
 tests/ticket-numbers.test.js
 tests/ticket-parity-db.test.js
+tests/twitch-chat-channel-privacy.test.js
+tests/twitch-chat-channel.test.js
 tests/twitch-token-validator.test.js
 tests/twitch-unfollow-confirm.test.js
 tests/view-engine.test.js
@@ -145,3 +147,8 @@ tests/wave-g-db.test.js
 tests/wave-h-db.test.js
 tests/moderation-case-numbers-db.test.js
 tests/vault-inbound-db.test.js
+tests/redemption-counts-529.test.js
+tests/redemption-counts-db.test.js
+tests/stream-bot-lineup-db.test.js
+tests/stream-bot-lineup-privacy.test.js
+tests/migration-531-smoke-grandfather-db.test.js

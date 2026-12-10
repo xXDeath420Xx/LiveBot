@@ -8,7 +8,7 @@ import configCache from '../utils/configCache.js';
 import { isSuperAdmin } from '../utils/constants.js';
 import { translatorFor, tMaybe } from '../utils/i18n.js';
 import { getRestriction, evaluate, ephemeralPreference, applyReplyPolicy } from '../core/command-restrictions.js';
-import { featureForCommand } from '../core/feature-config-spec.js';
+import { featureForCommand, featureGateFailure } from '../core/feature-config-spec.js';
 import { checkAccess as checkFeatureAccess } from '../core/feature-config.js';
 import { checkAccess as checkContextMenuAccess } from '../core/context-menu-config.js';
 import crypto from 'crypto';
@@ -355,8 +355,9 @@ export default {
         // gate above is: seventeen commands each remembering to call it is seventeen chances
         // to forget, and a setting a server can change but the bot ignores is worse than no
         // setting at all. A failure here must never block a command, so it is caught.
+        let gate = null;
         try {
-          const gate = featureForCommand(interaction.commandName, subKey);
+          gate = featureForCommand(interaction.commandName, subKey);
           if (gate) {
             const access = await checkFeatureAccess(gate.feature, interaction, gate.enabledKey);
             if (!access.allowed) {
@@ -373,6 +374,8 @@ export default {
           logger.error(`[Command] Feature-access check failed for /${interaction.commandName}`, {
             error: err.message,
           });
+          const refuse = featureGateFailure(gate);
+          if (refuse) return interaction.reply({ content: refuse, ephemeral: true });
         }
       }
 

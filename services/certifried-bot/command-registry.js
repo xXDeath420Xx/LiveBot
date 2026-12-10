@@ -23,6 +23,7 @@ import { sourceCommand } from './commands/source.js';
 import { defaultHandlers } from './commands/defaults.js';
 import { DEFAULT_KEYS } from '../../core/stream-bot/channel-basics/defaults.js';
 import { parseOptions } from './command-options.js';
+import { isGameSwitchedOff } from './game-switches.js';
 
 // Map command keys to their handler functions
 const commandHandlers = {
@@ -201,11 +202,60 @@ async function loadCustomCommands(channelId) {
 }
 
 /**
+ * Resolve a typed command name to a built-in command: renamed built-ins first, then key / alias, then the channel's own
+ * aliases. A command of a smoke game the channel has not switched on (game-switches.js) never matches, so its names
+ * (e.g. !commands, which the Tokes help also answers to) fall through to the ready-made command that shares them.
+ * @returns {{ key: string, config: object }|null}
+ */
+export function resolveBuiltin({ globalCommands, channelOverrides, cmdLower, feats }) {
+    const hit = (key, config) => ({ key, config });
+
+    // A renamed built-in (wave A custom_name) answers to its new name and the channel's aliases, no longer to its key.
+    for (const [key, config] of globalCommands) {
+        if (isGameSwitchedOff(feats, key)) continue;
+        const override = channelOverrides.get(key);
+        if (override?.name && override.name === cmdLower) return hit(key, config);
+    }
+
+    for (const [key, config] of globalCommands) {
+        if (isGameSwitchedOff(feats, key)) continue;
+        if (channelOverrides.get(key)?.name) continue;   // renamed: the old name and default aliases are free
+        if (key === cmdLower) return hit(key, config);
+        // Check aliases (a wave A ready-made command with its own alias list uses only that list)
+        const own = DEFAULT_KEYS.has(key) ? channelOverrides.get(key)?.aliases : null;
+        const aliases = own || config.aliases || [];
+        if (aliases.includes(cmdLower)) return hit(key, config);
+    }
+
+    // Also check channel-specific aliases
+    for (const [key, config] of globalCommands) {
+        if (isGameSwitchedOff(feats, key)) continue;
+        const override = channelOverrides.get(key);
+        if (override && override.aliases && override.aliases.includes(cmdLower)) return hit(key, config);
+    }
+    return null;
+}
+
+/** The channel's parsed features_enabled ({} when unreadable), for callers that did not pass it in. */
+async function loadChannelFeats(channelId) {
+    try {
+        const [[row]] = await pool.execute('SELECT features_enabled FROM tokes_channels WHERE id = ?', [channelId]);
+        const raw = row?.features_enabled;
+        const feats = raw ? (typeof raw === 'string' ? JSON.parse(raw) : raw) : {};
+        return feats && typeof feats === 'object' ? feats : {};
+    } catch (error) {
+        logger.error('[CommandRegistry] Failed to load channel switches', { error: error.message, channelId });
+        return {};   // unreadable counts as off
+    }
+}
+
+/**
  * Get merged command configuration for a channel
  * Returns: { handler, response, cooldown, modOnly, isCustom }
  */
-export async function getCommand(channelId, commandName) {
+export async function getCommand(channelId, commandName, { feats: given } = {}) {
     const cmdLower = commandName.toLowerCase();
+    const feats = given !== undefined ? given : await loadChannelFeats(channelId);
 
     // Load all configurations
     const globalCommands = await loadGlobalCommands();
@@ -227,50 +277,10 @@ export async function getCommand(channelId, commandName) {
         };
     }
 
-    // Priority 2: Find built-in command (by key or alias)
-    let foundKey = null;
-    let foundConfig = null;
-
-    // A renamed built-in (wave A custom_name) answers to its new name and the channel's aliases, no longer to its key.
-    for (const [key, config] of globalCommands) {
-        const override = channelOverrides.get(key);
-        if (override?.name && override.name === cmdLower) {
-            foundKey = key;
-            foundConfig = config;
-            break;
-        }
-    }
-
-    if (!foundKey) {
-        for (const [key, config] of globalCommands) {
-            if (channelOverrides.get(key)?.name) continue;   // renamed: the old name and default aliases are free
-            if (key === cmdLower) {
-                foundKey = key;
-                foundConfig = config;
-                break;
-            }
-            // Check aliases (a wave A ready-made command with its own alias list uses only that list)
-            const own = DEFAULT_KEYS.has(key) ? channelOverrides.get(key)?.aliases : null;
-            const aliases = own || config.aliases || [];
-            if (aliases.includes(cmdLower)) {
-                foundKey = key;
-                foundConfig = config;
-                break;
-            }
-        }
-    }
-
-    // Also check channel-specific aliases
-    if (!foundKey) {
-        for (const [key, config] of globalCommands) {
-            const override = channelOverrides.get(key);
-            if (override && override.aliases && override.aliases.includes(cmdLower)) {
-                foundKey = key;
-                foundConfig = config;
-                break;
-            }
-        }
-    }
+    // Priority 2: Find built-in command (by key or alias); commands of a smoke game the channel has not switched on are skipped
+    const found = resolveBuiltin({ globalCommands, channelOverrides, cmdLower, feats });
+    const foundKey = found?.key ?? null;
+    const foundConfig = found?.config ?? null;
 
     if (!foundKey || !foundConfig) {
         return null; // Command not found
@@ -303,7 +313,8 @@ export async function getCommand(channelId, commandName) {
 /**
  * Get all available commands for a channel (for help display)
  */
-export async function getAvailableCommands(channelId) {
+export async function getAvailableCommands(channelId, { feats: given } = {}) {
+    const feats = given !== undefined ? given : await loadChannelFeats(channelId);
     const globalCommands = await loadGlobalCommands();
     const channelOverrides = await loadChannelCommands(channelId);
     const customCommands = await loadCustomCommands(channelId);
@@ -314,8 +325,8 @@ export async function getAvailableCommands(channelId) {
     for (const [key, config] of globalCommands) {
         const override = channelOverrides.get(key);
 
-        // Skip if disabled for this channel (and wave A ready-made commands not switched on)
-        if (!builtinOn(key, override)) {
+        // Skip if disabled for this channel (and wave A ready-made commands not switched on) or a smoke game that is off
+        if (!builtinOn(key, override) || isGameSwitchedOff(feats, key)) {
             continue;
         }
 

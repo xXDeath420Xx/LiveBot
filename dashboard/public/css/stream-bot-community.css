@@ -10,6 +10,14 @@
 .sbc-lineup { margin: 0; padding-left: 1.5rem; }
 .sbc-lineup:empty { display: none; }
 .sbc-lineup li { padding: 4px 0; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.sbc-person { flex: 1 1 14rem; min-width: 0; overflow-wrap: anywhere; }
+.sbc-note { margin-left: 8px; color: var(--cf-text-2); }
+.sbc-person-buttons { display: flex; flex-wrap: wrap; gap: 6px; }
+.sbc-add { align-items: center; }
+.sbc-field { font-size: 0.875rem; color: var(--cf-text-2); }
+.sbc-pick summary { cursor: pointer; padding: 6px 0; }
+.sbc-pick[open] summary { margin-bottom: 8px; }
+.sbc-panel-link { font-size: 0.875rem; }
 .sbc-url { font-family: "Cascadia Mono", Consolas, monospace; font-size: 0.8125rem; min-width: 0; }
 .sbc-history summary { cursor: pointer; padding: 6px 0; }
 .sbc-history-list { margin: 4px 0 0; padding-left: 1.25rem; color: var(--cf-text-2); font-size: 0.875rem; }

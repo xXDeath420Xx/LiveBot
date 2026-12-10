@@ -11,6 +11,7 @@ import { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle } from 'disc
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
 import { ZONES, snapshot } from '../utils/fourtwenty.js';
+import { keepRowsWithFeatureOn } from './opt-in-features.js';
 
 const SITE = (process.env.DASHBOARD_URL || 'https://certifriedmultitool.com').replace(/\/$/, '');
 const GREEN = 0x7dfc4f;
@@ -141,7 +142,9 @@ export async function refreshAll() {
     try {
         const snap = snapshot();
         const sig = signature(snap);
-        const [rows] = await pool.execute('SELECT * FROM fourtwenty_panels');
+        const [allRows] = await pool.execute('SELECT * FROM fourtwenty_panels');
+        // Servers with Cannabis off keep their panel untouched (not edited, not deleted) until it is switched back on.
+        const { on: rows } = await keepRowsWithFeatureOn('cannabis', allRows);
         let payload = null;
 
         for (const row of rows) {

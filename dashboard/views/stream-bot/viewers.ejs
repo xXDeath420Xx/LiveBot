@@ -2,7 +2,7 @@
   GET /stream/bot/viewers (dashboard/routes/stream-bot-viewers.js). Locals: ready (migration 464 has run), settings (viewer settings),
   filters { q, platform, seen, sort, dir, page }, rows (rowView), total, pages, count, watch { linked, twitch, kick, chatters,
   needsReapprove, sample[], running }, hrefs { sort{}, prev, next }, seenChoices, sortLabels. Search, filters, sorting and paging are
-  plain GET forms and links; the page needs no script.
+  plain GET forms and links; only the Redemptions by viewer card uses a script (/js/redemptions-by-viewer.js). Extra locals: hasTwitchChannel, redemptionRewards.
 %>
 <%- include('_head', { pageTitle: 'Viewers', active: 'viewers' }) %>
 <%
@@ -43,6 +43,36 @@
 <% if (watch.sample.length) { %>
 <p class="cf-muted sb-viewers-sample">Last count: <% watch.sample.forEach((s, i) => { %><%= i ? '; ' : '' %><%= s.where %>, <%= s.text %><% }) %>.</p>
 <% } %>
+
+<%
+  const _rbvRewards = locals.redemptionRewards || [];
+%>
+<section class="cf-section" id="redemptions-by-viewer" aria-labelledby="sb-rbv-title"<% if (locals.hasTwitchChannel && _rbvRewards.length) { %> data-rbv-url="/stream/bot/api/viewers/redemptions"<% } %>>
+    <header class="cf-section-head"><div><h2 class="cf-section-title" id="sb-rbv-title">Redemptions by viewer</h2></div></header>
+    <div class="cf-rows sb-rbv">
+        <% if (!locals.hasTwitchChannel) { %>
+        <p class="rbv-note">Connect your Twitch channel to see channel point redemptions.</p>
+        <% } else { %>
+        <p class="cf-muted">How many times each viewer redeemed a reward. Counting started when this channel was connected. Refunded redemptions are not counted.</p>
+        <% if (!_rbvRewards.length) { %>
+        <p class="rbv-note">No channel point redemptions yet.</p>
+        <% } else { %>
+        <div class="rbv-controls">
+            <select id="rbvReward" aria-label="Reward">
+                <% _rbvRewards.forEach((r) => { %><option value="<%= r.reward_id %>"><%= r.title %> (<%= Number(r.total).toLocaleString('en-US') %> in the last 365 days)</option><% }) %>
+            </select>
+            <div class="rbv-days" role="group" aria-label="Period">
+                <button type="button" class="btn btn-secondary btn-sm" data-rbv-days="30" aria-pressed="false">30 days</button>
+                <button type="button" class="btn btn-secondary btn-sm" data-rbv-days="90" aria-pressed="false">90 days</button>
+                <button type="button" class="btn btn-secondary btn-sm" data-rbv-days="365" aria-pressed="true">365 days</button>
+            </div>
+        </div>
+        <div id="rbvList" aria-live="polite"></div>
+        <% } %>
+        <% } %>
+    </div>
+</section>
+<script src="/js/redemptions-by-viewer.js" defer></script>
 
 <section class="cf-section" aria-labelledby="sb-vw-title">
     <h2 class="sr-only" id="sb-vw-title">Viewer records</h2>

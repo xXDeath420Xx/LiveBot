@@ -491,6 +491,18 @@ async function attachManagers(client) {
     logger.error(`[Core] Word games init failed: ${err.message}`);
   }
 
+  // Per-server registration of the guildScoped commands (/puff, /grow, /ban ...) for the main bot: the dashboard asks
+  // for it over the bot bridge when a server switches Cannabis or Grow (core/guild-scoped-deploy.js). Main bot only:
+  // it registers with this client's own REST.
+  if (client.isDefaultBot) {
+    try {
+      const { createScopedDeployer } = await import('./core/guild-scoped-deploy.js');
+      client.guildScopedDeployer = createScopedDeployer({ getClient: () => client });
+    } catch (err) {
+      logger.error(`[Core] guildScoped deployer init failed: ${err.message}`);
+    }
+  }
+
   // Fourthwall integration manager
   try {
     const { default: FourthwallManager } = await import('./core/fourthwall-manager.js');

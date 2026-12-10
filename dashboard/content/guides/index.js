@@ -70,6 +70,7 @@ import taskLists from './task-lists.js';
 import remindersUtilities from './reminders-utilities.js';
 import weatherTimezones from './weather-timezones.js';
 import translation from './translation.js';
+import switchChatBots from './switch-chat-bots.js';
 
 /** Docs hub sections (the feature areas on /docs), in page order. */
 export const AREAS = Object.freeze([
@@ -90,7 +91,7 @@ const ORDER = [
     // moderation
     moderation, raidProtection, antiNukeJoinGate, scamLinks, spamFilters, globalBan, verification, quarantineNameAvatar, nsfwProtection, supportTickets,
     // streams
-    goLiveAlerts, streamAlertOptions, twitchTools, socialFeeds, schedules, selfPromo, supporterAlerts, streamBot, studio,
+    goLiveAlerts, streamAlertOptions, twitchTools, socialFeeds, schedules, selfPromo, supporterAlerts, streamBot, switchChatBots, studio,
     // community
     welcome, orientation, reactionRoles, levels, rolesTools, community, achievements, giveawaysPolls, confessionsQotd,
     // music

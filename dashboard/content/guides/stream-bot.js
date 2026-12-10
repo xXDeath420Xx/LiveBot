@@ -219,6 +219,7 @@ export default {
                 'It turns on your imported automations, chat commands and timers, and your song request commands. Anything you changed after the import, and anything already on, is left as it is. Items that need a look stay off unless you tick them, with the reason: for example an automation that stops your stream, an image that is not in your overlay media yet, an OBS source that no longer exists, or a voice phrase that had to be guessed.',
                 'In OBS, through CertiFried Studio, each CertiFried overlay source is shown where the source it replaces is showing, and the old one is hidden. Sound Alerts and Blerp are never touched. To get CertiFried sources next to your old ones, Studio 0.2.7 adds them hidden, in the same scenes and with the same position, size and crop, so switching is only show and hide. Tick **Close Firebot and Streamer.bot** to have Studio ask them to close (it never closes OBS), or quit them yourself from the Windows tray.',
                 '**Undo the last switchover** turns off exactly what it turned on and puts every OBS source back as it was. Apps it closed are not reopened. Switch over before you go live; Studio refuses to add sources while OBS is streaming or recording.',
+                'Moving from Nightbot, StreamElements or Moobot? See [Move from Nightbot, StreamElements or Moobot](/docs/guides/switch-chat-bots).',
             ],
         },
         {

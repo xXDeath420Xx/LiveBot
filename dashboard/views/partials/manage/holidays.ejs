@@ -166,7 +166,7 @@ const daysText = (h) => h.isToday ? 'Today' : (h.daysRemaining === 1 ? 'Tomorrow
                 <div class="cf-list-item cf-list-item--multi">
                     <div class="cf-list-main">
                         <p class="cf-list-title">#<%= n || 'deleted channel' %><% if (!n) { %> <span class="cf-chip is-bad">Channel deleted</span><% } %></p>
-                        <p class="cf-list-meta"><%= (ac.enabled_slugs && ac.enabled_slugs.length) ? 'Only: ' + ac.enabled_slugs.join(', ') : 'Every holiday' %></p>
+                        <p class="cf-list-meta"><%= (ac.enabled_slugs && ac.enabled_slugs.length) ? 'Only: ' + ac.enabled_slugs.join(', ') : 'Every holiday you have switched on' %></p>
                     </div>
                     <div class="cf-list-actions">
                         <form action="/manage/<%= guild.id %>/holidays/auto-channels/remove" method="POST" data-no-ajax="1">

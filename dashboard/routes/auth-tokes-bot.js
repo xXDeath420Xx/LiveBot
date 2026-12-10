@@ -6,6 +6,7 @@ import logger from '../../utils/logger.js';
 import { encryptToken, hashForLogging } from '../../utils/token-encryption.js';
 import { logSessionEvent } from '../config/session.js';
 import { KICK_CHANNEL_BOT_SCOPES } from '../../core/stream-bot/kick-scopes.js';
+import { ensureChatChannel } from '../../services/certifried-bot/chat-channels.js';
 
 const router = express.Router();
 
@@ -601,33 +602,16 @@ async function ensureKickChannel(userId, kickUser) {
             return;
         }
 
-        // Already provisioned? (Match on channel_id — the stable identifier.)
-        const [[existing]] = await pool.execute(
-            "SELECT id FROM tokes_channels WHERE platform = 'kick' AND channel_id = ? LIMIT 1",
-            [channelId]
-        );
-        if (existing) {
-            // Keep ownership/name fresh in case the user reconnected or renamed.
-            await pool.execute(
-                "UPDATE tokes_channels SET owner_id = ?, connection_id = ?, channel_name = ? WHERE id = ?",
-                [userId, conn.id, channelName, existing.id]
-            );
-            subscribeKickChat(channelId);
-            return;
-        }
-
+        // Already provisioned? (Match on channel_id — the stable identifier.) Then ownership/name are kept fresh in case the
+        // user reconnected or renamed (services/certifried-bot/chat-channels.js, shared with the stream bot's Twitch connect).
+        //
         // Auto-enable the defender on first add. The Kick OAuth grant already
         // includes moderation:ban + moderation:chat_message:manage, so a brand-new
         // channel is immediately protected without a second manual step. This only
         // fires on INSERT — a later manual "disable" is never overridden (the
-        // UPDATE branch above leaves defender_enabled untouched).
-        await pool.execute(
-            `INSERT INTO tokes_channels
-                (owner_id, connection_id, platform, channel_id, channel_name, is_enabled, defender_enabled, command_prefix)
-             VALUES (?, ?, 'kick', ?, ?, 1, 1, '!')`,
-            [userId, conn.id, channelId, channelName]
-        );
-        logger.info('[Tokes Bot Auth] Auto-provisioned + enrolled Kick channel', { userId, channelName });
+        // UPDATE branch leaves defender_enabled untouched).
+        const r = await ensureChatChannel(pool, { platform: 'kick', ownerId: userId, connectionId: conn.id, channelId, channelName, defenderEnabled: 1 });
+        if (r.created) logger.info('[Tokes Bot Auth] Auto-provisioned + enrolled Kick channel', { userId, channelName });
 
         // Chat reaches the bot through Kick's webhook, one subscription per channel.
         subscribeKickChat(channelId);

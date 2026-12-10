@@ -6,9 +6,27 @@
 import { ChannelType } from 'discord.js';
 import logger from '../utils/logger.js';
 import { displayNameFor } from '../utils/display-name.js';
+import { isFeatureOn } from '../core/feature-config.js';
 
 // Channel name keywords that should auto-thread
 const JOURNAL_KEYWORDS = ['grow-journal', 'growjournal', 'grow-diary', 'growdiary', 'plant-journal'];
+
+// Grow switch per server, cached 60 s so a busy journal channel does not read the config on every message
+const GROW_CACHE_MS = 60 * 1000;
+const growOnCache = new Map();
+async function growOn(guildId) {
+    const hit = growOnCache.get(guildId);
+    if (hit && Date.now() - hit.at < GROW_CACHE_MS) return hit.on;
+    let on = false;
+    try {
+        on = await isFeatureOn('grow', guildId);
+    } catch (err) {
+        logger.debug(`[AutoThread] Grow switch read failed, treating as off: ${err.message}`);
+        return false;
+    }
+    growOnCache.set(guildId, { on, at: Date.now() });
+    return on;
+}
 
 export default {
     name: 'messageCreate',
@@ -22,6 +40,7 @@ export default {
         const isJournalChannel = JOURNAL_KEYWORDS.some(keyword => channelName.includes(keyword));
 
         if (!isJournalChannel) return;
+        if (!(await growOn(message.guild.id))) return;
 
         // Only create threads for messages with content or images
         const hasContent = message.content && message.content.length > 10;

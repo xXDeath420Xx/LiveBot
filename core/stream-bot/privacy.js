@@ -23,6 +23,16 @@
  * without tokens or keys and deleted, tokens revoked at Twitch and Kick first; the YouTube row likewise (revoked at Google).
  * They are read last for the viewer lookups above, so they go at the very end of deleteFor. Real tables only, or the
  * throwaway tables a test names in `signInTables` ({ table, destinations }).
+ * Chat bot rows (Task 6b, 2026-12-09): the account list also has the profile's own Twitch and Kick channels (linked only by
+ * signing in with them), so /privacy reaches the chat bot rows made for a channel connected to the stream bot
+ * (core/platform-account-privacy.js, called by core/privacy-manager.js with this list). deleteFor reads the list before the
+ * profile goes, and removes the chat bot rows the stream bot made for its channels (never a sign-in with a token).
+ * Channels unlinked since keep their chat bot row (switched off); the profile remembers them (settings.unlinkedChatChannels,
+ * core/stream-bot/unlinked-chat-channels.js) and they count here like linked ones, unless another profile has linked them since.
+ * Line-up panel (migration 530): deleteFor reads the profile's panel row before the profile goes (the row would go with it,
+ * FK cascade) and takes the Discord message down first, best effort, through the bot that posted it
+ * (community/lineup-panel.js deletePanelMessage; in the dashboard process that is the bot bridge's REST client).
+ * `panelClients` replaces the bots for tests.
  */
 import { removeProfileSounds } from './sounds.js';
 import { importExport } from './import/privacy.js';
@@ -31,6 +41,7 @@ import { overlaysExport, overlaysDelete } from './overlays/privacy.js';
 import { devicesExport, devicesDelete } from './devices/privacy.js';
 import { viewersExport, viewersDelete } from './viewers/privacy.js';
 import { communityExport, communityDelete } from './community/privacy.js';
+import { lineupExport, lineupDelete } from './community/lineup-privacy.js';
 import { extrasExport, extrasDelete } from './extras/privacy.js';
 import { wave4Export, wave4Delete } from './wave4/privacy.js';
 import { wave4bExport, wave4bDelete } from './wave4b/privacy.js';
@@ -42,8 +53,10 @@ import { moderationExport, moderationDelete } from './moderation/privacy.js';
 import { effectsExport, effectsDelete } from './effects/privacy.js';
 import { ttsExport, ttsDelete } from './tts/privacy.js';
 import { economyExport } from './economy/privacy.js';
+import logger from '../../utils/logger.js';
+import { unlinkedChatChannels } from './unlinked-chat-channels.js';
 
-export function createStreamBotPrivacy({ store, db, rowLimit = 1000, soundsDir = null, timersTable = null, mediaDir = null, encryption = null, fetchImpl = undefined, signInTables = null } = {}) {
+export function createStreamBotPrivacy({ store, db, rowLimit = 1000, soundsDir = null, timersTable = null, mediaDir = null, encryption = null, fetchImpl = undefined, signInTables = null, onLineupChange = null, panelClients = undefined } = {}) {
     // H-820: platform sign-ins live in shared real tables; throwaway test tables only when a test names them.
     const signIns = store.prefix === 'stream_bot_' ? {} : signInTables;
     async function tokenCipher() {
@@ -52,11 +65,31 @@ export function createStreamBotPrivacy({ store, db, rowLimit = 1000, soundsDir =
     }
     // Stream bot timers live in tokes_timers (migration 456, profile_id); tests pass their throwaway table.
     const timers = db ? createTimerStore({ db, table: timersTable || (store.prefix === 'stream_bot_' ? 'tokes_timers' : `${store.prefix}timers`) }) : null;
+    /**
+     * Channels the profile unlinked whose chat bot row was kept, unless any other profile (switched on or off) linked them since:
+     * then they are its. When that cannot be read, the channel is left out (never claim one that may be someone else's).
+     */
+    async function unlinkedChannelsOf(profile) {
+        const out = [];
+        for (const c of unlinkedChatChannels(profile)) {
+            const holders = await store.profileIdsForChannel(c.platform, c.channelId).catch(() => null);
+            if (holders && !holders.some((id) => id !== Number(profile.id))) out.push(c);
+        }
+        return out;
+    }
     async function viewerAccounts(userId) {
         const out = [];
         const add = (platform, id) => {
             if (id != null && id !== '' && !out.some((a) => a.platform === platform && a.id === String(id))) out.push({ platform, id: String(id) });
         };
+        // The profile's own Twitch and Kick channels: linked only after signing in with them (live.js linkableChannels).
+        try {
+            const p = await store.getProfileByOwner(userId);
+            if (p) {
+                for (const c of await store.listChannels(p.id)) if (c.platform === 'twitch' || c.platform === 'kick') add(c.platform, c.platform_user_id);
+                for (const c of await unlinkedChannelsOf(p)) add(c.platform, c.channelId);
+            }
+        } catch { /* no profile tables */ }
         if (!db) return out;
         try {
             const [rows] = await db.query('SELECT twitch_user_id FROM twitch_oauth_accounts WHERE discord_user_id = ?', [String(userId)]);
@@ -90,6 +123,44 @@ export function createStreamBotPrivacy({ store, db, rowLimit = 1000, soundsDir =
         for (const [t, n] of Object.entries(await store.named.redactFor(who))) deleted[t] = (deleted[t] || 0) + n;
     }
 
+    /** Task 6b: removeProvisionedChatChannel for each of the profile's Twitch and Kick channels (real tokes_* tables). */
+    async function chatBotRowsDelete(profileId) {
+        const out = {};
+        if (!db) return out;
+        // Imported here: the chat bot module opens the real pool, which DB-free callers of this module never need.
+        const { removeProvisionedChatChannel } = await import('../../services/certifried-bot/chat-channels.js');
+        const channels = (await store.listChannels(profileId).catch(() => []))
+            .filter((c) => c.platform === 'twitch' || c.platform === 'kick').map((c) => ({ platform: c.platform, channelId: String(c.platform_user_id) }));
+        // And the ones it unlinked whose row was kept (switched off).
+        const profile = await store.getProfile(profileId).catch(() => null);
+        for (const c of profile ? await unlinkedChannelsOf(profile) : []) if (!channels.some((x) => x.platform === c.platform && x.channelId === c.channelId)) channels.push(c);
+        for (const c of channels) {
+            const r = await removeProvisionedChatChannel(db, c);
+            for (const [t, k] of Object.entries(r.deleted)) out[t] = (out[t] || 0) + k;
+        }
+        return out;
+    }
+
+    /** The line-up panel: its Discord message first (best effort), then the row. Counted; never stops the delete. */
+    async function lineupPanelDelete(profileId) {
+        if (!db) return {};
+        try {
+            const { createPanelStore, deletePanelMessage } = await import('./community/lineup-panel.js');
+            const panels = createPanelStore({ db, prefix: store.prefix });
+            const row = await panels.get(profileId);
+            if (!row) return {};
+            const gone = await deletePanelMessage(row, panelClients);
+            if (!gone && row.messageId && row.status !== 'gone') {
+                logger.warn('[StreamBotPrivacy] line-up panel message not deleted in Discord', { profileId, guildId: row.guildId, channelId: row.channelId });
+            }
+            await panels.remove(profileId);
+            return { [`${store.prefix}lineup_panels`]: 1 };
+        } catch (err) {
+            if (err?.code !== 'ER_NO_SUCH_TABLE') logger.warn('[StreamBotPrivacy] line-up panel delete failed', { profileId, error: err?.message });
+            return {};
+        }
+    }
+
     async function exportForAccounts(accounts) {
         const viewer = await store.exportViewer(accounts, { rowLimit });
         const tables = {};
@@ -102,6 +173,8 @@ export function createStreamBotPrivacy({ store, db, rowLimit = 1000, soundsDir =
         for (const [name, rows] of Object.entries((await viewersExport(db, { accounts, prefix: store.prefix, rowLimit })).tables)) tables[name] = { total: rows.length, rows };
         // Community (migration 475): their store redemptions and media share requests, and quotes they added.
         for (const [name, rows] of Object.entries((await communityExport(db, { accounts, prefix: store.prefix, rowLimit })).tables)) tables[name] = { total: rows.length, rows };
+        // Line-up: their place in any streamer's line-up (profile settings), with the note they typed.
+        for (const [name, rows] of Object.entries((await lineupExport({ db, store, accounts, rowLimit })).tables)) tables[name] = { total: rows.length, rows };
         // Wave 3 (migration 483): their balances of a streamer's extra currencies.
         for (const [name, rows] of Object.entries((await extrasExport(db, { accounts, prefix: store.prefix })).tables)) tables[name] = { total: rows.length, rows };
         // Wave 4 (migration 484): the groups a streamer put them in.
@@ -126,6 +199,7 @@ export function createStreamBotPrivacy({ store, db, rowLimit = 1000, soundsDir =
             for (const [t, n] of Object.entries(await ttsDelete(db, { accounts, prefix: store.prefix }))) deleted[t] = (deleted[t] || 0) + n;   // saved TTS voices and requests (migration 509)
             for (const [t, n] of Object.entries(await viewersDelete(db, { accounts, prefix: store.prefix }))) deleted[t] = (deleted[t] || 0) + n;   // viewer records (migration 464)
             for (const [t, n] of Object.entries(await communityDelete(db, { accounts, prefix: store.prefix }))) deleted[t] = (deleted[t] || 0) + n;   // community (migration 475)
+            for (const [t, n] of Object.entries(await lineupDelete({ db, store, accounts, onLineupChange }))) deleted[t] = (deleted[t] || 0) + n;   // their places in line-ups
             for (const [t, n] of Object.entries(await extrasDelete(db, { accounts, prefix: store.prefix }))) deleted[t] = (deleted[t] || 0) + n;   // extra currencies (migration 483)
             const music = await musicDelete(db, { profileId: null, accounts, prefix: store.prefix, ...(store.prefix === 'stream_bot_' ? {} : { playLogTable: `${store.prefix}play_log` }) });
             for (const [t, n] of Object.entries(music)) deleted[t] = (deleted[t] || 0) + n;
@@ -146,6 +220,8 @@ export function createStreamBotPrivacy({ store, db, rowLimit = 1000, soundsDir =
             const viewerRecords = (await viewersExport(db, { profileId: own?.profile?.id || null, accounts: await viewerAccounts(userId), prefix: store.prefix, rowLimit })).tables;
             // Community (migration 475): quotes, store, media share; as the streamer and as a viewer.
             Object.assign(viewerRecords, (await communityExport(db, { profileId: own?.profile?.id || null, accounts: await viewerAccounts(userId), prefix: store.prefix, rowLimit })).tables);
+            // Line-up: their place in any streamer's line-up.
+            for (const [name, rows] of Object.entries((await lineupExport({ db, store, accounts: await viewerAccounts(userId), rowLimit })).tables)) viewerRecords[name] = rows;
             // Wave B (migration 505): moderation log, chat history and shared bans; as the streamer and as a viewer.
             Object.assign(viewerRecords, (await moderationExport(db, { profileId: own?.profile?.id || null, accounts: await viewerAccounts(userId), prefix: store.prefix })).tables);
             // Wave C (migration 506): Effect board requests; as the streamer and as a viewer.
@@ -206,6 +282,18 @@ export function createStreamBotPrivacy({ store, db, rowLimit = 1000, soundsDir =
         },
         async deleteFor(userId) {
             const own = await store.getProfileByOwner(userId).catch(() => null);
+            // Read while the profile's channels are still linked (they are part of the list).
+            const accounts = await viewerAccounts(userId);
+            // Task 6b: the chat bot rows the stream bot made for the profile's channels (only those; never a sign-in with a token).
+            // Guarded like the timers step: a failure here must never stop the rest of the delete (counts only in the log).
+            let chatRows = {};
+            if (own?.id) {
+                try { chatRows = await chatBotRowsDelete(own.id); } catch (err) {
+                    logger.warn('[StreamBotPrivacy] chat bot rows delete failed', { profileId: own.id, error: err?.message });
+                }
+            }
+            // The line-up panel's Discord message, while its row (which goes with the profile) still says where it is.
+            const panelRows = own?.id ? await lineupPanelDelete(own.id) : {};
             let timerRows = 0;
             if (own?.id && timers) { try { timerRows = await timers.deleteProfile(own.id); } catch { /* table not migrated */ } }
             // Overlays (migration 459): counted before the profile goes (FK cascade), and the uploaded image and video files.
@@ -216,15 +304,15 @@ export function createStreamBotPrivacy({ store, db, rowLimit = 1000, soundsDir =
             const viewerRows = own?.id ? await viewersDelete(db, { profileId: own.id, prefix: store.prefix }) : {};   // the profile's viewer records (migration 464)
             Object.assign(viewerRows, own?.id ? await communityDelete(db, { profileId: own.id, prefix: store.prefix }) : {});   // quotes, store, media share (migration 475)
             const youtubeRows = own?.id ? await youtubeDelete(db, own.id, store.prefix) : {};   // YouTube live state and quota use (migration 470)
-            const deleted = { ...overlayRows, ...deviceRows, ...viewerRows, ...youtubeRows, ...(await store.deleteOwner(userId)) };
+            const deleted = { ...chatRows, ...panelRows, ...overlayRows, ...deviceRows, ...viewerRows, ...youtubeRows, ...(await store.deleteOwner(userId)) };
             if (timerRows) deleted[store.prefix === 'stream_bot_' ? 'tokes_timers' : `${store.prefix}timers`] = timerRows;
             // Throwaway test tables reuse small ids: only the real tables (or an explicit folder) touch sound files.
             if (own?.id && (soundsDir || store.prefix === 'stream_bot_')) await removeProfileSounds(own.id, soundsDir);
-            const accounts = await viewerAccounts(userId);
             await withRedaction(accounts, deleted, async () => {
                 const viewer = await store.deleteViewer(accounts);
                 for (const [t, n] of Object.entries(await viewersDelete(db, { accounts, prefix: store.prefix }))) deleted[t] = (deleted[t] || 0) + n;   // their viewer records
                 for (const [t, n] of Object.entries(await communityDelete(db, { accounts, prefix: store.prefix }))) deleted[t] = (deleted[t] || 0) + n;   // their redemptions and media requests
+                for (const [t, n] of Object.entries(await lineupDelete({ db, store, accounts, onLineupChange }))) deleted[t] = (deleted[t] || 0) + n;   // their places in line-ups
                 for (const [t, n] of Object.entries(await moderationDelete(db, { accounts, prefix: store.prefix }))) deleted[t] = (deleted[t] || 0) + n;   // their chat history lines, shared bans (migration 505)
                 for (const [t, n] of Object.entries(await effectsDelete(db, { accounts, prefix: store.prefix }))) deleted[t] = (deleted[t] || 0) + n;   // their Effect board requests (migration 506)
                 for (const [t, n] of Object.entries(await ttsDelete(db, { accounts, prefix: store.prefix }))) deleted[t] = (deleted[t] || 0) + n;   // their saved TTS voices and requests (migration 509)

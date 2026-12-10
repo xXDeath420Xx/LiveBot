@@ -10,6 +10,7 @@
 import { EmbedBuilder } from 'discord.js';
 import logger from '../utils/logger.js';
 import { themeColor } from '../core/guild-theme.js';
+import { isFeatureOn } from '../core/feature-config.js';
 
 // STRICT RESTRICTION: Only these IDs are allowed
 const ALLOWED_GUILD_ID = '1452972683867459657';
@@ -107,6 +108,15 @@ async function checkAndPostPoll(client) {
         return;
     }
 
+    // Grow has to be switched on in the dashboard for this server
+    let growOn = false;
+    try {
+        growOn = await isFeatureOn('grow', allowedGuild.id);
+    } catch (err) {
+        logger.warn(`[WeeklyPolls] Grow switch read failed, treating as off: ${err.message}`);
+    }
+    if (!growOn) return;
+
     try {
         await postWeeklyPoll(allowedGuild);
         lastPollDate = today;
@@ -196,6 +206,10 @@ export async function postPollNow(channel) {
     if (channel.client?.user?.id !== ALLOWED_BOT_ID) {
         logger.warn(`[WeeklyPolls] BLOCKED postPollNow: Unauthorized bot ${channel.client?.user?.id}`);
         throw new Error('Weekly grow polls can only be posted by the designated bot');
+    }
+
+    if (!(await isFeatureOn('grow', channel.guild.id))) {
+        throw new Error('Grow is switched off in this server');
     }
 
     const poll = POLL_TOPICS[Math.floor(Math.random() * POLL_TOPICS.length)];

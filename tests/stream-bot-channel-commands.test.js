@@ -77,7 +77,8 @@ test('both route files mount the shared handlers; the Twitch routes check the se
     assert.ok(routes.length >= 3);
     for (const r of routes) assert.equal(r.first, r.path.startsWith('/stream/bot/api/') ? 'needApi' : 'needPage', `${r.method} ${r.path}`);
     assert.ok(routes.findIndex((r) => r.path === '/stream/bot/commands') < routes.findIndex((r) => r.path === '/stream/bot/commands/:channelId'));
-    assert.match(tw, /JSON_SET\(COALESCE\(features_enabled, '\{\}'\), '\$\.commands', JSON_EXTRACT\(\?, '\$'\)\)/, 'the switch writes features_enabled.commands only');
+    assert.match(tw, /JSON_SET\(COALESCE\(features_enabled, '\{\}'\), '\$\." \+ key \+ "', JSON_EXTRACT\(\?, '\$'\)\)/, 'the switch writes one features_enabled key');
+    assert.match(tw, /new Set\(\['commands', \.\.\.SMOKE_GAMES\]\)/, 'the key comes from the allowlist (commands + smoke games) only');
     assert.doesNotMatch(tw, /req\.(params|query|body)\??\.profile/i);
     assert.match(read('dashboard/server.js'), /import\('\.\/routes\/stream-bot-channel\.js'\)/);
     assert.match(read('dashboard/views/stream-bot/_tabs.ejs'), /\['commands', '\/stream\/bot\/commands', 'Commands'\]/);

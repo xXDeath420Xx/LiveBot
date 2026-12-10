@@ -7,7 +7,8 @@
  *   seedCommands(store, profileId, group) → { created, ids, existing }   never makes one twice (matched by name)
  *
  * Names: "Quotes: !quote", "Games: !slots", "Store: !redeem", "Media share: !media", "Text to speech: !tts".
- * Chat words avoid the song request commands (!queue, !next): the line-up uses !join, !leave and !lineup.
+ * Chat words avoid the song request commands (!queue, !next): the line-up uses !join, !leave, !lineup and !pos, and the
+ * moderator words !rotate, !move and !add.
  */
 export const GROUPS = Object.freeze(['quotes', 'games', 'store', 'media', 'tts']);
 const MAX_AUTOMATIONS = 200;
@@ -39,6 +40,10 @@ function drafts(group) {
             one('Games: ', 'games.command', '!join', 'join', [cool('user', 10)]),
             one('Games: ', 'games.command', '!leave', 'leave'),
             one('Games: ', 'games.command', '!lineup', 'lineup', [cool('user', 10)]),
+            one('Games: ', 'games.command', '!pos', 'pos', [cool('user', 10)]),
+            one('Games: ', 'games.command', '!rotate', 'rotate', [MOD]),
+            one('Games: ', 'games.command', '!move', 'move', [MOD]),
+            one('Games: ', 'games.command', '!add', 'add', [MOD]),
             points('Games: ', 'games.command', '!ticket', 'ticket', [cool('user', 5)]),
             points('Games: ', 'games.command', '!raffle', 'raffle', [cool('user', 10)]),
         ];

@@ -6312,6 +6312,15 @@ async function runSpriteHealthAudit() {
   const P = (m) => problems.push(m);
   const W = (m) => warnings.push(m);
   const isLeak = (label) => label && label !== PENDING_FAMILY_LABEL && /sprite$/i.test(label);
+  // Ch8S1 "Fortnite Infinite" families (2026-12-08): their icon PNGs can't be
+  // extracted yet — the open-source pak parser (CUE4Parse) doesn't support the
+  // brand-new build 44.00 texture format, which lags a chapter launch by days.
+  // The extractor is fully wired (core/epic-sprites.js maps + B:/Code/pak-audit)
+  // and will produce them on the first run once CUE4Parse ships 44.00 support.
+  // Until then, demote their "MISSING IMAGE" from a hard problem (which DM-alerts)
+  // to a soft warning so the accuracy alert stops nagging. Remove this set once the
+  // icons land. See reference_fortnite_sprite_ch7s4_infinite.
+  const ICON_PENDING_FAMILIES = new Set(['nox', 'bookwyrm', 'triage', 'motorhead', 'knight', 'burdee', 'commando', 'assassin', 'forageable', 'infinity']);
 
   const [[ref]] = await pool.execute(
     'SELECT synced_at, state_json FROM epic_sprite_accounts WHERE display_name=? AND state_json IS NOT NULL LIMIT 1',
@@ -6341,7 +6350,10 @@ async function runSpriteHealthAudit() {
       labelsByFam.get(g.familyToken).add(v.familyLabel);
       const id = `${g.familyToken}/${v.tierKey}`;
       if (!v.imgId) { if (!v.future) W(`${id} (${g.label} ${v.tierLabel}) has no imgId`); }
-      else if (imgFiles.size && !imgFiles.has(v.imgId)) P(`MISSING IMAGE: ${id} → ${v.imgId}.png not on disk`);
+      else if (imgFiles.size && !imgFiles.has(v.imgId)) {
+        if (ICON_PENDING_FAMILIES.has(g.familyToken)) W(`icon pending (CUE4Parse build-44 support): ${id} → ${v.imgId}.png`);
+        else P(`MISSING IMAGE: ${id} → ${v.imgId}.png not on disk`);
+      }
       if (isLeak(v.familyLabel)) P(`CODENAME LEAK: ${id} familyLabel = "${v.familyLabel}"`);
       if (!v.tierLabel) P(`no tier label: ${id}`);
       if (v.future && v.owned) P(`contradiction future+owned: ${id}`);

@@ -4,6 +4,7 @@
  */
 
 import logger from '../utils/logger.js';
+import { listGuildsWithFeatureOn } from '../core/feature-config.js';
 
 // Channels that contain grow journals
 const JOURNAL_CHANNEL_KEYWORDS = [
@@ -38,8 +39,11 @@ export default {
     }
 };
 
-async function checkAllThreads(client) {
+// Only servers that switched Grow on get notices or archiving (one query per run; a failed read is empty = off)
+export async function checkAllThreads(client, listOn = listGuildsWithFeatureOn) {
+    const growOn = await listOn('grow');
     for (const guild of client.guilds.cache.values()) {
+        if (!growOn.has(String(guild.id))) continue;
         try {
             await checkGuildThreads(guild);
         } catch (error) {

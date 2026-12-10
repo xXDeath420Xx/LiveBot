@@ -12,6 +12,7 @@
  *   ingest.noteSent(platform, channelId, text)  chat the bot sent, so it is not taken as a trigger (echo guard)
  *   ingest.internal(profileId, ev)           an event the stream bot raises itself: studio.connected, variable.changed, and
  *                                            viewer.rank_up (ev.internal, on the viewer's Twitch or Kick; core/stream-bot/viewers)
+ *   isOwnBot(platform, userId)               option: true for a streamer's own bot account (its chat lines are dropped like the shared bot's)
  *   onChatLine(platform, channelId)          option: called for every chat line from a viewer (timers count them)
  *
  * Per event: channel → profile lookup (cached 60 s, misses too), the bot's own chat and echoes dropped,
@@ -30,7 +31,7 @@ const UNSTORED = new Set(['variable.changed']);
 // viewer arrived, viewer count, upcoming ad, chat polls).
 const INTERNAL = new Set();
 
-export function createIngest({ store, engine, feed, hub = null, logger = null, now = () => Date.now(), ignoreLogins = [], onChatLine = null } = {}) {
+export function createIngest({ store, engine, feed, hub = null, logger = null, now = () => Date.now(), ignoreLogins = [], onChatLine = null, isOwnBot = () => false } = {}) {
     const log = (level, msg, meta) => { try { logger?.[level]?.(`[StreamBot] ${msg}`, meta); } catch { /* ignore */ } };
     const channelCache = new Map();   // 'platform:id' -> { at, list }
     const profileCache = new Map();   // profileId -> { at, profile }
@@ -58,6 +59,8 @@ export function createIngest({ store, engine, feed, hub = null, logger = null, n
     function isEcho(ev) {
         if (ev.type !== 'chat') return false;
         if (ev.user?.login && ignore.has(String(ev.user.login).toLowerCase())) return true;
+        // A streamer's own bot account (Commands > Your own bot account): its chat lines are never triggers.
+        try { if (ev.user?.id != null && isOwnBot(ev.platform, String(ev.user.id))) return true; } catch { /* guard is best effort */ }
         const list = (echoes.get(`${ev.platform}:${ev.channelId}`) || []).filter((e) => now() - e.at < ECHO_MS);
         const t = String(ev.message || '').trim().toLowerCase();
         return list.some((e) => e.text === t);

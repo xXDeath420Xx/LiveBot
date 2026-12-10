@@ -31,12 +31,14 @@ import * as twitchVision from '../../core/twitch-vision.js';
 import { buildIntegrityReport, buildKnownBotList, renderIntegrityFiles, alertChatMessages, clearIntegrityCache, THRESHOLDS as INTEGRITY_THRESHOLDS } from '../../core/twitch-integrity-report.js';
 import { getBrowser, closeBrowser } from '../../utils/browserManager.js';
 import { followsOf } from '../../core/twitch-follows-archive.js';
+import { createRedemptionCounts, periodDays } from '../../core/twitch-redemption-counts.js';
 
 // Self-boot the analytics cron (nightly backfill + weekly digest + milestones) when this
 // route module is first imported — same pattern other core managers follow.
 initAnalyticsCron();
 
 const router = express.Router();
+const redemptionCounts = createRedemptionCounts({ db: pool });
 
 // A failed section query renders that section empty instead of failing the page — but the
 // failure must be visible, or broken queries look like "no data" (as several did).
@@ -950,6 +952,8 @@ async function renderAnalytics(req, res, opts = {}) {
             churnEvents: churnEventsRows,
             clipDelta: clipDeltaRows,
             // H-762: historical (2026-10-28), no longer collected; never on public share links.
+            // Per-viewer redemption counts are staff only: the share link gets no reward list and no card.
+            redemptionRewards: opts.shareMode ? [] : await redemptionCounts.rewards(bid, { days: 365 }).catch((err) => { logger.warn(`[TwitchAnalyticsPage] redemption rewards failed: ${err?.message}`, { guildId }); return []; }),
             followedChannels: opts.shareMode ? [] : await followsOf(pool, bid, { limit: 100 }).catch(() => []),
         };
 
@@ -974,6 +978,26 @@ async function renderAnalytics(req, res, opts = {}) {
 }
 
 router.get('/manage/:guildId/twitch-analytics', checkAuth, checkGuildAdmin, (req, res) => renderAnalytics(req, res));
+
+// Who redeemed one reward, for the "Redemptions by viewer" card. Staff only (never under /share/twitch).
+router.get('/manage/:guildId/twitch-analytics/redemptions-by-viewer', checkAuth, checkGuildAdmin, async (req, res) => {
+    try {
+        const cfg = await resolveBroadcaster(req.params.guildId);
+        if (!cfg?.broadcaster_twitch_id) return res.status(404).json({ ok: false, error: 'no_channel' });
+        const reward = String(req.query.reward ?? '').trim().slice(0, 100);
+        if (!reward) return res.status(400).json({ ok: false, error: 'no_reward' });
+        const days = periodDays(req.query.days);
+        const bid = String(cfg.broadcaster_twitch_id);
+        const found = await redemptionCounts.byViewer(bid, reward, { days, limit: 100 });
+        res.json({
+            ok: true, days, reward: { id: reward, title: null }, total: found.total,
+            viewers: found.viewers.map((v) => ({ name: v.display_name || v.login, login: v.login, count: v.count, last_at: v.last_at })),
+        });
+    } catch (err) {
+        logger.error(`[TwitchAnalyticsPage] redemptions-by-viewer failed: ${err.message}`, { guildId: req.params.guildId });
+        res.status(500).json({ ok: false, error: 'Could not load redemptions.' });
+    }
+});
 
 /**
  * Manual re-run of the Helix backfill. Used by the "Refresh backfill" button on the

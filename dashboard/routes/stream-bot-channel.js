@@ -6,7 +6,8 @@
  *   GET  /stream/bot/commands                         your Twitch channels the channel bot serves (one: straight to it)
  *   GET  /stream/bot/commands/:channelId              built-in commands, your commands (imported ones included), auto-responders,
  *                                                     and the channel's "Chat commands" switch (features_enabled.commands)
- *   POST /stream/bot/api/twitch-channel/:channelId/switch   { on } sets features_enabled.commands only
+ *   POST /stream/bot/api/twitch-channel/:channelId/switch   { key = 'commands', on } sets one features_enabled switch: commands,
+ *                                                     or a smoke game (tokes, spark, sessions, strains, trivia; all off until switched on)
  *   …/stream/bot/api/twitch-channel/:channelId/{commands,custom,responders}   shared routes (channel-bot-commands.js)
  *
  * Ownership: the Twitch channel must be linked to the signed-in user's stream bot profile (linked only from an OAuth
@@ -18,7 +19,11 @@ import pool from '../../utils/db.js';
 import logger from '../../utils/logger.js';
 import { getStreamBot } from '../../core/stream-bot/index.js';
 import { invalidateChannelCache } from '../../services/certifried-bot/command-registry.js';
+import { SMOKE_GAMES } from '../../services/certifried-bot/game-switches.js';
 import { mountChannelCommandRoutes, commandsPageData } from './channel-bot-commands.js';
+
+// The only keys /switch writes: the chat commands master switch and the smoke games. The key goes into the JSON path, so it comes from this set only.
+const SWITCH_KEYS = new Set(['commands', ...SMOKE_GAMES]);
 
 const router = express.Router();
 const LOG = '[StreamBotChannel]';
@@ -83,12 +88,14 @@ router.post(`${API}/:channelId/switch`, needApi, async (req, res) => {
     try {
         const owned = await resolveReq(req);
         if (!owned) return res.status(404).json({ error: 'Channel not found' });
+        const { key = 'commands' } = req.body || {};
+        if (typeof key !== 'string' || !SWITCH_KEYS.has(key)) return res.status(400).json({ error: 'Unknown switch' });
         const on = req.body?.on === true;
-        // JSON_EXTRACT('true', '$') is a JSON boolean (command-handler checks features_enabled.commands === true).
-        await pool.execute("UPDATE tokes_channels SET features_enabled = JSON_SET(COALESCE(features_enabled, '{}'), '$.commands', JSON_EXTRACT(?, '$')) WHERE id = ?", [on ? 'true' : 'false', owned.id]);
+        // JSON_EXTRACT('true', '$') is a JSON boolean (the chat bot checks features_enabled[key] === true).
+        await pool.execute("UPDATE tokes_channels SET features_enabled = JSON_SET(COALESCE(features_enabled, '{}'), '$." + key + "', JSON_EXTRACT(?, '$')) WHERE id = ?", [on ? 'true' : 'false', owned.id]);
         invalidateChannelCache(owned.id);
-        logger.info(`${LOG} chat commands switch`, { channelRow: owned.id, on });
-        res.json({ success: true, on });
+        logger.info(`${LOG} chat switch`, { channelRow: owned.id, key, on });
+        res.json({ success: true, key, on });
     } catch (err) {
         logger.error(`${LOG} switch failed`, { error: err?.message });
         res.status(500).json({ error: 'Failed to change the switch' });

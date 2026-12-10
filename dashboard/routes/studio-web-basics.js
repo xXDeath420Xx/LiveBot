@@ -44,7 +44,7 @@ import logger from '../../utils/logger.js';
 import { getStreamBot } from '../../core/stream-bot/index.js';
 import { invalidateChannelCache } from '../../services/certifried-bot/command-registry.js';
 import { validateCommandResponse, validateCooldown, validateAliases, validateCommandName } from '../../utils/input-validation.js';
-import { DEFAULT_COMMANDS, defaultByKey, REPLY_VARS } from '../../core/stream-bot/channel-basics/defaults.js';
+import { DEFAULT_COMMANDS, TWITCH_ONLY_DEFAULTS, defaultByKey, REPLY_VARS } from '../../core/stream-bot/channel-basics/defaults.js';
 import { cleanPublicPage, cleanAutoAds, cleanAutoShoutouts, cleanFirstWave, cleanSocialChat, AD_LENGTHS, SOCIAL_KINDS } from '../../core/stream-bot/channel-basics/settings.js';
 import { profileByPageKey, commandList, buildPublicView } from '../../core/stream-bot/channel-basics/public-page.js';
 import { createChannelTools, cleanTags, SCOPE } from '../../core/stream-bot/channel-basics/channel-tools.js';
@@ -214,7 +214,7 @@ export function createBasicsRouter({ getSb = getStreamBot, db = realPool, bots =
                 const aliases = o?.custom_aliases != null ? parse(o.custom_aliases) : d.aliases;
                 return { key: d.key, name: o?.custom_name || d.key, enabled: Number(o?.is_enabled) === 1, aliases: Array.isArray(aliases) ? aliases : [],
                     response: o?.custom_response || '', defaultReply: d.reply, cooldown: Number(o?.cooldown_override ?? d.cooldown), modOnly: o ? Number(o.mod_only) === 1 : d.modOnly,
-                    description: d.description, platforms: ['followage', 'accountage'].includes(d.key) ? ['twitch'] : ['twitch', 'kick'] };
+                    description: d.description, platforms: TWITCH_ONLY_DEFAULTS.has(d.key) ? ['twitch'] : ['twitch', 'kick'] };
             }),
         };
     }
@@ -273,7 +273,7 @@ export function createBasicsRouter({ getSb = getStreamBot, db = realPool, bots =
         const owned = await ownChannel(sb, req);
         if (!owned) return notYours(res);
         for (const d of DEFAULT_COMMANDS) {
-            if (owned.platform === 'kick' && ['followage', 'accountage'].includes(d.key)) continue;   // Kick shares neither date
+            if (owned.platform === 'kick' && TWITCH_ONLY_DEFAULTS.has(d.key)) continue;   // Kick shares neither date and has no channel points for bots
             await db.execute(`INSERT INTO tokes_channel_commands (channel_id, command_key, is_enabled) VALUES (?, ?, 1) ON DUPLICATE KEY UPDATE is_enabled = 1`, [owned.id, d.key]);
         }
         await db.execute("UPDATE tokes_channels SET features_enabled = JSON_SET(COALESCE(features_enabled, '{}'), '$.commands', JSON_EXTRACT('true', '$')) WHERE id = ?", [owned.id]);

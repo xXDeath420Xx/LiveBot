@@ -95,6 +95,12 @@ router.get('/stream/connect/:platform/callback', ensureDiscordAuthed, async (req
         displayName: account.platformUsername || null, verifiedVia: 'stream_platform_accounts',
       });
       if (!linked.ok) return res.redirect(back + '?error=channel_taken');
+      let wasUnlinked = false;
+      if (platform === 'twitch' || platform === 'kick') {
+        // Linked again: off the profile's list of unlinked channels (core/stream-bot/unlinked-chat-channels.js). Never throws.
+        const { forgetUnlinkedChatChannel } = await import('../../core/stream-bot/unlinked-chat-channels.js');
+        wasUnlinked = await forgetUnlinkedChatChannel(sb.store, profile.id, { platform, channelId: account.platformUserId }, { log: logger });
+      }
       sb.ingest.invalidate(profile.id);
       sb.io.invalidate(profile.id);
       if (platform === 'youtube') {
@@ -106,6 +112,9 @@ router.get('/stream/connect/:platform/callback', ensureDiscordAuthed, async (req
       } else {
         import('../../core/twitch-eventsub-manager.js').then(m => m.subscribeBroadcaster(account.platformUserId, account.platformUsername))
           .catch(err => logger.warn(`[stream-connect] eventsub subscribe failed: ${err.message}`));
+        // Task 6b (owner: everyone who connects Twitch): the channel gets the chat bot, commands off. Never throws.
+        const { ensureTwitchChatChannel } = await import('../../services/certifried-bot/chat-channels.js');
+        await ensureTwitchChatChannel({ twitchUserId: account.platformUserId, login: String(account.platformUsername || '').toLowerCase(), displayName: account.platformUsername || null }, { reEnable: wasUnlinked });
       }
       return res.redirect(back + '?ok=linked_' + platform);
     }

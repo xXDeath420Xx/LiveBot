@@ -124,8 +124,9 @@ export function createTokenSources({ encryption, tokenEncryption = null, env = p
     if (tokenEncryption) {
         sources.push({
             key: 'channel_bot_twitch',
+            // access_token '': a channel the stream bot added for the chat bot (services/certifried-bot/chat-channels.js) has no token.
             async list(db) {
-                return (await q(db, `SELECT id, access_token, refresh_token FROM \`${t.tokes}\` WHERE platform = 'twitch' AND needs_relink = 0 AND access_token IS NOT NULL`))
+                return (await q(db, `SELECT id, access_token, refresh_token FROM \`${t.tokes}\` WHERE platform = 'twitch' AND needs_relink = 0 AND access_token IS NOT NULL AND access_token <> ''`))
                     .map((r) => ({ id: String(r.id), access: tdec(r.access_token), refresh: tdec(r.refresh_token) }));
             },
             async save(db, id, n) {

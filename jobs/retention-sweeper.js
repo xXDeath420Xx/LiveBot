@@ -315,6 +315,18 @@ export async function runRetentionSweep() {
         logger.error(`[Retention] Card media prune failed: ${error.message}`);
     }
 
+    // YouTube viewers' places in stream bot line-ups: JSON in the profile settings, not a table row, so no policy row covers
+    // them. 30 days after they joined (YouTube API Services, as the __youtube rows above); lineup.js already hides them.
+    try {
+        const [{ createStore }, { sweepOldYoutube }] = await Promise.all([
+            import('../core/stream-bot/store.js'), import('../core/stream-bot/community/lineup-privacy.js'),
+        ]);
+        const lineups = await sweepOldYoutube({ db: pool, store: createStore({ db: pool }), logger });
+        if (lineups.removed) logger.info(`[Retention] stream bot line-ups: removed ${lineups.removed} YouTube place(s) older than 30d from ${lineups.profiles} line-up(s)`);
+    } catch (error) {
+        logger.error(`[Retention] YouTube line-up sweep failed: ${error.message}`);
+    }
+
     // H-706: replaced bot avatars, welcome banners and schedule images that nothing links to any more.
     try {
         const images = await pruneServerImageFiles();

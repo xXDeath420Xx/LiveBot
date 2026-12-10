@@ -16,7 +16,9 @@
 import { registerInvalidator, publishInvalidate } from './cache-bus.js';
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
-import { getSpec, defaultsFor } from './feature-config-spec.js';
+import { getSpec, defaultsFor, OPT_IN_FEATURES } from './feature-config-spec.js';
+
+let db = pool; // test seam, see _setDb
 
 const CACHE_TTL_MS = 60_000;
 const cache = new Map(); // `${feature}:${guildId}` -> { value, expires }
@@ -41,23 +43,28 @@ function invalidateGuildInProcess(guildId) {
  * defaults are returned and the problem is logged.
  */
 export async function getConfig(feature, guildId) {
+    return (await loadConfig(feature, guildId)).value;
+}
+
+/** getConfig plus whether the read failed (then value is only the spec defaults and is not cached). */
+async function loadConfig(feature, guildId) {
     const spec = getSpec(feature);
-    if (!spec) return {};
+    if (!spec) return { value: {}, failed: false };
 
     const key = cacheKey(feature, guildId);
     const hit = cache.get(key);
-    if (hit && hit.expires > Date.now()) return hit.value;
+    if (hit && hit.expires > Date.now()) return { value: hit.value, failed: false };
 
     let stored = {};
     try {
         if (spec.storage.kind === 'table') {
-            const [rows] = await pool.execute(
+            const [rows] = await db.execute(
                 `SELECT * FROM \`${spec.storage.table}\` WHERE \`${spec.storage.key}\` = ? LIMIT 1`,
                 [guildId]
             );
             stored = rows[0] ?? {};
         } else {
-            const [rows] = await pool.execute(
+            const [rows] = await db.execute(
                 'SELECT config FROM guild_feature_config WHERE guild_id = ? AND feature_key = ?',
                 [guildId, feature]
             );
@@ -67,7 +74,7 @@ export async function getConfig(feature, guildId) {
         }
     } catch (err) {
         logger.error(`[FeatureConfig] Failed to read ${feature} for ${guildId}: ${err.message}`);
-        return defaultsFor(feature);
+        return { value: defaultsFor(feature), failed: true };
     }
 
     // Spec defaults underneath, stored values on top — but a stored NULL means "unset", not
@@ -78,7 +85,7 @@ export async function getConfig(feature, guildId) {
     }
 
     cache.set(key, { value, expires: Date.now() + CACHE_TTL_MS });
-    return value;
+    return { value, failed: false };
 }
 
 /** Merge a partial update into a feature's settings. Returns the new full config. */
@@ -98,7 +105,7 @@ export async function setConfig(feature, guildId, patch, updatedBy = null) {
         const cols = Object.keys(clean);
         const placeholders = cols.map(() => '?').join(', ');
         const updates = cols.map(c => `\`${c}\` = VALUES(\`${c}\`)`).join(', ');
-        await pool.execute(
+        await db.execute(
             `INSERT INTO \`${spec.storage.table}\` (\`${spec.storage.key}\`, ${cols.map(c => `\`${c}\``).join(', ')})
              VALUES (?, ${placeholders})
              ON DUPLICATE KEY UPDATE ${updates}`,
@@ -107,7 +114,7 @@ export async function setConfig(feature, guildId, patch, updatedBy = null) {
     } else {
         const current = await getRawManaged(guildId, feature);
         const merged = { ...current, ...clean };
-        await pool.execute(
+        await db.execute(
             `INSERT INTO guild_feature_config (guild_id, feature_key, config, updated_by)
              VALUES (?, ?, ?, ?)
              ON DUPLICATE KEY UPDATE config = VALUES(config), updated_by = VALUES(updated_by)`,
@@ -120,7 +127,7 @@ export async function setConfig(feature, guildId, patch, updatedBy = null) {
 }
 
 async function getRawManaged(guildId, feature) {
-    const [rows] = await pool.execute(
+    const [rows] = await db.execute(
         'SELECT config FROM guild_feature_config WHERE guild_id = ? AND feature_key = ?',
         [guildId, feature]
     );
@@ -128,10 +135,14 @@ async function getRawManaged(guildId, feature) {
     return typeof rows[0].config === 'string' ? JSON.parse(rows[0].config) : rows[0].config;
 }
 
-/** Truthy across the shapes these values arrive in: 1/0 from MySQL, true/false from JSON. */
-function truthy(v) {
-    return v === true || v === 1 || v === '1';
+/**
+ * Truthy across the shapes these values arrive in: 1/0 from MySQL, true/false from JSON, and '1'/'true' as
+ * strings: the same values listGuildsWithFeatureOn's SQL (and core/cannabis-settings.js isOn) count as on.
+ */
+export function isEnabledValue(v) {
+    return v === true || v === 1 || v === '1' || v === 'true';
 }
+const truthy = isEnabledValue;
 
 /**
  * Should this feature run for this interaction?
@@ -190,7 +201,46 @@ export function normaliseIdList(v) {
     return [];
 }
 
-export default { getConfig, setConfig, checkAccess, invalidate, invalidateGuild, normaliseIdList };
+/**
+ * Is this feature switched on for the guild? False without a guild; a failed read falls back to
+ * the spec default, which is off for opt-in features.
+ */
+export async function isFeatureOn(feature, guildId, enabledKey = 'enabled') {
+    if (!guildId) return false;
+    const cfg = await getConfig(feature, guildId);
+    return truthy(cfg?.[enabledKey]);
+}
+
+/**
+ * Tri-state read for callers that must not act destructively on a guess: 'on', 'off', or 'unknown' when the config
+ * read failed (isFeatureOn reads a failure as off, which suits "do nothing" but not "close/delete").
+ */
+export async function featureState(feature, guildId, enabledKey = 'enabled') {
+    if (!guildId) return 'off';
+    const { value, failed } = await loadConfig(feature, guildId);
+    if (failed) return 'unknown';
+    return truthy(value?.[enabledKey]) ? 'on' : 'off';
+}
+
+/** Guild ids with an opt-in feature switched on (managed storage). Empty set on error. */
+export async function listGuildsWithFeatureOn(feature) {
+    if (!OPT_IN_FEATURES.has(feature)) throw new Error(`"${feature}" is not an opt-in feature`);
+    try {
+        const [rows] = await db.execute(
+            "SELECT guild_id FROM guild_feature_config WHERE feature_key = ? AND JSON_UNQUOTE(JSON_EXTRACT(config, '$.enabled')) IN ('1', 'true')",
+            [feature]
+        );
+        return new Set(rows.map(r => String(r.guild_id)));
+    } catch (err) {
+        logger.error(`[FeatureConfig] Failed to list guilds with ${feature} on: ${err.message}`);
+        return new Set();
+    }
+}
+
+/** Test seam: swap the db handle and drop cached reads. */
+export function _setDb(next) { db = next ?? pool; cache.clear(); }
+
+export default { getConfig, setConfig, checkAccess, isFeatureOn, featureState, listGuildsWithFeatureOn, invalidate, invalidateGuild, normaliseIdList };
 
 // Every process drops its copy when any process invalidates (cache bus (reliability phase 2), core/cache-bus.js).
 export function invalidate(...args) { const r = invalidateInProcess(...args); publishInvalidate('core/feature-config.js#invalidate', args); return r; }
