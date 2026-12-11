@@ -485,13 +485,16 @@ export function parseStreamerbot({ files = null, exported = null, wantViewers = 
 function commandEntry(c, a, base) {
     const triggers = String(c.command || '').split(/\r?\n/).map((s) => s.trim()).filter(Boolean).slice(0, 20);
     const roles = [];
+    const restrictedTo = [];   // who else it was limited to, with no role here (custom groups, named users): never opened to everyone
     for (const g of list(c.permittedGroups)) {
         const k = String(g).toLowerCase();
         if (/^mod/.test(k)) roles.push('moderator');
         else if (/^vip/.test(k)) roles.push('vip');
         else if (/^sub/.test(k)) roles.push('subscriber');
         else if (/^broad/.test(k)) roles.push('broadcaster');
+        else restrictedTo.push(`the "${str(g, 40)}" group`);
     }
+    if (list(c.permittedUsers).length) restrictedTo.push('named users');
     if (roles.includes('moderator') && !roles.includes('broadcaster')) roles.push('broadcaster');
     const notes = [...base.notes];
     if (list(c.permittedUsers).length) notes.push('The list of named users allowed to run it was not kept');
@@ -510,6 +513,7 @@ function commandEntry(c, a, base) {
         enabled: c.enabled !== false && a.enabled !== false, cooldown: { global: num(c.globalCooldown), user: num(c.userCooldown) }, roles: [...new Set(roles)],
         platforms: platforms.length ? platforms : null, group: str(c.group || a.group, 60), actionName: str(a.name, 100),
         actions: base.actions, gaps, notes, vars: base.vars, uses: null,
+        ...(restrictedTo.length ? { restricted: true, restrictedTo: restrictedTo.join(' and ') } : {}),
     };
 }
 

@@ -6,7 +6,7 @@ import { makeTables, makeProfile } from './fixtures/stream-bot-tables.js';
 import { createEngine } from '../core/stream-bot/engine.js';
 import { createRenderer, templateWarnings } from '../core/stream-bot/render.js';
 import { createLimiter, checkConditions, triggerMatches, textMatches, validateConditions, validateTrigger } from '../core/stream-bot/conditions.js';
-import { validateActions, countSteps } from '../core/stream-bot/actions.js';
+import { validateActions, countSteps, resolveKey } from '../core/stream-bot/actions.js';
 import { createIngest } from '../core/stream-bot/ingest.js';
 import { createFeed } from '../core/stream-bot/feed.js';
 import { sampleEvent, normaliseTwitch } from '../core/stream-bot/events.js';
@@ -185,6 +185,59 @@ test('variables: set, increment, per-viewer {db:} and per-channel {sdb:} through
     assert.equal(run.steps[0].status, 'ok'); assert.equal(run.steps[1].status, 'skipped');
     assert.equal(await store.variableStore.get(profile.id, 'server', 'deaths'), '3');
     await store.deleteAutomation(profile.id, a.id);
+});
+
+test('counter names built from earlier steps: one count per value, per channel and per viewer, saved for later steps', async () => {
+    // Save-time rules: {args.name} is the only token a name may hold; "save as" is an argument name.
+    const ok = validateActions([{ type: 'variable.increment', scope: 'channel', key: 'Digimon_{args.Digimon}', by: 1, saveAs: 'Total' }]);
+    assert.equal(ok.ok, true, ok.errors.join(' '));
+    assert.deepEqual(ok.value[0], { type: 'variable.increment', scope: 'channel', key: 'digimon_{args.digimon}', by: 1, saveAs: 'total' });
+    assert.equal(validateActions([{ type: 'variable.increment', scope: 'channel', key: 'plain', by: 1, saveAs: '' }]).value[0].saveAs, undefined, 'empty "save as" is left out');
+    for (const key of ['digimon_{user.name}', 'digimon_{args.}', 'bad key', '{args.a}{args.b}'.repeat(10)]) {
+        assert.equal(validateActions([{ type: 'variable.increment', scope: 'channel', key, by: 1 }]).ok, false, key);
+    }
+    assert.equal(validateActions([{ type: 'variable.increment', scope: 'channel', key: 'x', by: 1, saveAs: 'bad-name' }]).ok, false);
+    assert.equal(validateActions([{ type: 'variable.set', scope: 'user', key: 'last_{args.pick}', value: 'v' }]).ok, true);
+
+    // Filling in: accents dropped, spaces to _, nothing stored when a value is empty or the name gets too long.
+    assert.equal(resolveKey('digimon_{args.digimon}', { 'args.digimon': 'Cherubimon Vice' }), 'digimon_cherubimon_vice');
+    assert.equal(resolveKey('d_{args.d}', { 'args.d': 'Pokémon!!' }), 'd_pokemon');
+    assert.equal(resolveKey('digimon_{args.digimon}', {}), '');
+    assert.equal(resolveKey('digimon_{args.digimon}', { 'args.digimon': '✨' }), '');
+    assert.equal(resolveKey('d_{args.d}', { 'args.d': 'x'.repeat(70) }), '');
+
+    const { engine, io } = makeEngine();
+    const a = await automation({ name: 'Which Digimon', trigger_type: 'chat', trigger_config: { match: { mode: 'command', text: '!digi' } }, actions: [
+        { type: 'args.set', name: 'digimon', value: '{choice:Cherubimon Vice}' },
+        { type: 'variable.increment', scope: 'channel', key: 'digimon_{args.digimon}', by: 1, saveAs: 'total' },
+        { type: 'variable.increment', scope: 'user', key: 'digimon_{args.digimon}', by: 1, saveAs: 'mine' },
+        { type: 'chat.send', platform: 'event', text: '{user.name}, you are {args.digimon}! You have been {args.digimon} {args.mine} times. Chat has gotten {args.digimon} {args.total} times.' },
+    ] });
+    await engine.handleEvent(profile, chat('!digi', [], 'dv1'));
+    await engine.handleEvent(profile, chat('!digi', [], 'dv1'));
+    await engine.handleEvent(profile, chat('!digi', [], 'dv2'));
+    assert.equal(io.said.at(-1).text, 'Juniper, you are Cherubimon Vice! You have been Cherubimon Vice 1 times. Chat has gotten Cherubimon Vice 3 times.');
+    assert.equal(io.said.at(-2).text, 'Juniper, you are Cherubimon Vice! You have been Cherubimon Vice 2 times. Chat has gotten Cherubimon Vice 2 times.');
+    assert.equal(await store.variableStore.get(profile.id, 'server', 'digimon_cherubimon_vice'), '3');
+    assert.equal(await store.variableStore.get(profile.id, 'twitch:dv1', 'digimon_cherubimon_vice'), '2');
+
+    // A test run stores nothing but shows the number it would make.
+    const dry = await engine.runAutomation(profile, a, chat('!digi', [], 'dv1'), { dryRun: true, test: true, skipTrigger: true });
+    assert.equal(await store.variableStore.get(profile.id, 'server', 'digimon_cherubimon_vice'), '3', 'dry run stored nothing');
+    const dryRun = await store.getRun(profile.id, dry.runId);
+    assert.match(dryRun.steps.at(-1).detail, /You have been Cherubimon Vice 3 times\. Chat has gotten Cherubimon Vice 4 times\./);
+
+    // An empty value fails that step instead of counting under "digimon_".
+    const b = await automation({ name: 'Empty pick', trigger_type: 'chat', trigger_config: { match: { mode: 'command', text: '!empty' } }, actions: [
+        { type: 'variable.increment', scope: 'channel', key: 'digimon_{args.none}', by: 1 },
+    ] });
+    const [r] = await engine.handleEvent(profile, chat('!empty', [], 'dv3'));
+    const run = await store.getRun(profile.id, r.runId);
+    assert.equal(run.steps[0].status, 'failed');
+    assert.match(run.steps[0].detail, /came out empty/);
+    assert.equal(await store.variableStore.get(profile.id, 'server', 'digimon_'), null);
+    await store.deleteAutomation(profile.id, a.id);
+    await store.deleteAutomation(profile.id, b.id);
 });
 
 test('random picks one branch by weight; run-another chains; loops are stopped', async () => {

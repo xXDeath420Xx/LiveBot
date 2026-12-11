@@ -38,6 +38,29 @@ test('plain variables, arguments and {query}', async () => {
     assert.equal(await render('{USER.NAME}'), 'kestrel', 'case-insensitive names');
 });
 
+test('{plural:n|one|many} picks the word that fits the number', async () => {
+    const t = '{arg1} {plural:{arg1}|life|lives}';
+    assert.equal(await render(t, ['1']), '1 life');
+    assert.equal(await render(t, ['2']), '2 lives');
+    assert.equal(await render(t, ['0']), '0 lives');
+    assert.equal(await render(t, ['-1']), '-1 life');
+    assert.equal(await render(t, ['1.0']), '1.0 life');
+    assert.equal(await render(t, ['1,000']), '1,000 lives');
+    assert.equal(await render(t, ['lots']), 'lots lives', 'not a number: the second word');
+    assert.equal(await render(t), ' lives', 'empty: the second word');
+    assert.equal(await render('{plural: 1 | time | times }'), 'time', 'spaces around the parts are trimmed');
+    assert.equal(await render('{plural:1|{sender}|x}'), 'Death', 'variables work in the words too');
+    assert.equal(await render('{plural:1|a}x'), 'x', 'two parts: empty');
+    assert.ok(validateTemplate('{plural:1|a}').warnings.some((w) => w.startsWith('{plural:} needs')));
+    assert.deepEqual(validateTemplate('{plural:{arg1}|life|lives}').warnings, []);
+    assert.ok(mentionTokensUsed('{plural:1|{user.mention}|x}').has('user.mention'));
+    // The stream bot's run values ({args.total} from "Save the new number as").
+    const sb = (n) => renderTemplate('{args.total} {plural:{args.total}|time|times}', { values: { 'args.total': n } }, null, null,
+        { extraVars: { has: (x) => x === 'args.total' } }).then((r) => r.text);
+    assert.equal(await sb('1'), '1 time');
+    assert.equal(await sb('12'), '12 times');
+});
+
 test('unknown tokens and stray braces stay literal', async () => {
     assert.equal(await render('{lol} {"json": 1} { not } {count} a :( b'), '{lol} {"json": 1} { not } {count} a :( b');
     assert.equal(await render('{choice:yes|no :(}'), 'yes', 'an unbalanced ( inside a choice does not swallow the split');

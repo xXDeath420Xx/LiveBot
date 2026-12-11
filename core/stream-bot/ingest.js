@@ -12,14 +12,21 @@
  *   ingest.noteSent(platform, channelId, text)  chat the bot sent, so it is not taken as a trigger (echo guard)
  *   ingest.internal(profileId, ev)           an event the stream bot raises itself: studio.connected, variable.changed, and
  *                                            viewer.rank_up (ev.internal, on the viewer's Twitch or Kick; core/stream-bot/viewers)
- *   isOwnBot(platform, userId)               option: true for a streamer's own bot account (its chat lines are dropped like the shared bot's)
+ *   isOwnBot(platform, userId, line)         option: true for a streamer's own bot account (its chat lines are dropped like the shared
+ *                                            bot's); for the channel's own account linked as the bot, only echoes of CertiFried's
+ *                                            sends (line = { channelId, messageId, text }; channel-basics/self-echo.js)
  *   onChatLine(platform, channelId)          option: called for every chat line from a viewer (timers count them)
+ *
+ * A chat line CertiFried itself sent (the shared bot's login, an own bot account, or the echo of a send as the streamer) is worked
+ * out ONCE, before anything is published, and marked metadata.echo = true: the live feed still shows it, but the feed's chat hooks
+ * (!gif, TTS and effects commands, points, drops, games, first-wave, auto shoutouts, chat polls, the AI helper, the relay) skip it.
  *
  * Per event: channel → profile lookup (cached 60 s, misses too), the bot's own chat and echoes dropped,
  * de-duplicated on dedupeKey, stored (chat only when the profile keeps chat), pushed to the live feed and
  * to subscribed devices, then handed to the engine without waiting for the runs. Never throws.
  */
 import { normaliseTwitch, normaliseKick, normaliseTip, publicEvent } from './events.js';
+import { echoLine } from './channel-basics/self-echo.js';
 
 const CACHE_MS = 60_000;
 const ECHO_MS = 30_000;
@@ -56,11 +63,19 @@ export function createIngest({ store, engine, feed, hub = null, logger = null, n
         list.push({ text: String(text).trim().toLowerCase(), at: now() });
         echoes.set(k, list.slice(-50));
     }
+    /** Sent by CertiFried: the shared bot's login, an own bot account, or the echo of a send as the streamer. */
+    function sentByUs(ev) {
+        if (ev.type !== 'chat') return false;
+        if (ev.metadata?.echo === true) return true;
+        if (ev.user?.login && ignore.has(String(ev.user.login).toLowerCase())) return true;
+        // A streamer's own bot account (Commands > Your own bot account): its chat lines are never triggers. When that account is
+        // the channel's own (replies post as the streamer), only the echoes of what CertiFried sent are dropped.
+        try { if (ev.user?.id != null && isOwnBot(ev.platform, String(ev.user.id), echoLine(ev))) return true; } catch { /* guard is best effort */ }
+        return false;
+    }
     function isEcho(ev) {
         if (ev.type !== 'chat') return false;
-        if (ev.user?.login && ignore.has(String(ev.user.login).toLowerCase())) return true;
-        // A streamer's own bot account (Commands > Your own bot account): its chat lines are never triggers.
-        try { if (ev.user?.id != null && isOwnBot(ev.platform, String(ev.user.id))) return true; } catch { /* guard is best effort */ }
+        if (sentByUs(ev)) return true;
         const list = (echoes.get(`${ev.platform}:${ev.channelId}`) || []).filter((e) => now() - e.at < ECHO_MS);
         const t = String(ev.message || '').trim().toLowerCase();
         return list.some((e) => e.text === t);
@@ -75,7 +90,7 @@ export function createIngest({ store, engine, feed, hub = null, logger = null, n
     }
 
     /** Store, publish and run one event for one profile. Returns the event id (null when not stored) or 'duplicate'. */
-    async function accept(target, ev, { run = true } = {}) {
+    async function accept(target, ev, { run = true, echo = null } = {}) {
         const profile = await profileById(target.profileId);
         if (!profile || !profile.enabled) return null;
         let eventId = null;
@@ -89,7 +104,7 @@ export function createIngest({ store, engine, feed, hub = null, logger = null, n
         const pub = publicEvent(ev, eventId);
         feed?.publish(profile.id, pub);
         try { hub?.publishEvent(profile.id, pub); } catch { /* sockets are best effort */ }
-        if (run && !isEcho(ev)) {
+        if (run && !(echo ?? isEcho(ev))) {
             engine.handleEvent(profile, ev, eventId).catch((err) => log('error', 'engine failed', { profileId: profile.id, error: err?.message }));
         }
         return eventId;
@@ -97,10 +112,15 @@ export function createIngest({ store, engine, feed, hub = null, logger = null, n
 
     async function fanOut(platform, ev) {
         if (!ev || ev.channelId == null) return 0;
-        if (ev.type === 'chat' && onChatLine && !isEcho(ev)) { try { onChatLine(platform, ev.channelId); } catch { /* counting is best effort */ } }
+        // Worked out once, before the feed sees it (a pending echo record is used up by the first look).
+        let echo = false;
+        if (ev.type === 'chat') {
+            if (sentByUs(ev)) { echo = true; ev.metadata = { ...(ev.metadata || {}), echo: true }; } else echo = isEcho(ev);
+        }
+        if (ev.type === 'chat' && onChatLine && !echo) { try { onChatLine(platform, ev.channelId); } catch { /* counting is best effort */ } }
         const targets = await profilesForChannel(platform, ev.channelId);
         let n = 0;
-        for (const t of targets) if ((await accept(t, ev)) !== 'duplicate') n++;
+        for (const t of targets) if ((await accept(t, ev, { echo })) !== 'duplicate') n++;
         return n;
     }
 

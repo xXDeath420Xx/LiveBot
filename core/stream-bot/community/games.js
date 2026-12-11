@@ -7,7 +7,11 @@
  *     settingsOf(profileId) / saveSettings(profileId, value)        Community, Chat games (profile settings key `games`)
  *     lineup: state(profileId) → { v, open, liveSize, playing, list }, setOpen(profile, open), nextGroup(profile, { size, expect }),
  *             rotate(profile, { expect }), clear(profile), remove(profile, key), move(profile, key, spot), play(profile, key),
- *             add(profile, { name, note }), apply(profile, body) → { status: 200|400|409, ok, note?, error? } (the dashboard)
+ *             add(profile, { name, note }), apply(profile, body) → { status: 200|400|409, ok, note?, error? } (the dashboard),
+ *             discord.join(profile, member, note) / discord.leave(profile, member) / discord.pos(profile, member)
+ *               → { result, spot?, total?, cap?, error? }: a Discord member ({ id, login, name }) in the line-up panel's channel or
+ *               on its buttons (./lineup-discord.js words the replies). The chat's rules and its serialised read-modify-write,
+ *               platform 'discord'; "already in line", "not in line" and "closed" are answered from a plain read, without the lock.
  *     raffle: status(profileId), open(profile, opts, by), draw(profile, by), cancel(profile, by)
  *     heistStatus(profileId)
  *
@@ -329,7 +333,7 @@ export function createGames({ store, viewersRef, io = null, logger = null, now =
         return false;
     }
 
-    const PLATFORM_TAG = { kick: 'Kick', youtube: 'YouTube' };
+    const PLATFORM_TAG = { kick: 'Kick', youtube: 'YouTube', discord: 'Discord' };
     /** "Name (note) (Kick)": the note (already one clean line, no links) tells the streamer who to invite in the game. */
     const lineupLabel = (e) => `${e.name}${e.note ? ` (${e.note})` : ''}${PLATFORM_TAG[e.platform] ? ` (${PLATFORM_TAG[e.platform]})` : ''}`;
     const labels = (list) => list.map(lineupLabel);
@@ -517,6 +521,52 @@ export function createGames({ store, viewersRef, io = null, logger = null, now =
         return { reply: p.where === 'playing' ? `${name}, you are playing now.` : `${name}, you are #${p.spot} of ${p.total}.` };
     }
 
+    // A Discord member in the panel's channel or on its buttons (./lineup-discord.js). Only these take platform 'discord':
+    // chat events never do, so a Twitch or Kick !join, !leave or !pos is unchanged. Results only; lineup-discord.js words them.
+    const discordMember = (m) => ({ id: String(m?.id ?? ''), login: String(m?.login || '').toLowerCase().slice(0, 60), name: String(m?.name || m?.login || '').slice(0, 60) });
+    const noProfileResult = (err) => { if (err?.code === 'NO_PROFILE') return { result: 'no_profile' }; throw err; };
+    const discordLineup = {
+        join: async (profile, member, note = '') => {
+            const m = discordMember(member);
+            if (!m.id) return { result: 'none' };
+            const n = cleanNote(note);
+            if (!n.ok) return { result: 'bad_note', error: n.error };
+            const key = entryKey('discord', m.id);
+            try {
+                // A plain read first: already in line with nothing to change, or a closed line-up, needs no row lock.
+                const st = await lineupState(profile.id);
+                const pi = st.playing.findIndex((e) => e.key === key);
+                if (pi >= 0) return { result: 'playing', spot: pi + 1 };
+                const li = st.list.findIndex((e) => e.key === key);
+                if (li >= 0 && (!n.note || n.note === st.list[li].note)) return { result: 'already', spot: li + 1 };
+                if (li < 0 && !st.open) return { result: 'closed' };
+                const entry = { platform: 'discord', id: m.id, login: m.login, name: m.name, note: n.note, sub: false };
+                const r = await mutate(profile.id, (cur, cfg) => {
+                    const out = luJoin(cur, entry, { max: cfg.lineup.max, subsFirst: cfg.lineup.subsFirst, requireNote: cfg.lineup.requireNote, now });
+                    if (out.result === 'full') out.cap = cur.list.length >= Math.min(cfg.lineup.max, LINEUP_CAP) ? Math.min(cfg.lineup.max, LINEUP_CAP) : LINEUP_CAP;
+                    return out;
+                });
+                return { result: r.result, spot: r.spot ?? null, ...(r.cap ? { cap: r.cap } : {}) };
+            } catch (err) { return noProfileResult(err); }
+        },
+        leave: async (profile, member) => {
+            const m = discordMember(member);
+            if (!m.id) return { result: 'none' };
+            try {
+                if (!positionOf(await lineupState(profile.id), { platform: 'discord', id: m.id })) return { result: 'not_in' };
+                const r = await mutate(profile.id, (st) => luLeave(st, { platform: 'discord', id: m.id }));
+                return { result: r.changed ? 'left' : 'not_in' };
+            } catch (err) { return noProfileResult(err); }
+        },
+        pos: async (profile, member) => {
+            const m = discordMember(member);
+            if (!m.id) return { result: 'none' };
+            const p = positionOf(await lineupState(profile.id), { platform: 'discord', id: m.id });
+            if (!p) return { result: 'not_in' };
+            return p.where === 'playing' ? { result: 'playing' } : { result: 'pos', spot: p.spot, total: p.total };
+        },
+    };
+
     /**
      * The dashboard's line-up actions: { action, key, spot, name, note, expect } → { status, ok, note } or { status, ok: false, error }.
      * 400 bad input or the person is gone, 409 a stale `expect` (next/rotate), 404 the profile itself is gone.
@@ -703,6 +753,7 @@ export function createGames({ store, viewersRef, io = null, logger = null, now =
             play: (profile, key) => act.play(profile.id, String(key ?? '')),
             add: (profile, { name, note } = {}) => act.add(profile.id, { name, note }),
             apply,
+            discord: discordLineup,
         },
         raffle: { status: raffleStatus, open: raffleOpen, draw: raffleDraw, cancel: raffleCancel },
         announce,

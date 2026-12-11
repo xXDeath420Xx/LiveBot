@@ -14,8 +14,11 @@ export function wrapSendChatWithOwnBot(io, { bots = null, ingest = null } = {}) 
     const shared = io.sendChat.bind(io);
     io.sendChat = async (msg) => {
         if (!bots || !['twitch', 'kick'].includes(msg?.platform)) return shared(msg);
-        const r = await bots.send({ platform: msg.platform, channelId: String(msg.channelId), text: msg.text, fallback: (m) => shared({ ...msg, text: m }) });
-        if (r.via === 'own') ingest?.noteSent(msg.platform, String(msg.channelId), String(msg.text).slice(0, 500));
+        // msg.typed: the streamer typed it (Studio Web Live page box). Not an echo: no echo record and not noted, so a command they
+        // type is handled like on Twitch, where the box posts with the Stream bot grant.
+        const typed = msg.typed === true;
+        const r = await bots.send({ platform: msg.platform, channelId: String(msg.channelId), text: msg.text, echo: !typed, fallback: (m) => shared({ ...msg, text: m }) });
+        if (r.via === 'own' && !(typed && r.self)) ingest?.noteSent(msg.platform, String(msg.channelId), String(msg.text).slice(0, 500));
         return r.via === 'none' ? { ok: false, error: r.error } : r;
     };
     return io;

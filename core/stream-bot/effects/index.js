@@ -207,6 +207,7 @@ export async function attachEffects(box, o = {}) {
         const profile = await profileOf(profileId);
         if (!profile?.enabled) return;
         const { board: b } = settingsFor(profile);
+        if (pub.type === 'chat' && pub.metadata?.echo === true) return;   // sent by CertiFried (ingest.js): no requests or votes
         if (pub.type === 'chat' && pub.message && ['twitch', 'kick', 'youtube'].includes(pub.platform)) {
             const text = String(pub.message);
             const req = parseRequest(text, b.command);

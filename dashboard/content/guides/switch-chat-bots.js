@@ -16,7 +16,8 @@
 // (/redeems, private, staff, owner fallback), migrations/527_redemption_retention_365.js, core/stream-bot/community/games.js,
 // lineup.js (notes, 80 characters, no links, YouTube 30 days), lineup-privacy.js, seed.js and settings.js,
 // views/stream-bot/community-games.ejs, views/stream-bot/_community-commands.ejs and public/js/stream-bot-community.js (the
-// line-up, its buttons and the Discord panel), core/stream-bot/community/lineup-panel.js (PANEL_TEXT, the panel),
+// line-up, its buttons and the Discord panel), core/stream-bot/community/lineup-panel.js (PANEL_TEXT, the panel, its buttons),
+// core/stream-bot/community/lineup-discord.js (!join, !leave and !pos in the panel's channel, the Join form),
 // routes/stream-bot-community.js and dashboard/services/stream-bot-view.js (servers and channels for the panel),
 // routes/privacy-viewer.js, core/stream-bot/import/privacy.js and migrations/455_stream_bot_imports.js (what is kept).
 export default {
@@ -81,10 +82,11 @@ export default {
             ],
         },
         {
-            title: 'Post as your own bot (optional)',
+            title: 'Post as your own bot, or as yourself (optional)',
             text: [
                 'CertiFried\'s replies come from CertiFried\'s chat bot. To have them come from a name of your own instead, such as `yourname_bot`, make a second Twitch account for it. Then open [Commands](/studio/web/commands) in Studio Web and find **Your own bot account**.',
-                'Before you press **Link a bot account**, sign out of Twitch in this browser and sign in as the bot account, or use the "Not you?" link on Twitch\'s sign-in page. Linking your channel\'s own account is refused.',
+                'Before you press **Link a bot account**, sign out of Twitch in this browser and sign in as the bot account, or use the "Not you?" link on Twitch\'s sign-in page.',
+                'You can also link your channel\'s own Twitch account: stay signed in as yourself when you press **Link a bot account**. The replies then come from you, with your name and badge and no bot badge, and your own commands in chat still work. On Kick only a separate bot account can be linked for now.',
                 'The bot account does not need to be a moderator: the Twitch grant you approved in step 2 lets it post in your channel with the bot badge. If your grant lacks that permission, the section says so, and then the bot must be a moderator to post reliably.',
                 'Your bot then posts the ready-made commands, your imported commands and automations, and timers. If it is not linked or stops working, CertiFried\'s bot posts instead and the section says why; **Link again** fixes it, and **Remove** goes back to CertiFried\'s bot.',
             ],
@@ -114,6 +116,7 @@ export default {
             text: [
                 'Under **Discord panel** on the same page, you can post one message in your Discord server that updates itself: what you are playing when you are live, who is playing now, who is up next, and whether the line-up is open.',
                 'Open **Post or move the panel**, pick a **Server** and a **Channel**, and press **Post the panel**. Only servers you manage that CertiFried is in are listed, with the channels CertiFried can post in, and you must be able to post in that channel yourself. Posting again moves the panel.',
+                'Members of your server can join from Discord too: they type `!join` (with a note, such as their in-game name), `!leave` or `!pos` in the panel\'s channel, or press **Join**, **Leave** or **My spot** on the panel. When **Ask for a note when joining** is on, **Join** asks for the note first. They follow the same rules as chat, and show in the line-up with (Discord) after their name; moderators move or remove them by name like anyone else. A Discord member\'s place stays until they leave, a moderator takes them out or you empty the line-up, like a Twitch or Kick place.',
                 'The line under **Panel** says how it is doing: **The panel is posted and updates itself.** when all is well, **The panel message was deleted in Discord.** (post it again), or **CertiFried cannot see or post in that channel.** (fix the channel\'s permissions; it tries again on the next change). **Open the message in Discord** jumps to it, and **Remove the panel** takes it down and deletes the message.',
             ],
         },

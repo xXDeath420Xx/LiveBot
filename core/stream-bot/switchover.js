@@ -29,7 +29,12 @@
  * "Close Firebot and Streamer.bot" is refused while Studio's voice state is not 'listening' and a voice command is on: Streamer.bot
  * is then the only thing listening.
  *
- * Chat commands: for each channel that gets an imported channel command turned on, the channel's "Chat commands" switch
+ * Ready-made replies: a ready-made command that only replies (!lurk) an import gave the old bot's reply (import item target_kind
+ * readymade_reply, refs rm:<tokes_channels.id>:<key>) goes on like an imported channel command (tokes_channel_commands.is_enabled),
+ * only when it was on in the old bot; a row whose reply is no longer the one the import left there (data.reply) is left alone
+ * ('edited'). Each row is listed once. Undo puts back the is_enabled it had.
+ *
+ * Chat commands: for each channel that gets an imported channel command (or ready-made reply) turned on, the channel's "Chat commands" switch
  * (tokes_channels.features_enabled.commands, the same write as the Commands tab) goes on too; Undo puts the old value back.
  *
  * Firebot source in steps: an obs.source step on an untouched imported automation that names a source CertiFried replaces
@@ -167,10 +172,25 @@ export function obsPairs(sceneItems) {
  * commandsOn }), speech (Streamer.bot's speech confidence 0 to 1, or null).
  */
 export function buildPlan({ automations = [], importItems = [], notes = new Map(), commands = new Map(), timers = new Map(), touched = { commands: new Set() },
-    mediaNames = new Set(), soundNames = new Set(), obs = { known: false }, sceneItems = null, studio = { connected: false, apps: false }, grantScopes = null, channels = new Map(), speech = null } = {}) {
+    mediaNames = new Set(), soundNames = new Set(), obs = { known: false }, sceneItems = null, studio = { connected: false, apps: false }, grantScopes = null, channels = new Map(), speech = null,
+    readymade = new Map() } = {}) {
     const byId = new Map(automations.map((a) => [Number(a.id), a]));
-    const out = { automations: [], commands: [], timers: [], channelSwitches: [], rewrites: [], obs: null, apps: null, voice: null, counts: {} };
+    const out = { automations: [], commands: [], readymade: [], timers: [], channelSwitches: [], rewrites: [], obs: null, apps: null, voice: null, counts: {} };
     const seen = new Set();
+    // Ready-made rows several import items point at (two bots' !lurk): the item whose reply the row has now, else the first.
+    const rmOwner = new Map();
+    for (const it of importItems) {
+        if (it.target_kind !== 'readymade_reply') continue;
+        for (const r of String(it.target_ref || '').split(',').filter(Boolean)) {
+            const m = r.match(/^rm:(\d+):([a-z0-9_]+)$/);
+            const row = m ? readymade.get(`${m[1]}:${m[2]}`) : null;
+            if (!row) continue;
+            const mine = it.data?.reply != null && String(row.custom_response ?? '').trim() === String(it.data.reply);
+            const cur = rmOwner.get(r);
+            const curMine = cur && cur.data?.reply != null && String(row.custom_response ?? '').trim() === String(cur.data.reply);
+            if (!cur || (mine && !curMine)) rmOwner.set(r, it);
+        }
+    }
     const ctx = { mediaNames, soundNames, obs, grantScopes };
     const OFF_WHY = (it) => `It was switched off in ${it.source === 'firebot' ? 'Firebot' : it.source === 'streamerbot' ? 'Streamer.bot' : 'the app it came from'}, so it stays off unless you tick it.`;
     const offThere = (it) => it?.data?.sourceOn === false;
@@ -214,6 +234,21 @@ export function buildPlan({ automations = [], importItems = [], notes = new Map(
                 out.commands.push({ key: `c:${c.id}`, id: c.id, channelId: c.channel_id != null ? Number(c.channel_id) : null, name: `!${c.command_name}`, platform: c.platform || null, source: it.source, enabled: !!c.is_enabled,
                     state: c.is_enabled ? 'already_on' : edited ? 'edited' : off ? 'source_off' : 'turn_on', reasons: off ? [OFF_WHY(it)] : [] });
             }
+        } else if (it.target_kind === 'readymade_reply') {
+            // An old bot's reply carried into a ready-made command (!lurk …): its row goes on like an imported channel command. A reply
+            // that is no longer the one the import left there (data.reply) was changed by the streamer since, so the row is left as it is.
+            // (A streamer switching it on and off again by hand with the same text is not seen: the switchover only turns on rows that
+            // were on in the old bot, and Undo restores what it changed.)
+            for (const r of refs) {
+                const m = r.match(/^rm:(\d+):([a-z0-9_]+)$/);
+                const row = m ? readymade.get(`${m[1]}:${m[2]}`) : null;
+                // One row is listed once, from the item whose reply the row still has (else the first that points at it).
+                if (!row || rmOwner.get(r) !== it) continue;
+                const edited = it.data?.reply == null || String(row.custom_response ?? '').trim() !== String(it.data.reply);
+                const off = !row.is_enabled && !edited && offThere(it);
+                out.readymade.push({ key: `r:${m[1]}:${m[2]}`, channelId: Number(m[1]), commandKey: m[2], name: `!${m[2]}`, readyMade: true, platform: row.platform || null, source: it.source,
+                    enabled: !!row.is_enabled, state: row.is_enabled ? 'already_on' : edited ? 'edited' : off ? 'source_off' : 'turn_on', reasons: off ? [OFF_WHY(it)] : [] });
+            }
         } else if (it.target_kind === 'channel_timer' || it.target_kind === 'bot_timer') {
             for (const r of refs) {
                 const t = timers.get(Number(r.replace(/^timer:/, '')));
@@ -232,7 +267,7 @@ export function buildPlan({ automations = [], importItems = [], notes = new Map(
 
     // The channel "Chat commands" master switch: off, imported commands stay silent (command-handler). One item per channel.
     const sw = new Map();
-    for (const c of out.commands) {
+    for (const c of [...out.commands, ...out.readymade]) {
         const ch = channels.get(c.channelId);
         if (!ch || ch.commandsOn || !['turn_on', 'source_off'].includes(c.state)) continue;
         const e = sw.get(ch.id) || { ch, keys: [], turnOn: false };
@@ -278,10 +313,10 @@ export function buildPlan({ automations = [], importItems = [], notes = new Map(
         obsSources: [...(obs.sources || [])].sort((x, y) => String(x).localeCompare(String(y))).slice(0, 300),
     };
     const count = (list) => list.reduce((m, x) => { m[x.state] = (m[x.state] || 0) + 1; return m; }, {});
-    out.counts = { automations: count(out.automations), commands: count(out.commands), timers: count(out.timers),
+    out.counts = { automations: count(out.automations), commands: count(out.commands), readymade: count(out.readymade), timers: count(out.timers),
         channelSwitches: count(out.channelSwitches), rewrites: out.rewrites.length, voice: voiceOn,
         songs: out.automations.filter((a) => a.songs && a.state === 'turn_on').length, obsChanges: out.obs.pairs.filter((p) => p.change !== 'none').length,
-        sourceOff: [...out.automations, ...out.commands, ...out.timers].filter((x) => x.state === 'source_off').length };
+        sourceOff: [...out.automations, ...out.commands, ...out.readymade, ...out.timers].filter((x) => x.state === 'source_off').length };
     return out;
 }
 
@@ -301,6 +336,7 @@ export function createSwitchover({ db, store, importStore, hub = null, media = n
     const CC = `\`${channelTables.commands || 'tokes_custom_commands'}\``;
     const TM = `\`${channelTables.timers || 'tokes_timers'}\``;
     const CH = `\`${channelTables.channels || 'tokes_channels'}\``;
+    const RM = `\`${channelTables.readymade || 'tokes_channel_commands'}\``;
     const q = async (sql, params = []) => (await db.query(sql, params))[0];
     const log = (lvl, m, meta) => { try { logger?.[lvl]?.(`[StreamBotSwitchover] ${m}`, meta); } catch { /* ignore */ } };
     const bust = (channelRowId) => { try { invalidateChannel?.(channelRowId); } catch { /* the chat bot cache is best effort */ } };
@@ -382,11 +418,20 @@ export function createSwitchover({ db, store, importStore, hub = null, media = n
             .map((c) => [Number(c.id), { ...c, id: Number(c.id), platform: chanPlat.get(Number(c.channel_id)) }]));
         const timers = new Map((await rowsByIds(TM, tmIds, 'id, channel_id, profile_id, name, message, is_enabled')).filter((t) => Number(t.profile_id) === Number(profileId) || chanPlat.has(Number(t.channel_id)))
             .map((t) => [Number(t.id), { ...t, id: Number(t.id) }]));
+        // Ready-made command rows an import carried a reply into (rm:<channel row>:<key>), on the profile's own channels only.
+        const readymade = new Map();
+        const rmRefs = [...new Set(importItems.filter((i) => i.target_kind === 'readymade_reply').flatMap((i) => String(i.target_ref || '').split(',')).filter((r) => /^rm:\d+:[a-z0-9_]+$/.test(r)))];
+        for (const r of rmRefs) {
+            const [, chId, key] = r.split(':');
+            if (!chanPlat.has(Number(chId))) continue;
+            const row = (await q(`SELECT channel_id, command_key, is_enabled, custom_response FROM ${RM} WHERE channel_id = ? AND command_key = ?`, [Number(chId), key]))[0];
+            if (row) readymade.set(`${Number(chId)}:${key}`, { ...row, is_enabled: Number(row.is_enabled), platform: chanPlat.get(Number(chId)) });
+        }
         const mediaNames = new Set((media ? await media.list(profileId).catch(() => []) : []).map((m) => String(m.name).toLowerCase()));
         const soundNames = new Set((sounds ? await sounds.list(profileId).catch(() => []) : []).map((s) => String(s.name).toLowerCase()));
         const grant = store.getTwitchGrant ? await store.getTwitchGrant(profileId).catch(() => null) : null;
         const grantScopes = grant && grant.status === 'active' ? new Set(grant.scopes || []) : null;
-        return { automations, importItems, commands, timers, mediaNames, soundNames, grantScopes, channels };
+        return { automations, importItems, commands, readymade, timers, mediaNames, soundNames, grantScopes, channels };
     }
 
     async function obsState(profileId) {
@@ -453,8 +498,8 @@ export function createSwitchover({ db, store, importStore, hub = null, media = n
         const plan = await preview(profileId);
         const ticked = new Set((Array.isArray(include) ? include : []).map(String));
         const on = (x) => x.state === 'turn_on' || ((x.state === 'attention' || x.state === 'source_off') && ticked.has(x.key));
-        const prev = { automations: [], commands: [], timers: [], channels: [], steps: [], voice: null, obs: [] };
-        const result = { automations: 0, commands: 0, timers: 0, channels: 0, steps: 0, stepsSkipped: null, voice: null, obs: null, apps: null, error: null };
+        const prev = { automations: [], commands: [], readymade: [], timers: [], channels: [], steps: [], voice: null, obs: [] };
+        const result = { automations: 0, commands: 0, readymade: 0, timers: 0, channels: 0, steps: 0, stepsSkipped: null, voice: null, obs: null, apps: null, error: null };
         const planJson = json({ counts: plan.counts, included: [...ticked].slice(0, 200), obs: !!obs, closeApps: !!closeApps, voiceThreshold: !!voiceThreshold });
         let id;
         try {
@@ -480,6 +525,14 @@ export function createSwitchover({ db, store, importStore, hub = null, media = n
                 await q(`UPDATE ${CC} SET is_enabled = 1 WHERE id = ?`, [c.id]);
                 result.commands++;
             }
+            // Ready-made commands that took an old bot's reply (!lurk …): the row goes on; Undo puts back the is_enabled it had.
+            const onReady = (plan.readymade || []).filter(on);
+            for (const r of onReady) {
+                prev.readymade.push({ channelId: r.channelId, key: r.commandKey, enabled: !!r.enabled });
+                await save();
+                await q(`UPDATE ${RM} SET is_enabled = 1 WHERE channel_id = ? AND command_key = ?`, [r.channelId, r.commandKey]);
+                result.readymade++;
+            }
             for (const t of plan.timers.filter(on)) {
                 prev.timers.push({ id: t.id, enabled: false });
                 await save();
@@ -487,7 +540,7 @@ export function createSwitchover({ db, store, importStore, hub = null, media = n
                 result.timers++;
             }
             // The channel's Chat commands switch: the same write as the Commands tab. The old value is kept for Undo.
-            const onKeys = new Set(onCommands.map((c) => c.key));
+            const onKeys = new Set([...onCommands, ...onReady].map((c) => c.key));
             for (const sw of plan.channelSwitches || []) {
                 if (!sw.commandKeys.some((k) => onKeys.has(k))) continue;
                 const row = (await q(`SELECT features_enabled FROM ${CH} WHERE id = ?`, [sw.channelId]))[0];
@@ -501,7 +554,7 @@ export function createSwitchover({ db, store, importStore, hub = null, media = n
                 result.channels++;
                 bust(sw.channelId);
             }
-            for (const c of onCommands) if (c.channelId != null) bust(c.channelId);
+            for (const c of [...onCommands, ...onReady]) if (c.channelId != null) bust(c.channelId);
             await save();
             if (result.automations) { try { hub?.notify?.(profileId, 'studio', { type: 'automations_changed' }); } catch { /* not attached */ } }
 
@@ -563,7 +616,7 @@ export function createSwitchover({ db, store, importStore, hub = null, media = n
             log('error', 'switchover stopped part way', { profileId, id, error: err?.message });
         }
         try { await save(status); } catch (err) { log('error', 'could not finish the switchover record', { error: err?.message }); }
-        log('info', 'switchover applied', { profileId, status, automations: result.automations, commands: result.commands, timers: result.timers, channels: result.channels, steps: result.steps, obs: prev.obs.length });
+        log('info', 'switchover applied', { profileId, status, automations: result.automations, commands: result.commands, readymade: result.readymade, timers: result.timers, channels: result.channels, steps: result.steps, obs: prev.obs.length });
         return { id, status, result, undoable: true };
     }
 
@@ -572,9 +625,14 @@ export function createSwitchover({ db, store, importStore, hub = null, media = n
         const row = (await q(`SELECT * FROM ${T('switchovers')} WHERE profile_id = ? AND status IN ('applying', 'applied', 'partial') ORDER BY id DESC LIMIT 1`, [profileId]))[0];
         if (!row) return { ok: false, error: 'There is no switchover to undo.' };
         const prev = parse(row.previous, {});
-        const out = { automations: 0, commands: 0, timers: 0, channels: 0, steps: 0, stepsSkipped: 0, voice: null, obs: null };
+        const out = { automations: 0, commands: 0, readymade: 0, timers: 0, channels: 0, steps: 0, stepsSkipped: 0, voice: null, obs: null };
         for (const a of prev.automations || []) if (await store.setAutomationEnabled(profileId, a.id, !!a.enabled)) out.automations++;
         for (const c of prev.commands || []) { await q(`UPDATE ${CC} SET is_enabled = ? WHERE id = ?`, [c.enabled ? 1 : 0, c.id]); out.commands++; }
+        for (const r of prev.readymade || []) {
+            await q(`UPDATE ${RM} SET is_enabled = ? WHERE channel_id = ? AND command_key = ?`, [r.enabled ? 1 : 0, r.channelId, r.key]);
+            out.readymade++;
+            bust(r.channelId);
+        }
         for (const t of prev.timers || []) { await q(`UPDATE ${TM} SET is_enabled = ? WHERE id = ?`, [t.enabled ? 1 : 0, t.id]); out.timers++; }
         // Chat commands switches: put the old value back, unless the streamer changed the switch since (then it is theirs).
         for (const c of prev.channels || []) {
@@ -597,7 +655,7 @@ export function createSwitchover({ db, store, importStore, hub = null, media = n
         }
         if (out.automations || out.steps) { try { hub?.notify?.(profileId, 'studio', { type: 'automations_changed' }); } catch { /* not attached */ } }
         // What is left to do (OBS, Studio voice) stays in the record if it cannot be done now, so pressing Undo again finishes it.
-        const left = { automations: [], commands: [], timers: [], channels: [], steps: [], voice: null, obs: [] };
+        const left = { automations: [], commands: [], readymade: [], timers: [], channels: [], steps: [], voice: null, obs: [] };
         let status = 'undone';
         let error = null;
         if ((prev.obs || []).length) {

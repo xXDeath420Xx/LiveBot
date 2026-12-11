@@ -1,6 +1,6 @@
 {
  "_about": "Guide screenshots from scripts/site-shots/run.mjs (invented demo server \"Maple Hollow\"; no real data). Regenerate with: node scripts/site-shots/run.mjs",
- "generated": "2026-11-20",
+ "generated": "2026-12-10",
  "images": [
   {
    "id": "getting-started-setup",
@@ -1005,6 +1005,21 @@
     "file": "task-lists-page.thumb.webp",
     "width": 480,
     "height": 360
+   }
+  },
+  {
+   "id": "translation-discord",
+   "file": "translation-discord.webp",
+   "alt": "Hazel Marsh writes in Spanish in #general and Wren Alder reacts with the British flag; the bot replies under it with the English translation and a small \"asked by Wren Alder\" line.",
+   "width": 1200,
+   "height": 490,
+   "guides": [
+    "translation"
+   ],
+   "thumb": {
+    "file": "translation-discord.thumb.webp",
+    "width": 480,
+    "height": 196
    }
   },
   {

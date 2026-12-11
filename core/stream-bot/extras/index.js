@@ -87,7 +87,7 @@ export async function attachExtras(box) {
     const publish = feed.publish.bind(feed);
     feed.publish = (profileId, ev) => {
         publish(profileId, ev);
-        if (ev?.type !== 'chat' || ev.test) return;
+        if (ev?.type !== 'chat' || ev.test || ev.metadata?.echo === true) return;   // sent by CertiFried (ingest.js)
         try { patterns.onChat(profileId, ev); } catch { /* best effort */ }
         games.onChat(profileId, ev).catch((err) => logger?.debug?.(`[StreamBotExtras] chat hook: ${err?.message}`));
     };

@@ -1,16 +1,16 @@
-<%# The chat commands of one Community group. Locals: commands [{ name, command, id, enabled }], group, title, desc (optional). The button runs in /js/stream-bot-community.js. %>
+<%# The chat commands of one Community group. Locals: commands [{ name, command, id, enabled }], group, title, desc (optional). The "Add" button runs in /js/stream-bot-community.js (or stream-bot-extras.js on More); the on/off switches and "Turn all on / off" run in /js/stream-bot-command-toggles.js (POST /stream/bot/api/automations/:id/toggle). %>
 <% const _made = commands.filter((c) => c.id).length; const _gid = 'sbc-cmd-' + group; %>
-<section class="cf-section" aria-labelledby="<%= _gid %>-title">
+<section class="cf-section" aria-labelledby="<%= _gid %>-title" data-cmd-group="<%= group %>">
     <header class="cf-section-head"><div><h2 class="cf-section-title" id="<%= _gid %>-title"><%= title %></h2>
-        <p class="cf-section-desc"><%= typeof desc !== 'undefined' && desc ? desc : 'Each command is an automation you can switch on, rename or give a different cooldown on Automations. They are added switched off.' %></p></div>
-        <div class="cf-section-actions"><% if (_made < commands.length) { %><button type="button" class="btn btn-primary btn-sm" data-add-commands="<%= group %>"><%= _made ? 'Add the missing commands' : 'Add the chat commands' %></button><% } %></div></header>
+        <p class="cf-section-desc"><%= typeof desc !== 'undefined' && desc ? desc : 'Each command is an automation. They are added switched off: switch them on here, or rename one or give it a different cooldown on Automations.' %></p></div>
+        <div class="cf-section-actions"><% if (_made) { %><button type="button" class="btn btn-secondary btn-sm" data-cmd-all="on" data-group="<%= group %>">Turn all on</button><button type="button" class="btn btn-secondary btn-sm" data-cmd-all="off" data-group="<%= group %>">Turn all off</button><% } %><% if (_made < commands.length) { %><button type="button" class="btn btn-primary btn-sm" data-add-commands="<%= group %>"><%= _made ? 'Add the missing commands' : 'Add the chat commands' %></button><% } %></div></header>
     <div class="cf-rows">
         <div class="cf-table-wrap">
             <table class="cf-table cf-table--stack">
-                <thead><tr><th scope="col">Command</th><th scope="col">Automation</th><th scope="col">State</th></tr></thead>
+                <thead><tr><th scope="col">Command</th><th scope="col">Automation</th><th scope="col">On</th></tr></thead>
                 <tbody>
                     <% commands.forEach((c) => { %>
-                    <tr><td><code><%= c.command %></code></td><td><% if (c.id) { %><a href="/stream/bot/automations/<%= c.id %>"><%= c.name %></a><% } else { %><span class="cf-cell-muted">Not added</span><% } %></td><td><%= c.id ? (c.enabled ? 'On' : 'Off') : '' %></td></tr>
+                    <tr><td><code><%= c.command %></code></td><td><% if (c.id) { %><a href="/stream/bot/automations/<%= c.id %>"><%= c.name %></a><% } else { %><span class="cf-cell-muted">Not added</span><% } %></td><td><% if (c.id) { %><input type="checkbox" class="cf-switch" role="switch" id="<%= _gid %>-on-<%= c.id %>" data-cmd-toggle="<%= c.id %>" aria-label="<%= c.command %> on"<% if (c.enabled) { %> checked<% } %>><% } %></td></tr>
                     <% }) %>
                 </tbody>
             </table>
@@ -18,3 +18,4 @@
         <p class="cf-status-line" data-commands-status="<%= group %>" role="status" aria-live="polite"></p>
     </div>
 </section>
+<script src="/js/stream-bot-command-toggles.js" defer></script>

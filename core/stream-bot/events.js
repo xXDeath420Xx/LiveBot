@@ -268,7 +268,10 @@ export function normaliseTwitch(subType, e, specKey = subType) {
             return make('twitch', 'chat', { ...base, channelId: bid,
                 user: user(e.chatter_user_id, e.chatter_user_login, e.chatter_user_name, twitchRoles(e.badges)),
                 message: e.message?.text ?? '', dedupeKey: e.message_id ? `tw:chat:${e.message_id}` : null,
-                metadata: { messageId: str(e.message_id, 64), bits: num(e.cheer?.bits), rewardId: reward, reply: !!e.reply, color: str(e.color, 10) } });
+                metadata: { messageId: str(e.message_id, 64), bits: num(e.cheer?.bits), rewardId: reward, reply: !!e.reply, color: str(e.color, 10),
+                    // Twitch shared chat: a copy of a line from another channel of the session (the echo guard checks both ids)
+                    ...(e.source_message_id ? { sourceMessageId: str(e.source_message_id, 64) } : {}),
+                    ...(e.source_broadcaster_user_id ? { sourceChannelId: str(e.source_broadcaster_user_id, 32) } : {}) } });
         }
         case 'channel.chat.notification': {
             // Only the notices with no subscription of their own: watch streaks and charity donations. Subs, resubs, gifts and

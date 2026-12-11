@@ -392,24 +392,43 @@ export function announceColor(c) {
     return ['primary', 'blue', 'green', 'orange', 'purple'].includes(k) ? k : 'primary';
 }
 
-/** Roles from a command's restriction data → { roles, notes, gaps }. */
+/** Who a Firebot restriction other than a plain roles list limits a command to, in words (restrictedTo). */
+function restrictionLabel(r) {
+    const t = String(r?.type || '');
+    if (t === 'firebot:permissions') return 'named viewers';
+    if (/follow/i.test(t)) return 'followers';
+    if (/view.?time|watch.?time/i.test(t)) return 'viewers with enough watch time';
+    if (/currency/i.test(t)) return 'viewers with enough points';
+    if (/rank/i.test(t)) return 'viewers of some ranks';
+    if (/chat|message/i.test(t)) return 'viewers who chatted enough';
+    return 'a Firebot restriction';
+}
+
+/**
+ * Roles from a command's restriction data → { roles, notes, gaps, restrictedTo }. restrictedTo says who else it was limited to that
+ * has no role here: every restriction other than a roles list (a named viewer, followers, watch time, chat count, rank, currency …)
+ * and custom roles. A roles list that includes everyone limits nothing. The import must not open such a command to everyone (mapper.js).
+ */
 function restrictionRoles(data) {
     const roles = new Set();
     const notes = [];
     const gaps = [];
+    const restrictedTo = new Set();
     for (const r of list(data?.restrictions)) {
         if (r.type === 'firebot:permissions' && r.mode === 'roles') {
+            if (list(r.roleIds).some((id) => String(id).toLowerCase() === 'everyone')) continue;
             for (const id of list(r.roleIds)) {
                 const role = ROLE[String(id).toLowerCase()];
                 if (role) roles.add(role);
-                else notes.push(`The custom role "${str(id, 40)}" was left out of the permissions`);
+                else { notes.push(`The custom role "${str(id, 40)}" was left out of the permissions`); restrictedTo.add('a custom role'); }
             }
         } else if (r.type) {
             notes.push(`The ${String(r.type).replace(/^firebot:/, '')} restriction was not kept`);
             if (/currency/.test(r.type)) gaps.push({ gap: 'currency.cost', detail: `Firebot restriction ${r.type}` });
+            restrictedTo.add(restrictionLabel(r));
         }
     }
-    return { roles: [...roles], notes, gaps };
+    return { roles: [...roles], notes, gaps, restrictedTo: [...restrictedTo] };
 }
 
 // ── the parser ──────────────────────────────────────────────────────────────────────────────
@@ -482,6 +501,7 @@ export function parseFirebot({ files = null, setup = null, quotes = null, wantVi
             regex: !!c.triggerIsRegex, anywhere: !!c.scanWholeMessage, enabled: c.active !== false,
             cooldown: { global: num(c.cooldown?.global, 0), user: num(c.cooldown?.user, 0) }, roles: r.roles,
             actions: conv.actions, gaps, notes: [...conv.notes, ...r.notes], vars: [...new Set(conv.vars)], uses: num(c.count, 0) || null,
+            ...(r.restrictedTo.length ? { restricted: true, restrictedTo: r.restrictedTo.join(' and ') } : {}),
         });
         bundle.media.push(...conv.media.map((m) => ({ ...m, usedBy: c.trigger })));
     }

@@ -104,8 +104,87 @@
         }
         ch.defaults.forEach(function (c) { box.appendChild(cmdRow(c, ch)); });
         starterButton(ch);
+        loadRewards(ch);
         showGrant('swc-grant', ch.platform === 'twitch' ? [grantLine(data.followGrant, '!followage'), grantLine(data.titleGrant, 'Changing the title or category with !title and !game')] : [], (data.followGrant || {}).reconnectHref);
     }
+
+    // ── reward commands (Twitch) ──
+    var rwChannel = null;
+    function rwUrl(ch, rewardId) {
+        return '/stream/bot/api/basics/reward-commands/' + ch.platform + '/' + ch.channelId + (rewardId ? '/' + encodeURIComponent(rewardId) : '');
+    }
+    function rwStatusText(e, prefix) {
+        if (e.status === 'ok') return 'Answers to ' + prefix + e.name + '.';
+        if (e.status === 'off') return 'Off for this reward.';
+        if (e.status === 'empty') return 'Its name has no letters or digits, so it has no command yet. Type a name to make one.';
+        if (e.status === 'taken') return prefix + e.name + ' is taken by ' + (e.takenBy || 'another command') + '. Type another name.';
+        return '';
+    }
+    function rwRow(e, ch, v) {
+        var r = S.el('div', 'cf-row swb-cmd');
+        var head = S.el('div', 'cf-row-text');
+        head.appendChild(S.el('p', 'cf-row-label', e.title || e.id));
+        var desc = S.el('p', 'cf-row-desc', rwStatusText(e, v.prefix));
+        head.appendChild(desc);
+        r.appendChild(head);
+        var ctl = S.el('div', 'cf-row-control');
+        var name = S.el('input'); name.type = 'text'; name.maxLength = 25; name.spellcheck = false; name.autocomplete = 'off';
+        name.value = e.custom ? e.name : ''; name.placeholder = e.derived || 'name'; name.id = 'swc-rw-name-' + e.id;
+        name.setAttribute('aria-label', 'Command name for ' + (e.title || 'this reward') + ' (empty uses ' + (e.derived ? v.prefix + e.derived : 'none') + ')');
+        var on = S.el('input', 'cf-switch'); on.type = 'checkbox'; on.setAttribute('role', 'switch'); on.checked = !!e.enabled; on.id = 'swc-rw-en-' + e.id;
+        on.setAttribute('aria-label', 'Command for ' + (e.title || 'this reward') + ' on');
+        var save = S.el('button', 'btn btn-secondary btn-sm', 'Save'); save.type = 'button';
+        ctl.appendChild(name); ctl.appendChild(on); ctl.appendChild(save);
+        r.appendChild(ctl);
+        function put() {
+            S.status('swc-rw-status', 'Saving…');
+            S.call('PUT', rwUrl(ch, e.id), { enabled: on.checked, name: name.value.trim() }).then(function (res) {
+                if (!res.ok) { S.status('swc-rw-status', S.errorOf(res, 'Not saved.'), 'bad'); return; }
+                S.status('swc-rw-status', res.data.message || 'Saved.', 'ok');
+                drawRewards(ch, res.data);
+            });
+        }
+        save.addEventListener('click', put);
+        on.addEventListener('change', put);
+        return r;
+    }
+    function drawRewards(ch, v) {
+        if (rwChannel !== ch.platform + ':' + ch.channelId) return;   // the channel changed meanwhile
+        var list = document.getElementById('swc-rw-list');
+        var note = document.getElementById('swc-rw-note');
+        list.textContent = '';
+        document.getElementById('swc-rw-on').checked = !!v.on;
+        var lines = [];
+        if (v.on && !v.commandsOn) lines.push('Chat commands are switched off for this channel, so these stay quiet until you switch them on ("Add the starter set" above does it).');
+        if (v.notice) lines.push(v.notice);
+        if (v.source === 'saved') lines.push('This list is from the rewards CertiFried has seen so far, so some may be missing.');
+        note.textContent = lines.join(' ');
+        note.hidden = !lines.length;
+        if (!v.rewards.length) { S.state(list, 'No channel point rewards found.', 'Make one in your Twitch creator dashboard, then reload this page.'); return; }
+        v.rewards.forEach(function (e) { list.appendChild(rwRow(e, ch, v)); });
+    }
+    function loadRewards(ch) {
+        var sec = document.getElementById('swc-rw');
+        rwChannel = ch.platform + ':' + ch.channelId;
+        sec.hidden = ch.platform !== 'twitch';
+        if (sec.hidden) return;
+        var list = document.getElementById('swc-rw-list');
+        S.state(list, 'Loading your rewards…');
+        S.call('GET', rwUrl(ch)).then(function (r) {
+            if (!r.ok) { S.state(list, 'Your rewards could not be loaded.', S.errorOf(r, 'Try again in a minute.')); return; }
+            drawRewards(ch, r.data);
+        });
+    }
+    document.getElementById('swc-rw-on').addEventListener('change', function (ev) {
+        var ch = data && data.channels.find(function (c) { return c.platform + ':' + c.channelId === current; });
+        if (!ch) return;
+        S.status('swc-rw-status', 'Saving…');
+        S.call('PUT', rwUrl(ch), { on: ev.target.checked }).then(function (r) {
+            if (!r.ok) { ev.target.checked = !ev.target.checked; S.status('swc-rw-status', S.errorOf(r, 'Not saved.'), 'bad'); return; }
+            S.status('swc-rw-status', r.data.message || 'Saved.', 'ok');
+            drawRewards(ch, r.data);
+        });
+    });
 
     function fillPage(pp) {
         document.getElementById('swc-public').checked = !!pp.public;
@@ -162,9 +241,9 @@
     // ── own bot accounts ──
     var BOT_MSG = {
         twitch_bot: 'Your Twitch bot account is linked.', kick_bot: 'Your Kick bot account is linked.',
+        twitch_self: 'Your channel\'s Twitch account is linked. Replies in your Twitch chat now come from you.',
+        kick_bot_is_channel: 'That was your channel\'s own Kick account. Linking your own Kick account is coming later; on Twitch you can link your own account. To use a bot on Kick, sign in as a second Kick account.',
         twitch_bot_declined: 'The Twitch sign-in was cancelled.', kick_bot_declined: 'The Kick sign-in was cancelled.',
-        twitch_bot_is_channel: 'That was your channel\'s own Twitch account. Sign in as the bot account instead.',
-        kick_bot_is_channel: 'That was your channel\'s own Kick account. Sign in as the bot account instead.',
         twitch_bot_failed: 'Twitch did not finish the sign-in. Try again.', kick_bot_failed: 'Kick did not finish the sign-in. Try again.',
         kick_not_configured: 'Kick sign-in is not set up on this server.', twitch_scopes: 'Twitch handed back permissions CertiFried never asks for, so nothing was saved.',
     };
@@ -179,7 +258,13 @@
         var desc;
         if (!b) desc = 'Not linked: CertiFried\'s bot posts in your chat.';
         else if (b.status === 'needs_reauth') desc = 'Linked as ' + b.login + ', but it stopped working: ' + (b.error || 'sign in again') + '. CertiFried\'s bot posts until you link it again.';
-        else desc = 'Posting as ' + b.login + (b.error ? '. The last message went out as CertiFried\'s bot instead: ' + b.error : '.');
+        else if (b.refused === 'kick_bot_is_channel') desc = 'This is your Kick channel\'s own account; linking it is coming later. Remove it and link a separate bot account. Until then CertiFried\'s bot posts in your Kick chat.';
+        else if (b.shared) desc = 'Linked as ' + b.login + ', your channel\'s own account. Another CertiFried channel also uses this account as its bot, so CertiFried ignores everything it types, including your own commands. Link a separate bot account instead, or ask the other channel to remove it.';
+        else {
+            desc = b.self ? 'Posting as you (' + b.login + ') in your own chat, with no bot badge' : 'Posting as ' + b.login;
+            if (b.self && b.otherChannels && b.otherChannels.length) desc += '. In ' + b.otherChannels.join(', ') + ' it posts as ' + b.login + ', not as that channel';
+            desc += b.error ? '. The last message went out as CertiFried\'s bot instead: ' + b.error : '.';
+        }
         t.appendChild(S.el('p', 'cf-row-desc', desc));
         r.appendChild(t);
         var c = S.el('div', 'cf-row-control');
@@ -202,7 +287,7 @@
         if (v.unavailable) { S.state(box, 'Own bot accounts start after the next CertiFried update.'); return; }
         box.appendChild(botRow('twitch', v.twitch, signIn.twitch));
         box.appendChild(botRow('kick', v.kick, signIn.kick));
-        if (v.twitch && grant && !grant.ok) box.appendChild(S.el('p', 'swb-note', 'Without the bot badge permission on your own Twitch grant, your bot account must be a moderator in your channel to post reliably. ' + (grant.message || '')));
+        if (v.twitch && !v.twitch.self && grant && !grant.ok) box.appendChild(S.el('p', 'swb-note', 'Without the bot badge permission on your own Twitch grant, your bot account must be a moderator in your channel to post reliably. ' + (grant.message || '')));
     }
     S.call('GET', '/stream/bot/api/basics/bots').then(function (r) {
         if (!r.ok) { S.state(document.getElementById('swc-bots'), 'Your bot accounts could not be loaded.', S.errorOf(r, 'Try again in a minute.')); return; }

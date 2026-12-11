@@ -12,7 +12,9 @@
  * has edited since it was imported is brought up to the current mapping ("updated"); one whose target was deleted is
  * created again, and items an earlier mapper could not handle are created once it can. Counters are never overwritten; viewer records
  * keep what an import added apart (core/stream-bot/viewers/store.js importRows), so importing again replaces it instead of adding it twice. Channel commands that already exist under the
- * same name (made by hand) are not touched.
+ * same name (made by hand) are not touched. A reply carried into a ready-made command (readymade_reply, target_ref
+ * rm:<tokes_channels.id>:<key>, comma-separated per channel; data { key, reply, enabled, everRefs }) never replaces a reply the
+ * streamer set and never refills one they cleared. The import never deletes anything for it.
  *
  * Removed by the owner (2026-11-20): an item recorded with target_kind 'dismissed' (dismissItem()) is never imported again, and
  * each item keeps `sourceOn` in its data (whether it was on in Firebot / Streamer.bot) for the switchover.
@@ -30,6 +32,7 @@ import { createViewerStore } from '../viewers/store.js';
 import { withDefaults as viewerSettings } from '../viewers/settings.js';
 import { createCommunityStore } from '../community/store.js';
 import { createGroupStore } from '../wave4/groups.js';
+import { validateCommandResponse } from '../../../utils/input-validation.js';
 
 /** What an automation does (name, trigger, conditions, steps): compared to tell an untouched import from an edited one. */
 export function automationHash(a) {
@@ -49,6 +52,7 @@ export function createImportStore({ db, prefix = 'stream_bot_', channelTables = 
     const CC = `\`${channelTables.commands || 'tokes_custom_commands'}\``;
     const TM = `\`${channelTables.timers || 'tokes_timers'}\``;
     const CH = `\`${channelTables.channels || 'tokes_channels'}\``;
+    const RM = `\`${channelTables.readymade || 'tokes_channel_commands'}\``;
     const q = async (sql, params = []) => (await db.query(sql, params))[0];
     return {
         prefix,
@@ -85,10 +89,14 @@ export function createImportStore({ db, prefix = 'stream_bot_', channelTables = 
         },
         /** The owner removed what this item became: record it so a re-import never brings it back. */
         async dismissItem(profileId, { source, kind, sourceId, name, reason = '' }) {
+            // Rows a ready-made reply import ever filled stay known (data.everRefs), so a cleared reply is never refilled later.
+            const old = (await q(`SELECT data FROM ${T('import_items')} WHERE profile_id = ? AND source = ? AND kind = ? AND source_id = ?`, [profileId, source, kind, String(sourceId).slice(0, 191)]))[0];
+            const everRefs = parse(old?.data, null)?.everRefs;
             await q(`INSERT INTO ${T('import_items')} (profile_id, import_id, source, kind, source_id, name, status, target_kind, target_ref, data)
                      VALUES (?, NULL, ?, ?, ?, ?, 'skipped', 'dismissed', NULL, ?)
                      ON DUPLICATE KEY UPDATE status = 'skipped', target_kind = 'dismissed', target_ref = NULL, data = VALUES(data)`,
-                [profileId, source, kind, String(sourceId).slice(0, 191), String(name || '').slice(0, 150), json({ dismissedAt: new Date().toISOString(), reason: String(reason).slice(0, 300) })]);
+                [profileId, source, kind, String(sourceId).slice(0, 191), String(name || '').slice(0, 150), json({ dismissedAt: new Date().toISOString(), reason: String(reason).slice(0, 300),
+                    ...(Array.isArray(everRefs) && everRefs.length ? { everRefs } : {}) })]);
         },
         async setItemData(profileId, id, data) {
             await q(`UPDATE ${T('import_items')} SET data = ? WHERE profile_id = ? AND id = ?`, [json(data), profileId, id]);
@@ -107,6 +115,22 @@ export function createImportStore({ db, prefix = 'stream_bot_', channelTables = 
                 if (r) out.push({ id: Number(r.id), platform: r.platform, channelId: String(r.channel_id), name: r.channel_name });
             }
             return out;
+        },
+        /** A ready-made command's per-channel row (tokes_channel_commands; channel_id = tokes_channels.id). */
+        async getReadymade(channelId, key) {
+            return (await q(`SELECT channel_id, command_key, is_enabled, custom_response FROM ${RM} WHERE channel_id = ? AND command_key = ?`, [channelId, key]))[0] || null;
+        },
+        /** A new row, switched off, with the imported reply. custom_aliases stays NULL so the command keeps its default aliases (as "Add the starter set"). */
+        async insertReadymade({ channelId, key, response }) {
+            await q(`INSERT INTO ${RM} (channel_id, command_key, is_enabled, custom_response) VALUES (?, ?, 0, ?)`, [channelId, key, response]);
+        },
+        /** Fill an existing row's empty reply; whether it is on is not changed, and a reply set meanwhile is never overwritten. */
+        async setReadymadeResponse(channelId, key, response) {
+            await q(`UPDATE ${RM} SET custom_response = ? WHERE channel_id = ? AND command_key = ? AND (custom_response IS NULL OR TRIM(custom_response) = '')`, [response, channelId, key]);
+        },
+        /** Replace a reply an earlier run of the same import item wrote, only while it is still that text. */
+        async replaceReadymadeResponse(channelId, key, from, response) {
+            await q(`UPDATE ${RM} SET custom_response = ? WHERE channel_id = ? AND command_key = ? AND TRIM(custom_response) = ?`, [response, channelId, key, from]);
         },
         async channelCommandExists(id) { return (await q(`SELECT 1 FROM ${CC} WHERE id = ?`, [id])).length > 0; },
         async getChannelCommand(id) { return (await q(`SELECT id, is_enabled, use_count, created_by FROM ${CC} WHERE id = ?`, [id]))[0] || null; },
@@ -289,7 +313,16 @@ export async function applyPlan({ store, importStore, profileId, plan, categorie
     const keyOf = (it) => `${it.source}|${it.kind}|${it.sourceId}`;
     // Automations imported earlier, so "run another automation" steps resolve even when this run imports only some
     // categories (e.g. --only automations, whose steps point at command automations).
+    // Ready-made replies already imported, by row ref (rm:<channel row>:<key>): a reply another import item wrote is not replaced.
+    // everRefs: every row any import item ever put a reply in (kept through re-imports and dismissals): an empty one was cleared.
+    const rmReplies = new Map();
+    const everFilled = new Set();
+    const noteReply = (ref, who) => rmReplies.set(ref, [...(rmReplies.get(ref) || []).filter((o) => o.key !== who.key), who]);
     for (const row of await importStore.listItems(profileId)) {
+        for (const ref of Array.isArray(row.data?.everRefs) ? row.data.everRefs : []) everFilled.add(String(ref));
+        if (row.target_kind === 'readymade_reply' && row.data?.reply) {
+            for (const ref of String(row.target_ref || '').split(',').filter((r) => r.startsWith('rm:'))) noteReply(ref, { key: `${row.source}|${row.kind}|${row.source_id}`, source: row.source, reply: row.data.reply });
+        }
         if (row.target_kind !== 'automation') continue;
         const id = Number(String(row.target_ref || '').split(':')[1]);
         if (id && await store.getAutomation(profileId, id)) created.set(`${row.source}|${row.kind}|${row.source_id}`, id);
@@ -400,6 +433,72 @@ export async function applyPlan({ store, importStore, profileId, plan, categorie
                     if (!ids.length) { record(it, 'skipped', `A command with this name already exists (${clashes.join(', ')}); it was left as it is`); break; }
                     await importStore.upsertItem(profileId, { importId, source: it.source, kind: it.kind, sourceId: it.sourceId, name: it.name, status: it.status, targetKind: 'channel_command', targetRef: ids.map((x) => `cc:${x}`).join(',') });
                     record(it, 'created', clashes.length ? `Created, switched off; already there and left alone: ${clashes.join(', ')}` : 'Created, switched off', linksFor(t.channels, pageFor));
+                    break;
+                }
+                case 'readymade_reply': {
+                    // The reply of an old bot's !lurk into CertiFried's ready-made command, per channel: a new row arrives off; an
+                    // existing row with no reply gets it (on or off as it was); a reply this import item wrote earlier follows the new
+                    // one; a reply the streamer set, one another import set, or one the streamer cleared is left as it is. Nothing is
+                    // ever deleted.
+                    const v = validateCommandResponse(String(t.response ?? ''));
+                    if (!v.valid) { record(it, 'skipped', `Its reply could not be saved: ${v.error}`); break; }
+                    const reply = v.value;
+                    // Imported earlier as a channel command or an automation (before the ready-made one took it): left as it is, and
+                    // the streamer decides. The import never deletes anything.
+                    if (prev?.target_kind === 'channel_command') {
+                        record(it, 'already', `Already imported as a channel command (!${t.key}). To use CertiFried's ready-made !${t.key} instead, delete that command on your Commands page and import again.`, linksFor(t.channels, pageFor));
+                        break;
+                    }
+                    if (prev?.target_kind === 'automation') {
+                        const id = Number(String(prev.target_ref || '').split(':')[1]) || null;
+                        record(it, 'already', `Already imported as an automation (!${t.key}). To use CertiFried's ready-made !${t.key} instead, delete that automation and import again.`,
+                            id ? [{ label: 'Open', href: `/stream/bot/automations/${id}` }] : []);
+                        break;
+                    }
+                    const mine = prev?.target_kind === 'readymade_reply';
+                    const prevReply = mine ? prev.data?.reply ?? null : null;
+                    const prevEnabled = (mine && prev.data?.enabled) || {};
+                    const me = `${it.source}|${it.kind}|${it.sourceId}`;
+                    const where = (ch) => `!${t.key} on ${ch.platform === 'kick' ? 'Kick' : 'Twitch'}`;
+                    const refs = [];
+                    const enabled = {};
+                    const own = [], cleared = [], earlier = [];
+                    let made = 0, filled = 0, replaced = 0;
+                    for (const ch of t.channels) {
+                        const ref = `rm:${ch.id}:${t.key}`;
+                        const row = await importStore.getReadymade(ch.id, t.key);
+                        if (!row) { await importStore.insertReadymade({ channelId: ch.id, key: t.key, response: reply }); made++; enabled[ref] = 0; refs.push(ref); continue; }
+                        const cur = String(row.custom_response ?? '').trim();
+                        // An import put a reply here before and the row has none now: the streamer cleared it to use CertiFried's own reply.
+                        if (!cur && (everFilled.has(ref) || rmReplies.has(ref))) { cleared.push(where(ch)); continue; }
+                        if (!cur) { await importStore.setReadymadeResponse(ch.id, t.key, reply); filled++; }
+                        else if (cur === reply) { /* already this reply */ }
+                        else if (prevReply != null && cur === prevReply) { await importStore.replaceReadymadeResponse(ch.id, t.key, cur, reply); replaced++; }
+                        else {
+                            const other = (rmReplies.get(ref) || []).find((o) => o.key !== me && o.reply === cur);
+                            if (other) earlier.push(`An earlier import (${SOURCE_LABEL[other.source] || other.source}) set ${where(ch)}; left as it is`);
+                            else own.push(where(ch));
+                            continue;
+                        }
+                        // The on/off state the import left the row in (it never changes it on an existing row).
+                        enabled[ref] = Object.hasOwn(prevEnabled, ref) ? prevEnabled[ref] : Number(row.is_enabled) ? 1 : 0;
+                        refs.push(ref);
+                    }
+                    const notes = [];
+                    if (cleared.length) notes.push(`You cleared the reply of ${cleared.join(', ')} to use CertiFried's own reply, so it was left as it is`);
+                    notes.push(...earlier);
+                    if (own.length) notes.push(`You set your own reply for ${own.join(', ')}, so it was left as it is`);
+                    if (!refs.length) { record(it, 'already', notes.join('. ') || 'Already imported', linksFor(t.channels, pageFor)); break; }
+                    const everRefs = [...new Set([...((mine && Array.isArray(prev.data?.everRefs)) ? prev.data.everRefs : []), ...refs])];
+                    await importStore.upsertItem(profileId, { importId, source: it.source, kind: it.kind, sourceId: it.sourceId, name: it.name, status: it.status,
+                        targetKind: 'readymade_reply', targetRef: refs.join(','), data: { key: t.key, reply, enabled, everRefs } });
+                    for (const ref of refs) { noteReply(ref, { key: me, source: it.source, reply }); everFilled.add(ref); }
+                    const parts = [];
+                    if (made) parts.push(`Its reply went into CertiFried's ready-made !${t.key}, switched off`);
+                    if (filled) parts.push(`Its reply went into CertiFried's ready-made !${t.key}${made ? ' where it had no reply' : ''}; whether that is on was not changed`);
+                    if (replaced) parts.push(`The reply an earlier import of it put in CertiFried's ready-made !${t.key} was updated to this one`);
+                    if (!parts.length) parts.push('Already imported');
+                    record(it, made ? 'created' : filled || replaced ? 'updated' : 'already', [...parts, ...notes].join('. '), linksFor(t.channels, pageFor));
                     break;
                 }
                 case 'channel_timer': {
@@ -528,9 +627,10 @@ export async function applyPlan({ store, importStore, profileId, plan, categorie
                 default: record(it, 'skipped', 'Nothing to write');
             }
             // Whether it was on in Firebot / Streamer.bot: the switchover turns on only what was on there.
-            if (typeof it.sourceOn === 'boolean' && ['automation', 'channel_command', 'bot_timer', 'channel_timer'].includes(t.system)) {
+            if (typeof it.sourceOn === 'boolean' && ['automation', 'channel_command', 'readymade_reply', 'bot_timer', 'channel_timer'].includes(t.system)) {
                 const row = await importStore.getItem(profileId, it.source, it.kind, it.sourceId);
-                if (row && row.target_kind !== 'dismissed' && row.data?.sourceOn !== it.sourceOn) await importStore.setItemData(profileId, row.id, { ...(row.data || {}), sourceOn: it.sourceOn });
+                // (A ready-made reply leaves an earlier channel command or automation item of the same command as it was.)
+                if (row && row.target_kind !== 'dismissed' && (t.system !== 'readymade_reply' || row.target_kind === 'readymade_reply') && row.data?.sourceOn !== it.sourceOn) await importStore.setItemData(profileId, row.id, { ...(row.data || {}), sourceOn: it.sourceOn });
             }
         } catch (err) {
             record(it, 'failed', String(err?.message || err).slice(0, 200));

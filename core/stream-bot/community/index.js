@@ -16,6 +16,7 @@
  *     features only register with the engine's hooks and read box.viewers (points) and box.music (the VOD-safe audio path).
  *     panel: the self-updating Discord line-up panels (migration 530); every stored line-up change schedules an edit, and
  *     startStreamBot() calls panel.start() (the minute check). Nothing is posted until a streamer adds a panel.
+ *     lineup-discord.js: members join from the panel's channel (!join) and its buttons, in the bot processes.
  */
 import { createCommunityStore } from './store.js';
 import { createQuotes } from './quotes.js';
@@ -23,6 +24,7 @@ import { createGames } from './games.js';
 import { createShop } from './shop.js';
 import { createMediaShare } from './media.js';
 import { createLineupPanel, createPanelStore, liveOfChannels } from './lineup-panel.js';
+import { servePanelSchedules } from './lineup-discord.js';
 import { registerCommunity, setVoiceOptions } from './register.js';
 import { ttsVoices, speechSynthesizer } from './speech.js';
 
@@ -50,6 +52,8 @@ export async function attachCommunity(box) {
         profileOf: (pid) => store.getProfile(pid),
         logger,
     });
+    // Line-up changes made from Discord (lineup-discord.js, in the bot processes) schedule this panel's edit through the cache bus.
+    servePanelSchedules(panel);
     const ref = { current: { quotes, games, shop, media } };
     const reg = registerCommunity({ ref, actions, events, render });
     // The voice picker of "Speak text on stream": the English voices on this server, without anyone's custom voice.

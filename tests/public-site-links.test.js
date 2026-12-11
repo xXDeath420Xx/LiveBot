@@ -141,6 +141,7 @@ const PAGES = [
     ['/appeal', 'appeal-tailwind', { user: null }],
     ['/cards', 'cards-landing', { user: null }],
     ['/stream-team', 'stream-team-tailwind', { user: null }],
+    ['/apply/crispys-crew', 'team-apply-tailwind', { user: null, slug: 'crispys-crew', pageTitle: 'Team application', guildName: 'A Server' }],
     ['/docs/rpg', 'docs-rpg', { user: null }],
     ['/tools/jwt', 'tools-jwt', { user: null }],
     ['/lb/' + guild.id, 'public-leaderboard', { user: null, guild, users: [{ rank: 1, userId: '1', displayName: 'A', username: 'a', avatarURL: 'https://cdn.discordapp.com/embed/avatars/0.png', level: 2, xp: 10, xpForNext: 100, xpProgress: 10, totalXP: 110 }], pagination: { page: 1, totalPages: 2, total: 30, limit: 25 }, error: null }],

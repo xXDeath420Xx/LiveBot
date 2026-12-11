@@ -21,8 +21,10 @@
  *     owner (only its name is refreshed). A row made here that was switched off (pauseProvisionedChatChannel: the channel was
  *     unlinked, the only thing that switches these rows off) is switched back on, with its commands as they were; any other
  *     switched-off row stays off, unless the caller passes reEnable: true because the channel was on this profile's list of
- *     unlinked channels (core/stream-bot/unlinked-chat-channels.js; the row's connection may have gained a token since). Then the running chat bot (globalThis.certiFriedBot, same process as the dashboard; `bot` in
- *     tests) is asked to join; the join is not awaited. Never throws: errors are logged and { ok: false } returned.
+ *     unlinked channels (core/stream-bot/unlinked-chat-channels.js; the row's connection may have gained a token since). Then the running chat bot (globalThis.certiFriedBot; `bot` in tests) is asked to join, best effort and
+ *     not awaited: that only works when this code runs in the bot process. The dashboard is a separate process with no chat bot,
+ *     so the bot's own 60-second sync of tokes_channels (TwitchBot.syncChannels) makes the join (and the leave below) take
+ *     effect from any process. Never throws: errors are logged and { ok: false } returned.
  *
  *   pauseProvisionedChatChannel(db, { platform, channelId }, { bot, log }) → { paused }
  *     When the channel is unlinked from the stream bot (dashboard/routes/stream-bot.js): a row made above is switched off

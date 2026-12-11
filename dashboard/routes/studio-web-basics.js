@@ -12,6 +12,10 @@
  *     GET  /stream/bot/api/basics/commands                              channels (Twitch + Kick with a channel bot row) and their defaults
  *     PUT  /stream/bot/api/basics/commands/:platform/:channelId/:key    { enabled, name, aliases, response, cooldown, modOnly }
  *     POST /stream/bot/api/basics/commands/:platform/:channelId/starter switch the ready-made set (and chat commands) on
+ *     GET  /stream/bot/api/basics/reward-commands/:platform/:channelId  reward commands (Twitch): the switch and each reward's command
+ *                                                                       (refreshes the reward list from Twitch, at most once a minute)
+ *     PUT  /stream/bot/api/basics/reward-commands/:platform/:channelId  { on }   (features_enabled.reward_commands)
+ *     PUT  /stream/bot/api/basics/reward-commands/:platform/:channelId/:rewardId  { enabled, name }
  *     PUT  /stream/bot/api/basics/public-page                           { public, about, showSchedule, showTips, showPoints, hidden, newKey }
  *     GET|PUT /stream/bot/api/basics/shoutouts                          the auto shoutout list
  *     GET  /stream/bot/api/basics/bots                                  your own bot accounts (no tokens) and the sign-in links
@@ -53,6 +57,7 @@ import { createTimerGroupStore, cleanGroup, GROUP_LIMITS } from '../../core/stre
 import { createTimerStore, timerView, TIMER_WHERE } from '../../core/stream-bot/timers.js';
 import { KICK_BOT_SCOPES, getBotAccounts } from '../../core/stream-bot/channel-basics/bot-accounts.js';
 import { grantFor, RECONNECT_HREF } from '../../core/stream-bot/channel-grant.js';
+import { rewardCommandsFor, rewardSettings, cleanRewardSettings, refreshRewards, NAME_RE } from '../../core/stream-bot/channel-basics/reward-commands.js';
 import { twitchChannelBots } from './stream-bot-channel.js';
 
 const LOG = '[StudioWebBasics]';
@@ -282,6 +287,79 @@ export function createBasicsRouter({ getSb = getStreamBot, db = realPool, bots =
         return res.json({ ok: true, ...(await defaultsFor(owned.id)), message: 'The starter set is on, and so are chat commands for this channel.' });
     }));
 
+    // ── reward commands (core/stream-bot/channel-basics/reward-commands.js): Twitch channels only ──
+    async function rewardView(sb, owned, { refresh = true, profileId = null } = {}) {
+        const [[ch]] = await db.execute('SELECT features_enabled, command_prefix FROM tokes_channels WHERE id = ?', [owned.id]);
+        const feats = parse(ch?.features_enabled);
+        let notice = null, rewards = null;
+        if (refresh) {
+            const r = await refreshRewards({ store: sb.store, twitch: sb.control?.twitch, profileId, broadcasterId: owned.channelId });
+            if (r.ok) rewards = r.rewards; else notice = r.message;
+        }
+        const built = await rewardCommandsFor({ db, channel: { id: owned.id, platform: 'twitch', channel_id: owned.channelId }, feats, rewards, force: true });
+        return { built, feats, view: { on: built.settings.on, commandsOn: feats.commands === true, prefix: ch?.command_prefix || '!', source: built.source, notice,
+            rewards: built.list.map((e) => ({ id: e.id, title: e.title, name: e.name, derived: e.derived, custom: e.custom, enabled: e.enabled, status: e.status, takenBy: e.takenBy })) } };
+    }
+    async function saveRewardSettings(rowId, settings) {
+        await db.execute("UPDATE tokes_channels SET features_enabled = JSON_SET(COALESCE(features_enabled, '{}'), '$.reward_commands', JSON_EXTRACT(?, '$')) WHERE id = ?",
+            [JSON.stringify(cleanRewardSettings(settings)), rowId]);
+        invalidateChannelCache(rowId);
+    }
+    const twitchOnly = (res) => res.status(400).json({ ok: false, error: 'twitch_only', message: 'Channel points are a Twitch feature, so reward commands are only for Twitch channels.' });
+
+    router.get('/stream/bot/api/basics/reward-commands/:platform/:channelId', needApi, readLimiter, route(async (req, res, { sb, profile }) => {
+        const owned = await ownChannel(sb, req);
+        if (!owned) return notYours(res);
+        if (owned.platform !== 'twitch') return twitchOnly(res);
+        return res.json({ ok: true, ...(await rewardView(sb, owned, { profileId: profile.id })).view });
+    }));
+
+    router.put('/stream/bot/api/basics/reward-commands/:platform/:channelId', needApi, saveLimiter, express.json({ limit: '4kb' }), route(async (req, res, { sb }) => {
+        const owned = await ownChannel(sb, req);
+        if (!owned) return notYours(res);
+        if (owned.platform !== 'twitch') return twitchOnly(res);
+        const on = req.body?.on === true || req.body?.on === 'true';
+        const [[ch]] = await db.execute('SELECT features_enabled FROM tokes_channels WHERE id = ?', [owned.id]);
+        await saveRewardSettings(owned.id, { ...rewardSettings(parse(ch?.features_enabled)), on });
+        logger.info(`${LOG} reward commands switched`, { channelRow: owned.id, on });
+        const { view } = await rewardView(sb, owned, { refresh: false });
+        return res.json({ ok: true, ...view, message: on && !view.commandsOn
+            ? 'Saved. Chat commands are switched off for this channel, so the reward commands stay quiet until you switch them on (Add the starter set does it).'
+            : on ? 'Saved. The chat bot answers them within two minutes.' : 'Saved. The reward commands are off.' });
+    }));
+
+    router.put('/stream/bot/api/basics/reward-commands/:platform/:channelId/:rewardId', needApi, saveLimiter, express.json({ limit: '4kb' }), route(async (req, res, { sb }) => {
+        const owned = await ownChannel(sb, req);
+        if (!owned) return notYours(res);
+        if (owned.platform !== 'twitch') return twitchOnly(res);
+        const rewardId = String(req.params.rewardId || '');
+        const { built, feats } = await rewardView(sb, owned, { refresh: false });
+        const entry = built.list.find((e) => e.id === rewardId);
+        if (!entry) return res.status(404).json({ ok: false, error: 'not_found', message: 'That reward is not on your channel any more. Reload the page.' });
+        const b = req.body || {};
+        const typed = String(b.name ?? '').trim().replace(/^!/, '').toLowerCase();
+        if (typed && !NAME_RE.test(typed)) return res.status(400).json({ ok: false, error: 'invalid', message: 'A command name is 1 to 25 letters a to z, digits or _.' });
+        const settings = rewardSettings(feats);
+        const name = typed && typed !== entry.derived ? typed : null;
+        if (name) {
+            // Not a name another command uses: a regular command, or another reward's working command.
+            const other = built.byName.get(name);
+            const regular = built.taken.get(name) || null;
+            if (regular || (other && other.id !== entry.id)) {
+                return res.status(409).json({ ok: false, error: 'name_taken', message: `!${name} is taken by ${regular || `the reward "${other.title}"`}.` });
+            }
+            settings.names[entry.id] = name;
+        } else delete settings.names[entry.id];
+        const enabled = b.enabled === undefined ? entry.enabled : (b.enabled === true || b.enabled === 'true');
+        settings.off = settings.off.filter((id) => id !== entry.id);
+        if (!enabled) settings.off.push(entry.id);
+        await saveRewardSettings(owned.id, settings);
+        logger.info(`${LOG} reward command saved`, { channelRow: owned.id, rewardId: entry.id, enabled, renamed: !!name });
+        const { view } = await rewardView(sb, owned, { refresh: false });
+        const now = view.rewards.find((e) => e.id === entry.id);
+        return res.json({ ok: true, ...view, message: now?.status === 'ok' ? `Saved. !${now.name} answers within two minutes.` : 'Saved.' });
+    }));
+
     router.put('/stream/bot/api/basics/public-page', needApi, saveLimiter, express.json({ limit: '8kb' }), route(async (req, res, { sb, profile }) => {
         const prev = profile.settings?.publicPage || {};
         const v = cleanPublicPage(req.body || {}, prev).value;
@@ -319,7 +397,11 @@ export function createBasicsRouter({ getSb = getStreamBot, db = realPool, bots =
         const platform = req.params.platform === 'kick' ? 'kick' : req.params.platform === 'twitch' ? 'twitch' : null;
         if (!platform) return res.status(404).json({ ok: false, error: 'not_found', message: 'Twitch or Kick only.' });
         const b = await botsOf();
-        const token = await b.tokenFor(profile.id, platform).catch(() => null);
+        // The channel's own account (reply as the streamer) is the same Twitch app and user as the Stream bot grant: its row is
+        // deleted, but nothing is revoked at Twitch.
+        const before = (await b.view(profile.id).catch(() => null))?.[platform] || null;
+        const ownAccount = !!(before && (before.self || before.shared));
+        const token = ownAccount ? null : await b.tokenFor(profile.id, platform).catch(() => null);
         if (token && platform === 'twitch') {
             const f = fetchImpl || ((...a) => fetch(...a));
             await f(`https://id.twitch.tv/oauth2/revoke?${new URLSearchParams({ client_id: process.env.TWITCH_CLIENT_ID || '', token })}`, { method: 'POST' }).catch(() => {});
@@ -506,7 +588,12 @@ export async function handleKickOwnBotCallback(req, res, { getSb = getStreamBot,
         if (!u?.user_id) return res.redirect(`${back}?error=kick_bot_failed`);
         const sb = await getSb();
         const profile = await sb.store.ensureProfile(req.user.id, req.user.global_name || req.user.username || null);
-        const own = (await sb.store.listChannels(profile.id)).find((c) => c.platform === 'kick' && String(c.platform_user_id) === String(u.user_id));
+        // Replying as the streamer is Twitch only for now. The channel's own Kick account already has a sign-in with this same Kick
+        // app: the Kick channel bot's (/tokes-bot/auth/kick, tokes_platform_connections), refreshed only in the bot process
+        // (kick-client refreshAccessToken, rotating refresh tokens). A second authorization for the same app and user, refreshed
+        // on its own, could break that one, and reusing it here is not clean (resolveChannel needs Kick Defender and cannot
+        // refresh outside the bot process). So the channel's own Kick account is still refused; nothing is stored or revoked.
+        const own = (await sb.store.listChannels(profile.id)).some((c) => c.platform === 'kick' && String(c.platform_user_id) === String(u.user_id));
         if (own) return res.redirect(`${back}?error=kick_bot_is_channel`);
         const b = bots || await getBotAccounts();
         await b.link(profile.id, 'kick', { userId: String(u.user_id), login: String(u.name || '').slice(0, 64), accessToken: tok.access_token, refreshToken: tok.refresh_token || null,

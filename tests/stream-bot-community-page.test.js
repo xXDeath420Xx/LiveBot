@@ -89,6 +89,13 @@ test('every Community page renders in Dark, Light and Sand', () => {
     assert.match(games, /id="sbc-slots-on" checked/);
     assert.match(games, /<option value="easy" selected>Corner Store<\/option>/);
     assert.match(games, /<code>!slots<\/code>[\s\S]*?<span class="cf-cell-muted">Not added/, 'commands not added yet are listed');
+    // Added commands get an on/off switch each, and the table gets Turn all on / Turn all off (stream-bot-command-toggles.js).
+    assert.match(games, /<input type="checkbox" class="cf-switch" role="switch" id="sbc-cmd-games-on-700" data-cmd-toggle="700" aria-label="![a-z]+ on">/, 'an added command has a switch, off');
+    assert.match(games, /data-cmd-all="on" data-group="games">Turn all on</);
+    assert.match(games, /data-cmd-all="off" data-group="games">Turn all off</);
+    assert.match(games, /<script src="\/js\/stream-bot-command-toggles\.js(\?[^"]*)?" defer><\/script>/);
+    assert.ok(!/data-cmd-toggle="70[4-9]"/.test(games), 'a command not added yet has no switch');
+    assert.ok(!/data-cmd-all=/.test(render(...PAGES.media).split('Let chat use it')[0]), 'no Turn all buttons when none are added');
     const store = render(...PAGES.store);
     assert.match(store, /<a href="\/stream\/bot\/automations\/9">Store: hydrate text<\/a>/);
     assert.match(store, /data-refund="5"/);

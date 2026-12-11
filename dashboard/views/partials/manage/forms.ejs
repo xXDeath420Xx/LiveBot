@@ -896,7 +896,9 @@
                     : `No submission pings. ${dmIds.map(id => `<strong>${esc(MEMBER_NAMES.get(id) || id)}</strong>`).join(', ')} still get anything an applicant replies.`
             }</span></div>` : ''}
             ${$('fx-auto-reply').checked ? `<div class="cf-notice is-ok"><i class="fas fa-bolt"></i><span>They get the matching saved reply on screen <strong>and</strong> in their DMs the moment they submit.</span></div>` : ''}
-            ${form.ticket_attached ? `<div class="cf-notice is-warn"><i class="fas fa-triangle-exclamation"></i><span>This form is also attached to a ticket panel. That path still uses a Discord pop-up, which shows only the first ${FIELD_LIMIT} questions and shortens long wording.</span></div>` : ''}`;
+            ${form.ticket_attached ? (questions.length > FIELD_LIMIT
+                ? `<div class="cf-notice is-ok"><i class="fas fa-ticket"></i><span>This form is also attached to a ticket panel. It has more than ${FIELD_LIMIT} questions, so the panel asks them one at a time like this and opens the ticket when they submit.</span></div>`
+                : `<div class="cf-notice is-warn"><i class="fas fa-triangle-exclamation"></i><span>This form is also attached to a ticket panel. With ${FIELD_LIMIT} questions or fewer that panel uses a Discord pop-up, which shortens long wording.</span></div>`) : ''}`;
 
         body.querySelectorAll('.pv-stepdot').forEach(btn => btn.addEventListener('click', () => {
             previewStep = Number(btn.dataset.step);

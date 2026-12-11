@@ -52,19 +52,30 @@ export async function loadForm(guildId, formId) {
     return { form: forms[0], questions };
 }
 
-/** Start a session, or resume the one already in flight. */
-export async function openSession(guildId, formId, userId) {
+/**
+ * Start a session, or resume the one already in flight. panelId: the ticket panel whose button started it (its
+ * Submit opens that panel's ticket), or null for a form panel. Resuming from the other kind of button switches it.
+ */
+export async function openSession(guildId, formId, userId, panelId = null) {
     await pool.execute(
         'DELETE FROM form_sessions WHERE updated_at < DATE_SUB(NOW(), INTERVAL ? HOUR)',
         [SESSION_TTL_HOURS]).catch(() => {});
 
     const [existing] = await pool.execute(
         'SELECT * FROM form_sessions WHERE form_id = ? AND user_id = ?', [formId, userId]);
-    if (existing.length > 0) return existing[0];
+    const want = panelId == null ? null : Number(panelId);
+    if (existing.length > 0) {
+        const row = existing[0];
+        if ((row.panel_id == null ? null : Number(row.panel_id)) !== want) {
+            await pool.execute('UPDATE form_sessions SET panel_id = ? WHERE session_id = ?', [want, row.session_id]);
+            row.panel_id = want;
+        }
+        return row;
+    }
 
     const [result] = await pool.execute(
-        'INSERT INTO form_sessions (form_id, guild_id, user_id, step, answers) VALUES (?, ?, ?, 0, ?)',
-        [formId, guildId, userId, '{}']);
+        'INSERT INTO form_sessions (form_id, guild_id, user_id, step, answers, panel_id) VALUES (?, ?, ?, 0, ?, ?)',
+        [formId, guildId, userId, '{}', want]);
     const [[row]] = await pool.execute(
         'SELECT * FROM form_sessions WHERE session_id = ?', [result.insertId]);
     return row;

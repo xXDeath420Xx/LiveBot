@@ -18,6 +18,8 @@ import {
     listTemplates, rankTemplates, buildReplyComponents, renderBody, buildReplyEmbed
 } from '../../core/form-reply.js';
 import { themeColor } from '../../core/guild-theme.js';
+import { createTicket, openTicketLimitMessage } from './ticket_create.js';
+import { twitchQuestion, checkTwitchAnswer } from '../../core/ticket-answers.js';
 
 const EPHEMERAL = { ephemeral: true };
 
@@ -120,6 +122,8 @@ export async function submitForm(interaction, session) {
         view.embeds[0].setFooter({ text: `Required — ${missing.length} question(s) still need an answer` });
         return interaction.update(view);
     }
+
+    if (session.panel_id) return submitTicketApplication(interaction, session, form, questions);
 
     const answers = finalAnswers(questions, session);
 
@@ -241,6 +245,41 @@ export async function submitForm(interaction, session) {
                 formId: form.form_id, channelId: form.submit_channel_id, error: error.message });
         }
     }
+}
+
+/**
+ * Submit of a form started from a TICKET panel (migration 534): check, then open that panel's ticket with every
+ * answer. The session is kept until the ticket is on its way, so a refusal (a Twitch channel that does not exist, an
+ * open-ticket limit) never costs the applicant what they typed. Deferred first: the Twitch lookup is a web call.
+ */
+export async function submitTicketApplication(interaction, session, form, questions) {
+    const guildId = interaction.guild.id;
+    await interaction.deferUpdate();
+    const [[panel]] = await pool.execute(
+        'SELECT * FROM ticket_panels WHERE panel_id = ? AND guild_id = ? AND is_active = 1', [session.panel_id, guildId]);
+    if (!panel || String(panel.form_id) !== String(form.form_id)) {
+        await closeSession(session.session_id);
+        return interaction.editReply({ content: 'Applications through this panel are closed. Ask a server admin if that seems wrong.', embeds: [], components: [] });
+    }
+    const stay = async (step, footer) => {
+        if (step >= 0) await setStep(session, step);
+        const view = renderStep({ form, questions, session, guildId });
+        view.embeds[0].setFooter({ text: footer });
+        return interaction.editReply(view);
+    };
+    if (Number(panel.web_twitch_required) === 1) {
+        const q = twitchQuestion(questions);
+        if (!q) return stay(-1, 'This application needs a question about your Twitch channel. Ask a server admin.');
+        const check = await checkTwitchAnswer(sessionAnswers(session)[String(q.question_id)]);
+        if (!check.ok) return stay(questions.indexOf(q), "We couldn't find that Twitch channel. Check the spelling, then Review and Submit again.");
+    }
+    const blocked = await openTicketLimitMessage(interaction.guild, interaction.user.id, panel);
+    if (blocked) return stay(-1, blocked.slice(0, 2048));
+
+    const answers = finalAnswers(questions, session);
+    await interaction.editReply({ content: 'Opening your ticket…', embeds: [], components: [] });
+    await closeSession(session.session_id);
+    await createTicket(interaction, JSON.stringify(answers), form.form_id, panel.panel_id);
 }
 
 export { sessionAnswers, saveAnswer };

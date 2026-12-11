@@ -14,6 +14,7 @@
  *   first-wave.js     first-wave VIPs for the stream (opt-in)
  *   social-chat.js    new X / Bluesky posts and YouTube uploads (from the existing feeds) in stream chat
  *   settings.js       the profile settings each of them keeps
+ *   reward-commands.js one chat command per Twitch channel point reward (channel bot; 30-minute reward list refresh started here)
  *
  *   attachChannelBasics(box) → { tools, autoAds, shoutouts, firstWave, social, bots, steps, start(), stop() }
  *     Called once from core/stream-bot/index.js build(), after wave 4 (it adds the stopwatch to wave 4's overlay frames).
@@ -28,6 +29,7 @@ import { createFirstWave } from './first-wave.js';
 import { createSocialChat, setSocialChat } from './social-chat.js';
 import { primeBotAccounts } from './bot-accounts.js';
 import { wrapSendChatWithOwnBot } from './own-bot-send.js';
+import { createRewardCommandSync } from './reward-commands.js';
 
 export async function attachChannelBasics(box) {
     const { store, feed, logger, pool, hub } = box;
@@ -68,14 +70,19 @@ export async function attachChannelBasics(box) {
         Promise.resolve().then(() => firstWave?.onPublish(Number(profileId), ev)).catch(() => {});
     };
 
+    // Reward commands: the reward list of each Twitch channel with the switch on, every 30 minutes (the channel bot drops its cache).
+    const rewardSync = twitch ? createRewardCommandSync({ db: pool, store, twitch, logger,
+        onChange: (rowId) => { import('../../../services/certifried-bot/command-registry.js').then((m) => m.invalidateChannelCache(rowId)).catch(() => {}); } }) : null;
+
     return {
-        tools, autoAds, shoutouts, firstWave, social, bots, steps: basics,
+        tools, autoAds, shoutouts, firstWave, social, bots, steps: basics, rewardSync,
         async start() {
             autoAds?.start();
+            rewardSync?.start();
             const n = await basics.restore(pool, prefix).catch(() => 0);
             if (n) log('info', `${n} stopwatch(es) carried on after the restart`);
         },
-        stop() { autoAds?.stop(); },
+        stop() { autoAds?.stop(); rewardSync?.stop(); },
     };
 }
 

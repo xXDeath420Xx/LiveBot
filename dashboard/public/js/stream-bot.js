@@ -900,7 +900,9 @@
                         out.push(field(f.label, numberInput(step[f.name] != null ? step[f.name] : f.default, set, { min: f.min, max: f.max })));
                         break;
                     case 'key':
-                        out.push(field(f.label, textInput(step[f.name], set, { maxlength: 64, spellcheck: 'false' }), { hint: 'Letters, numbers, _ . or -.' }));
+                        out.push(field(f.label, textInput(step[f.name], set, { maxlength: f.dynamic ? 120 : 64, spellcheck: 'false' }), { hint: f.hint || (f.dynamic
+                            ? 'Letters, numbers, _ . or -. Add {args.name} for a value from an earlier step, such as digimon_{args.digimon}: one count per value.'
+                            : 'Letters, numbers, _ . or -.') }));
                         break;
                     case 'url': {
                         var u = textInput(step[f.name], set, { maxlength: 500, inputmode: 'url', spellcheck: 'false' });
@@ -1401,7 +1403,7 @@
                 if (!window.confirm('Unlink ' + (b.getAttribute('data-name') || 'this channel') + '? Its events stop reaching your automations.' + chatBotNote)) return;
                 b.disabled = true;
                 call('DELETE', '/stream/bot/api/channels/' + encodeURIComponent(b.getAttribute('data-unlink-channel'))).then(function (r) {
-                    if (r.ok) window.location.assign('/stream/bot/connections?ok=unlinked');
+                    if (r.ok) window.location.assign('/stream/bot/connections?' + (r.data && r.data.warning === 'own_account_kept' ? 'warn=own_account_kept' : 'ok=unlinked'));
                     else { b.disabled = false; say(errorText(r, 'Could not unlink it.'), 'bad'); }
                 });
             });

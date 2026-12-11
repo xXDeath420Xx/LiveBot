@@ -221,6 +221,17 @@ async function getOrCreateChannelStats(channelDbId, userId, displayName) {
 }
 
 /**
+ * Wave A loop guard: true when this chat line came from the streamer's own bot account and must not be acted on. A separate bot
+ * account: every line (a reply loop with an auto-responder). The channel's OWN account linked as the bot (replies post as the
+ * streamer): only the echoes of what CertiFried sent (core/stream-bot/channel-basics/self-echo.js), so the streamer's own
+ * commands still work.
+ */
+export function ignoreOwnBotLine({ platform, channelId, userId, messageId = null, message = '', sourceMessageId = null, sourceChannelId = null } = {}) {
+    return isOwnBotSync(platform, userId, { channelId: channelId != null ? String(channelId) : null, messageId: messageId || null, text: message ?? '',
+        sourceMessageId: sourceMessageId || null, sourceChannelId: sourceChannelId != null ? String(sourceChannelId) : null });
+}
+
+/**
  * Process an incoming message
  */
 export async function handleMessage(context) {
@@ -232,6 +243,8 @@ export async function handleMessage(context) {
         username,        // User display name
         message,         // Raw message text
         messageId,       // Platform message id (Kick chat message UUID; Twitch tags.id): delete fallback, threaded replies
+        sourceMessageId = null,  // Twitch shared chat: the source line's id (tags source-id) and channel (source-room-id)
+        sourceChannelId = null,
         isBroadcaster,   // Is user the channel owner
         isMod,           // Is user a moderator
         isVip = false,         // Is user a VIP (Twitch badge / Kick badge; giveaway rules and filter exemptions)
@@ -240,9 +253,10 @@ export async function handleMessage(context) {
     } = context;
 
     // Wave A: the streamer's own bot account (core/stream-bot/channel-basics/bot-accounts.js). Its own lines come back through
-    // the shared bot's chat connection: never act on them (a reply loop with an auto-responder). Replies go out as the own bot
-    // when one is linked and working, otherwise as the shared bot, as before.
-    if (isOwnBotSync(platform, userId)) return;
+    // the shared bot's chat connection: never act on them (a reply loop with an auto-responder); when it is the channel's own
+    // account, only the echoes of CertiFried's sends (ignoreOwnBotLine). Replies go out as the own bot when one is linked and
+    // working, otherwise as the shared bot, as before.
+    if (ignoreOwnBotLine({ platform, channelId, userId, messageId, message, sourceMessageId, sourceChannelId })) return;
     const reply = typeof sharedReply === 'function' && (platform === 'twitch' || platform === 'kick')
         ? ownBotReply(platform, channelId, sharedReply) : sharedReply;
 

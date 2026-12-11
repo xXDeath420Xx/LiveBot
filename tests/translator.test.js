@@ -264,3 +264,28 @@ test('translate normalises the detected source language from libre', async () =>
         assert.equal(r.from, want, code);
     }
 });
+
+// ---- engine failures are logged without the text being translated ----
+test('both engines down: two warnings with the error kind, status and language pair, never the text', async () => {
+    const logs = [];
+    const logger = { warn: (msg, meta) => logs.push({ msg, meta }) };
+    const secret = 'mi contraseña secreta es pez';
+    const google = async (q) => { const e = new Error(`request failed for ${q}`); e.name = 'TooManyRequestsError'; e.statusCode = 429; throw e; };
+    const t = createTranslator({ fetchImpl: libreFetch([], { fail: true }), libreUrl: 'http://x', google, logger });
+    assert.equal(await t.translate(secret, { to: 'en', from: 'es' }), null);
+    assert.equal(logs.length, 2);
+    assert.match(logs[0].msg, /^\[Translate\] libretranslate failed/);
+    assert.deepEqual(logs[0].meta, { kind: 'Error', code: null, status: 503, error: 'libretranslate /translate 503', from: 'es', to: 'en' });
+    assert.match(logs[1].msg, /^\[Translate\] google translate failed/);
+    assert.deepEqual(logs[1].meta, { kind: 'TooManyRequestsError', code: null, status: 429, from: 'es', to: 'en' });
+    assert.ok(!JSON.stringify(logs).includes('contraseña'), 'the message text is never logged');
+});
+
+test('errorInfo keeps our own error messages and drops anyone else\'s', async () => {
+    const { errorInfo } = await import('../core/translate/translator.js');
+    assert.deepEqual(errorInfo(new Error('google: no text')), { kind: 'Error', code: null, status: null, error: 'google: no text' });
+    const net = new TypeError('fetch failed'); net.cause = { code: 'ECONNREFUSED' };
+    assert.deepEqual(errorInfo(net), { kind: 'TypeError', code: 'ECONNREFUSED', status: null });
+    assert.deepEqual(errorInfo(new SyntaxError('Unexpected token < in "hola amigo"')), { kind: 'SyntaxError', code: null, status: null });
+    assert.deepEqual(errorInfo('boom'), { kind: 'string', code: null, status: null });
+});

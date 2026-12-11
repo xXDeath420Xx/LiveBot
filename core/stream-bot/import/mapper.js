@@ -8,6 +8,9 @@
  *                   /kick/channel/<id>/commands page). Anything more (counters, OBS, sounds, several steps, VIP or
  *                   subscriber limits, aliases on a pattern, {arg1} …) → a stream bot automation on the chat trigger.
  *   events, rewards with actions, voice commands, power-ups, OBS events → stream bot automations.
+ *   built-in names  a command named like a CertiFried built-in is skipped (its reply is filled in live, or it does more than
+ *                   reply, like !vanish), except a ready-made command that only replies, with no live data (PLAIN_DEFAULTS: !lurk): a one-line reply it can fill
+ *                   goes into that ready-made command's per-channel reply (target readymade_reply, tokes_channel_commands).
  *   timers          one chat line with no variables except the channel name → Kick timed messages (tokes_timers;
  *                   the timer job sends on Kick only); anything else is reported.
  *   counters        stream bot channel values ({sdb:get:<name>}, stream_bot_variables owner 'server').
@@ -39,6 +42,7 @@ import { gapInfo, INTEGRATIONS } from './catalog.js';
 import { COMMANDS as MUSIC_COMMANDS } from '../music/text.js';
 import { NAME_PREFIX as MUSIC_PREFIX } from '../music/seed.js';
 import { youtubeOnlyTrigger, dropRewardSteps } from '../youtube/policy.js';
+import { DEFAULT_COMMANDS, PLAIN_DEFAULTS, BASE_REPLY_VARS, TWITCH_ONLY_DEFAULTS, templateVars } from '../channel-basics/defaults.js';
 
 export const SOURCE_LABEL = Object.freeze({ firebot: 'Firebot', streamerbot: 'Streamer.bot', nightbot: 'Nightbot', streamelements: 'StreamElements', moobot: 'Moobot', pack: 'A pack' });
 
@@ -162,6 +166,80 @@ function channelCommandFit(cmd, ctx) {
     };
 }
 
+/** Ready-made commands (channel-basics/defaults.js) by every name they answer to; PLAIN ones have no live data in their default reply. */
+const READY_BY_NAME = new Map(DEFAULT_COMMANDS.flatMap((d) => [d.key, ...d.aliases].map((n) => [n, d])));
+const PLAIN_KEYS = new Set(PLAIN_DEFAULTS);
+const bareName = (s) => String(s ?? '').trim().replace(/^!/, '').toLowerCase();
+
+/**
+ * The built-in command name a command uses (its name, which every parser sets to its first trigger), or null. `builtins` is every
+ * tokes_global_command_config key and default alias (index.js).
+ */
+function builtinHit(cmd, builtins) {
+    const name = bareName(cmd.name);
+    return builtins.has(name) ? name : null;
+}
+const ROLE_WORDS = { broadcaster: 'the broadcaster', moderator: 'moderators', vip: 'VIPs', subscriber: 'subscribers' };
+
+/**
+ * A command named like one of CertiFried's built-ins. A ready-made command that only sends its reply (replyOnly) with no live data
+ * in its default reply (PLAIN_DEFAULTS: lurk) takes the imported reply (target readymade_reply: the per-channel tokes_channel_commands row's custom_response),
+ * when that reply is one line the ready-made renderer can fill (BASE_REPLY_VARS only), its trigger is !<key> (or an alias) and
+ * anyone could use it (no roles, no `restricted` custom group, named viewers or followers from the parser). Every other built-in is skipped: its reply is filled in live by CertiFried, or it does more than reply
+ * (alsoDoes). → { status, why, target }
+ */
+function readyMadeFit(cmd, hit, ctx, why, gaps) {
+    const def = READY_BY_NAME.get(hit) || null;
+    if (def && !PLAIN_KEYS.has(def.key) && def.alsoDoes) {
+        return { status: 'skipped', why: [`CertiFried's ready-made !${def.key} also ${def.alsoDoes}, so the old text is not copied. Turn it on on your channel's Commands page if you want that.`], target: null };
+    }
+    if (!def || !PLAIN_KEYS.has(def.key)) {
+        const what = def ? `a ready-made !${hit}` : `a built-in !${hit}`;
+        return { status: 'skipped', why: [`CertiFried's channel bot has ${what}. Its reply is filled in live by CertiFried, so the old text is not copied. Turn it on on your channel's Commands page instead.`], target: null };
+    }
+    const label = `CertiFried's ready-made !${def.key}`;
+    const no = (reason) => ({ status: 'skipped', target: null,
+        why: uniq([`${reason}, so its reply was not copied. Turn ${label} on, or give it your own reply, on your channel's Commands page.`, ...why]) });
+    if (gaps.includes('code') || gaps.some((g) => PRIMARY_GAPS.has(g))) return no('It did more than send a reply');
+    const steps = cmd.actions || [];
+    if (steps.length !== 1 || !['chat.send', 'stream.announce'].includes(steps[0].type)) return no('It does more than send one reply');
+    // CertiFried's ready-made command answers only to !<key> (and its aliases): carry only a command whose trigger is that. Nightbot,
+    // StreamElements and Moobot names reach here with a ! their parsers add (bot-common.js bang), whether or not the old bot needed
+    // one: that cannot be told apart from the export, so only Firebot and Streamer.bot triggers can fail this check.
+    const names = new Set([def.key, ...def.aliases]);
+    const triggers = (cmd.triggers || []).map((t) => String(t).trim()).filter(Boolean);
+    if (cmd.regex || cmd.anywhere || !triggers.some((t) => t.startsWith('!') && names.has(bareName(t)))) {
+        const how = cmd.regex ? 'a pattern' : cmd.anywhere ? `"${triggers[0] || hit}" anywhere in a message` : `"${triggers[0] || hit}" without the !`;
+        return no(`It answered to ${how}, but CertiFried's !${def.key} answers only to !${def.key}`);
+    }
+    const roles = uniq(cmd.roles || []);
+    if (roles.length || cmd.restricted) {
+        const who = [...roles.map((r) => ROLE_WORDS[r] || r), ...(cmd.restricted ? [cmd.restrictedTo || 'some viewers'] : [])].join(' and ');
+        return { status: 'skipped', target: null,
+            why: uniq([`It was limited to ${who}; ${label} answers everyone, so its reply was not copied. Turn it on on your channel's Commands page if that is fine.`, ...why]) };
+    }
+    if (!ctx.channelBots?.length) return no('CertiFried\'s channel bot does not serve your channel yet');
+    const bots = ctx.channelBots.filter((c) => (!cmd.platforms || cmd.platforms.includes(c.platform)) && !(c.platform === 'kick' && TWITCH_ONLY_DEFAULTS.has(def.key)));
+    if (!bots.length) return no('It only answered where CertiFried\'s channel bot is not');
+    if (cmd.vars?.length) return no(`Its reply uses ${cmd.vars.join(', ')}, which ${label} cannot fill in`);
+    const conv = toChannelCommand(steps[0].text);
+    if (!conv.ok) return no(`Its reply uses ${uniq(conv.missing).join(', ')}, which ${label} cannot fill in`);
+    const unfilled = templateVars(conv.text).filter((v) => !BASE_REPLY_VARS.includes(v));
+    if (unfilled.length) return no(`Its reply uses ${unfilled.map((v) => `{{${v}}}`).join(', ')}, which ${label} cannot fill in`);
+    const response = conv.text.trim();
+    if (!response) return no('Its reply is empty');
+    if (response.length > RESPONSE_MAX) return no(`Its reply is longer than ${RESPONSE_MAX} characters`);
+    const notes = [`Its reply goes into ${label}, which stays off until you switch over or turn it on on your channel's Commands page`];
+    const others = uniq(triggers.map(bareName).filter((n) => n && !names.has(n)));
+    if (others.length) notes.push(`Its other names (${others.map((n) => `!${n}`).join(', ')}) were not kept: add them as aliases of !${def.key} on the Commands page`);
+    if (cmd.cooldown?.global > 0 || cmd.cooldown?.user > 0) notes.push(`Its cooldown was not copied: !${def.key} keeps its own (Commands page)`);
+    // The channel bot reads Twitch and Kick chat; YouTube chat goes to the stream bot (channel-basics/defaults.js header).
+    if (cmd.platforms?.includes('youtube')) notes.push(`It also answered on YouTube; ${label} answers on Twitch and Kick only`);
+    if (steps[0].type === 'stream.announce') notes.push('Its announcement is sent as a normal reply');
+    return { status: 'changed', why: uniq([...notes, ...why, ...gaps.map((g) => `Left out: ${gapInfo(g).label}`)]),
+        target: { system: 'readymade_reply', key: def.key, response, channels: bots.map((c) => ({ id: c.id, platform: c.platform })) } };
+}
+
 /** Validate an automation draft; returns { ok, value, errors }. */
 export function checkAutomation(draft) {
     const errors = [];
@@ -211,9 +289,11 @@ export function buildPlan(bundles, ctx = {}) {
                 continue;
             }
             if (blanked) why.push(blankedWhy);
-            const bare = String(cmd.name || '').replace(/^!/, '').toLowerCase();
-            if (builtins.has(bare)) {
-                items.push({ ...base, status: 'skipped', why: [`CertiFried's channel bot has a built-in !${bare}. Turn it on on your channel's Commands page instead.`], gaps, target: null });
+            const hit = builtinHit(cmd, builtins);
+            if (hit) {
+                const rm = readyMadeFit(cmd, hit, ctx, why, gaps);
+                items.push({ ...base, ...rm, gaps });
+                if (rm.target) commandItems.push({ cmd, item: items[items.length - 1] });
                 continue;
             }
             const music = gaps.includes('code') ? musicCommandDraft(cmd, b.source) : null;
@@ -390,7 +470,7 @@ export function buildPlan(bundles, ctx = {}) {
             notes.push(`Sending ${s._commandText} to chat became "Run another automation" (${ci.item.target.draft.name}), because CertiFried does not answer its own messages`);
             return { type: 'automation.run', _ref: { source: ci.item.source, kind: 'command', sourceId: hit.cmd.sourceId } };
         }
-        if (ci.item.target?.system === 'channel_command') {
+        if (['channel_command', 'readymade_reply'].includes(ci.item.target?.system)) {
             notes.push(`Sending ${s._commandText} to chat became that command's reply, because CertiFried does not answer its own messages`);
             return { type: 'chat.send', platform: s.platform || 'twitch', text: hit.cmd.actions[0].text };
         }

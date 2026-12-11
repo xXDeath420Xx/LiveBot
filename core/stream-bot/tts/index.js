@@ -381,6 +381,7 @@ export async function attachTts(box, o = {}) {
         if (!pub || pub.test) return;
         const profile = await profileOf(pid);
         if (!profile?.enabled) return;
+        if (pub.type === 'chat' && pub.metadata?.echo === true) return;   // sent by CertiFried (ingest.js): never a TTS command
         if (pub.type === 'chat' && pub.message && ['twitch', 'kick', 'youtube'].includes(pub.platform)) { await onChat(profile, pub); return; }
         if (!ttsPlusOf(profile).enabled) return;
         const base = { platform: pub.platform, channelId: pub.channelId, user: pub.user || null };

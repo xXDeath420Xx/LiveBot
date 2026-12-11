@@ -170,13 +170,16 @@ function scrollIntoViewTop(sel) {
     window.scrollTo(0, Math.max(0, top));
 }
 
-/** A Discord channel window: header with the channel name, then the messages. */
+/**
+ * A Discord channel window: header with the channel name, then the messages. `scene.emojiFont: true` adds Noto
+ * Color Emoji (Google Fonts) for shots that need colour emoji such as flags, which the server has no font for.
+ */
 function discordHtml(scene, width) {
     const data = JSON.stringify(scene).replace(/</g, '\\u003c');
     return `<!doctype html><html lang="en"><head><meta charset="utf-8">
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
 <link rel="stylesheet" href="/css/cf-msgpreview.css">
-<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans:wght@400;500;600;700&display=swap">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans:wght@400;500;600;700${scene.emojiFont ? '&family=Noto+Color+Emoji' : ''}&display=swap">
 <style>
 html,body{margin:0;background:#0b0d10}
 body{padding:0 24px 24px 24px;font-family:"Noto Sans",sans-serif}
@@ -193,6 +196,7 @@ body{padding:0 24px 24px 24px;font-family:"Noto Sans",sans-serif}
 .dc-ephemeral{margin-top:4px;font-size:12px;color:#949ba4}
 .dc-ephemeral i{margin-right:4px}
 .cf-dc-btn .em{font-size:15px;margin-right:2px}
+${scene.emojiFont ? '.cf-dc{font-family:"Noto Sans","Noto Color Emoji",sans-serif}' : ''}
 </style></head><body>
 <div id="shot"><div class="dc-chan"><span class="h">#</span><span>${esc(scene.channel || 'general')}</span>${scene.topic ? `<span class="topic">${esc(scene.topic)}</span>` : ''}</div><div class="dc-msgs" id="msgs"></div></div>
 <script src="/js/cf-msgpreview.js"></script>

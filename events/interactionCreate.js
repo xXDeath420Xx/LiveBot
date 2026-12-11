@@ -163,7 +163,9 @@ export default {
     // Custom bots should always process their assigned guilds
     // By guildId, not interaction.guild: the main bot is usually not a member of a custom bot's server, so
     // interaction.guild is null there and the old check let the command run and crash (2026-12-01, /systems).
-    if (interaction.client.isDefaultBot && interaction.guildId && await shouldIgnoreGuild(interaction.guildId)) {
+    // The stream bot line-up panel's buttons and note form (sblineup:) answer from the bot that posted the panel, which may be
+    // this bot in a server that has a custom bot since (core/stream-bot/community/lineup-discord.js checks the panel's bot).
+    if (interaction.client.isDefaultBot && interaction.guildId && !String(interaction.customId || '').startsWith('sblineup:') && await shouldIgnoreGuild(interaction.guildId)) {
       console.log(`[INTERACTION] Ignoring guild ${interaction.guildId} - custom bot assigned`);
       // Reply so Discord doesn't show "interaction failed" if the user somehow
       // triggered the main bot's command instead of the custom bot's

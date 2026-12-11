@@ -26,6 +26,8 @@
  *   DEFAULT_COMMANDS                         the rows and their default reply text
  *   DEFAULT_KEYS                             Set of their command keys
  *   renderReply(template, vars)              {{name}} → value for the variables a default knows
+ *   BASE_REPLY_VARS, templateVars(t)         the variables every handler fills; the {{variables}} a template uses
+ *   PLAIN_DEFAULTS                           replyOnly keys whose default reply has no live data (only {{username}}): lurk
  *   formatAge(fromMs, toMs)                  '2 years, 3 months'
  *   makeDefaultHandlers(deps)                { uptime, game, title, followage, accountage, lurk, commands, … redeems } (command-handler ctx)
  *   TWITCH_ONLY_DEFAULTS                     Set of the commands the Kick starter set skips (followage, accountage, redeems)
@@ -46,7 +48,8 @@ export const DEFAULT_COMMANDS = Object.freeze([
         reply: '{{target}} has followed {{channel_name}} for {{followage}}.', none: '{{target}} does not follow {{channel_name}}.' },
     { key: 'accountage', aliases: ['created'], category: 'utility', cooldown: 10, modOnly: false, description: 'How old a viewer\'s account is (Twitch)',
         reply: '{{target}} made their account {{accountage}} ago.' },
-    { key: 'lurk', aliases: [], category: 'fun', cooldown: 30, modOnly: false, description: 'Tell chat you are watching quietly',
+    // replyOnly: the handler does nothing but render and send its reply (the import may carry an old bot's reply into it).
+    { key: 'lurk', aliases: [], category: 'fun', cooldown: 30, modOnly: false, replyOnly: true, description: 'Tell chat you are watching quietly',
         reply: '{{username}} is lurking. Enjoy the stream, and thanks for being here.' },
     { key: 'commands', aliases: ['cmds'], category: 'utility', cooldown: 15, modOnly: false, description: 'The commands this channel answers',
         reply: 'Commands: {{list}}', withPage: 'Commands: {{list}} · All of them: {{page_url}}' },
@@ -55,7 +58,8 @@ export const DEFAULT_COMMANDS = Object.freeze([
         reply: '{{username}}, the 8-ball says: {{answer}}', ask: 'Ask it a yes or no question, like this: !8ball Will it rain tomorrow?' },
     { key: 'lovemeter', aliases: ['love'], category: 'fun', cooldown: 10, modOnly: false, description: 'How much two people love each other (just for fun)',
         reply: '{{username}} and {{target}}: {{percent}}% love.' },
-    { key: 'vanish', aliases: ['selftimeout'], category: 'fun', cooldown: 30, modOnly: false, description: 'Time yourself out for a moment to clear your messages (Twitch)',
+    // alsoDoes: what it does besides replying, for the import's reason when it does not copy an old bot's reply.
+    { key: 'vanish', aliases: ['selftimeout'], category: 'fun', cooldown: 30, modOnly: false, alsoDoes: 'times the viewer out', description: 'Time yourself out for a moment to clear your messages (Twitch)',
         reply: '{{username}} vanished in a puff of smoke.' },
     { key: 'winner', aliases: ['randomchatter'], category: 'fun', cooldown: 10, modOnly: true, description: 'Pick a random viewer who chatted recently (mods)',
         reply: 'And the winner is… {{winner}}!', none: 'Nobody else has chatted in the last 15 minutes.' },
@@ -91,6 +95,18 @@ export const defaultByKey = (k) => DEFAULT_COMMANDS.find((c) => c.key === k) || 
 
 /** The {{variables}} a default reply may use (besides the channel bot's own {{username}}, {{channel_name}} …). */
 export const REPLY_VARS = Object.freeze(['username', 'channel_name', 'target', 'uptime', 'game', 'title', 'followage', 'accountage', 'list', 'page_url', 'args', 'answer', 'percent', 'winner', 'reward', 'count', 'times']);
+
+/** The {{variables}} every ready-made handler fills (base(ctx) in makeDefaultHandlers), whatever the command. */
+export const BASE_REPLY_VARS = Object.freeze(['username', 'channel_name', 'target', 'args']);
+/** The {{variables}} a template uses, lower case, each once. */
+export const templateVars = (template) => [...new Set([...String(template ?? '').matchAll(/\{\{(\w+)\}\}/g)].map((m) => m[1].toLowerCase()))];
+/**
+ * Ready-made commands that only send their reply (marked replyOnly: the handler renders and sends it, nothing else) and whose
+ * default reply has no live data (no variable other than {{username}}): today lurk. The stream bot import
+ * (core/stream-bot/import/mapper.js) carries an old bot's reply for one of these into its custom_response. !vanish is not one:
+ * it also times the viewer out.
+ */
+export const PLAIN_DEFAULTS = Object.freeze(DEFAULT_COMMANDS.filter((d) => d.replyOnly === true && templateVars(d.reply).every((v) => v === 'username')).map((d) => d.key));
 
 export function renderReply(template, vars) {
     return String(template ?? '').replace(/\{\{(\w+)\}\}/g, (m, name) => {
@@ -133,6 +149,7 @@ export function makeDefaultHandlers(deps) {
     const rng = deps.rng || Math.random;
     const def = (key) => defaultByKey(key);
     const tmpl = (ctx, key, field = 'reply') => (field === 'reply' && ctx.commandConfig?.response) || def(key)[field] || def(key).reply;
+    // BASE_REPLY_VARS lists these keys: keep the two the same (the import relies on it).
     const base = (ctx) => ({ username: ctx.username, channel_name: ctx.channelName || ctx.channel?.channel_name || '', target: ctx.username, args: (ctx.args || []).join(' ') });
     const say = (ctx, text) => ctx.reply(String(text).slice(0, 500));
     const canEdit = (ctx) => !!(ctx.isBroadcaster || ctx.isMod);
@@ -299,4 +316,4 @@ export function makeDefaultHandlers(deps) {
     };
 }
 
-export default { DEFAULT_COMMANDS, DEFAULT_KEYS, TWITCH_ONLY_DEFAULTS, REPLY_VARS, renderReply, formatAge, makeDefaultHandlers, defaultByKey, EIGHT_BALL_ANSWERS, lovePercent };
+export default { DEFAULT_COMMANDS, DEFAULT_KEYS, TWITCH_ONLY_DEFAULTS, REPLY_VARS, BASE_REPLY_VARS, PLAIN_DEFAULTS, templateVars, renderReply, formatAge, makeDefaultHandlers, defaultByKey, EIGHT_BALL_ANSWERS, lovePercent };

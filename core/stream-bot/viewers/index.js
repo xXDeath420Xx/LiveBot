@@ -32,6 +32,7 @@ export async function attachViewers(box) {
     const publish = feed.publish.bind(feed);
     feed.publish = (profileId, ev) => {
         publish(profileId, ev);
+        if (ev?.type === 'chat' && ev.metadata?.echo === true) return;   // CertiFried's own lines are not viewer activity (points, watch time)
         service.onEvent(profileId, ev).catch((err) => logger?.warn?.(`[StreamBotViewers] event failed: ${err?.message}`));
     };
     return { service, vstore };

@@ -5,6 +5,8 @@
  *   lineupExport({ db, store, accounts, rowLimit, logger })   → { tables: { [prefix]lineup_places_about_you: rows[] } }
  *   lineupDelete({ db, store, accounts, onLineupChange, logger }) → { [prefix]lineup_places: count }
  *   sweepOldYoutube({ db, store, now, onLineupChange, logger }) → { profiles, removed }   (jobs/retention-sweeper.js, daily)
+ *   withDiscordAccount(accounts, discordUserId) → accounts plus { platform: 'discord', id }: a Discord user's /privacy also
+ *     covers the places they took from Discord (the panel's channel or its buttons; key discord:<their id>)
  *
  * Only profiles whose queue text contains one of the account ids are read (a LIKE prefilter on the queue alone, then an
  * exact platform + id match through lineup.js), at most SCAN_LIMIT of them (logged when reached). Deleting goes through
@@ -35,6 +37,14 @@ async function candidateProfiles(db, store, accounts, logger) {
         ids.map((i) => `%${likeEscape(i)}%`));
     if (rows.length >= SCAN_LIMIT) say(logger, 'warn', `line-up scan stopped at ${SCAN_LIMIT} profiles; places in later ones are not included`, { accounts: ids.length });
     return rows;
+}
+
+/** A Discord user's accounts for the line-up: the linked ones and their own Discord id (places taken from Discord). */
+export function withDiscordAccount(accounts, discordUserId) {
+    const list = (Array.isArray(accounts) ? accounts : []).filter(Boolean);
+    const id = String(discordUserId ?? '');
+    if (!/^\d{5,20}$/.test(id) || list.some((a) => a.platform === 'discord' && String(a.id) === id)) return list;
+    return [...list, { platform: 'discord', id }];
 }
 
 const keysOf = (accounts) => new Set((accounts || []).map((a) => entryKey(a.platform, String(a.id))).filter(Boolean));
@@ -106,4 +116,4 @@ export async function sweepOldYoutube({ db, store, now = () => Date.now(), onLin
     return { profiles, removed };
 }
 
-export default { lineupExport, lineupDelete, sweepOldYoutube };
+export default { lineupExport, lineupDelete, sweepOldYoutube, withDiscordAccount };

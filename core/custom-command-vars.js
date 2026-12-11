@@ -11,6 +11,7 @@
  *   {args} {arg1}..{arg9} {query}                     what was typed after the command; {query} is URL-encoded
  *   {channel.*} {server.*} {random:1-100} {choice:a|b|c} {urlencode:text}
  *   {math:2*(3+{arg1})}                               arithmetic after the variables inside are filled in (core/math-expr.js, no eval)
+ *   {plural:{arg1}|life|lives}                        the first word when the number is 1 or -1, else the second (2026-12-10)
  *   {api:https://…}  {api.json:https://…|path.to.field}
  *   {evilinsult} {evilinsult:de}                      an Evil Insult line (core/evil-insults.js), served locally
  *
@@ -42,6 +43,14 @@
  * the final evaluation, in template order, at most MAX_DB_OPS per reply. Values read back are cleaned
  * like API text (no @everyone/@here, no control characters), and allowedMentionsFor only looks at the
  * template, so a stored value can never ping anyone the template itself would not.
+ *
+ * {tdb:get|set|incr|del:key} (2026-12-09, stream bot automations only; parse with { targetDb: true }): storage
+ * owned by the person named after the command ({touser}), or whoever used it when nothing was typed. The caller
+ * gives storage.target() → owner | null (core/stream-bot/render.js resolves the name to '<platform>:<user id>',
+ * the same owner shape as {db:}, so /privacy finds the rows). Rows are keyed '@<key>' (TARGET_KEY_PREFIX; '@' is
+ * not a key character) so {tdb:x}, {db:x} and {sdb:x} never share a value; tdb keys are 1–63 characters.
+ * A name that cannot be resolved writes nothing: get/set/del show nothing and incr shows "0".
+ * Elsewhere (Discord custom commands) the token warns at save time and renders empty.
  */
 import { LANGUAGES as EVIL_INSULT_LANGUAGES, isKnownLanguage } from './evil-insults.js';
 import { evaluateMath } from './math-expr.js';
@@ -59,6 +68,10 @@ export const DB_FULL_TEXT = '(storage full)';
 export const DB_TOO_LONG_TEXT = '(value too long)';
 export const DB_ERROR_TEXT = '(storage error)';
 const DB_KEY = /^[a-z0-9_.-]{1,64}$/;
+/** {tdb:} rows are stored under '@<key>' so they never meet a {db:} key of the same owner. */
+export const TARGET_KEY_PREFIX = '@';
+export const TARGET_KEY_MAX = DB_KEY_MAX - TARGET_KEY_PREFIX.length;
+export const TARGET_ONLY_TEXT = '{tdb:…} (a counter for the person named) works only in stream bot automations; here it shows nothing';
 
 export const MAX_API_CALLS = 3;
 export const MAX_LOCAL_CALLS = 5;
@@ -93,6 +106,7 @@ export const TEMPLATE_VARIABLES = Object.freeze([
     { group: 'Random', token: '{random:1-100}', description: 'A random whole number in that range', example: '42' },
     { group: 'Random', token: '{choice:a|b|c}', insert: '{choice:|}', description: 'Picks one of the options at random', example: '{choice:heads|tails} → tails' },
     { group: 'Random', token: '{math:2*(3+4)}', insert: '{math:}', description: 'Works out a sum: + - * / % ^, brackets, round, floor, ceil, min, max, abs. Variables work inside', example: '{math:{arg1}*2} → 14' },
+    { group: 'Random', token: '{plural:n|one|many}', insert: '{plural:||}', description: 'Picks the word that fits a number: the first when it is 1, the second otherwise. Variables work inside', example: '{arg1} {plural:{arg1}|life|lives} → 1 life, 3 lives' },
     { group: 'API calls', token: '{api:https://…}', insert: '{api:https://}', description: 'Fetches the URL and inserts the reply text (max 400 characters)', example: '{api:https://icanhazdadjoke.com/}' },
     { group: 'API calls', token: '{api.json:https://…|field}', insert: '{api.json:https://|}', description: 'Fetches JSON and inserts one field; use dots and [0] for nested fields', example: '{api.json:https://api.kanye.rest|quote}' },
     { group: 'Insults', token: '{evilinsult}', description: "A random crude insult from Evil Insult's open database (English), filtered like /insult. Includes sexual jokes", example: '{touser}, {evilinsult}' },
@@ -181,11 +195,13 @@ function evilInsultNode(lang, state, ctx) {
  * Invalid ones warn and become empty text, like an empty {choice:}.
  */
 function dbToken(body, state, ctx) {
-    const m = body.match(/^(s?db):([a-z]*)(?::([\s\S]*))?$/i);
+    const m = body.match(/^(s?db|tdb):([a-z]*)(?::([\s\S]*))?$/i);
     const label = `{${body.length > 40 ? body.slice(0, 40) + EVERYTHING : body}}`;
-    const scope = m[1].toLowerCase() === 'sdb' ? 'server' : 'user';
+    const prefix = m[1].toLowerCase();
+    const scope = prefix === 'sdb' ? 'server' : prefix === 'tdb' ? 'target' : 'user';
     const op = m[2].toLowerCase();
     const rest = m[3] ?? '';
+    if (scope === 'target' && !state.targetDb) { ctx.warn(TARGET_ONLY_TEXT); return { t: 'text', v: '' }; }
     if (state.noApi || state.noDb) {
         ctx.warn(state.noDb
             ? `Storage tokens inside a {db:set:} value are not run (${label})`
@@ -199,13 +215,14 @@ function dbToken(body, state, ctx) {
     const cut = rest.indexOf(':');
     const rawKey = op === 'get' || op === 'del' || cut < 0 ? rest : rest.slice(0, cut);
     const key = rawKey.trim().toLowerCase();
-    if (!DB_KEY.test(key)) {
-        ctx.warn(`Storage key "${rawKey.slice(0, 70)}" in ${label} must be 1–${DB_KEY_MAX} characters: letters, numbers, _ . or -`);
+    const keyMax = scope === 'target' ? TARGET_KEY_MAX : DB_KEY_MAX;
+    if (!DB_KEY.test(key) || key.length > keyMax) {
+        ctx.warn(`Storage key "${rawKey.slice(0, 70)}" in ${label} must be 1–${keyMax} characters: letters, numbers, _ . or -`);
         return { t: 'text', v: '' };
     }
     const node = { t: 'db', scope, op, key };
     if (op === 'set') {
-        if (cut < 0) { ctx.warn(`${label} needs a value: {${m[1].toLowerCase()}:set:${key}:value}`); return { t: 'text', v: '' }; }
+        if (cut < 0) { ctx.warn(`${label} needs a value: {${prefix}:set:${key}:value}`); return { t: 'text', v: '' }; }
         const raw = rest.slice(cut + 1);
         node.value = parse(raw, { ...state, noDb: true }, ctx);
         if (node.value.every(n => n.t === 'text') && raw.trim().length > DB_VALUE_MAX) {
@@ -231,9 +248,9 @@ function ourToken(body, state, ctx) {
     if (SIMPLE_VARS.has(lower)) return { t: 'var', name: lower };
     // Callers may add plain variables of their own (the stream bot's {amount}, {event.type}, …), read from vars.values.
     if (state.extraVars && state.extraVars.has(lower)) return { t: 'var', name: lower };
-    if (/^s?db:/.test(lower)) return dbToken(body, state, ctx);
+    if (/^(?:s?db|tdb):/.test(lower)) return dbToken(body, state, ctx);
     // {{db:…}}: the doubled braces of migration 352's header (and YAGPDB habits) mean the same thing.
-    if (/^\{s?db:/.test(lower) && matchClose(body, 0, '{', '}') === body.length - 1) return dbToken(body.slice(1, -1), state, ctx);
+    if (/^\{(?:s?db|tdb):/.test(lower) &&matchClose(body, 0, '{', '}') === body.length - 1) return dbToken(body.slice(1, -1), state, ctx);
     if (lower === 'evilinsult') return evilInsultNode(null, state, ctx);
     if (/^evilinsult:/.test(lower)) return evilInsultNode(body.slice(11), state, ctx);
     let m = lower.match(/^arg([1-9])$/);
@@ -251,6 +268,12 @@ function ourToken(body, state, ctx) {
         // A sum with no variables inside can be checked now.
         if (inner.every((n) => n.t === 'text')) { const r = evaluateMath(inner.map((n) => n.v).join('')); if (!r.ok) ctx.warn(`{math:} cannot work out "${body.slice(5, 45)}": ${r.error}`); }
         return { t: 'math', body: inner };
+    }
+    if (/^plural:/i.test(body)) {
+        const parts = splitTop(body.slice(7), '|');
+        if (parts.length !== 3 || !parts[0].trim()) { ctx.warn('{plural:} needs a number and two words, such as {plural:{arg1}|life|lives}'); return { t: 'text', v: '' }; }
+        const [count, one, many] = parts.map((x) => parse(x.trim(), state, ctx));
+        return { t: 'plural', count, one, many };
     }
     if (/^api\.json:/i.test(body)) {
         const parts = splitTop(body.slice(9), '|');
@@ -344,6 +367,7 @@ function apiNodes(nodes, out = []) {
     for (const n of nodes) {
         if (n.t === 'api') out.push(n);
         else if (n.t === 'enc' || n.t === 'math') apiNodes(n.body, out);
+        else if (n.t === 'plural') { apiNodes(n.count, out); apiNodes(n.one, out); apiNodes(n.many, out); }
         else if (n.t === 'db' && n.value) apiNodes(n.value, out);
     }
     return out;
@@ -354,15 +378,19 @@ function dbNodes(nodes, out = []) {
     for (const n of nodes) {
         if (n.t === 'db') out.push(n);
         else if (n.t === 'enc' || n.t === 'math') dbNodes(n.body, out);
+        else if (n.t === 'plural') { dbNodes(n.count, out); dbNodes(n.one, out); dbNodes(n.many, out); }
     }
     return out;
 }
+
+/** Parser state from the caller's options: { extraVars?, targetDb? } ({tdb:} is read only when targetDb is true). */
+const parseState = (opts = {}) => ({ ...(opts.extraVars ? { extraVars: opts.extraVars } : {}), ...(opts.targetDb ? { targetDb: true } : {}) });
 
 /** Check a template before saving: unknown tokens, bad API URLs, too many API calls or storage operations. */
 export function validateTemplate(text, opts = {}) {
     const warnings = [];
     const ctx = { warn: (m) => { if (!warnings.includes(m)) warnings.push(m); } };
-    const nodes = parse(text, opts.extraVars ? { extraVars: opts.extraVars } : {}, ctx);
+    const nodes = parse(text, parseState(opts), ctx);
     const all = apiNodes(nodes);
     const apis = all.filter(n => !n.local);
     const locals = all.length - apis.length;
@@ -372,6 +400,9 @@ export function validateTemplate(text, opts = {}) {
     if (dbs > MAX_DB_OPS) ctx.warn(`Only the first ${MAX_DB_OPS} storage operations in a response are run (this one has ${dbs})`);
     return { warnings, apiCalls: Math.min(apis.length, MAX_API_CALLS), storageOps: Math.min(dbs, MAX_DB_OPS) };
 }
+
+/** {plural:}: is this number text exactly one ("1", " -1 ", "1.0", "1,000" is not)? Anything else, words included, takes the second form. */
+const isOne = (text) => { const t = String(text).trim().replace(/,/g, ''); return t !== '' && Math.abs(Number(t)) === 1; };
 
 /**
  * Evaluate nodes synchronously.
@@ -400,6 +431,7 @@ function evaluate(nodes, vars, enc = false) {
             case 'choice': out += evaluate(n.options[Math.floor(vars.rng() * n.options.length)], vars, enc); break;
             case 'enc': out += encodeURIComponent(evaluate(n.body, vars, false)); break;
             case 'math': { const r = evaluateMath(evaluate(n.body, vars, false)); out += encode(r.ok ? r.text : ''); break; }
+            case 'plural': out += evaluate(isOne(evaluate(n.count, vars, false)) ? n.one : n.many, vars, enc); break;
             case 'api': out += vars.results.get(n) ?? API_ERROR_TEXT; break;
             case 'db': out += encode(vars.dbResults?.get(n) ?? ''); break;
             default: break;
@@ -462,6 +494,7 @@ export function mentionTokensUsed(template) {
             if (n.t === 'var' && (n.name === 'user.mention' || n.name === 'sender.mention')) used.add(n.name);
             else if (n.t === 'choice') n.options.forEach(walk);
             else if (n.t === 'enc') walk(n.body);
+            else if (n.t === 'plural') { walk(n.count); walk(n.one); walk(n.many); }
         }
     };
     walk(nodes);
@@ -560,35 +593,46 @@ export const cleanDbText = (text) => cleanApiText(text, DB_VALUE_MAX);
  * Run one storage node against the store.
  * @param {object} node     a { t: 'db' } node from parse()
  * @param {object} vars     the render variables (a set value is evaluated with them)
- * @param {object} storage  { store, guildId, userId, onError?(err, node) }; store implements
+ * @param {object} storage  { store, guildId, userId, target?() → owner | null ({tdb:}), onError?(err, node) }; store implements
  *                          get(g, u, key) → string|null, set(g, u, key, value, maxKeys) → { ok } | { full },
  *                          incr(g, u, key, by, maxKeys) → { value } | { full }, del(g, u, key) → { deleted }
  * @returns {Promise<{ text: string, op, scope, key, ok: boolean, error?: string }>}
  */
 export async function runDbOp(node, vars, storage) {
     const info = { op: node.op, scope: node.scope, key: node.key };
+    if (node.scope === 'target') {
+        // {tdb:}: the person named. storage.target() → owner | null; null = a name we could not find, so nothing is written.
+        if (!storage?.store || !storage.guildId || typeof storage.target !== 'function') return { ...info, text: '', ok: false, error: 'disabled' };
+        let owner = null;
+        try { owner = await storage.target(); } catch (err) { try { storage.onError?.(err, node); } catch { /* ignore */ } }
+        if (!owner) return { ...info, text: node.op === 'incr' ? '0' : '', ok: false, error: 'unknown_target' };
+        return runDbOpAs(node, vars, storage, String(owner), TARGET_KEY_PREFIX + node.key, DB_USER_KEYS, info);
+    }
     const owner = node.scope === 'server' ? DB_SERVER_USER : storage?.userId;
     if (!storage?.store || !storage.guildId || !owner) return { ...info, text: '', ok: false, error: 'disabled' };
+    return runDbOpAs(node, vars, storage, owner, node.key, node.scope === 'server' ? DB_SERVER_KEYS : DB_USER_KEYS, info);
+}
+
+async function runDbOpAs(node, vars, storage, owner, key, maxKeys, info) {
     const { store, guildId } = storage;
-    const maxKeys = node.scope === 'server' ? DB_SERVER_KEYS : DB_USER_KEYS;
     try {
         switch (node.op) {
             case 'get': {
-                const v = await store.get(guildId, owner, node.key);
+                const v = await store.get(guildId, owner, key);
                 return { ...info, text: v == null ? '' : cleanDbText(v), ok: true };
             }
             case 'set': {
                 const value = evaluate(node.value || [], vars).trim();
                 if (value.length > DB_VALUE_MAX) return { ...info, text: DB_TOO_LONG_TEXT, ok: false, error: 'too_long' };
-                const r = await store.set(guildId, owner, node.key, value, maxKeys);
+                const r = await store.set(guildId, owner, key, value, maxKeys);
                 return r?.full ? { ...info, text: DB_FULL_TEXT, ok: false, error: 'full' } : { ...info, text: '', ok: true };
             }
             case 'incr': {
-                const r = await store.incr(guildId, owner, node.key, node.by ?? 1, maxKeys);
+                const r = await store.incr(guildId, owner, key, node.by ?? 1, maxKeys);
                 return r?.full ? { ...info, text: DB_FULL_TEXT, ok: false, error: 'full' } : { ...info, text: String(r.value), ok: true };
             }
             case 'del':
-                await store.del(guildId, owner, node.key);
+                await store.del(guildId, owner, key);
                 return { ...info, text: '', ok: true };
             default:
                 return { ...info, text: '', ok: false, error: 'unknown_op' };
@@ -604,13 +648,14 @@ export async function runDbOp(node, vars, storage) {
  * @param {string} template
  * @param {object} vars     { values, args, rng }
  * @param {object} api      { guildId, commandKey, deps } — omit to render API tokens as API_ERROR_TEXT
- * @param {object} storage  { store, guildId, userId, onError? } — omit and storage tokens render empty
- * @param {object} opts     { extraVars: Set<string> } — extra plain variable names (lower case), values from vars.values
+ * @param {object} storage  { store, guildId, userId, target?() → owner | null, onError? } — omit and storage tokens render empty
+ * @param {object} opts     { extraVars: Set<string>, targetDb: bool } — extra plain variable names (lower case), values from
+ *                          vars.values; targetDb reads {tdb:} (stream bot automations)
  * @returns {Promise<{ text: string, calls: Array<{url, ok, error?, cached?, local?}>, storage: Array<{op, scope, key, ok, error?}> }>}
  */
 export async function renderTemplate(template, vars, api = null, storage = null, opts = {}) {
     const full = { values: {}, args: [], rng: Math.random, ...vars, results: new Map(), dbResults: new Map() };
-    const nodes = parse(template, opts.extraVars ? { extraVars: opts.extraVars } : {});
+    const nodes = parse(template, parseState(opts));
     const calls = [];
     const invocation = nextInvocation();
     const all = apiNodes(nodes);
@@ -656,5 +701,5 @@ export function touserOf({ mentionedName = null, args = [], senderName = '' }) {
 export default {
     TEMPLATE_VARIABLES, ALIAS_VARIABLES, MAX_API_CALLS, MAX_LOCAL_CALLS, EVIL_INSULT_API, API_OUTPUT_MAX, RATE_LIMITS, parse, validateTemplate,
     renderTemplate, runApiCall, cleanApiText, pickJson, allowedMentionsFor, mentionTokensUsed, createApiLimiter,
-    apiLimiter, normaliseArgs, touserOf, runDbOp, cleanDbText, MAX_DB_OPS,
+    apiLimiter, normaliseArgs, touserOf, runDbOp, cleanDbText, MAX_DB_OPS, TARGET_KEY_PREFIX,
 };

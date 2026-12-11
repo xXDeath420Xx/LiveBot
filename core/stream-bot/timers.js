@@ -7,7 +7,9 @@
  *                              and on YouTube when the streamer picks it (platforms 'youtube' or 'everywhere'; design §13.10)
  *
  * New options for both: more than one message (rotate or random), "only while live", "only after N chat lines
- * since the last post", running a stream bot automation instead of a message (stream bot timers only), and the
+ * since the last post", "only while my category is ..." (stream bot timers only, migration 532: only_category, one
+ * or more categories separated by |, and only_category_op 'eq' or 'contains'; NULL means any category), running a
+ * stream bot automation instead of a message (stream bot timers only), and the
  * stream bot template variables ({stream.title}, {stream.uptime}, {random:1-6}, {sdb:get:deaths} ...). The old
  * {{channel_name}} keeps working. Twitch messages are sent by the CertiFried bot account (as the chat action does);
  * Kick messages through the Kick Defender sign-in (sendChannelMessage).
@@ -23,8 +25,11 @@
  */
 import { renderTemplate } from '../custom-command-vars.js';
 import { streamValues } from './stream-info.js';
+import { compareValue } from './control/conditions.js';
 
-export const TIMER_LIMITS = Object.freeze({ perProfile: 50, messages: 10, messageMax: 500, intervalMin: 1, intervalMax: 1440, linesMax: 1000, nameMax: 100 });
+export const TIMER_LIMITS = Object.freeze({ perProfile: 50, messages: 10, messageMax: 500, intervalMin: 1, intervalMax: 1440, linesMax: 1000, nameMax: 100, categoryMax: 300 });
+/** "Only while my category is" / "contains" (migration 532, only_category_op). */
+export const TIMER_CATEGORY_OPS = Object.freeze(['eq', 'contains']);
 /**
  * Where a stream bot timer posts. 'all' stays Twitch and Kick (timers made before YouTube existed must not start spending
  * YouTube quota); 'youtube' and 'everywhere' (Twitch, Kick and YouTube) need YouTube set up on the server (youtube/config.js).
@@ -64,6 +69,34 @@ export const chatLinesSince = (platform, channelId) => lineCounts.get(`${platfor
 export function resetChatLines(platform, channelId) { lineCounts.set(`${platform}:${channelId}`, 0); }
 export function _resetAllChatLines() { lineCounts.clear(); }
 
+// ── category filter ──────────────────────────────────────────────────────────────────────────
+
+/**
+ * The "only while my category is" text, cleaned: each category trimmed, empty ones dropped, joined with " | ", at most
+ * TIMER_LIMITS.categoryMax characters. Nothing left → null (any category).
+ */
+export function cleanTimerCategory(v) {
+    if (v == null) return null;
+    const parts = String(v).replace(/[\r\n\t]+/g, ' ').split('|').map((x) => x.replace(/\s+/g, ' ').trim()).filter(Boolean);
+    let out = parts.join(' | ');
+    if (out.length > TIMER_LIMITS.categoryMax) out = out.slice(0, TIMER_LIMITS.categoryMax).replace(/[\s|]+$/, '');
+    return out || null;
+}
+
+/** The categories in a filter ("Fortnite | Fortnite Creative" → ['Fortnite', 'Fortnite Creative']). */
+export const timerCategories = (filter) => String(filter ?? '').split('|').map((x) => x.trim()).filter(Boolean);
+
+/**
+ * Whether the stream's category passes the timer's filter: any of the |-separated values, case-insensitive, 'eq' or
+ * 'contains' (the same comparison as the automation condition 'stream.category', control/conditions.js). No filter → true.
+ */
+export function categoryMatches(category, filter, op = 'eq') {
+    const want = timerCategories(filter);
+    if (!want.length) return true;
+    const how = op === 'contains' ? 'contains' : 'eq';
+    return want.some((v) => compareValue(how, String(category ?? '').trim(), v));
+}
+
 // ── validation ───────────────────────────────────────────────────────────────────────────────
 
 const int = (v, lo, hi) => {
@@ -101,6 +134,7 @@ export function validateTimer(b = {}, ctx = {}) {
         const need = platforms === 'all' ? [] : platforms === 'everywhere' ? ['youtube'] : [platforms];
         for (const p of need) if (!ctx.linkedPlatforms.includes(p)) errors.push(`Link a ${PLATFORM_NAME[p]} channel first (Connections).`);
     }
+    const onlyCategory = kickPage ? null : cleanTimerCategory(b.onlyCategory);
     const value = {
         name: name || null,
         message: messages[0] ? messages[0].slice(0, TIMER_LIMITS.messageMax) : '',
@@ -109,6 +143,8 @@ export function validateTimer(b = {}, ctx = {}) {
         intervalMin: interval ?? 30,
         onlyLive: !!b.onlyLive && b.onlyLive !== 'false',
         minChatLines: lines ?? 0,
+        onlyCategory,
+        onlyCategoryOp: onlyCategory && TIMER_CATEGORY_OPS.includes(b.onlyCategoryOp) ? b.onlyCategoryOp : 'eq',
         automationId,
         platforms,
         enabled: b.enabled === undefined ? true : !!b.enabled && b.enabled !== 'false',
@@ -156,7 +192,7 @@ export async function renderPlain(text, { channelName = '', info = null } = {}) 
  * @param {object} t     the tokes_timers row (+ joined kick channel for Kick page timers)
  * @param {object} deps  {
  *     targets: [{ platform, channelId, login }],                    where it may post
- *     streamInfo(platform, channelId) → { live, ... } | null,        only while live (and {stream.*})
+ *     streamInfo(platform, channelId) → { live, category, ... } | null,   only while live, only in a category (and {stream.*})
  *     render(text, target, info) → Promise<string>,
  *     send({ platform, channelId, login, text }) → Promise<boolean>,
  *     runAutomation(target) → Promise<{ status }>,                   when the timer runs an automation
@@ -167,11 +203,26 @@ export async function fireTimer(t, deps) {
     const resetLines = deps.resetLines || resetChatLines;
     const notes = [];
     const eligible = [];
-    for (const target of deps.targets || []) {
+    // Migration 532: only while the category is one of these (NULL or empty: any category). Fails closed: when the
+    // category cannot be read the timer does not post there, so it never lands in the wrong game's chat.
+    const catFilter = timerCategories(t.only_category).length ? String(t.only_category) : '';
+    const catOp = t.only_category_op === 'contains' ? 'contains' : 'eq';
+    let heldByCategory = 0;
+    const targets = deps.targets || [];
+    for (const target of targets) {
         let info = null;
-        if (Number(t.only_live)) {
-            info = await deps.streamInfo(target.platform, target.channelId).catch(() => null);
-            if (!info?.live) { notes.push(`${target.platform}: not live`); continue; }
+        if (Number(t.only_live) || catFilter) {
+            info = await Promise.resolve().then(() => deps.streamInfo(target.platform, target.channelId)).catch(() => null);
+        }
+        if (Number(t.only_live) && !info?.live) { notes.push(`${target.platform}: not live`); continue; }
+        if (catFilter) {
+            if (!info) { notes.push(`${target.platform}: could not read the category`); heldByCategory++; continue; }
+            const cat = String(info.category || '').trim();
+            if (!categoryMatches(cat, catFilter, catOp)) {
+                notes.push(`${target.platform}: category is ${cat ? `"${cat.slice(0, 80)}"` : 'not set'}`);
+                heldByCategory++;
+                continue;
+            }
         }
         const need = Number(t.min_chat_lines) || 0;
         if (need > 0 && linesSince(target.platform, target.channelId) < need) {
@@ -180,7 +231,11 @@ export async function fireTimer(t, deps) {
         }
         eligible.push({ target, info });
     }
-    if (!eligible.length) return { sent: false, detail: notes.join('; ') || 'no channel to post in', nextIndex: Number(t.next_index) || 0 };
+    if (!eligible.length) {
+        const out = { sent: false, detail: notes.join('; ') || 'no channel to post in', nextIndex: Number(t.next_index) || 0 };
+        if (heldByCategory && heldByCategory === targets.length) out.heldByCategory = true;   // timer groups move on to the next timer
+        return out;
+    }
 
     if (t.automation_id) {
         const { target } = eligible[0];
@@ -207,13 +262,14 @@ export async function fireTimer(t, deps) {
 // ── SQL ───────────────────────────────────────────────────────────────────────────────────────
 
 const COLS = `t.id, t.channel_id, t.profile_id, t.name, t.message, t.extra_messages, t.rotation, t.next_index, t.interval_min, t.is_enabled,
-    t.only_live, t.min_chat_lines, t.automation_id, t.platforms, t.last_sent_at, t.send_count, t.created_at`;
+    t.only_live, t.min_chat_lines, t.automation_id, t.platforms, t.last_sent_at, t.send_count, t.created_at, t.only_category, t.only_category_op`;
 
 export function timerView(r) {
     return {
         id: Number(r.id), kind: r.profile_id ? 'stream_bot' : 'kick_page', name: r.name || null, messages: timerMessages(r),
         rotation: r.rotation === 'random' ? 'random' : 'rotate', intervalMin: Number(r.interval_min), enabled: !!Number(r.is_enabled),
-        onlyLive: !!Number(r.only_live), minChatLines: Number(r.min_chat_lines) || 0, automationId: r.automation_id == null ? null : Number(r.automation_id),
+        onlyLive: !!Number(r.only_live), minChatLines: Number(r.min_chat_lines) || 0,
+        onlyCategory: cleanTimerCategory(r.only_category), onlyCategoryOp: r.only_category_op === 'contains' ? 'contains' : 'eq', automationId: r.automation_id == null ? null : Number(r.automation_id),
         platforms: r.platforms || (r.profile_id ? 'all' : 'kick'), channelName: r.channel_name || null,
         lastSentAt: r.last_sent_at ? new Date(r.last_sent_at).toISOString() : null, sendCount: Number(r.send_count) || 0,
     };
@@ -252,18 +308,21 @@ export function createTimerStore({ db, table = 'tokes_timers', channelsTable = '
             return r.c_platform === 'kick' && kickIds.map(String).includes(String(r.c_channel_id)) ? r : null;
         },
         async create(profileId, v, createdBy = null) {
-            const r = await q(`INSERT INTO ${T} (channel_id, profile_id, name, message, extra_messages, rotation, interval_min, is_enabled, only_live, min_chat_lines, automation_id, platforms, created_by)
-                               VALUES (NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            const cat = cleanTimerCategory(v.onlyCategory);
+            const r = await q(`INSERT INTO ${T} (channel_id, profile_id, name, message, extra_messages, rotation, interval_min, is_enabled, only_live, min_chat_lines, automation_id, platforms, created_by, only_category, only_category_op)
+                               VALUES (NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
                 [profileId, v.name, v.message, JSON.stringify(v.extraMessages || []), v.rotation, v.intervalMin, v.enabled ? 1 : 0, v.onlyLive ? 1 : 0,
-                    v.minChatLines, v.automationId, v.platforms || 'all', createdBy ? String(createdBy).slice(0, 64) : null]);
+                    v.minChatLines, v.automationId, v.platforms || 'all', createdBy ? String(createdBy).slice(0, 64) : null,
+                    cat, cat && v.onlyCategoryOp === 'contains' ? 'contains' : 'eq']);
             return Number(r.insertId);
         },
-        /** Update (the caller checked ownership). Kick page timers keep their channel and get no automation or platforms. */
+        /** Update (the caller checked ownership). Kick page timers keep their channel and get no automation, platforms or category. */
         async update(id, v, { kickPage = false } = {}) {
+            const cat = kickPage ? null : cleanTimerCategory(v.onlyCategory);
             await q(`UPDATE ${T} SET name = ?, message = ?, extra_messages = ?, rotation = ?, next_index = 0, interval_min = ?, is_enabled = ?, only_live = ?, min_chat_lines = ?,
-                     automation_id = ?, platforms = ? WHERE id = ?`,
+                     automation_id = ?, platforms = ?, only_category = ?, only_category_op = ? WHERE id = ?`,
                 [v.name, v.message, JSON.stringify(v.extraMessages || []), v.rotation, v.intervalMin, v.enabled ? 1 : 0, v.onlyLive ? 1 : 0, v.minChatLines,
-                    kickPage ? null : v.automationId, kickPage ? null : (v.platforms || 'all'), id]);
+                    kickPage ? null : v.automationId, kickPage ? null : (v.platforms || 'all'), cat, cat && v.onlyCategoryOp === 'contains' ? 'contains' : 'eq', id]);
         },
         async setEnabled(id, enabled) { await q(`UPDATE ${T} SET is_enabled = ? WHERE id = ?`, [enabled ? 1 : 0, id]); },
         async remove(id) { return (await q(`DELETE FROM ${T} WHERE id = ?`, [id])).affectedRows > 0; },
@@ -291,4 +350,4 @@ export function createTimerStore({ db, table = 'tokes_timers', channelsTable = '
     };
 }
 
-export default { TIMER_LIMITS, TIMER_PLATFORMS, TIMER_WHERE, YOUTUBE_TIMER_HOLD, timerTargets, noteChatLine, chatLinesSince, resetChatLines, validateTimer, timerMessages, pickMessage, fireTimer, renderPlain, legacyTokens, timerView, createTimerStore };
+export default { TIMER_LIMITS, TIMER_CATEGORY_OPS, cleanTimerCategory, timerCategories, categoryMatches, TIMER_PLATFORMS, TIMER_WHERE, YOUTUBE_TIMER_HOLD, timerTargets, noteChatLine, chatLinesSince, resetChatLines, validateTimer, timerMessages, pickMessage, fireTimer, renderPlain, legacyTokens, timerView, createTimerStore };

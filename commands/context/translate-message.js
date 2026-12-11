@@ -82,7 +82,10 @@ async function respond(interaction, deps, fn) {
         await deps.logWarn?.(`[Translate] right-click reply failed: ${err.message}`);
         try {
             return await interaction.editReply({ content: FAILED, components: [], allowedMentions: NO_MENTIONS });
-        } catch { return undefined; }
+        } catch (err2) {
+            await deps.logWarn?.(`[Translate] right-click retry reply failed: ${err2.message}`);
+            return undefined;
+        }
     }
 }
 

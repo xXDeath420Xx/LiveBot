@@ -7,6 +7,7 @@ import dotenv from 'dotenv';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import pool from '../utils/db.js';
+import { pageMeta as teamApplyPageMeta, WEB_SLUG_RE as TEAM_APPLY_SLUG_RE } from './routes/public/stream-team.js';
 import { PHRASE_GROUPS as COMMISSION_GROUPS, getGlobalStats as getCommissionGlobalStats, SOFT_SELL_SIGNALS, invalidate as invalidateCommission } from '../core/commission-spam-filter.js';
 import { SOCIAL_PLATFORMS, MEDIA_HOSTS, BLOCKED_HOSTS, MONETISATION_HOSTS, registrable as linkRegistrable } from '../core/link-policy.js';
 import { invalidate as invalidateLinkPolicy } from '../core/link-filter.js';
@@ -13868,6 +13869,22 @@ function start(botClient) {
     app.get('/stream-team', (req, res) => {
         res.render('stream-team-tailwind', {
             user: req.user || null,
+            clientId: process.env.DASHBOARD_CLIENT_ID || process.env.DISCORD_CLIENT_ID
+        });
+    });
+
+    // A server's application page (migration 533): /apply/<the ticket panel's web_slug>. PUBLIC, no checkAuth;
+    // the page loads its questions from /api/public/stream-team/page/:slug and sends there too.
+    app.get('/apply/:slug', async (req, res, next) => {
+        const slug = String(req.params.slug || '').toLowerCase();
+        if (!TEAM_APPLY_SLUG_RE.test(slug)) return next();
+        const meta = await teamApplyPageMeta(slug).catch(() => null);
+        res.status(meta ? 200 : 404).render('team-apply-tailwind', {
+            user: req.user || null,
+            slug,
+            pageTitle: meta?.title || null,
+            pageDescription: meta?.description || null,
+            guildName: meta?.guildName || null,
             clientId: process.env.DASHBOARD_CLIENT_ID || process.env.DISCORD_CLIENT_ID
         });
     });

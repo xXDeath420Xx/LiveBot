@@ -42,6 +42,9 @@ export function createStore({ db, prefix = 'stream_bot_', encryption = null } = 
     const named = createNamedIndex({ db, prefix });
     const T = (n) => `\`${prefix}${n}\``;
     const q = async (sql, params = []) => (await db.query(sql, params))[0];
+    // Reply as the streamer: whether an own bot account is the channel's own account is derived from this table, so every process
+    // reloads its account lists when a channel is linked or unlinked (channel-basics/bot-accounts.js, cache bus). Never throws.
+    const channelsChanged = () => { import('./channel-basics/bot-accounts.js').then((m) => m.reloadBotAccounts()).catch(() => {}); };
     const enc = (s) => (s == null || !encryption ? null : JSON.stringify(encryption.encrypt(String(s))));
     const dec = (s) => {
         if (s == null || !encryption) return null;
@@ -178,10 +181,12 @@ export function createStore({ db, prefix = 'stream_bot_', encryption = null } = 
             await q(`INSERT INTO ${T('channels')} (profile_id, platform, platform_user_id, login, display_name, verified_via) VALUES (?, ?, ?, ?, ?, ?)
                      ON DUPLICATE KEY UPDATE login = VALUES(login), display_name = VALUES(display_name), verified_via = VALUES(verified_via)`,
                 [profileId, platform, String(platformUserId), login, displayName, verifiedVia]);
+            channelsChanged();
             return { ok: true };
         },
         async unlinkChannel(profileId, id) {
             const r = await q(`DELETE FROM ${T('channels')} WHERE profile_id = ? AND id = ?`, [profileId, id]);
+            if (r.affectedRows > 0) channelsChanged();
             return r.affectedRows > 0;
         },
         async getChannel(profileId, id) {

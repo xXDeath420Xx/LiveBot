@@ -113,7 +113,7 @@ test('buildLineupPanel stays inside Discord limits and escapes viewer text', asy
     assert.ok(!/(^|[^\\])`/.test(e.fields[1].value), 'every backtick escaped');
     assert.deepEqual(p.allowedMentions, { parse: [] });
     assert.equal(e.color, 0x3BA55C);
-    assert.equal(e.footer.text, 'Open: type !join in chat to get in');
+    assert.equal(e.footer.text, 'Open: type !join here or in stream chat');
 
     const closed = buildLineupPanel(lineupPanelView({ title: 'M', lineup: emptyClosed, live: null })).embeds[0];
     assert.equal(closed.description.split('\n')[0], 'Offline');

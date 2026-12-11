@@ -9,7 +9,7 @@ import { CATEGORIES } from './catalog.js';
 import { SOURCE_LABEL } from './mapper.js';
 
 export const TARGET_LABEL = Object.freeze({
-    channel_command: 'Channel command', automation: 'Stream bot automation', channel_timer: 'Kick timed message', variable: 'Counter (channel value)',
+    channel_command: 'Channel command', readymade_reply: 'Reply of a ready-made command', automation: 'Stream bot automation', channel_timer: 'Kick timed message', variable: 'Counter (channel value)',
     reward_definition: 'Saved reward', viewer_values: 'Viewer values', bot_timer: 'Stream bot timer',
     pending_words: 'Banned words, saved but not applied',
     viewer_records: 'Viewer records', viewer_records_login: 'Viewer records (matched by name)', viewer_group: 'Viewer group', quotes: 'Quotes',

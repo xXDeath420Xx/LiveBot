@@ -29,6 +29,7 @@ import { stripSecrets } from '../import/secrets.js';
 import { checkAutomation } from '../import/mapper.js';
 import { actionType, childLists } from '../actions.js';
 import { recordActivity, currentActor } from '../activity/log.js';
+import { cleanTimerCategory } from '../timers.js';
 
 export const PACK_LIMITS = Object.freeze({ automations: 100, overlays: 30, timers: 50, commands: 100, rewards: 50 });
 export const KINDS = Object.freeze(['automation', 'overlay', 'timer', 'command', 'reward']);
@@ -130,7 +131,8 @@ export function createPackService({ sources, keys = null, now = () => Date.now()
             overlays: pick(allO, sel.overlays, PACK_LIMITS.overlays).map((o) => ({ ref: `o${o.id}`, type: o.type, name: txt(o.name, 80), config: portable(o.config || {}) })),
             timers: timers.map((t) => ({ ref: `t${t.id}`, name: txt(t.name, 100), message: txt(t.message, 500), extraMessages: (t.extraMessages || []).map((m) => txt(m, 500)).slice(0, 10),
                 rotation: t.rotation === 'random' ? 'random' : 'rotate', intervalMin: Math.min(1440, Math.max(1, Number(t.intervalMin) || 15)), onlyLive: !!t.onlyLive,
-                minChatLines: Math.max(0, Number(t.minChatLines) || 0), platforms: t.platforms || 'all', automationRef: t.automationId ? `a${t.automationId}` : null })),
+                minChatLines: Math.max(0, Number(t.minChatLines) || 0), platforms: t.platforms || 'all', automationRef: t.automationId ? `a${t.automationId}` : null,
+                onlyCategory: cleanTimerCategory(t.onlyCategory), onlyCategoryOp: t.onlyCategoryOp === 'contains' ? 'contains' : 'eq' })),
             commands: pick(allC, sel.commands, PACK_LIMITS.commands).map((c) => ({ ref: `c${c.id}`, name: txt(c.name, 50).toLowerCase(), response: txt(c.response, 500),
                 cooldown: Math.max(0, Number(c.cooldown) || 0), modOnly: !!c.modOnly, broadcasterOnly: !!c.broadcasterOnly, platform: c.platform })),
             rewards: pick(allR, sel.rewards, PACK_LIMITS.rewards).map((r) => ({ ref: `r${crypto.createHash('sha256').update(String(r.id)).digest('hex').slice(0, 10)}`, ...rewardDef(r, r.platform) })),
@@ -288,7 +290,8 @@ export function createPackService({ sources, keys = null, now = () => Date.now()
             const mode = choose(it);
             if (mode === 'skip') { res(it, 'skipped', 'The name is taken; you chose to leave it out'); continue; }
             const v = { name: it.name, message: t.message || '', extraMessages: t.extraMessages || [], rotation: t.rotation, intervalMin: t.intervalMin, enabled: false, onlyLive: !!t.onlyLive,
-                minChatLines: t.minChatLines || 0, platforms: t.platforms || 'all', automationId: t.automationRef ? ids.get(t.automationRef) || null : null };
+                minChatLines: t.minChatLines || 0, platforms: t.platforms || 'all', automationId: t.automationRef ? ids.get(t.automationRef) || null : null,
+                onlyCategory: cleanTimerCategory(t.onlyCategory), onlyCategoryOp: t.onlyCategoryOp === 'contains' ? 'contains' : 'eq' };
             if (!v.message && !v.automationId) { res(it, 'skipped', 'It has no message, and the automation it ran was not added'); continue; }
             if (mode === 'replace') {
                 const old = haveT.find((h) => lower(h.name) === lower(it.name));

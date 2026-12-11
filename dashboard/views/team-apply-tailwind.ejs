@@ -1,0 +1,252 @@
+<!DOCTYPE html>
+<html data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>" lang="en">
+<head>
+<%- include('partials/site-head', { title: (locals.pageTitle ? locals.pageTitle + ' · Apply' : 'Apply') + ' · CertiFried', description: locals.pageDescription || 'Send an application. It opens a private ticket in the Discord server that the team reviews.', path: '/apply/' + slug, noindex: true }) %>
+    <script src="/js/csrf.js"></script>
+    <% if (locals.turnstileSiteKey) { %><script src="https://challenges.cloudflare.com/turnstile/v0/api.js" async defer></script><% } %>
+    <style>
+        .ap-panel { padding: var(--cf-5); margin-bottom: var(--cf-4); background: var(--cf-surface); border: 1px solid var(--cf-border); border-radius: var(--cf-radius-lg); }
+        .ap-panel > h2 { margin: 0 0 var(--cf-2); font-size: var(--cf-text-lg); font-weight: 600; }
+        .ap-panel .muted { margin: 0 0 var(--cf-4); font-size: var(--cf-text-sm); line-height: 1.6; color: var(--cf-text-2); }
+        .ap-panel .muted:last-child { margin-bottom: 0; }
+        .ap-state { display: flex; align-items: center; gap: var(--cf-2); margin: 0 0 var(--cf-2); font-weight: 600; }
+        .ap-intro { white-space: pre-line; }
+        .ap-preview { display: flex; gap: var(--cf-3); align-items: flex-start; padding: var(--cf-3) var(--cf-4); margin-bottom: var(--cf-4); border: 1px dashed var(--cf-warning, #d9a441); border-radius: var(--cf-radius-lg); font-size: var(--cf-text-sm); line-height: 1.55; color: var(--cf-text-2); }
+        .ap-preview strong { color: var(--cf-text); }
+        .field { margin-bottom: var(--cf-5); }
+        .field-label { display: block; margin-bottom: 6px; font-size: var(--cf-text-sm); font-weight: 500; line-height: 1.5; color: var(--cf-text); }
+        .field-label .opt { font-weight: 400; color: var(--cf-text-3); }
+        .field .form-input, .field .form-select, .field .form-textarea { width: 100%; min-height: 40px; }
+        .field .form-textarea { min-height: 110px; resize: vertical; }
+        .ap-checks { display: grid; gap: 6px; margin: 0; padding: 0; border: 0; }
+        .ap-check { display: flex; align-items: center; gap: var(--cf-2); padding: 8px 10px; border: 1px solid var(--cf-border); border-radius: var(--cf-radius); cursor: pointer; font-size: var(--cf-text-sm); }
+        .ap-check:has(input:checked) { border-color: var(--cf-accent); background: color-mix(in srgb, var(--cf-accent) 10%, transparent); }
+        .ap-actions { display: flex; align-items: center; gap: var(--cf-3); flex-wrap: wrap; }
+        .status-msg { font-size: var(--cf-text-sm); }
+        .status-msg.ok { color: var(--cf-success); }
+        .status-msg.err { color: var(--cf-danger); }
+        .status-msg.info { color: var(--cf-text-3); }
+        .note { margin: var(--cf-3) 0 0; font-size: var(--cf-text-xs); color: var(--cf-text-3); }
+        .ap-honeypot { position: absolute; left: -9999px; top: -9999px; width: 1px; height: 1px; overflow: hidden; }
+        .hidden { display: none !important; }
+    </style>
+</head>
+<body class="cfs-body">
+<%- include('partials/site-header', { active: '', user: locals.user || null, returnTo: '/apply/' + slug }) %>
+    <main id="main-content" tabindex="-1" class="cfs-main cfs-main--narrow">
+        <div class="cfs-pagehead">
+            <h1 id="ap-title"><%= locals.pageTitle || 'Application' %></h1>
+            <p class="cfs-lede" id="ap-server"<%= locals.guildName ? '' : ' hidden' %>><%= locals.guildName ? 'From ' + locals.guildName : '' %></p>
+        </div>
+
+        <div id="loading" class="ap-panel" role="status"><p class="muted">Loading the form…</p></div>
+
+        <div id="missing" class="ap-panel hidden">
+            <p class="ap-state"><span class="cfs-dot" aria-hidden="true"></span>This application form does not exist.</p>
+            <p class="muted">Check the link you were given.</p>
+        </div>
+
+        <div id="closed" class="ap-panel hidden">
+            <p class="ap-state"><span class="cfs-dot" aria-hidden="true"></span>Applications are not open yet.</p>
+            <p class="muted">Check back soon.</p>
+        </div>
+
+        <div id="done" class="ap-panel hidden" role="status">
+            <p class="ap-state"><span class="cfs-dot cfs-dot--ok" aria-hidden="true"></span><span id="done-title">Application sent.</span></p>
+            <p class="muted" id="done-text"></p>
+        </div>
+
+        <section id="form-card" class="ap-panel hidden" aria-labelledby="ap-form-h">
+            <div id="preview-note" class="ap-preview hidden" role="note">
+                <i class="fas fa-eye" aria-hidden="true" style="margin-top: 3px;"></i>
+                <span><strong>Preview.</strong> Applications are closed, so only this server's admins can see the questions and nothing can be sent. Turn on <em>Accepting applications</em> in the ticket panel when you are ready.</span>
+            </div>
+            <h2 id="ap-form-h" class="hidden">Your application</h2>
+            <p class="muted ap-intro" id="ap-intro"></p>
+            <div id="fields"></div>
+
+            <div class="field" id="discord-field">
+                <label class="field-label" for="discord_username">Your Discord username <span class="opt">(optional, so we can reach you)</span></label>
+                <input type="text" class="form-input" id="discord_username" autocomplete="off" maxlength="200">
+            </div>
+
+            <!-- Spam trap: hidden from people, filled in by bots. -->
+            <div class="ap-honeypot" aria-hidden="true">
+                <label for="website">Website (leave blank)</label>
+                <input type="text" id="website" name="website" tabindex="-1" autocomplete="off">
+            </div>
+
+            <% if (locals.turnstileSiteKey) { %>
+            <div class="cf-turnstile" id="ap-turnstile" data-sitekey="<%= locals.turnstileSiteKey %>" data-theme="auto" data-size="flexible" data-action="team-apply" style="margin-bottom: var(--cf-3);"></div>
+            <% } %>
+            <div class="ap-actions">
+                <button id="submit-btn" class="btn btn-primary" type="button">Send application</button>
+                <span id="status-msg" class="status-msg" role="status" aria-live="polite"></span>
+            </div>
+            <p class="note">Your answers open a private ticket in the server's Discord that only the team can see. If you log in with Discord first and are in the server, you are added to it and can chat there.</p>
+        </section>
+    </main>
+
+<%- include('partials/site-footer') %>
+
+    <script>
+    (function () {
+        const base = '/api/public/stream-team/page/' + encodeURIComponent('<%= slug %>');
+        let questions = [];
+        let canSend = false;
+
+        const $ = (id) => document.getElementById(id);
+        function show(id) { $(id).classList.remove('hidden'); }
+        function hide(id) { $(id).classList.add('hidden'); }
+        function setMsg(msg, kind) {
+            const s = $('status-msg');
+            s.textContent = msg || '';
+            s.className = 'status-msg ' + (kind === 'err' ? 'err' : kind === 'ok' ? 'ok' : 'info');
+        }
+
+        function renderFields(qs, twitchRequired) {
+            const wrap = $('fields');
+            wrap.textContent = '';
+            for (const q of qs) {
+                const field = document.createElement('div');
+                field.className = 'field';
+                const id = 'q-' + q.question_id;
+                const choices = Array.isArray(q.question_options) ? q.question_options : [];
+                const isChecks = q.question_type === 'multiselect' && choices.length;
+
+                const label = document.createElement(isChecks ? 'p' : 'label');
+                label.className = 'field-label';
+                if (!isChecks) label.setAttribute('for', id); else label.id = id + '-label';
+                label.textContent = q.question_text;
+                if (!q.is_required) {
+                    const opt = document.createElement('span');
+                    opt.className = 'opt';
+                    opt.textContent = ' (optional)';
+                    label.appendChild(opt);
+                }
+                field.appendChild(label);
+
+                // A multi-select becomes checkboxes; the member/role/channel pickers have no meaning
+                // outside Discord, so they degrade to a text box.
+                let inputEl;
+                if (isChecks) {
+                    inputEl = document.createElement('div');
+                    inputEl.className = 'ap-checks';
+                    inputEl.setAttribute('role', 'group');
+                    inputEl.setAttribute('aria-labelledby', id + '-label');
+                    choices.forEach((choice, i) => {
+                        const row = document.createElement('label');
+                        row.className = 'ap-check';
+                        const box = document.createElement('input');
+                        box.type = 'checkbox';
+                        box.value = choice;
+                        box.name = id;
+                        if (i === 0) box.id = id;
+                        row.append(box, document.createTextNode(choice));
+                        inputEl.appendChild(row);
+                    });
+                } else if (q.question_type === 'select' && choices.length) {
+                    inputEl = document.createElement('select');
+                    inputEl.className = 'form-select';
+                    inputEl.appendChild(new Option(q.is_required ? 'Choose one' : 'No answer', ''));
+                    for (const choice of choices) inputEl.appendChild(new Option(choice, choice));
+                } else if (q.question_type === 'paragraph') {
+                    inputEl = document.createElement('textarea');
+                    inputEl.className = 'form-textarea';
+                    inputEl.maxLength = 1000;
+                } else {
+                    inputEl = document.createElement('input');
+                    inputEl.className = 'form-input';
+                    inputEl.type = q.question_type === 'number' ? 'number' : 'text';
+                    inputEl.maxLength = 300;
+                    if (/twitch/i.test(q.question_text || '')) inputEl.placeholder = twitchRequired ? 'twitch.tv/yourname' : 'twitch.tv/yourname (leave blank if you do not stream yet)';
+                }
+                if (!isChecks) inputEl.id = id;
+                field.appendChild(inputEl);
+                wrap.appendChild(field);
+            }
+        }
+
+        function readAnswer(q) {
+            const id = 'q-' + q.question_id;
+            const boxes = document.querySelectorAll('input[type="checkbox"][name="' + id + '"]');
+            if (boxes.length) return Array.from(boxes).filter(b => b.checked).map(b => b.value);
+            const el = $(id);
+            return ((el && el.value) || '').trim();
+        }
+
+        async function load() {
+            try {
+                const r = await fetch(base, { headers: { Accept: 'application/json' } });
+                const data = await r.json().catch(() => ({}));
+                hide('loading');
+                if (!data.exists) { show('missing'); return; }
+                if (data.title) { $('ap-title').textContent = data.title; document.title = data.title + ' · Apply · CertiFried'; }
+                if (data.guildName) { $('ap-server').textContent = 'From ' + data.guildName; $('ap-server').hidden = false; }
+                if (!data.open && !data.preview) { show('closed'); return; }
+                questions = data.questions || [];
+                if (data.intro) { $('ap-intro').textContent = data.intro; } else { hide('ap-intro'); show('ap-form-h'); }
+                renderFields(questions, !!data.twitchRequired);
+                canSend = !!data.open;
+                if (!canSend) {
+                    show('preview-note');
+                    $('submit-btn').disabled = true;
+                    $('submit-btn').title = 'Applications are closed. This is a preview.';
+                }
+                show('form-card');
+            } catch (e) {
+                hide('loading');
+                show('closed');
+            }
+        }
+
+        $('submit-btn').addEventListener('click', async () => {
+            if (!canSend) return;
+            const btn = $('submit-btn');
+            const answers = {};
+            for (const q of questions) {
+                const value = readAnswer(q);
+                answers[q.question_id] = value;
+                const blank = Array.isArray(value) ? value.length === 0 : !value;
+                if (blank && q.is_required) {
+                    setMsg('Please answer: ' + q.question_text, 'err');
+                    const el = $('q-' + q.question_id);
+                    if (el) el.focus();
+                    return;
+                }
+            }
+            btn.disabled = true;
+            setMsg('Sending…', 'info');
+            try {
+                const r = await fetch(base + '/apply', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        answers,
+                        discord_username: ($('discord_username').value || '').trim(),
+                        website: $('website').value || '',
+                        'cf-turnstile-response': (document.querySelector('#ap-turnstile [name="cf-turnstile-response"]') || {}).value || ''
+                    })
+                }).then(x => x.json());
+                if (r.ok) {
+                    hide('form-card');
+                    $('done-text').textContent = r.linked
+                        ? 'A private ticket is open in the Discord server. Chat with the team there.'
+                        : 'Thank you! The team will read it and reach out using the details you gave.';
+                    show('done');
+                } else {
+                    setMsg(r.error || 'Could not send your application.', 'err');
+                    btn.disabled = false;
+                    try { if (window.turnstile && $('ap-turnstile')) window.turnstile.reset('#ap-turnstile'); } catch (_) { /* widget gone */ }
+                }
+            } catch (e) {
+                setMsg('Could not reach the server. Try again in a minute.', 'err');
+                btn.disabled = false;
+            }
+        });
+
+        load();
+    }());
+    </script>
+</body>
+</html>

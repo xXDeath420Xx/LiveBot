@@ -6,8 +6,8 @@ export default {
     area: 'music',
     summary: 'Let members read each other in any of 50 languages: translate any message on request, react with a flag, translate whole channels, and show translated voice captions.',
     result: {
-        image: 'ai-assistant-discord',
-        caption: 'A translation posted under a message, as a quiet reply.',
+        image: 'translation-discord',
+        caption: 'A member reacts with a flag, and the bot replies under the message with the translation, pinging nobody.',
     },
     before: [
         'You need **Manage Server**. The page is **Translation**, under **Music & voice** on the dashboard.',

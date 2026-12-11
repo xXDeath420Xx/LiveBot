@@ -24,6 +24,8 @@ import { defaultHandlers } from './commands/defaults.js';
 import { DEFAULT_KEYS } from '../../core/stream-bot/channel-basics/defaults.js';
 import { parseOptions } from './command-options.js';
 import { isGameSwitchedOff } from './game-switches.js';
+import { rewardSettings, rewardCommandFrom } from '../../core/stream-bot/channel-basics/reward-commands.js';
+import { loadRewardCommands as loadRewardCommandsFromDb, rewardCommandHandler } from './reward-commands.js';
 
 // Map command keys to their handler functions
 const commandHandlers = {
@@ -72,6 +74,32 @@ const CHANNEL_CACHE_TTL = 2 * 60 * 1000;
 // Cache for custom commands (Map<channelId, {commands, time}>)
 const customCommandCache = new Map();
 const CUSTOM_CACHE_TTL = 2 * 60 * 1000;
+
+// Reward commands (core/stream-bot/channel-basics/reward-commands.js), Map<channelId, {value, time}>, same TTL as the channel cache.
+const rewardCommandCache = new Map();
+
+/**
+ * The channel's reward commands ({ list, byName }) or null: only while features_enabled.reward_commands.on, only Twitch.
+ * `loader(channelRow)` is for tests; the bot reads the tokes_channels row and the lists through the shared pool.
+ */
+export async function loadRewardCommands(channelId, feats, { loader = null, now = Date.now() } = {}) {
+    if (!rewardSettings(feats).on) return null;
+    const cached = rewardCommandCache.get(channelId);
+    if (cached && (now - cached.time) < CHANNEL_CACHE_TTL) return cached.value;
+    let value = null;
+    try {
+        if (loader) value = await loader(channelId);
+        else {
+            const [[row]] = await pool.execute('SELECT id, platform, channel_id FROM tokes_channels WHERE id = ?', [channelId]);
+            value = row && row.platform === 'twitch' ? await loadRewardCommandsFromDb(pool, row, feats) : null;
+        }
+    } catch (error) {
+        logger.error('[CommandRegistry] Failed to load reward commands', { error: error.message, channelId });
+        return null;   // not cached: the next line tries again
+    }
+    rewardCommandCache.set(channelId, { value, time: now });
+    return value;
+}
 
 /**
  * Load global command configurations from database
@@ -283,7 +311,8 @@ export async function getCommand(channelId, commandName, { feats: given } = {}) 
     const foundConfig = found?.config ?? null;
 
     if (!foundKey || !foundConfig) {
-        return null; // Command not found
+        // Priority 3: a reward command (Twitch, switch on). Regular commands always win: their names are never reward commands.
+        return rewardCommandFrom(await loadRewardCommands(channelId, feats), cmdLower, rewardCommandHandler);
     }
 
     // Check if globally disabled
@@ -355,6 +384,12 @@ export async function getAvailableCommands(channelId, { feats: given } = {}) {
         });
     }
 
+    // Reward commands (only while the channel's switch is on)
+    const rewards = await loadRewardCommands(channelId, feats);
+    for (const [name, e] of rewards?.byName || []) {
+        available.push({ key: name, aliases: [], description: `Channel point reward: ${e.title}`, cooldown: 10, modOnly: false, category: 'rewards', isCustom: false, isReward: true });
+    }
+
     return available;
 }
 
@@ -378,6 +413,7 @@ export async function incrementCustomCommandUse(customId) {
 function invalidateChannelCacheInProcess(channelId) {
     channelCommandCache.delete(channelId);
     customCommandCache.delete(channelId);
+    rewardCommandCache.delete(channelId);
     logger.debug('[CommandRegistry] Invalidated cache for channel', { channelId });
 }
 

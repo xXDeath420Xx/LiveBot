@@ -66,6 +66,7 @@ export default {
                 'On **Automations**, choose **New automation**. Name it, set **When** to **Follow**, and under **Then** add **Send a chat message** with `Thanks for the follow, {user.name}!`.',
                 'Add a **Cooldown** condition counted for each person, for example 3600 seconds, so someone who unfollows and follows again within the hour is thanked once. Choose **Save**.',
                 'Other actions post in a channel of a Discord server you manage, wait, set or add to a counter, send a webhook to a host on your allow-list, run another automation, or pick one of several choices at random. The variable list below the editor shows every `{...}` you can use in a message.',
+                'A counter name can include a value from an earlier step, so one step keeps a separate count for each value. For example, **Set an argument** `digimon` to `{choice:Agumon|Gabumon|Patamon}`, then **Add to a counter** named `digimon_{args.digimon}` and fill in **Save the new number as** `total`; a later message can say `Chat has gotten {args.digimon} {args.total} {plural:{args.total}|time|times}` (`{plural:}` writes \"time\" for 1 and \"times\" otherwise). Use **For: user** for a count per viewer.',
             ],
             image: 'stream-bot-editor',
         },
@@ -91,6 +92,7 @@ export default {
                 '**If ... then ... otherwise** checks the viewer\'s role, the amount, the message or an event detail, and runs one of two lists of actions. For an event detail, **is one of** takes several values separated by `|`, such as the OBS scenes `START|BRB|Stream Ending`.',
                 '**Set an argument for later steps** keeps a value for the rest of the run. Call it `topic` and later actions can use `{args.topic}`; an If can check it as the detail `args.topic`. An automation started with **Run another automation** gets the arguments too.',
                 'Messages can show your stream as it is now: `{stream.title}`, `{stream.category}`, `{stream.uptime}` and `{stream.viewers}`, read from Twitch or Kick and at most a minute old.',
+                'On a Twitch channel point redemption, `{reward.count}` is how many times that viewer has redeemed the reward in the last year, this time included and refunds left out, and `{reward.count_ordinal}` is the same as 1st, 2nd, 3rd: for a **First** reward, `{user.name} got first! They have been first {reward.count} times.`',
             ],
         },
         {

@@ -182,3 +182,13 @@ test('an editReply that always fails does not throw out of execute or the button
     const b = { ...rcInteraction({ failAll: true }), customId: 'translate:m1:de', channel: { messages: { fetch: async () => ({ id: 'm1', content: 'hi', author: { id: 'a1' } }) } } };
     assert.equal(await handleTranslateButton(b, RC_DEPS), true);
 });
+
+test('a failed retry reply is logged too, like the first failure', async () => {
+    const warned = [];
+    const i = rcInteraction({ failAll: true });
+    await execute(i, { ...RC_DEPS, logWarn: async (m) => { warned.push(m); } });
+    assert.equal(warned.length, 2);
+    assert.match(warned[0], /right-click reply failed: Invalid Form Body/);
+    assert.match(warned[1], /right-click retry reply failed: Invalid Form Body/);
+    assert.ok(!warned.some((m) => m.includes('hello')), 'no message text in the log');
+});
