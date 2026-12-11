@@ -93,7 +93,8 @@ export function createTimerGroupStore({ db, prefix = 'stream_bot_', timersTable 
         },
         async members(groupId) {
             return q(`SELECT t.id, t.channel_id, t.profile_id, t.name, t.message, t.extra_messages, t.rotation, t.next_index, t.interval_min, t.is_enabled,
-                t.only_live, t.min_chat_lines, t.automation_id, t.platforms, t.last_sent_at, t.send_count, t.created_at FROM ${TT} t WHERE t.group_id = ? ORDER BY t.id`, [groupId]);
+                t.only_live, t.min_chat_lines, t.automation_id, t.platforms, t.last_sent_at, t.send_count, t.created_at, t.only_category, t.only_category_op
+                FROM ${TT} t WHERE t.group_id = ? ORDER BY t.id`, [groupId]);
         },
         async markSent(id, nextIndex) { await q(`UPDATE ${G} SET last_sent_at = NOW(), next_index = ? WHERE id = ?`, [Number(nextIndex) || 0, id]); },
     };
@@ -112,15 +113,24 @@ export async function runDueGroups({ pool, fireRow, timerStore = null, logger = 
     let sent = 0;
     for (const g of await gs.due()) {
         try {
-            const pick = pickMember(await gs.members(g.id), g, rng);
-            if (!pick) continue;
-            // The member as the group sees it: the group's profile, where it posts, live gate and chat lines.
-            const row = { ...pick.member, profile_id: g.profile_id, platforms: g.platforms, only_live: g.only_live, min_chat_lines: g.min_chat_lines };
-            const r = await fireRow(row);
-            if (r?.sent) {
-                await gs.markSent(g.id, pick.nextIndex);
-                if (timerStore) await timerStore.markSent(pick.member.id, r.nextIndex).catch(() => {});
-                sent++;
+            const members = await gs.members(g.id);
+            // A member held back only by its own "only while my category is" (migration 532) does not stall the group:
+            // the next member in turn is tried in the same minute (each at most once).
+            let turn = g;
+            for (let tries = 0; tries < Math.max(1, members.length); tries++) {
+                const pick = pickMember(members, turn, rng);
+                if (!pick) break;
+                // The member as the group sees it: the group's profile, where it posts, live gate and chat lines (its category filter stays its own).
+                const row = { ...pick.member, profile_id: g.profile_id, platforms: g.platforms, only_live: g.only_live, min_chat_lines: g.min_chat_lines };
+                const r = await fireRow(row);
+                if (r?.sent) {
+                    await gs.markSent(g.id, pick.nextIndex);
+                    if (timerStore) await timerStore.markSent(pick.member.id, r.nextIndex).catch(() => {});
+                    sent++;
+                    break;
+                }
+                if (!r?.heldByCategory) break;
+                turn = { ...turn, next_index: g.rotation === 'random' ? turn.next_index : pick.nextIndex };
             }
         } catch (err) {
             logger?.warn?.('[KickTimers] timer group error', { groupId: g.id, error: err?.message });

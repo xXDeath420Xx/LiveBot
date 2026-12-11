@@ -214,6 +214,7 @@ export const CONNECTION_MESSAGES = Object.freeze({
     },
     warn: {
         channel_taken: 'The grant is saved, but that Twitch channel is linked to another CertiFried account, so it was not linked here.',
+        own_account_kept: 'The channel was unlinked, but its account is still linked as your own bot account. Remove it in Studio Web > Commands > Your own bot account, or CertiFried may ignore what you type in chat.',
     },
     error: {
         twitch_declined: 'Twitch was not connected: the permission screen was cancelled.',

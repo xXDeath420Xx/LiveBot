@@ -34,6 +34,7 @@ import { createReplyLimits, createGuardBudget } from './limits.js';
 import { createGuardCheck } from './guard.js';
 import { aiSteps, AI_EVENT_TYPES } from './steps.js';
 import { decidePunishment, createOffenceLog } from '../../../services/certifried-bot/filter-punish.js';
+import { echoLine } from '../channel-basics/self-echo.js';
 
 const current = { service: null };
 const KEEP = 30;
@@ -164,23 +165,31 @@ export async function attachAiChat(box, o = {}) {
     }
 
     const names = new Map();
+    // A link, unlink or channel change here or in another process (cache bus #reload) can turn a login from a helper name into
+    // the streamer's own account or back: forget the cached names then.
+    try { (o.onBotAccountsReload || (await import('../channel-basics/bot-accounts.js')).onBotAccountsReload)(() => names.clear()); } catch { /* 5-minute cache */ }
     const envBots = [process.env.TWITCH_BOT_USERNAME, process.env.TWITCH_USERNAME].filter(Boolean).map((s) => String(s).toLowerCase());
     async function namesFor(profile, cfg) {
         const hit = names.get(profile.id);
         if (hit && now() - hit.at < 5 * 60_000) return hit.list;
         const own = [];
-        try { const v = await box.basics?.bots?.view?.(profile.id); for (const p of ['twitch', 'kick']) if (v?.[p]?.login) own.push(String(v[p].login).toLowerCase()); } catch { /* none */ }
+        // A separate own bot account is one of the helper's names and never a chatter; the channel's own account linked as the bot
+        // (replies post as the streamer) is neither: the streamer's lines and @mentions of the streamer stay what they were.
+        try { const v = await box.basics?.bots?.view?.(profile.id); for (const p of ['twitch', 'kick']) if (v?.[p]?.login && !v[p].self && !v[p].refused) own.push(String(v[p].login).toLowerCase()); } catch { /* none */ }
         const persona = String(cfg.name || '').toLowerCase();
         const list = [...new Set([persona.replace(/\s+/g, ''), persona.split(/\s+/)[0], ...cfg.extraNames, ...envBots, ...own].filter((n) => n && n.length >= 2))];
         names.set(profile.id, { at: now(), list, bots: new Set([...envBots, ...own]) });
         return list;
     }
-    let ownBotCheck = null;
+    let ownBotCheck = o.isOwnBot || null;
     async function isBotLine(profile, pub) {
         const login = String(pub.user?.login || '').toLowerCase();
         if (envBots.includes(login)) return true;
         if ((names.get(profile.id)?.bots || new Set()).has(login)) return true;
-        try { ownBotCheck ||= (await import('../channel-basics/bot-accounts.js')).isOwnBotSync; return !!ownBotCheck(pub.platform, pub.user?.id); } catch { return false; }
+        try {
+            ownBotCheck ||= (await import('../channel-basics/bot-accounts.js')).isOwnBotSync;
+            return !!ownBotCheck(pub.platform, pub.user?.id, echoLine(pub));
+        } catch { return false; }
     }
 
     // ── memory for the dashboard ──
@@ -408,6 +417,7 @@ export async function attachAiChat(box, o = {}) {
     // ── the live feed ──
     async function onPublish(pid, pub) {
         if (!pub || pub.test || pub.type !== 'chat' || !pub.message || !CHAT_PLATFORMS.includes(pub.platform)) return;
+        if (pub.metadata?.echo === true) return;   // sent by CertiFried (ingest.js)
         const profile = await profileOf(pid);
         if (!profile?.enabled) return;
         const s = aiOf(profile);

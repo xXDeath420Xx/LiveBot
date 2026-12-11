@@ -152,7 +152,7 @@ export async function attachEconomy(box, o = {}) {
     const publish = feed.publish.bind(feed);
     feed.publish = (profileId, ev) => {
         publish(profileId, ev);
-        if (ev?.type !== 'chat' || ev.test) return;
+        if (ev?.type !== 'chat' || ev.test || ev.metadata?.echo === true) return;   // CertiFried's own lines earn and play nothing
         (async () => {
             await drops.onChat(profileId, ev);
             await games.onChat(profileId, ev);

@@ -10,7 +10,8 @@
  *
  * The line-up (profile settings `viewerQueue`) holds each viewer's platform, account id, login and display name, whether
  * they subscribe, when they joined, and the note they typed with !join (such as their in-game name). It is kept across
- * streams until the viewer leaves (!leave) or a moderator takes them out or clears it. It is part of the profile's
+ * streams until the viewer leaves (!leave) or a moderator takes them out or clears it. A Discord member who joined from the
+ * panel's channel or its buttons is kept the same way: their Discord user id, username and server display name. It is part of the profile's
  * settings, exported and deleted with the profile. The optional Discord panel (stream_bot_lineup_panels, no person columns, removed with
  * the profile by FK cascade) copies viewers' display names and notes into a Discord message in the channel the streamer picked.
  * A viewer's own places are exported and deleted by ./lineup-privacy.js (called from core/stream-bot/privacy.js).

@@ -15,6 +15,8 @@ import { parseOptions } from '../../../core/form-questions.js';
 import { logFeatureEvent, userLabel } from '../../../core/feature-log.js';
 import { panelStaffRoleIds, splitExistingRoles } from '../../../core/ticket-rules.js';
 import { requireTurnstile } from '../../../utils/turnstile.js';
+import { isSuperAdmin } from '../../../utils/constants.js';
+import { answerEmbeds, parseTwitchHandle } from '../../../core/ticket-answers.js';
 
 /**
  * PUBLIC Stream Team Signup API.
@@ -40,6 +42,14 @@ import { requireTurnstile } from '../../../utils/turnstile.js';
  *      resolveStreamerIdentity('twitch', handle) or the request is rejected. This
  *      forces every application to correspond to an actual Twitch account and is
  *      the strongest barrier to drive-by channel-spam.
+ *
+ * ANY SERVER'S PAGE (migration 533, 2026-12-10). A ticket panel with a `web_slug` gets the same page at
+ * /apply/<web_slug>, served by GET /page/:slug and POST /page/:slug/apply below. Its server edits the
+ * questions on the Forms page and the page settings (address, open, Twitch required) in the ticket panel.
+ * While `web_open` is 0 the page says it is not open yet and refuses submissions; the server's admins
+ * (Manage Server, the panel's extra viewer, or a super admin) still see the questions, as a preview.
+ * The Twitch gate (3. above) applies to that page only when `web_twitch_required` is 1; otherwise a
+ * blank Twitch answer is fine and a given one must still resolve. /stream-team behaves exactly as before.
  *
  * Mounted BEFORE the global apiCheckAuth in routes/api/index.js so it stays
  * public; uses `if (req.user)` for optional auth (passport populates req.user
@@ -72,28 +82,69 @@ async function resolvePanel() {
     if (panels.length === 0) return null;
     const panel = panels[0];
 
-    // Ordered and shaped exactly like the Discord side reads it, so the web form and the modal
-    // ask the same questions in the same order with the same choices.
+    return { panel, questions: await loadQuestions(panel.form_id) };
+}
+
+// Ordered and shaped exactly like the Discord side reads it, so the web form and the modal
+// ask the same questions in the same order with the same choices.
+async function loadQuestions(formId) {
+    if (!formId) return [];
     const [questions] = await pool.execute(
         `SELECT * FROM ticket_form_questions WHERE form_id = ?
           ORDER BY question_order ASC, question_id ASC`,
-        [panel.form_id]
+        [formId]
     );
-    return { panel, questions };
+    return questions;
 }
 
-// Parse a Twitch handle from a URL or @name. Returns a clean login or ''.
-function parseTwitchHandle(raw) {
-    let s = String(raw || '').trim();
-    if (!s) return '';
-    // URL form: https://twitch.tv/<name> (optionally with www / query / trailing slash)
-    const urlMatch = s.match(/(?:twitch\.tv\/)([A-Za-z0-9_]+)/i);
-    if (urlMatch) return urlMatch[1];
-    // @name or bare name
-    s = s.replace(/^@/, '');
-    // Keep only the first token, strip anything non-handle.
-    const tokenMatch = s.match(/[A-Za-z0-9_]+/);
-    return tokenMatch ? tokenMatch[0] : '';
+/** Longest answer kept (characters); the page itself stops paragraphs at 1000. */
+const MAX_ANSWER = 4000;
+
+/** A page address: 3-40 lowercase letters, digits and dashes, not starting or ending with a dash. */
+export const WEB_SLUG_RE = /^[a-z0-9][a-z0-9-]{1,38}[a-z0-9]$/;
+
+/** The active panel whose page lives at /apply/<slug>, with its questions, or null. */
+async function resolvePagePanel(slug) {
+    const s = String(slug || '').toLowerCase();
+    if (!WEB_SLUG_RE.test(s)) return null;
+    const [panels] = await pool.execute(
+        'SELECT * FROM ticket_panels WHERE web_slug = ? AND is_active = 1', [s]);
+    if (panels.length === 0) return null;
+    return { panel: panels[0], questions: await loadQuestions(panels[0].form_id) };
+}
+
+/** Title, description and server name for the page's <head> (link previews), or null. */
+export async function pageMeta(slug) {
+    const resolved = await resolvePagePanel(slug).catch(() => null);
+    if (!resolved) return null;
+    const { panel } = resolved;
+    const guildName = global.botManager?.getClientForGuild(panel.guild_id)?.guilds.cache.get(panel.guild_id)?.name || '';
+    const intro = String(panel.embed_description || '').replace(/\s+/g, ' ').trim();
+    return {
+        title: panel.embed_title || panel.panel_name,
+        description: (intro.length > 200 ? intro.slice(0, 197) + '…' : intro) || null,
+        guildName
+    };
+}
+
+/** May this visitor see a closed page's questions? Its server's admins, the panel's viewer, a super admin. */
+export function canPreview(user, panel) {
+    if (!user?.id || !panel) return false;
+    if (isSuperAdmin(user.id)) return true;
+    if (panel.extra_viewer_id && String(panel.extra_viewer_id) === String(user.id)) return true;
+    const g = Array.isArray(user.guilds) ? user.guilds.find(x => x.id === panel.guild_id) : null;
+    if (!g) return false;
+    try { return new PermissionsBitField(BigInt(g.permissions)).has(PermissionsBitField.Flags.ManageGuild); } catch { return false; }
+}
+
+function publicQuestions(questions) {
+    return questions.map(q => ({
+        question_id: q.question_id,
+        question_text: q.question_text,
+        question_type: q.question_type,
+        question_options: parseOptions(q.question_options),
+        is_required: Number(q.is_required) ? 1 : 0
+    }));
 }
 
 // GET /panel (PUBLIC) → panel existence + the 3 questions + loggedIn flag.
@@ -106,13 +157,7 @@ router.get('/panel', async (req, res) => {
         const { questions } = resolved;
         res.json({
             exists: true,
-            questions: questions.map(q => ({
-                question_id: q.question_id,
-                question_text: q.question_text,
-                question_type: q.question_type,
-                question_options: parseOptions(q.question_options),
-                is_required: Number(q.is_required) ? 1 : 0
-            })),
+            questions: publicQuestions(questions),
             loggedIn: !!req.user
         });
     } catch (error) {
@@ -132,36 +177,104 @@ router.post('/apply', applyLimiter, requireTurnstile, async (req, res) => {
             return res.json({ ok: true });
         }
 
-        const answers = (body.answers && typeof body.answers === 'object') ? body.answers : {};
-
         // c. Resolve panel + questions.
         const resolved = await resolvePanel();
         if (!resolved) {
             return res.status(400).json({ error: 'The Stream Team Signup form is not available right now.' });
         }
+        await openApplication(req, res, { ...resolved, guildId: GUILD_ID, twitchRequired: true, legacy: true });
+    } catch (error) {
+        logger.error('[API /public/stream-team POST /apply] Error', { error: error.message });
+        res.status(500).json({ error: 'An error occurred while submitting your application.' });
+    }
+});
+
+// GET /page/:slug (PUBLIC) → a server's application page: title, whether it is open, and its questions
+// (to everyone while open; while closed only to the server's admins, as a preview).
+router.get('/page/:slug', async (req, res) => {
+    try {
+        const resolved = await resolvePagePanel(req.params.slug);
+        if (!resolved) return res.status(404).json({ exists: false, loggedIn: !!req.user });
         const { panel, questions } = resolved;
-        const guildId = GUILD_ID;
+        const open = Number(panel.web_open) === 1;
+        const preview = !open && canPreview(req.user, panel);
+        const client = global.botManager?.getClientForGuild(panel.guild_id);
+        const guildName = client?.guilds.cache.get(panel.guild_id)?.name || '';
+        res.json({
+            exists: true,
+            open,
+            preview,
+            title: panel.embed_title || panel.panel_name,
+            intro: panel.embed_description || '',
+            guildName,
+            twitchRequired: Number(panel.web_twitch_required) === 1,
+            questions: (open || preview) ? publicQuestions(questions) : [],
+            loggedIn: !!req.user
+        });
+    } catch (error) {
+        logger.error('[API /public/stream-team GET /page] Error', { error: error.message });
+        res.status(500).json({ error: 'Failed to load the application form.' });
+    }
+});
+
+// POST /page/:slug/apply (PUBLIC, same limits as /apply) → the same private ticket, in that panel's server.
+router.post('/page/:slug/apply', applyLimiter, requireTurnstile, async (req, res) => {
+    try {
+        const body = (req.body && typeof req.body === 'object') ? req.body : {};
+        if (typeof body.website === 'string' && body.website.trim() !== '') {
+            logger.warn('[Team Apply] Honeypot tripped — silently dropping application', { ip: req.ip });
+            return res.json({ ok: true });
+        }
+        const resolved = await resolvePagePanel(req.params.slug);
+        if (!resolved) return res.status(404).json({ error: 'This application form does not exist.' });
+        if (Number(resolved.panel.web_open) !== 1) {
+            return res.status(403).json({ error: 'Applications are not open yet.' });
+        }
+        await openApplication(req, res, {
+            ...resolved,
+            guildId: resolved.panel.guild_id,
+            twitchRequired: Number(resolved.panel.web_twitch_required) === 1,
+            legacy: false
+        });
+    } catch (error) {
+        logger.error('[API /public/stream-team POST /page/apply] Error', { error: error.message });
+        res.status(500).json({ error: 'An error occurred while submitting your application.' });
+    }
+});
+
+/**
+ * Check the answers and open the private ticket. Shared by /stream-team (legacy: Twitch always required,
+ * "Stream Team" wording) and every /apply/<slug> page (the panel's own wording, Twitch as the panel says).
+ */
+export async function openApplication(req, res, { panel, questions, guildId, twitchRequired, legacy }) {
+        const body = (req.body && typeof req.body === 'object') ? req.body : {};
+        const answers = (body.answers && typeof body.answers === 'object') ? body.answers : {};
+        const notFound = legacy
+            ? "We couldn't find that Twitch channel — double-check the URL."
+            : "We couldn't find that Twitch channel. Check the link, or leave it blank if you don't stream yet.";
 
         // b. Find + validate the Twitch answer (the question whose TEXT mentions Twitch).
         const twitchQ = questions.find(q => /twitch/i.test(q.question_text || ''));
-        let twitchHandle = '';
-        if (twitchQ) {
-            twitchHandle = parseTwitchHandle(answers[twitchQ.question_id]);
+        const twitchRaw = twitchQ ? answers[twitchQ.question_id] : '';
+        const twitchGiven = typeof twitchRaw === 'string' && twitchRaw.trim() !== '';
+        let canonicalHandle = '';
+        if (twitchRequired || twitchGiven) {
+            const twitchHandle = twitchQ ? parseTwitchHandle(twitchRaw) : '';
+            if (!twitchHandle) {
+                return res.status(400).json({ error: notFound });
+            }
+            let identity = null;
+            try {
+                identity = await resolveStreamerIdentity('twitch', twitchHandle);
+            } catch (e) {
+                identity = null;
+            }
+            if (!identity || !identity.platformUserId) {
+                return res.status(400).json({ error: notFound });
+            }
+            // Use the canonical login for the channel name.
+            canonicalHandle = identity.canonicalUsername || twitchHandle;
         }
-        if (!twitchHandle) {
-            return res.status(400).json({ error: "We couldn't find that Twitch channel — double-check the URL." });
-        }
-        let identity = null;
-        try {
-            identity = await resolveStreamerIdentity('twitch', twitchHandle);
-        } catch (e) {
-            identity = null;
-        }
-        if (!identity || !identity.platformUserId) {
-            return res.status(400).json({ error: "We couldn't find that Twitch channel — double-check the URL." });
-        }
-        // Use the canonical login for the channel name.
-        const canonicalHandle = identity.canonicalUsername || twitchHandle;
 
         // Get the client for this guild + fetch the guild.
         const client = global.botManager?.getClientForGuild(guildId);
@@ -180,7 +293,7 @@ router.post('/apply', applyLimiter, requireTurnstile, async (req, res) => {
             // A checkbox question answers with a list; everything else with a string.
             const text = Array.isArray(raw)
                 ? raw.map(v => String(v).trim()).filter(Boolean).join(', ')
-                : (typeof raw === 'string' ? raw.trim() : '');
+                : (typeof raw === 'string' ? raw.trim().slice(0, MAX_ANSWER) : '');
             if (!text && Number(q.is_required)) {
                 return res.status(400).json({ error: `Please answer: ${q.question_text}` });
             }
@@ -202,8 +315,8 @@ router.post('/apply', applyLimiter, requireTurnstile, async (req, res) => {
         // f. One-open-ticket guard ONLY for linked applicants (rate-limit covers anon).
         if (openerId) {
             const [existingTickets] = await pool.execute(
-                "SELECT channel_id FROM tickets WHERE guild_id = ? AND user_id = ? AND status != 'closed'",
-                [guildId, openerId]
+                "SELECT channel_id FROM tickets WHERE guild_id = ? AND panel_id = ? AND user_id = ? AND status != 'closed'",
+                [guildId, panel.panel_id, openerId]
             );
             if (existingTickets.length > 0) {
                 return res.status(409).json({
@@ -254,7 +367,8 @@ router.post('/apply', applyLimiter, requireTurnstile, async (req, res) => {
             });
         }
 
-        const channelName = `streamteam-${(canonicalHandle || 'applicant')}`
+        const who = canonicalHandle || (legacy ? '' : (responses['Discord username'] || req.user?.username || ''));
+        const channelName = `${legacy ? 'streamteam' : 'apply'}-${(who || 'applicant')}`
             .toLowerCase()
             .replace(/[^a-z0-9]/g, '-')
             .substring(0, 100);
@@ -278,7 +392,7 @@ router.post('/apply', applyLimiter, requireTurnstile, async (req, res) => {
         // i. Welcome embed + form responses + close button.
         const embed = new EmbedBuilder()
             .setColor('#9146FF')
-            .setTitle('Stream Team Application')
+            .setTitle(legacy ? 'Stream Team Application' : String(panel.embed_title || `${panel.panel_name} application`).slice(0, 256))
             .setDescription(
                 openerId
                     ? `New application from <@${openerId}>. A staff member will review it shortly.`
@@ -286,14 +400,10 @@ router.post('/apply', applyLimiter, requireTurnstile, async (req, res) => {
             )
             .setTimestamp();
 
-        let responseText = '';
-        for (const [question, answer] of Object.entries(responses)) {
-            responseText += `**${question}**\n${answer}\n\n`;
-        }
-        embed.addFields({ name: 'Form Responses', value: responseText.substring(0, 1024) });
         if (!openerId) {
             embed.addFields({ name: 'Source', value: 'Submitted via the website — not linked to a Discord account.' });
         }
+        const embeds = answerEmbeds(embed, responses, () => new EmbedBuilder().setColor('#9146FF'));
 
         const row = new ActionRowBuilder().addComponents(
             new ButtonBuilder()
@@ -304,22 +414,23 @@ router.post('/apply', applyLimiter, requireTurnstile, async (req, res) => {
         );
 
         // Content pings the owner; if linked, also pings the applicant.
-        let messageContent = `<@${panel.extra_viewer_id}>`;
+        let messageContent = panel.extra_viewer_id ? `<@${panel.extra_viewer_id}>` : '';
         if (openerId) messageContent += ` <@${openerId}>`;
+        messageContent = messageContent.trim() || undefined;
 
         await channel.send({
             content: messageContent,
-            embeds: [embed],
+            embeds,
             components: [row]
         });
 
-        logger.info(`Stream Team application ticket #${ticketId} created (${openerId ? 'linked:' + openerId : 'anonymous'}) for twitch:${canonicalHandle}`, { guildId, category: 'tickets' });
+        logger.info(`${legacy ? 'Stream Team' : 'Website'} application ticket #${ticketId} created (${openerId ? 'linked:' + openerId : 'anonymous'}) for twitch:${canonicalHandle || 'none'}`, { guildId, category: 'tickets' });
 
         void logFeatureEvent(() => (guild), 'tickets.opened', () => ({
             title: '🎫 Ticket Opened',
             fields: [
                 ['Opened By', openerId ? userLabel(openerId) : 'Website (anonymous)'], ['Ticket', `<#${channel.id}> (#${ticketNumber})`],
-                ['Panel', panel.panel_name || 'Stream Team'], ['Twitch', canonicalHandle], ['Source', 'Website application'],
+                ['Panel', panel.panel_name || 'Stream Team'], ['Twitch', canonicalHandle || 'not given'], ['Source', 'Website application'],
             ],
             url: `https://discord.com/channels/${guildId}/${channel.id}`,
             avoidChannelIds: [panel.alert_channel_id],
@@ -332,7 +443,7 @@ router.post('/apply', applyLimiter, requireTurnstile, async (req, res) => {
                 if (alertChannel) {
                     const alertEmbed = new EmbedBuilder()
                         .setColor('#2ECC71')
-                        .setTitle('🎫 New Stream Team Application')
+                        .setTitle(legacy ? '🎫 New Stream Team Application' : `🎫 New application: ${panel.panel_name}`.slice(0, 256))
                         .setDescription(`**${channelName}** (ticket #${ticketNumber}) has been opened.`)
                         .addFields(
                             { name: '📨 Opened By', value: openerId ? `<@${openerId}>` : 'Website (anonymous)', inline: true },
@@ -359,10 +470,6 @@ router.post('/apply', applyLimiter, requireTurnstile, async (req, res) => {
 
         // j. Respond. Do NOT leak the channel id to anonymous submitters.
         res.json({ ok: true, linked: !!openerId });
-    } catch (error) {
-        logger.error('[API /public/stream-team POST /apply] Error', { error: error.message });
-        res.status(500).json({ error: 'An error occurred while submitting your application.' });
-    }
-});
+}
 
 export default router;

@@ -68,6 +68,7 @@ export function createFirstWave({ store, twitch, io, isLive = null, logger = nul
     return {
         onPublish(pid, ev) {
             if (!ev || ev.platform !== 'twitch' || ev.test) return null;
+            if (ev.type === 'chat' && ev.metadata?.echo === true) return null;   // sent by CertiFried (ingest.js)
             if (ev.type === 'chat') return serial(pid, () => onChat(pid, ev));
             if (ev.type === 'stream.offline') return serial(pid, () => onOffline(pid));
             if (ev.type === 'stream.online') seen.delete(pid);

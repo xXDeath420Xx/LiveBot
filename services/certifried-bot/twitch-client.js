@@ -9,11 +9,30 @@ import pool from '../../utils/db.js';
 import { handleMessage } from './command-handler.js';
 import { checkAutomod } from './automod.js';
 
+// How often the bot re-reads tokes_channels to join newly enabled channels and leave disabled ones. The dashboard process
+// has no chat bot, so a streamer who connects or unlinks Twitch there only reaches this process through that table.
+export const CHANNEL_SYNC_INTERVAL_MS = 60_000;
+// Twitch allows 20 JOINs per 10 s for a normal account; one every 600 ms stays well under it.
+export const CHANNEL_SYNC_JOIN_DELAY_MS = 600;
+// A channel whose join failed (banned, suspended, renamed...) is not retried by the sync for this long.
+export const CHANNEL_SYNC_RETRY_BACKOFF_MS = 10 * 60_000;
+
 export class TwitchBot {
-    constructor() {
+    /**
+     * @param {{ query?: (sql: string) => Promise<[any[], any]>, syncIntervalMs?: number, joinDelayMs?: number, now?: () => number }} [deps]
+     *   Optional overrides (tests): the query function (default: the shared pool's execute), the sync timings and the clock.
+     */
+    constructor(deps = {}) {
         this.client = null;
         this.isConnected = false;
         this.channels = new Set();
+        this._query = deps.query || ((sql) => pool.execute(sql));
+        this._syncIntervalMs = deps.syncIntervalMs ?? CHANNEL_SYNC_INTERVAL_MS;
+        this._joinDelayMs = deps.joinDelayMs ?? CHANNEL_SYNC_JOIN_DELAY_MS;
+        this._now = deps.now || Date.now;
+        this._syncTimer = null;
+        this._syncing = false;
+        this._joinRetryAfter = new Map(); // channel -> timestamp before which the sync does not retry a failed join
     }
 
     /**
@@ -58,6 +77,7 @@ export class TwitchBot {
             this.isConnected = true;
             channelsToJoin.forEach(ch => this.channels.add(ch.toLowerCase()));
             logger.info(`[TwitchBot] Connected to ${channelsToJoin.length} channels`);
+            this.startChannelSync();
         } catch (error) {
             logger.error('[TwitchBot] Failed to connect', { error: error.message });
             throw error;
@@ -68,6 +88,7 @@ export class TwitchBot {
      * Disconnect from Twitch IRC
      */
     async disconnect() {
+        this.stopChannelSync();
         if (this.client) {
             await this.client.disconnect();
             this.isConnected = false;
@@ -108,6 +129,87 @@ export class TwitchBot {
         } catch (error) {
             logger.error('[TwitchBot] Failed to get enabled channels', { error: error.message });
             return [];
+        }
+    }
+
+    /** Start the periodic channel sync (idempotent). The timer is unref'd so it never keeps the process alive. */
+    startChannelSync() {
+        if (this._syncTimer) return;
+        this._syncTimer = setInterval(() => {
+            this.syncChannels().catch((error) => {
+                logger.warn('[TwitchBot] Channel sync failed', { error: error.message });
+            });
+        }, this._syncIntervalMs);
+        this._syncTimer.unref?.();
+    }
+
+    stopChannelSync() {
+        if (this._syncTimer) {
+            clearInterval(this._syncTimer);
+            this._syncTimer = null;
+        }
+    }
+
+    /**
+     * Make the joined channels match tokes_channels: join every enabled Twitch row not yet joined, leave every joined channel
+     * whose row is switched off. A joined channel with no row at all (the stream bot's on-demand joins for automation replies)
+     * is left alone. A database error changes nothing. Overlapping runs are skipped. Joins are spaced for Twitch's rate limit.
+     * @returns {Promise<{ joined: string[], left: string[], skipped?: boolean }>}
+     */
+    async syncChannels() {
+        const result = { joined: [], left: [] };
+        if (this._syncing) return { ...result, skipped: true };
+        if (!this.client || !this.isConnected) return { ...result, skipped: true };
+        this._syncing = true;
+        try {
+            let rows;
+            try {
+                [rows] = await this._query(
+                    `SELECT channel_name, is_enabled FROM tokes_channels WHERE platform = 'twitch'`
+                );
+            } catch (error) {
+                logger.warn('[TwitchBot] Channel sync: query failed, leaving channels as they are', { error: error.message });
+                return result;
+            }
+            const norm = (n) => String(n || '').replace(/^#/, '').trim().toLowerCase();
+            const enabled = new Set();
+            const disabled = new Set();
+            for (const r of rows || []) {
+                const name = norm(r.channel_name);
+                if (!name) continue;
+                if (Number(r.is_enabled) === 1) enabled.add(name); else disabled.add(name);
+            }
+            // A channel with both an enabled and a disabled row stays joined.
+            for (const name of enabled) disabled.delete(name);
+
+            // Forget the backoff of channels whose row is gone or switched off.
+            for (const name of this._joinRetryAfter.keys()) {
+                if (!enabled.has(name)) this._joinRetryAfter.delete(name);
+            }
+            const now = this._now();
+            const toJoin = [...enabled].filter((n) => !this.channels.has(n) && !((this._joinRetryAfter.get(n) || 0) > now));
+            const toLeave = [...disabled].filter((n) => this.channels.has(n));
+
+            for (const name of toLeave) {
+                if (await this.leaveChannel(name)) result.left.push(name);
+            }
+            for (let i = 0; i < toJoin.length; i++) {
+                if (!this.isConnected) break;
+                if (i > 0 && this._joinDelayMs > 0) await new Promise((r) => setTimeout(r, this._joinDelayMs));
+                if (await this.joinChannel(toJoin[i])) {
+                    this._joinRetryAfter.delete(toJoin[i]);
+                    result.joined.push(toJoin[i]);
+                } else {
+                    this._joinRetryAfter.set(toJoin[i], this._now() + CHANNEL_SYNC_RETRY_BACKOFF_MS);
+                    logger.warn('[TwitchBot] Channel sync: join failed, not retrying for 10 minutes', { channel: toJoin[i] });
+                }
+            }
+            if (result.joined.length || result.left.length) {
+                logger.info('[TwitchBot] Channel sync', { joined: result.joined, left: result.left });
+            }
+            return result;
+        } finally {
+            this._syncing = false;
         }
     }
 
@@ -181,6 +283,9 @@ export class TwitchBot {
                     isVip: !!(tags.badges?.vip || tags.vip),
                     isSubscriber: !!(tags.subscriber || tags.badges?.subscriber || tags.badges?.founder),
                     messageId: tags.id || null,
+                    // Shared chat: a copy of a line from another channel of the session (the own-bot echo guard checks both ids)
+                    sourceMessageId: tags['source-id'] || null,
+                    sourceChannelId: tags['source-room-id'] || null,
                     // Wave H (#45): a threaded reply when asked (reply-parent-msg-id), otherwise a plain line.
                     reply: (text, opts) => (opts?.replyTo ? this.replyTo(channel, text, opts.replyTo) : this.say(channel, text))
                 });

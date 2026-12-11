@@ -54,7 +54,8 @@ export function createPackSources({ sb, db, prefix = 'stream_bot_' } = {}) {
             const { own } = await timers.listForProfile(pid, []);
             return own.map((r) => ({ id: Number(r.id), name: r.name || `Timer ${r.id}`, message: r.message || '', extraMessages: (() => { try { return JSON.parse(r.extra_messages || '[]'); } catch { return []; } })(),
                 rotation: r.rotation, intervalMin: Number(r.interval_min), onlyLive: !!Number(r.only_live), minChatLines: Number(r.min_chat_lines) || 0,
-                platforms: r.platforms || 'all', automationId: r.automation_id == null ? null : Number(r.automation_id) }));
+                platforms: r.platforms || 'all', automationId: r.automation_id == null ? null : Number(r.automation_id),
+                onlyCategory: r.only_category || null, onlyCategoryOp: r.only_category_op === 'contains' ? 'contains' : 'eq' }));
         },
         createTimer: (pid, v) => timers.create(pid, { ...v, enabled: false }, 'Pack'),
         async updateTimer(pid, id, v) {

@@ -16,6 +16,8 @@ import {
 import logger from '../../utils/logger.js';
 import { themeColor } from '../../core/guild-theme.js';
 import { buildFormModal, MODAL_FIELD_LIMIT } from '../../core/form-questions.js';
+import { loadForm, openSession, renderStep } from '../../core/form-flow.js';
+import { answerEmbeds } from '../../core/ticket-answers.js';
 import { logFeatureEvent, userLabel } from '../../core/feature-log.js';
 
 const UNKNOWN_CHANNEL = 10003;
@@ -133,6 +135,15 @@ export async function handleTicketCreate(interaction) {
             // (category, support role, extra viewer), not the guild-wide fallback.
             const panelFormId = panel.form_id;
             if (panelFormId) {
+                // More questions than a pop-up holds (5): ask them one at a time, like a form panel, and open this
+                // panel's ticket on Submit (interactions/buttons/form_flow.js submitTicketApplication). Before,
+                // questions 6 and on were never asked.
+                const loaded = await loadForm(guildId, panelFormId);
+                if (loaded && loaded.questions.length > MODAL_FIELD_LIMIT) {
+                    const session = await openSession(guildId, panelFormId, userId, panel.panel_id);
+                    await interaction.reply({ ...renderStep({ ...loaded, session, guildId }), ephemeral: true });
+                    return;
+                }
                 const [questions] = await pool.execute(
                     `SELECT * FROM ticket_form_questions WHERE form_id = ?
                       ORDER BY question_order ASC, question_id ASC LIMIT ${MODAL_FIELD_LIMIT}`,
@@ -282,14 +293,12 @@ export async function createTicket(interaction, formResponses = null, formId = n
             .setDescription(`Welcome ${interaction.user}! A support staff member will be with you shortly.\n\nPlease describe your issue in detail.`)
             .setTimestamp();
 
-        // Add form responses to embed if available
+        // Form answers, every one in full: one field per question, continuing into more embeds when they do not
+        // fit (core/ticket-answers.js). One "Form Responses" field made Discord refuse the message past 1024.
+        let embeds = [embed];
         if (formResponses) {
             const responses = JSON.parse(formResponses);
-            let responseText = '';
-            for (const [question, answer] of Object.entries(responses)) {
-                responseText += `**${question}**\n${answer}\n\n`;
-            }
-            embed.addFields({ name: 'Form Responses', value: responseText });
+            embeds = answerEmbeds(embed, responses, () => new EmbedBuilder().setColor(themeColor(interaction.guildId, 'primary')));
         }
 
         // Create close button (and Claim, when the panel has claim_button on)
@@ -321,7 +330,7 @@ export async function createTicket(interaction, formResponses = null, formId = n
 
         await channel.send({
             content: messageContent,
-            embeds: [embed],
+            embeds,
             components: [row]
         });
 

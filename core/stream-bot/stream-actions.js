@@ -14,6 +14,8 @@
  *
  * Tested in tests/stream-bot-gaps.test.js with fake helix and Kick clients.
  */
+import { selfEchoes } from './channel-basics/self-echo.js';
+import { isSelfLinkedSync } from './channel-basics/bot-accounts.js';
 
 const lines = (s) => String(s ?? '').split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
 const short = (s, n = 200) => String(s ?? '').slice(0, n);
@@ -27,7 +29,7 @@ export function targetChannels(platform, ev, channels) {
     return own.length ? own : usable.filter((c) => c.platform === p).slice(0, 1);
 }
 
-export function createStreamActions({ helix, kick, streamInfo = null, sendChat, shoutoutText = null } = {}) {
+export function createStreamActions({ helix, kick, streamInfo = null, sendChat, shoutoutText = null, echoes = selfEchoes, isSelfLinked = isSelfLinkedSync } = {}) {
     const fail = (err) => ({ status: 'failed', detail: short(err?.message || 'failed', 300) });
 
     async function kickShoutoutLine(target) {
@@ -132,9 +134,19 @@ export function createStreamActions({ helix, kick, streamInfo = null, sendChat, 
                     // Twitch only: a line from the streamer's own account (Firebot "chat as Streamer", Streamer.bot "not as bot").
                     const message = (await render(step.text)).trim();
                     if (!message) return { status: 'skipped', detail: 'the message came out empty' };
-                    if (!(ctx.channels || []).some((c) => c.platform === 'twitch')) return { status: 'skipped', detail: 'no linked Twitch channel' };
+                    const tw = (ctx.channels || []).find((c) => c.platform === 'twitch');
+                    if (!tw) return { status: 'skipped', detail: 'no linked Twitch channel' };
                     if (dryRun) return { status: 'dry', detail: `would say as you on Twitch: ${short(message, 300)}` };
-                    await helix.sayAsBroadcaster(pid, message);
+                    // With the channel's own account linked as the bot (reply as the streamer), CertiFried ignores that account's echoes
+                    // only: note this one so it does not trigger commands or automations (channel-basics/self-echo.js). Without a
+                    // self link nothing changes: the line is handled like anything the streamer types, as before.
+                    let ref = null;
+                    let selfLinked = false;
+                    try { selfLinked = !!isSelfLinked('twitch', String(tw.platform_user_id)); } catch { selfLinked = false; }
+                    if (selfLinked) { try { ref = echoes?.expect('twitch', String(tw.platform_user_id), String(tw.platform_user_id), message) || null; } catch { ref = null; } }
+                    let said;
+                    try { said = await helix.sayAsBroadcaster(pid, message); } catch (err) { if (ref) { try { echoes.cancel(ref); } catch { /* best effort */ } } throw err; }
+                    if (ref) { try { echoes.sent(ref, 'twitch', said?.id || null); } catch { /* best effort */ } }
                     return { status: 'ok', detail: `said as you on Twitch: ${short(message, 300)}` };
                 }
                 case 'stream.shoutout': {

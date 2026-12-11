@@ -16,6 +16,7 @@
       if (t.automationId) out.push('Runs ' + (t.automationName || 'an automation'));
       else if (t.messages.length > 1) out.push(t.messages.length + ' messages, ' + (t.rotation === 'random' ? 'random order' : 'taking turns'));
       if (t.onlyLive) out.push('Only while live');
+      if (t.onlyCategory) out.push((t.onlyCategoryOp === 'contains' ? 'Only while the category contains ' : 'Only in ') + t.onlyCategory.split('|').map((c) => c.trim()).filter(Boolean).join(' or '));
       if (t.minChatLines) out.push('After ' + t.minChatLines + ' chat line' + (t.minChatLines === 1 ? '' : 's'));
       return out;
   };
@@ -115,6 +116,14 @@
             <div class="cf-row cf-row--switch">
                 <div class="cf-row-text"><label class="cf-row-label" for="sb-t-live">Only while live</label><p class="cf-row-desc" id="sb-t-live-desc">Checked with Twitch or Kick, at most a minute old.</p></div>
                 <div class="cf-row-control"><input type="checkbox" class="cf-switch" role="switch" id="sb-t-live" aria-describedby="sb-t-live-desc"></div>
+            </div>
+            <div class="cf-row" id="sb-t-cat-row">
+                <div class="cf-row-text"><label class="cf-row-label" for="sb-t-category">Only while my category is</label><p class="cf-row-desc" id="sb-t-category-desc">Leave empty for any category. Several categories: separate them with |, such as Fortnite | Fortnite Creative. Checked with Twitch or Kick, at most a minute old. If the category cannot be read, the timer waits.</p></div>
+                <div class="cf-row-control">
+                    <label class="sr-only" for="sb-t-category-op">How the category is matched</label>
+                    <select id="sb-t-category-op"><option value="eq">is</option><option value="contains">contains</option></select>
+                    <input type="text" id="sb-t-category" maxlength="300" autocomplete="off" placeholder="Fortnite" aria-describedby="sb-t-category-desc">
+                </div>
             </div>
             <div class="cf-row">
                 <div class="cf-row-text"><label class="cf-row-label" for="sb-t-lines">Only after this many chat lines</label><p class="cf-row-desc" id="sb-t-lines-desc">Lines from viewers since this timer last posted in that chat. 0 means no minimum. Counts start again after a CertiFried restart.</p></div>

@@ -13,6 +13,23 @@ const CACHE_MAX = 5000;
 const CACHE_TTL_MS = 60 * 60 * 1000;
 const LIMIT_LOG_MS = 60 * 1000;
 
+/**
+ * What a failed engine call may say in the log: the error's kind, code and HTTP status. Our own errors
+ * ("libretranslate /translate 503", "google: no text") are kept as they are; any other message is left
+ * out, because a third-party error message could quote the text being translated.
+ */
+export function errorInfo(err) {
+    const own = typeof err?.message === 'string' && /^(libretranslate|google)(: | \/)/.test(err.message);
+    const status = err?.status ?? err?.statusCode ?? err?.response?.status
+        ?? (own ? Number(/ (\d{3})$/.exec(err.message)?.[1]) || null : null);
+    return {
+        kind: err?.name ?? typeof err,
+        code: err?.code ?? err?.cause?.code ?? null,
+        status: status ?? null,
+        ...(own ? { error: err.message } : {}),
+    };
+}
+
 async function defaultGoogle(q, { from, to }) {
     const r = await googleTranslate(q, { from: from === 'auto' ? from : googleCode(from), to: googleCode(to), fetchOptions: { signal: AbortSignal.timeout(TIMEOUT_MS) } });
     const src = r.raw?.src ?? null;
@@ -33,7 +50,10 @@ export function createTranslator({
     const cache = new Map();
     const buckets = new Map();
 
-    const warn = (msg, err) => { try { logger?.warn?.(msg, { error: err?.message ?? String(err) }); } catch { /* logging must never throw */ } };
+    // Never logs message text: only the error kind, its code or HTTP status, and the language pair.
+    const warn = (msg, err, langs = {}) => {
+        try { logger?.warn?.(`[Translate] ${msg}`, { ...errorInfo(err), from: langs.from ?? null, to: langs.to ?? null }); } catch { /* logging must never throw */ }
+    };
 
     async function libreCall(path, body) {
         const res = await fetchImpl(`${base}${path}`, {
@@ -130,12 +150,12 @@ export function createTranslator({
         try {
             result = await viaLibre(chunks, from, to);
         } catch (err) {
-            warn('libretranslate failed, falling back to google', err);
+            warn('libretranslate failed, falling back to google', err, { from, to });
             engine = 'google';
             try {
                 result = await viaGoogle(chunks, from, to);
             } catch (err2) {
-                warn('google translate failed', err2);
+                warn('google translate failed', err2, { from, to });
                 return null;
             }
         }
@@ -172,7 +192,15 @@ export function createTranslator({
     return { translate, detect, allow, canAllow };
 }
 
-const defaultTranslator = createTranslator();
+// The project logger, loaded on first use: importing utils/logger.js here would open log files for every
+// test that only wants the pure translator.
+const projectLogger = {
+    warn(msg, meta) {
+        import('../../utils/logger.js').then((m) => m.default.warn(msg, meta)).catch(() => { /* logging must never throw */ });
+    },
+};
+
+const defaultTranslator = createTranslator({ logger: projectLogger });
 export const translate = defaultTranslator.translate;
 export const detect = defaultTranslator.detect;
 export const allow = defaultTranslator.allow;

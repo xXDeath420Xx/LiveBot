@@ -35,6 +35,19 @@
         <div class="cf-rows" id="swc-defaults"><div class="cf-state cf-state--compact"><p class="cf-state-title">Loading…</p></div></div>
     </section>
 
+    <%# Reward commands (core/stream-bot/channel-basics/reward-commands.js): Twitch channels only, off until switched on. %>
+    <section class="cf-section" aria-labelledby="swc-rw-title" id="swc-rw" hidden>
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="swc-rw-title">Channel point reward commands</h2>
+            <p class="cf-section-desc">One chat command for each of your channel point rewards, named after the reward. <code>!jazz</code> tells a viewer how many times they redeemed Jazz in the last year and how many times it was redeemed in total; <code>!jazz @name</code> tells them about someone else. Twitch only. When another command already has the name, that command keeps it: give the reward another name below.</p></div></header>
+        <div class="cf-rows">
+            <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="swc-rw-on">Make a command for each channel point reward</label><p class="cf-row-desc">Off until you switch it on. New rewards get a command by themselves; deleted ones lose it.</p></div>
+                <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="swc-rw-on"></div></div>
+        </div>
+        <p class="swb-note" id="swc-rw-note" hidden></p>
+        <div class="cf-rows" id="swc-rw-list"></div>
+        <div class="cf-section-foot"><span class="cf-status-line" id="swc-rw-status" role="status" aria-live="polite"></span></div>
+    </section>
+
     <form id="swc-page-form" novalidate>
     <section class="cf-section" aria-labelledby="swc-page-title">
         <header class="cf-section-head"><div><h2 class="cf-section-title" id="swc-page-title">Public channel page</h2>
@@ -62,9 +75,9 @@
 
     <section class="cf-section" aria-labelledby="swc-bot-title">
         <header class="cf-section-head"><div><h2 class="cf-section-title" id="swc-bot-title">Your own bot account</h2>
-            <p class="cf-section-desc">Chat replies, timers, automations (including commands imported from Nightbot, StreamElements and similar) and alerts in chat can come from a second account you own (for example <em>yourname_bot</em>) instead of CertiFried. If it is not linked, or stops working, CertiFried's bot posts instead and this page says why.</p></div></header>
+            <p class="cf-section-desc">Chat replies, timers, automations (including commands imported from Nightbot, StreamElements and similar) and alerts in chat can come from an account you own instead of CertiFried. Link either a separate bot account (for example <em>yourname_bot</em>), or, on Twitch, your channel's own account: then the replies come from you, with your name and badge and no bot badge. On Kick only a separate bot account can be linked for now. If it is not linked, or stops working, CertiFried's bot posts instead and this page says why.</p></div></header>
         <div class="cf-rows" id="swc-bots"><div class="cf-state cf-state--compact"><p class="cf-state-title">Loading…</p></div></div>
-        <p class="swb-note">Before you link it, sign out of Twitch or Kick in this browser and sign in as the bot account, or use the "Not you?" link on the sign-in page. Linking your channel's own account is refused: that is what "Send as you" already does.</p>
+        <p class="swb-note">To link a separate bot account, sign out of Twitch or Kick in this browser first and sign in as the bot account, or use the "Not you?" link on the sign-in page. To have replies come from you on Twitch, stay signed in as your channel's account. CertiFried ignores chat from a separate bot account, but not from your own account: it only skips the lines it sent itself, so your own commands still work.</p>
     </section>
 
     <form id="swc-so-form" novalidate>

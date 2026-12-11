@@ -132,7 +132,7 @@
             nm.className = 'sbc-person-name';
             nm.textContent = p.name;
             main.appendChild(nm);
-            main.appendChild(document.createTextNode((p.platform === 'kick' ? ' (Kick)' : p.platform === 'youtube' ? ' (YouTube)' : '') + (p.sub ? ', subscriber' : '')));
+            main.appendChild(document.createTextNode((p.platform === 'kick' ? ' (Kick)' : p.platform === 'youtube' ? ' (YouTube)' : p.platform === 'discord' ? ' (Discord)' : '') + (p.sub ? ', subscriber' : '')));
             if (p.note) {
                 var note = document.createElement('span');
                 note.className = 'sbc-note';

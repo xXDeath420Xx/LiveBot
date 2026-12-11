@@ -40,13 +40,16 @@ test('every client, custom bots included, gets its own achievement manager', () 
 test('the main bot skips servers a custom bot serves, before any achievement is counted', () => {
     const guard = /client\.isDefaultBot && await shouldIgnoreGuild\(/;
     const msg = src('events/messageCreate.js');
-    const g = msg.indexOf('if (message.client.isDefaultBot && await shouldIgnoreGuild(message.guild.id)) return;');
+    // The guard block may first let the line-up panel this bot posted answer !join (lineup-discord.js), then always returns.
+    const g = msg.indexOf('if (message.client.isDefaultBot && await shouldIgnoreGuild(message.guild.id)) {');
     assert.ok(g > 0 && g < msg.indexOf('achievementManager.trackAchievement'), 'messages: guard before first_message / chatterbox / night_owl');
+    const block = msg.slice(g, msg.indexOf('\n      }', g));
+    assert.match(block, /\n\s*return;\s*$/, 'messages: the guard block always returns');
     assert.match(src('events/voiceStateUpdate.js'), guard, 'voice sessions (voice_novice / voice_expert)');
     const join = src('events/guildMemberAdd.js');
     const jg = join.indexOf('shouldIgnoreGuild(member.guild.id)');
     assert.ok(jg > 0 && jg < join.indexOf("'early_adopter'"), 'joins: guard before early_adopter / trailblazer');
-    assert.match(src('events/interactionCreate.js'), /interaction\.client\.isDefaultBot && interaction\.guildId && await shouldIgnoreGuild\(interaction\.guildId\)/, 'commands (economy, gambling, every hook) are answered by one bot only');
+    assert.match(src('events/interactionCreate.js'), /interaction\.client\.isDefaultBot && interaction\.guildId && (?:!String\(interaction\.customId \|\| ''\)\.startsWith\('sblineup:'\) && )?await shouldIgnoreGuild\(interaction\.guildId\)/, 'commands (economy, gambling, every hook) are answered by one bot only');
     assert.match(src('events/guildCreate.js'), /INSERT INTO guild_bot_mapping/, 'a custom bot joining a server maps it, so the main bot stands back there');
 });
 

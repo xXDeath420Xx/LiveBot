@@ -3,9 +3,14 @@
  * dashboard, showing the game (live or offline), who is playing now, who is up next and whether the line-up is open.
  * Modelled on core/fourtwenty-panel.js; the table is stream_bot_lineup_panels (migration 530).
  *
- *   createPanelStore({ db, prefix }) → { available(), get(pid), upsert(pid, row), setStatus(pid, status, error), remove(pid), listActive() }
+ *   createPanelStore({ db, prefix }) → { available(), get(pid), upsert(pid, row), setStatus(pid, status, error), remove(pid), listActive(),
+ *     inChannel(channelId) }   inChannel: the panels (not gone) posted in one channel, for ./lineup-discord.js
  *   lineupPanelView({ title, lineup, live, now }) → { title, status, open, playing, next, waiting, more, at }   (pure)
- *   buildLineupPanel(view) → { embeds: [json], allowedMentions: { parse: [] } }                               (pure)
+ *   buildLineupPanel(view) → { embeds: [json], components: [the Join / Leave / My spot row], allowedMentions: { parse: [] } } (pure)
+ *     The buttons (PANEL_BUTTONS custom ids) carry no profile id: ./lineup-discord.js finds the panel by the message they are on.
+ *     A panel posted before the buttons existed gets them on its next edit (every panel is edited once after a restart).
+ *   onPanelChannelsChanged(fn) / panelChannelsChanged(channelIds): post() and remove() tell ./lineup-discord.js which
+ *     channels gained or lost a panel (here and, through the cache bus, in the bot processes), so its channel cache forgets them.
  *   panelSignature(view) → string; two views with the same signature render the same panel (the time is left out)
  *   liveOfChannels(box, pid) → { platform, category } | null: the first live channel, Twitch, then Kick, then YouTube
  *   createLineupPanel({ panels, lineupOf, liveOf, profileOf, clients, canManage, debounceMs, minGapMs, tickMs, now, logger })
@@ -34,6 +39,7 @@
  * (DB-free) and tests/stream-bot-lineup-db.test.js (the table and the store).
  */
 import { escapeMarkdown, PermissionFlagsBits } from 'discord.js';
+import { registerInvalidator, publishInvalidate } from '../../cache-bus.js';
 
 export const PANEL_STATUSES = Object.freeze(['ok', 'gone', 'no_access', 'no_bot', 'error']);
 const ACTIVE = Object.freeze(['ok', 'no_access', 'no_bot', 'error']);
@@ -67,6 +73,34 @@ export const PANEL_TEXT = Object.freeze({
     retrying: 'Discord did not accept the update. CertiFried will try again.',
     rejected: 'Discord did not accept the update. CertiFried will try again when the line-up changes.',
 });
+
+/** The panel's buttons (interactions/handlerRegistry.js routes the `sblineup:` prefix to ./lineup-discord.js). */
+export const PANEL_BUTTONS = Object.freeze({ join: 'sblineup:join', leave: 'sblineup:leave', pos: 'sblineup:pos', modal: 'sblineup:note' });
+const BUTTON_ROW = Object.freeze({
+    type: 1,
+    components: Object.freeze([
+        Object.freeze({ type: 2, style: 3, label: 'Join', custom_id: PANEL_BUTTONS.join }),
+        Object.freeze({ type: 2, style: 2, label: 'Leave', custom_id: PANEL_BUTTONS.leave }),
+        Object.freeze({ type: 2, style: 2, label: 'My spot', custom_id: PANEL_BUTTONS.pos }),
+    ]),
+});
+const buttonRow = () => ({ type: 1, components: BUTTON_ROW.components.map((b) => ({ ...b })) });
+
+export const PANEL_CHANNELS_BUS = 'core/stream-bot/community/lineup-panel.js#panelChannelsChanged';
+const channelListeners = new Set();
+/** fn(channelIds) runs when a panel is posted, moved or removed: in this process and (cache bus) in the others. */
+export function onPanelChannelsChanged(fn) {
+    if (typeof fn !== 'function' || channelListeners.has(fn)) return;
+    channelListeners.add(fn);
+    registerInvalidator(PANEL_CHANNELS_BUS, fn);
+}
+/** A panel went into or out of these channels. Never throws. */
+export function panelChannelsChanged(channelIds) {
+    const ids = [...new Set((channelIds || []).map((c) => String(c ?? '')).filter((c) => SNOWFLAKE.test(c)))];
+    if (!ids.length) return;
+    for (const fn of channelListeners) { try { fn(ids); } catch { /* a cache times out by itself */ } }
+    try { publishInvalidate(PANEL_CHANNELS_BUS, [ids]); } catch { /* a cache times out by itself */ }
+}
 
 const OPEN_COLOUR = 0x3BA55C;
 const CLOSED_COLOUR = 0x747F8D;
@@ -161,10 +195,10 @@ export function buildLineupPanel(view) {
             { name: `Playing now (${view.playing.length})`, value: listValue(shownPlaying, view.playing.length - shownPlaying.length, 'Nobody yet') },
             { name: `Up next (${view.waiting})`, value: listValue(view.next, view.more, 'Nobody is waiting.') },
         ],
-        footer: { text: view.open ? 'Open: type !join in chat to get in' : 'Closed' },
+        footer: { text: view.open ? 'Open: type !join here or in stream chat' : 'Closed' },
         timestamp: view.at,
     };
-    return { embeds: [embed], allowedMentions: { parse: [] } };
+    return { embeds: [embed], components: [buttonRow()], allowedMentions: { parse: [] } };
 }
 
 /** The first live channel of the profile, in the order Twitch, Kick, YouTube; null when none is live. */
@@ -221,6 +255,12 @@ export function createPanelStore({ db, prefix = 'stream_bot_', now = () => Date.
         },
         async remove(pid) {
             await q(`DELETE FROM ${T} WHERE profile_id = ?`, [Number(pid)]);
+        },
+        /** The panels (not gone) in one channel: the Discord side of the line-up (!join there, the buttons). */
+        async inChannel(channelId) {
+            const c = String(channelId ?? '');
+            if (!SNOWFLAKE.test(c)) return [];
+            return (await q(`SELECT * FROM ${T} WHERE channel_id = ? AND status <> 'gone' ORDER BY updated_at DESC, profile_id`, [c])).map(rowOf);
         },
         /** The panels the minute tick looks at: not gone. */
         async listActive() {
@@ -448,6 +488,7 @@ export function createLineupPanel({
                 return { ok: false, error: PANEL_TEXT.notSaved };
             }
             if (old?.messageId && !(old.channelId === c && old.messageId === String(msg.id))) await deleteMessage(old);
+            panelChannelsChanged([c, old?.channelId]);
             lastSig.set(pid, panelSignature(view));
             lastEditAt.set(pid, now());
             backoff.delete(pid);
@@ -466,6 +507,7 @@ export function createLineupPanel({
             if (!row) return { ok: true, removed: false };
             await deleteMessage(row);
             await panels.remove(pid);
+            panelChannelsChanged([row.channelId]);
             lastSig.delete(pid); lastEditAt.delete(pid); backoff.delete(pid);
             return { ok: true, removed: true };
         });
@@ -499,4 +541,4 @@ export function createLineupPanel({
     };
 }
 
-export default { createLineupPanel, createPanelStore, lineupPanelView, buildLineupPanel, panelSignature, liveOfChannels, deletePanelMessage };
+export default { createLineupPanel, createPanelStore, lineupPanelView, buildLineupPanel, panelSignature, liveOfChannels, deletePanelMessage, PANEL_BUTTONS, onPanelChannelsChanged, panelChannelsChanged };

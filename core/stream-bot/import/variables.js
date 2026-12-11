@@ -147,8 +147,11 @@ export function translateStreamerbot(text, ctx = {}) {
  * Nightbot $(name args) and StreamElements ${name args} (Wave H, gap #24). The stream bot template engine already reads
  * $(user), $(urlfetch …), ${customapi.…} and similar spellings as aliases (core/custom-command-vars.js), but an import writes
  * CertiFried's own tokens so the text reads the same as everything else on the page and can become a channel command.
- * ctx: { countKey: 'count_<command>' } turns $(count) / ${count} into {sdb:incr:<key>} (the use count, kept as a channel value).
+ * ctx: { countKey: 'count_<command>' } turns $(count) / ${count} into {sdb:incr:<key>} (the use count, kept as a channel value),
+ * and a count of the person named, ${count ${touser}} / $(count $(touser)), into {tdb:incr:<key>} (one counter per person named,
+ * core/stream-bot/render.js).
  */
+const touserCountNote = (key) => `a count of \${touser} became a counter for the person named ({tdb:incr:${key}}): it goes up by one for whoever is named after the command, or whoever used it`;
 const NB_SIMPLE = Object.freeze({
     user: '{user.name}', touser: '{touser}', query: '{args}', querystring: '{query}', channel: '{channel.name}',
     uptime: '{stream.uptime}', game: '{stream.category}', title: '{stream.title}', viewers: '{stream.viewers}',
@@ -179,6 +182,10 @@ function nightbotToken(body, ctx, changes) {
         return NB_SIMPLE[name];
     }
     if (/^[1-9]$/.test(name) && !arg) return `{arg${name}}`;
+    if (name === 'count' && /^\$\(\s*touser\s*\)$/i.test(arg) && ctx.countKey) {
+        changes.add(touserCountNote(ctx.countKey));
+        return `{tdb:incr:${ctx.countKey}}`;
+    }
     if (name === 'count' && !arg && ctx.countKey) {
         changes.add(`$(count) became a channel counter ({sdb:incr:${ctx.countKey}}) that goes up by one each time the command runs`);
         return `{sdb:incr:${ctx.countKey}}`;
@@ -195,6 +202,10 @@ function seToken(body, ctx, changes) {
     }
     const lower = b.toLowerCase();
     if (/^[1-9]$/.test(b)) return `{arg${b}}`;
+    if (/^count\s+\$\{\s*touser\s*\}$/.test(lower) && ctx.countKey) {
+        changes.add(touserCountNote(ctx.countKey));
+        return `{tdb:incr:${ctx.countKey}}`;
+    }
     if (lower === 'count' && ctx.countKey) {
         changes.add(`\${count} became a channel counter ({sdb:incr:${ctx.countKey}}) that goes up by one each time the command runs`);
         return `{sdb:incr:${ctx.countKey}}`;

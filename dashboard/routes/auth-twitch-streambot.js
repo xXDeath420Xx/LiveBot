@@ -8,6 +8,8 @@
  *   GET  /auth/twitch/streambot/bot         wave A: sign in the streamer's OWN bot account (user:bot, user:read:chat, user:write:chat).
  *                                           It comes back to the same callback (no new redirect URL on the Twitch app); the session
  *                                           flag streamBotOwnBotState tells the two apart (core/stream-bot/channel-basics/bot-accounts.js).
+ *                                           The channel's own account is accepted too (owner-approved 2026-12-10): replies then post
+ *                                           as the streamer, and only CertiFried's echoes are ignored (channel-basics/self-echo.js).
  *
  * Owner rule (2026-11-19, the follows part lifted 2026-11-23): this grant asks for user:read:follows and the Bits and
  * subscription scopes; the callback still refuses a token that carries a FORBIDDEN_SCOPES one (core/stream-bot/scopes.js:
@@ -40,35 +42,36 @@ const BOT_BACK = '/studio/web/commands';
 /** Back to Studio Web Commands with one result code (views/studio-web-commands.ejs explains them; not the Connections page's codes). */
 const botBack = (kind, code) => `${BOT_BACK}?${new URLSearchParams({ [kind]: code })}`;
 
-/** Wave A: the callback for the streamer's own bot account. Same token checks as the grant; stored encrypted, never logged. */
-async function ownBotCallback(req, res) {
+/**
+ * Wave A: the callback for the streamer's own bot account. Same token checks as the grant; stored encrypted, never logged.
+ * Exported for tests (http: axios-shaped post/get, getSb, bots); the route below calls it with the real ones.
+ */
+export async function ownBotCallback(req, res, { http = axios, getSb = getStreamBot, bots: botsIn = null } = {}) {
     delete req.session.streamBotOwnBotState;
     if (req.query.error || !req.query.code) return res.redirect(botBack('error', 'twitch_bot_declined'));
     try {
-        const tok = await axios.post('https://id.twitch.tv/oauth2/token', null, {
+        const tok = await http.post('https://id.twitch.tv/oauth2/token', null, {
             params: { client_id: process.env.TWITCH_CLIENT_ID, client_secret: process.env.TWITCH_CLIENT_SECRET, code: String(req.query.code), grant_type: 'authorization_code', redirect_uri: REDIRECT_URI },
             timeout: 15000,
         });
         const { access_token: accessToken, refresh_token: refreshToken, expires_in: expiresIn } = tok.data || {};
-        const v = await axios.get('https://id.twitch.tv/oauth2/validate', { headers: { Authorization: `OAuth ${accessToken}` }, timeout: 15000 });
+        const v = await http.get('https://id.twitch.tv/oauth2/validate', { headers: { Authorization: `OAuth ${accessToken}` }, timeout: 15000 });
         const scopes = Array.isArray(v.data?.scopes) ? v.data.scopes : [];
-        const revoke = () => axios.post('https://id.twitch.tv/oauth2/revoke', null, { params: { client_id: process.env.TWITCH_CLIENT_ID, token: accessToken }, timeout: 15000 }).catch(() => {});
+        const revoke = () => http.post('https://id.twitch.tv/oauth2/revoke', null, { params: { client_id: process.env.TWITCH_CLIENT_ID, token: accessToken }, timeout: 15000 }).catch(() => {});
         if (scopes.some((x) => FORBIDDEN_SCOPES.includes(x))) { await revoke(); return res.redirect(botBack('error', 'twitch_scopes')); }
         const botId = String(v.data?.user_id || '');
         const login = String(v.data?.login || '').toLowerCase();
         if (!/^\d+$/.test(botId)) throw new Error('validate returned no user id');
-        const sb = await getStreamBot();
+        const sb = await getSb();
         const profile = await sb.store.ensureProfile(req.user.id, req.user.global_name || req.user.username || null);
-        // Signing in as the channel itself would post as the streamer: that is "Send as you", not a bot account.
-        if ((await sb.store.listChannels(profile.id)).some((c) => c.platform === 'twitch' && String(c.platform_user_id) === botId)) {
-            await revoke();
-            return res.redirect(botBack('error', 'twitch_bot_is_channel'));
-        }
-        const bots = await getBotAccounts();
+        // The channel's own account is allowed (reply as the streamer): CertiFried's posts then come from the streamer, and the
+        // loop guard ignores only the echoes of what it sent, not the streamer's own chat (bot-accounts.js isOwnBot, self-echo.js).
+        const self = (await sb.store.listChannels(profile.id)).some((c) => c.platform === 'twitch' && String(c.platform_user_id) === botId);
+        const bots = botsIn || await getBotAccounts();
         await bots.link(profile.id, 'twitch', { userId: botId, login, accessToken, refreshToken: refreshToken || null,
-            expiresAt: expiresIn ? new Date(Date.now() + Number(expiresIn) * 1000) : null, scopes: scopes.join(' ') });
-        logger.info(`${LOG} own bot account linked`, { userId: req.user.id, scopes: scopes.length });
-        return res.redirect(botBack('ok', 'twitch_bot'));
+            expiresAt: expiresIn ? new Date(Date.now() + Number(expiresIn) * 1000) : null, scopes: scopes.join(' '), self });
+        logger.info(`${LOG} own bot account linked`, { userId: req.user.id, scopes: scopes.length, self });
+        return res.redirect(botBack('ok', self ? 'twitch_self' : 'twitch_bot'));
     } catch (err) {
         logger.error(`${LOG} own bot callback failed`, { userId: req.user.id, error: err.response?.status || err.message });
         return res.redirect(botBack('error', 'twitch_bot_failed'));

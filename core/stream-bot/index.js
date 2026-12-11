@@ -36,7 +36,8 @@ import { createFeed } from './feed.js';
 import { createHub, WS_PATH } from './realtime.js';
 import { createEngine } from './engine.js';
 import { createIngest } from './ingest.js';
-import { createRenderer } from './render.js';
+import { createRenderer, createTargetFinder } from './render.js';
+import { createLoginResolver } from './import/resolve-logins.js';
 import { createIo } from './live.js';
 import { createTipFeeds } from './tip-feeds.js';
 import { createSoundLibrary } from './sounds.js';
@@ -48,6 +49,7 @@ import { createStreamInfo, pickInfoChannel, twitchAppStreamInfo } from './stream
 import { createStreamActions } from './stream-actions.js';
 import { observeVariables, variableChangedEvent } from './counters.js';
 import { noteChatLine } from './timers.js';
+import { createRedemptionCounts, countForEvent } from '../twitch-redemption-counts.js';
 
 let building = null;
 let started = false;
@@ -74,7 +76,16 @@ async function build() {
     store.variableStore = observeVariables(store.variableStore, { onChange: (c) => box.ingest?.internal(c.profileId, variableChangedEvent(c)), logger });
     const feed = createFeed();
     const hub = createHub({ store, logger });
-    const render = createRenderer({ variableStore: store.variableStore, fetcher: (url) => safeFetch(url), onError: (err) => logger.debug?.(`[StreamBot] template: ${err?.message}`) });
+    // {tdb:} (the person named after a command): viewer records by login (box.viewers loads later), then Twitch Helix by login.
+    const findTarget = createTargetFinder({
+        viewerByLogin: (profileId, platform, login) => box.viewers?.vstore?.byLogin(profileId, login, platform) ?? null,
+        resolveLogins: createLoginResolver(),
+    });
+    // {reward.count}: this viewer's redemptions of the reward (the !redeems rules), read only when a text uses it.
+    const redemptionCounts = createRedemptionCounts({ db: pool });
+    const render = createRenderer({ variableStore: store.variableStore, fetcher: (url) => safeFetch(url), findTarget,
+        rewardCount: (ev) => countForEvent(redemptionCounts, ev),
+        onError: (err) => logger.debug?.(`[StreamBot] template: ${err?.message}`) });
     const ignoreLogins = [process.env.TWITCH_BOT_USERNAME, process.env.TWITCH_USERNAME].filter(Boolean);
     const box = { store, feed, hub, render, logger, pool, backfill };
     let ownBotSync = () => false;   // the own-bot account set loads lazily (channel-basics/bot-accounts.js); no own bots until then
@@ -94,7 +105,7 @@ async function build() {
     };
     const engine = createEngine({ store, render, io, logger });
     const ingest = createIngest({ store, engine, feed, hub, logger, ignoreLogins, onChatLine: noteChatLine,
-        isOwnBot: (p, id) => ownBotSync(p, id) });
+        isOwnBot: (p, id, line) => ownBotSync(p, id, line) });
     const sounds = createSoundLibrary({ store });
     const studio = createStudioServices({ store, engine, ingest, sounds, logger });
     // Studio's music.* requests (music.overlay: the "CertiFried Music" source URL) go to song requests; the rest as before.

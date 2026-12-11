@@ -83,6 +83,7 @@ const tkReady = !!(ticketConfig && ticketConfig.panel_channel_id && ticketConfig
                             <span>Alerts: <%= alertChan ? '#' + alertChan.name : 'none' %></span>
                             <span>Transcripts <%= panel.save_transcripts === 0 ? 'off' : 'on' %></span>
                             <% if (panel.form_id) { %><span>Intake form attached</span><% } %>
+                            <% if (panel.web_slug) { %><span>Web page: <a href="/apply/<%= panel.web_slug %>" target="_blank" rel="noopener">/apply/<%= panel.web_slug %></a> (<%= Number(panel.web_open) === 1 ? 'open' : 'closed, preview only' %>)</span><% } %>
                         </p>
                         <div class="tk-dc tk-dc--mini" aria-label="How the panel looks in Discord">
                             <div class="tk-dc-embed" style="--tk-embed: <%= /^#[0-9a-f]{6}$/i.test(panel.embed_color || '') ? panel.embed_color : '#a78bfa' %>;">
@@ -551,6 +552,35 @@ const tkReady = !!(ticketConfig && ticketConfig.panel_channel_id && ticketConfig
                                 <input type="checkbox" id="cfk-tk-claim-lock" class="cf-switch" role="switch">
                             </div>
                         </div>
+
+                        <div class="cf-rows-head">Website application page</div>
+                        <div class="cf-row">
+                            <div class="cf-row-text">
+                                <label class="cf-row-label" for="cfk-tk-web-slug">Page address</label>
+                                <p class="cf-row-desc" id="cfk-tk-web-slug-desc">Optional. Gives this panel a page anyone can apply from, no Discord needed, at <code>/apply/<span id="cfk-tk-web-slug-pv">your-team</span></code>. It asks the questions of the form attached to this panel (Forms page), and each application opens a ticket here. Empty means no page.</p>
+                            </div>
+                            <div class="cf-row-control">
+                                <input type="text" id="cfk-tk-web-slug" class="form-control" placeholder="your-team" maxlength="40" pattern="[a-z0-9][a-z0-9-]{1,38}[a-z0-9]" autocomplete="off" spellcheck="false" aria-describedby="cfk-tk-web-slug-desc">
+                            </div>
+                        </div>
+                        <div class="cf-row cf-row--switch">
+                            <div class="cf-row-text">
+                                <label class="cf-row-label" for="cfk-tk-web-open">Accepting applications</label>
+                                <p class="cf-row-desc">Off: the page says applications are not open yet, and only this server's admins see the questions, as a preview.</p>
+                            </div>
+                            <div class="cf-row-control">
+                                <input type="checkbox" id="cfk-tk-web-open" class="cf-switch" role="switch">
+                            </div>
+                        </div>
+                        <div class="cf-row cf-row--switch">
+                            <div class="cf-row-text">
+                                <label class="cf-row-label" for="cfk-tk-web-twitch">Twitch channel required</label>
+                                <p class="cf-row-desc">On: the question that mentions Twitch must name a real Twitch channel, on the page and in Discord when the form has more than 5 questions. Off: on the page it can be left blank, and a channel that is given is still checked.</p>
+                            </div>
+                            <div class="cf-row-control">
+                                <input type="checkbox" id="cfk-tk-web-twitch" class="cf-switch" role="switch">
+                            </div>
+                        </div>
                     </div>
 
                     <aside class="tk-preview" aria-label="Preview">
@@ -799,10 +829,12 @@ const tkReady = !!(ticketConfig && ticketConfig.panel_channel_id && ticketConfig
     const MORE_FIELDS = {
         closed_category_id: 'cfk-tk-closed-category', closed_name_format: 'cfk-tk-closed-format', claimed_name_format: 'cfk-tk-claimed-format',
         number_padding: 'cfk-tk-padding', max_open_per_user: 'cfk-tk-max-open',
+        web_slug: 'cfk-tk-web-slug',
     };
     const MORE_SWITCHES = {
         confirm_close: 'cfk-tk-confirm-close', claim_button: 'cfk-tk-claim-button', claim_locks_others: 'cfk-tk-claim-lock',
         dm_transcript_on_close: 'cfk-tk-dm-transcript', close_on_member_leave: 'cfk-tk-close-on-leave',
+        web_open: 'cfk-tk-web-open', web_twitch_required: 'cfk-tk-web-twitch',
     };
     const rolesSelect = $('cfk-tk-support-roles');
     function roleIdsOf(value) {
@@ -834,6 +866,7 @@ const tkReady = !!(ticketConfig && ticketConfig.panel_channel_id && ticketConfig
             parts.push(document.createTextNode(' and is kept as '), el('code', null, '#' + (name(closedFmt) || sample)));
         }
         $('cfk-tk-pv-name').replaceChildren(...parts, document.createTextNode('.'));
+        $('cfk-tk-web-slug-pv').textContent = $('cfk-tk-web-slug').value.trim().toLowerCase() || 'your-team';
     }
     form.addEventListener('input', preview);
     form.addEventListener('change', preview);

@@ -6,7 +6,9 @@
  * State (stored in the profile settings under `viewerQueue`):
  *   { v: 2, open, playing: Entry[], list: Entry[] }
  *   playing = the group playing right now; list = the people waiting, first in line first.
- *   Entry   = { key, platform: 'twitch'|'kick'|'youtube'|'manual', id: string|null, login, name, note, sub, at }
+ *   Entry   = { key, platform: 'twitch'|'kick'|'youtube'|'discord'|'manual', id: string|null, login, name, note, sub, at }
+ *   discord = a member who joined in the Discord channel of the line-up panel (!join there, or the panel's Join button):
+ *             id = their Discord user id, login = their username, name = their server display name (cleanDisplayName), never sub.
  *   key     = `${platform}:${id}`, or `manual:${login}` for someone a moderator typed in. The key is what the dashboard and the
  *             moderator commands use to point at a person, so a stale list position can never remove or move the wrong one.
  *
@@ -16,7 +18,7 @@
  * youtubeExpired(raw) tells a caller that an unchanged line-up still holds some (games.js then stores it anyway; the
  * nightly retention sweep, lineup-privacy.js sweepOldYoutube, cleans line-ups nobody touched).
  * Free for everyone on every platform: `sub` only orders the waiting list when the streamer turned "subscribers first" on, and
- * the caller never sets it for a YouTube viewer (YouTube policy III.F.3.c).
+ * the caller never sets it for a YouTube viewer (YouTube policy III.F.3.c); a Discord member is never a subscriber.
  * Tested in tests/stream-bot-lineup.test.js.
  */
 
@@ -25,7 +27,8 @@ export const PLAYING_CAP = 100;
 export const NOTE_MAX = 80;
 export const NAME_MAX = 25;
 
-const PLATFORMS = Object.freeze(['twitch', 'kick', 'youtube', 'manual']);
+const PLATFORMS = Object.freeze(['twitch', 'kick', 'youtube', 'discord', 'manual']);
+const NO_SUB = new Set(['youtube', 'discord']); // never ahead of the line: YouTube policy III.F.3.c; Discord has no subscribers
 const NAME_RE = new RegExp(`^[\\p{L}\\p{N}_.\\- ]{1,${NAME_MAX}}$`, 'u');
 const LINK_RE = /https?:\/\/|www\.|discord(?:app)?\.(?:gg|com)\/|\b[a-z0-9-]+\.(?:com|net|org|gg|tv|io|ly|me)\b/i;
 const DISPLAY_MAX = 60;
@@ -57,6 +60,22 @@ export function cleanAddName(text) {
     return NAME_RE.test(s) && !LINK_RE.test(s) ? s : null;
 }
 
+/**
+ * A Discord display name as the line-up shows it: one plain line (like a note: no control, format or filler characters),
+ * at most 60 characters, never starting with / or . (so it can never read as a Twitch or Kick chat command when a reply
+ * names it); nothing left, or something that looks like a link, gives `fallback` (their username) cleaned the same way,
+ * else 'Discord member'.
+ */
+export function cleanDisplayName(text, fallback = '') {
+    const one = (v) => {
+        let s = String(v ?? '').normalize('NFKC').replace(/\s/gu, ' ').replace(/[\p{Cc}\p{Cf}<>]/gu, '').replace(FILLERS_RE, '').replace(/\s+/g, ' ').trim()
+            .replace(/^[/.\s]+/u, '');
+        if (s.length > DISPLAY_MAX) { s = s.slice(0, DISPLAY_MAX); if (/[\ud800-\udbff]$/.test(s)) s = s.slice(0, -1); s = s.trim(); }
+        return s && !LINK_RE.test(s) ? s : '';
+    };
+    return one(text) || one(fallback) || 'Discord member';
+}
+
 const noteOrEmpty = (v) => { const r = cleanNote(v); return r.ok ? r.note : ''; };
 const str = (v) => (v === null || v === undefined ? '' : String(v));
 
@@ -77,7 +96,7 @@ function normEntry(raw) {
     id = raw.id === null || raw.id === undefined || raw.id === '' ? null : String(raw.id);
     if (id === null) return null;
     key = entryKey(platform, id);
-    return { key, platform, id, login, name: name || login, note: noteOrEmpty(raw.note), sub: platform !== "youtube" && raw.sub === true, at: str(raw.at) };
+    return { key, platform, id, login, name: name || login, note: noteOrEmpty(raw.note), sub: !NO_SUB.has(platform) && raw.sub === true, at: str(raw.at) };
 }
 
 const nowMs = (now) => {
@@ -142,7 +161,7 @@ export function join(state, entry, { max = 50, subsFirst = false, requireNote = 
     if (!state.open) return { state, changed: false, result: 'closed', spot: null };
     if (state.list.length >= Math.min(max, LINEUP_CAP) || total(state) >= LINEUP_CAP) return { state, changed: false, result: 'full', spot: null };
     if (requireNote && !note) return { state, changed: false, result: 'need_note', spot: null };
-    const sub = platform !== "youtube" && entry?.sub === true;
+    const sub = !NO_SUB.has(platform) && entry?.sub === true;
     const e = normEntry({ ...entry, id, note, sub, at: entry?.at || nowIso(now) });
     if (!e) return { state, changed: false, result: 'closed', spot: null };
     let at = state.list.length;

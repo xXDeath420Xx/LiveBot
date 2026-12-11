@@ -56,6 +56,7 @@ export function createAutoShoutouts({ store, io, helix, logger = null, now = () 
         if (ev.type === 'settings.changed') { cfgCache.delete(pid); return null; }
         if (ev.type !== 'chat' && ev.type !== 'raid') return null;
         if (ev.test || ev.metadata?.test) return null;
+        if (ev.type === 'chat' && ev.metadata?.echo === true) return null;   // sent by CertiFried (ingest.js)
         const cfg = await cfgOf(pid);
         if (!cfg?.enabled || !Array.isArray(cfg.list) || !cfg.list.length) return null;
         if (ev.type === 'chat' && !cfg.onChat) return null;

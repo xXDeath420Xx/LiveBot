@@ -5,11 +5,12 @@
  *   createRelay(deps) → { onEvent(profileId, pub), onDiscord(msg), decide(settings, line), stats(profileId), forget(profileId) }
  *       deps: settingsOf(pid), channelsFor(pid), sendChat({ profileId, platform, channelId, login, text }),
  *             postDiscord({ ownerId, guildId, channelId, text }), profileOf(pid), profilesForDiscord(guildId, channelId),
- *             isEcho(ev), isOwnBot(platform, userId), ignoreLogins[], loadState(pid), saveState(pid, st), now, schedule(fn, ms), logger
+ *             isEcho(ev), isOwnBot(platform, userId, line), ignoreLogins[], loadState(pid), saveState(pid, st), now, schedule(fn, ms), logger
  *   attachRelay(box) → the service (box.relay): wraps feed.publish (after Wave B moderation, so its removals are seen) and
  *       exports onDiscordMessage for the bot's messageCreate.
  *
- * Loop prevention, in order: the bot's own accounts and the streamer's own bot account are never passed on; a line the bot
+ * Loop prevention, in order: the bot's own accounts and the streamer's own bot account are never passed on (when that account is
+ * the channel's own, only the echoes of CertiFried's sends; the streamer's own lines are relayed as before); a line the bot
  * itself sent (ingest's echo guard) is not either; a line that starts with a relay tag ("[Kick] …") is never passed on again;
  * and each target remembers what the relay sent it for two minutes, so the same text coming back from that platform is
  * dropped. Discord: bot authors are ignored (the relay posts as the bot).
@@ -21,6 +22,7 @@
  * Nothing is stored except the YouTube count for today (profile settings key `relayState`). Tested in tests/wave-h-relay.test.js.
  */
 import { relayOf, targetsFor, KNOWN_BOTS, PLATFORM_NAMES } from './settings.js';
+import { echoLine } from '../channel-basics/self-echo.js';
 
 export const BUCKETS = Object.freeze({ twitch: [20, 30_000], kick: [20, 30_000], youtube: [6, 60_000], discord: [5, 5_000] });
 export const MAX_OUT = Object.freeze({ twitch: 480, kick: 480, youtube: 200, discord: 1900 });
@@ -147,7 +149,8 @@ export function createRelay({
         if (!p?.enabled) return 0;
         const s = relayOf(await settingsOf(pid));
         if (!targetsFor(s, pub.platform).length) return 0;
-        if (pub.user?.id && isOwnBot(pub.platform, String(pub.user.id))) { count(pid, 'loop'); return 0; }
+        if (pub.metadata?.echo === true) { count(pid, 'loop'); return 0; }   // sent by CertiFried (ingest worked it out once)
+        if (pub.user?.id && isOwnBot(pub.platform, String(pub.user.id), echoLine(pub))) { count(pid, 'loop'); return 0; }
         if (isEcho(pub)) { count(pid, 'loop'); return 0; }
         if (cameBack(pid, pub.platform, pub.message)) { count(pid, 'loop'); return 0; }
         const d = decide(s, pub, { ignoreLogins });
@@ -234,7 +237,7 @@ export async function attachRelay(box) {
     };
     let discordMap = null; let discordMapAt = 0;
     let ownBot = () => false;
-    try { const m = await import('../channel-basics/bot-accounts.js'); ownBot = (p, id) => m.isOwnBotSync(p, id); } catch { /* no own bots */ }
+    try { const m = await import('../channel-basics/bot-accounts.js'); ownBot = (p, id, line) => m.isOwnBotSync(p, id, line); } catch { /* no own bots */ }
     const relay = createRelay({
         settingsOf, channelsFor: (pid) => io.channelsFor(pid), sendChat: (m) => io.sendChat(m), postDiscord: (m) => io.postDiscord(m),
         profileOf: (pid) => store.getProfile(pid), isEcho: (ev) => !!box.ingest?.isEcho?.(ev), isOwnBot: ownBot,

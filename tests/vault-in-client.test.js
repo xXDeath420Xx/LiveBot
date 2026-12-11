@@ -684,8 +684,14 @@ function slowLinkApi({ size, chunkBytes, bytesPerMs }) {
     st.aborts = 0;
     const up = new Set();
     let timer = null;
+    let last = 0;
+    // The line moves bytes for the time that really passed, not a fixed 5 ms per tick: on a loaded CI runner the
+    // ticks come late, and a per-tick share made the line slower than bytesPerMs while the upload's stall wait kept
+    // real time, so a slice was aborted with nothing wrong (CI runs 408 and 410, 2026-12-11).
     const tick = () => {
-        const share = (bytesPerMs * 5) / Math.max(1, up.size);
+        const now = performance.now();
+        const share = (bytesPerMs * (now - last)) / Math.max(1, up.size);
+        last = now;
         for (const a of [...up]) { a.left -= share; if (a.left <= 0) { up.delete(a); a.done(); } }
         timer = up.size ? setTimeout(tick, 5) : null;
     };
@@ -693,7 +699,7 @@ function slowLinkApi({ size, chunkBytes, bytesPerMs }) {
         const a = { left: n, done: resolve };
         up.add(a);
         if (signal) signal.addEventListener('abort', () => { if (up.delete(a)) { st.aborts++; reject(new Error('aborted')); } });
-        if (!timer) timer = setTimeout(tick, 5);
+        if (!timer) { last = performance.now(); timer = setTimeout(tick, 5); }
     });
     const handle = st.handlePatch;
     st.handlePatch = (init) => {

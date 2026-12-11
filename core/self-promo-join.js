@@ -77,11 +77,17 @@ export async function getJoinConfig(guildId) {
     return { channelId: at[0].announcement_channel_id, minLevel };
   }
   const [sp] = await pool.execute(
-    'SELECT channel_id, announce_min_level, announce_gate_enabled FROM self_promo_config WHERE guild_id = ? LIMIT 1',
+    'SELECT channel_id, same_channel, announcement_channel_id, announce_min_level, announce_gate_enabled FROM self_promo_config WHERE guild_id = ? LIMIT 1',
     [guildId]
   );
   if (sp.length && sp[0].channel_id) {
-    return { channelId: sp[0].channel_id, minLevel: sp[0].announce_gate_enabled ? (Number(sp[0].announce_min_level) || 0) : 0 };
+    // Same rule as the self-promo announcer (core/self-promo-handler.js): same_channel=1 announces in the
+    // list channel; otherwise in announcement_channel_id, falling back to the list channel when it is unset.
+    const useSeparate = !sp[0].same_channel && sp[0].announcement_channel_id;
+    return {
+      channelId: useSeparate ? sp[0].announcement_channel_id : sp[0].channel_id,
+      minLevel: sp[0].announce_gate_enabled ? (Number(sp[0].announce_min_level) || 0) : 0,
+    };
   }
   return null;
 }

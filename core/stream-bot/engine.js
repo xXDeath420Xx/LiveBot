@@ -27,7 +27,7 @@
  * Tested in tests/stream-bot-engine.test.js (throwaway tables, fake io).
  */
 import { triggerMatches, checkConditions, createLimiter, loadConditionData } from './conditions.js';
-import { actionType, isClientAction, isStreamAction, clientParams, listItems, FLOW_TYPES, LIMITS as ACTION_LIMITS, TARGET_LABEL } from './actions.js';
+import { actionType, isClientAction, isStreamAction, clientParams, listItems, resolveKey, FLOW_TYPES, LIMITS as ACTION_LIMITS, TARGET_LABEL } from './actions.js';
 import { runContext } from './counters.js';
 import { publicEvent } from './events.js';
 
@@ -142,15 +142,25 @@ export function createEngine({
             case 'variable.increment': {
                 const owner = step.scope === 'user' ? (ctx.ev.user?.id ? `${ctx.ev.platform}:${ctx.ev.user.id}` : null) : 'server';
                 if (!owner) return { status: 'skipped', detail: 'this event has no viewer to store a value for' };
+                // A name such as digimon_{args.digimon} gets its values now (actions.js resolveKey).
+                const key = String(step.key).includes('{') ? resolveKey(step.key, ctx.vars) : step.key;
+                if (!key) return { status: 'failed', detail: `the name ${String(step.key).slice(0, 80)} came out empty or over 64 characters` };
                 if (step.type === 'variable.set') {
                     const value = (await render1(step.value)).slice(0, 1000);
-                    if (ctx.dryRun) return { status: 'dry', detail: `would set ${step.key} = ${value.slice(0, 100)}` };
-                    const r = await store.variableStore.set(ctx.profile.id, owner, step.key, value, step.scope === 'user' ? 100 : 1000);
-                    return r.full ? { status: 'failed', detail: 'storage full' } : { status: 'ok', detail: `${step.key} = ${value.slice(0, 100)}` };
+                    if (ctx.dryRun) return { status: 'dry', detail: `would set ${key} = ${value.slice(0, 100)}` };
+                    const r = await store.variableStore.set(ctx.profile.id, owner, key, value, step.scope === 'user' ? 100 : 1000);
+                    return r.full ? { status: 'failed', detail: 'storage full' } : { status: 'ok', detail: `${key} = ${value.slice(0, 100)}` };
                 }
-                if (ctx.dryRun) return { status: 'dry', detail: `would add ${step.by} to ${step.key}` };
-                const r = await store.variableStore.incr(ctx.profile.id, owner, step.key, step.by ?? 1, step.scope === 'user' ? 100 : 1000);
-                return r.full ? { status: 'failed', detail: 'storage full' } : { status: 'ok', detail: `${step.key} is now ${r.value}` };
+                const by = step.by ?? 1;
+                if (ctx.dryRun) {
+                    // A test run stores nothing, but later steps still see the number this step would make.
+                    if (step.saveAs) ctx.vars[`args.${step.saveAs}`] = String((Number(await store.variableStore.get(ctx.profile.id, owner, key)) || 0) + by);
+                    return { status: 'dry', detail: `would add ${by} to ${key}` };
+                }
+                const r = await store.variableStore.incr(ctx.profile.id, owner, key, by, step.scope === 'user' ? 100 : 1000);
+                if (r.full) return { status: 'failed', detail: 'storage full' };
+                if (step.saveAs) ctx.vars[`args.${step.saveAs}`] = String(r.value);
+                return { status: 'ok', detail: `${key} is now ${r.value}` };
             }
             case 'webhook.post': {
                 const body = step.body ? await render1(step.body) : JSON.stringify({ event: publicEvent(ctx.ev, ctx.eventId), automation: { id: ctx.automation.id, name: ctx.automation.name } });

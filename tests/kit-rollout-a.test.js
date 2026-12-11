@@ -199,8 +199,10 @@ test('rebuilt pages render under the Classic style (no Classic CSS restore left 
     for (const page of SELECTED) {
         const classic = renderPage(page, { classic: true });
         assert.match(classic, /class="cf-rows[ "]/, `${page}: renders under Classic`);
-        // The restore map's old rules no longer match a rebuilt page: it looks the same in both.
-        assert.equal(classic, renderPage(page, { classic: false }), `${page}: Classic restored old CSS into the rebuilt page`);
+        // The restore map's old rules no longer match a rebuilt page: it looks the same in both. The two renders
+        // can straddle a minute (the core page prints "Server time now"), so the clock text is not compared.
+        const clockless = (html) => html.replace(/Server time now: <span class="cf-em">[^<]*<\/span>/g, 'Server time now: <span class="cf-em">-</span>');
+        assert.equal(clockless(classic), clockless(renderPage(page, { classic: false })), `${page}: Classic restored old CSS into the rebuilt page`);
     }
 });
 

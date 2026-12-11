@@ -195,9 +195,20 @@ export default {
       if (message.author.bot) return;
       // Wave H chat relay: a message in the Discord channel a streamer picked for the relay (core/stream-bot/relay). Never awaits, never throws.
       if (message.guild) import('../core/stream-bot/relay/index.js').then((m) => m.onDiscordMessage?.(message)).catch(() => {});
+      // The stream bot line-up (core/stream-bot/community/lineup-discord.js): !join / !leave / !pos in the channel of a line-up
+      // panel are the line-up's, answered only by the bot that posted the panel; true = the message is fully handled.
+      const lineupCommand = /^\s*!(?:join|leave|pos)(?:\s|$)/i.test(message.content || '');
+      const lineupHandled = async () => {
+        try { return await (await import('../core/stream-bot/community/lineup-discord.js')).handleDiscordLineupMessage(message); } catch { return false; }
+      };
 
       // Only the default bot should ignore guilds with custom bots
-      if (message.client.isDefaultBot && await shouldIgnoreGuild(message.guild.id)) return;
+      if (message.client.isDefaultBot && await shouldIgnoreGuild(message.guild.id)) {
+        // A line-up panel this bot posted before the server got its custom bot still answers here (lineup-discord.js checks
+        // the note for secrets itself; the custom bot's scanner removes such a message).
+        if (lineupCommand) await lineupHandled();
+        return;
+      }
 
       // Leaked secrets (core/secret-scanner.js): a bot token, webhook URL or API key is deleted and its author told to
       // reset it. First, and the message stops here, so a secret never reaches AI moderation, link checks or anything below.
@@ -230,6 +241,10 @@ export default {
         try { await message.client.afkManager.handleMessage(message); }
         catch (error) { logger.error('[MessageCreate] AFK handler error', { error: error.message, guildId: message.guild?.id }); }
       }
+
+      // The line-up's !join / !leave / !pos in a line-up panel's channel: after the secret scanner, before every command, so
+      // `!leave` (an alias of the music `stop`), `!join` and the server's own commands never see them there. Elsewhere: unchanged.
+      if (lineupCommand && await lineupHandled()) return;
 
       // Prefix command handling — runs before all other message processing
       if (await handlePrefixCommand(message)) return;

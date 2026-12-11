@@ -4,6 +4,7 @@ import crypto from 'node:crypto';
 import pool from '../utils/db.js';
 import { makeTables, makeProfile } from './fixtures/stream-bot-tables.js';
 import { timersTestDdl } from '../migrations/456_stream_bot_timers.js';
+import { up as up532, down as down532 } from '../migrations/532_stream_bot_timer_category.js';
 import {
     validateTimer, pickMessage, fireTimer, timerMessages, renderPlain, createTimerStore, noteChatLine, chatLinesSince, resetChatLines, _resetAllChatLines, timerView,
 } from '../core/stream-bot/timers.js';
@@ -29,6 +30,10 @@ test.before(async () => {
     channelsTable = `sbtimer${tag}_channels`;
     await pool.query(timersTestDdl(timersTable));
     await pool.query(`ALTER TABLE \`${timersTable}\` ADD COLUMN group_id BIGINT UNSIGNED NULL`);   // migration 503 (wave A timer groups)
+    // Migration 532 on the copy: down drops the category columns, up adds them back, a second up changes nothing.
+    await down532(pool, timersTable);
+    await up532(pool, timersTable);
+    await up532(pool, timersTable);
     await pool.query(`CREATE TABLE \`${channelsTable}\` (id INT PRIMARY KEY AUTO_INCREMENT, platform VARCHAR(10), channel_id VARCHAR(100), channel_name VARCHAR(100), is_enabled TINYINT(1) DEFAULT 1, defender_enabled TINYINT(1) DEFAULT 0)`);
     timers = createTimerStore({ db: pool, table: timersTable, channelsTable });
 });
@@ -43,7 +48,7 @@ test('validation: messages or an automation, interval and chat-line bounds, Kick
     const ok = validateTimer({ name: ' Socials ', messages: 'Follow on X\n\nJoin the Discord {channel.name}', rotation: 'random', intervalMin: '15', onlyLive: true, minChatLines: '10', platforms: 'twitch' },
         { automationIds: new Set([4]), linkedPlatforms: ['twitch', 'kick'] });
     assert.deepEqual(ok.errors, []);
-    assert.deepEqual(ok.value, { name: 'Socials', message: 'Follow on X', extraMessages: ['Join the Discord {channel.name}'], rotation: 'random', intervalMin: 15, onlyLive: true, minChatLines: 10, automationId: null, platforms: 'twitch', enabled: true });
+    assert.deepEqual(ok.value, { name: 'Socials', message: 'Follow on X', extraMessages: ['Join the Discord {channel.name}'], rotation: 'random', intervalMin: 15, onlyLive: true, minChatLines: 10, onlyCategory: null, onlyCategoryOp: 'eq', automationId: null, platforms: 'twitch', enabled: true });
     assert.ok(validateTimer({ messages: '', intervalMin: 30 }).errors.some((e) => /Enter a message, or pick an automation/.test(e)));
     assert.ok(validateTimer({ messages: 'x', intervalMin: 0 }).errors.some((e) => /1 to 1440 minutes/.test(e)));
     assert.ok(validateTimer({ messages: 'x', intervalMin: 5, minChatLines: 5000 }).errors.some((e) => /0 to 1000/.test(e)));
@@ -134,9 +139,13 @@ test('SQL: stream bot timers and the Kick channel page timers of linked Kick cha
     const [[theirs]] = await pool.query(`SELECT id FROM \`${timersTable}\` WHERE message = 'theirs'`);
     assert.equal(await timers.getForProfile(profile.id, theirs.id, ['800000001']), null, 'another profile\'s timer');
 
-    await timers.update(id, { ...v, extraMessages: ['b', 'c'], onlyLive: true, minChatLines: 4 }, {});
+    await timers.update(id, { ...v, extraMessages: ['b', 'c'], onlyLive: true, minChatLines: 4, onlyCategory: ' Fortnite ||  Fortnite Creative ', onlyCategoryOp: 'contains' }, {});
     const row = await timers.getForProfile(profile.id, id, []);
     assert.deepEqual([timerView(row).messages, timerView(row).onlyLive, timerView(row).minChatLines], [['a', 'b', 'c'], true, 4]);
+    assert.deepEqual([timerView(row).onlyCategory, timerView(row).onlyCategoryOp], ['Fortnite | Fortnite Creative', 'contains'], 'migration 532: the category filter is stored cleaned');
+    assert.equal((await timers.due()).find((r) => Number(r.id) === id).only_category, 'Fortnite | Fortnite Creative', 'the minute job reads it');
+    const [[kickRow]] = await pool.query(`SELECT id FROM \`${timersTable}\` WHERE message = 'Kick page timer'`);
+    assert.equal((await timers.getForProfile(profile.id, kickRow.id, ['800000001'])).only_category, null, 'Kick channel page timers: no filter');
 
     const due = await timers.due();
     const msgs = due.map((r) => r.message).sort();

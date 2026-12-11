@@ -29,9 +29,10 @@ export const ACTION_TYPES = [   // not frozen: registerActionType() adds feature
         fields: [f('guildId', 'guild', 'Server'), f('channelId', 'channel', 'Channel'), f('text', 'template', 'Message')], templates: ['text'] },
     { type: 'delay', label: 'Wait', target: 'server', group: 'Flow', fields: [f('seconds', 'number', 'Seconds', { min: 0.1, max: LIMITS.delayMax })] },
     { type: 'variable.set', label: 'Set a variable', target: 'server', group: 'Variables',
-        fields: [f('scope', 'select', 'For', { options: ['channel', 'user'], default: 'channel' }), f('key', 'key', 'Name'), f('value', 'template', 'Value')], templates: ['value'] },
+        fields: [f('scope', 'select', 'For', { options: ['channel', 'user'], default: 'channel' }), f('key', 'key', 'Name', { dynamic: true }), f('value', 'template', 'Value')], templates: ['value'] },
     { type: 'variable.increment', label: 'Add to a counter', target: 'server', group: 'Variables',
-        fields: [f('scope', 'select', 'For', { options: ['channel', 'user'], default: 'channel' }), f('key', 'key', 'Name'), f('by', 'number', 'Add', { min: -1000, max: 1000, default: 1 })] },
+        fields: [f('scope', 'select', 'For', { options: ['channel', 'user'], default: 'channel' }), f('key', 'key', 'Name', { dynamic: true }), f('by', 'number', 'Add', { min: -1000, max: 1000, default: 1 }),
+            f('saveAs', 'key', 'Save the new number as (optional)', { optional: true, hint: 'An argument name, such as total. Later steps show the number as {args.total}.' })] },
     { type: 'webhook.post', label: 'Send a webhook', target: 'server', group: 'Web',
         fields: [f('url', 'url', 'URL (https, on your allow-list)'), f('body', 'template', 'Body (empty sends the event as JSON)', { optional: true })], templates: ['body'] },
     { type: 'automation.run', label: 'Run another automation', target: 'server', group: 'Flow', fields: [f('automationId', 'automation', 'Automation')] },
@@ -164,6 +165,29 @@ export const TARGET_LABEL = Object.freeze({ studio: 'Needs CertiFried Studio', o
 
 const KEY = /^[a-z0-9_.-]{1,64}$/;
 const ARG = /^[a-z0-9_]{1,32}$/;
+/**
+ * 2026-12-10: a variable step's name may include {args.name} values set by earlier steps, such as digimon_{args.digimon},
+ * so one step keeps a separate count for each value (Crispy's "What Digimon are you?" redeem). Checked again when the
+ * step runs: see resolveKey.
+ */
+const KEY_TEMPLATE = /^(?:[a-z0-9_.-]|\{args\.[a-z0-9_]{1,32}\})+$/;
+export const KEY_TEMPLATE_MAX = 120;
+const cleanKeyPart = (v) => String(v ?? '').normalize('NFKD').replace(/\p{M}+/gu, '').toLowerCase()
+    .replace(/[^a-z0-9_.-]+/g, '_').replace(/^_+|_+$/g, '');
+/**
+ * A variable step's name with its {args.name} values filled in. Each value loses accents, is lower-cased and has spaces
+ * and other characters turned into _ ("Cherubimon Vice" → cherubimon_vice). '' (do not store) when a value is empty or
+ * the name ends up over 64 characters.
+ */
+export function resolveKey(key, vars = {}) {
+    let empty = false;
+    const k = String(key ?? '').toLowerCase().replace(/\{args\.([a-z0-9_]{1,32})\}/g, (_, n) => {
+        const v = cleanKeyPart(vars[`args.${n}`]);
+        if (!v) empty = true;
+        return v;
+    });
+    return !empty && KEY.test(k) ? k : '';
+}
 /** What an If step can check (the per-run conditions; cooldowns and rate limits belong to the automation). */
 export const IF_CHECKS = Object.freeze(['role', 'amount', 'text', 'metadata']);
 const SNOWFLAKE = /^\d{17,20}$/;
@@ -237,12 +261,18 @@ export function validateActions(list, ctx = {}, depth = 0, inLoop = false) {
             case 'variable.increment': {
                 out.scope = s.scope === 'user' ? 'user' : 'channel';
                 out.key = String(s.key || '').trim().toLowerCase();
-                if (!KEY.test(out.key)) err('the name may use 1 to 64 letters, numbers, _ . or -.');
+                const ok = out.key.includes('{') ? KEY_TEMPLATE.test(out.key) && out.key.length <= KEY_TEMPLATE_MAX : KEY.test(out.key);
+                if (!ok) err('the name may use 1 to 64 letters, numbers, _ . or -, plus {args.name} values from earlier steps.');
                 if (s.type === 'variable.set') out.value = txt(s.value, 1000);
                 else {
                     const by = num(s.by ?? 1);
                     if (!Number.isInteger(by) || Math.abs(by) > 1000) err('add a whole number from -1000 to 1000.');
                     out.by = Number.isInteger(by) ? by : 1;
+                    const saveAs = String(s.saveAs ?? '').trim().toLowerCase();
+                    if (saveAs) {
+                        if (!ARG.test(saveAs)) err('the "save as" name may use 1 to 32 letters, numbers or _.');
+                        out.saveAs = saveAs;
+                    }
                 }
                 break;
             }

@@ -47,9 +47,11 @@
     var fields = {
         name: $('sb-t-name'), where: $('sb-t-where'), messages: $('sb-t-messages'), rotation: $('sb-t-rotation'), automation: $('sb-t-automation'),
         interval: $('sb-t-interval'), live: $('sb-t-live'), lines: $('sb-t-lines'), on: $('sb-t-on'),
+        category: $('sb-t-category'), categoryOp: $('sb-t-category-op'),
     };
     var whereRow = $('sb-t-where-row');
     var autoRow = $('sb-t-auto-row');
+    var catRow = $('sb-t-cat-row');
     var editing = null;   // timer id, or null for a new one
 
     (D.automations || []).forEach(function (a) {
@@ -109,9 +111,12 @@
         fields.interval.value = t ? String(t.intervalMin) : '30';
         fields.live.checked = !!(t && t.onlyLive);
         fields.lines.value = t ? String(t.minChatLines || 0) : '0';
+        if (fields.category) fields.category.value = t && t.onlyCategory ? t.onlyCategory : '';
+        if (fields.categoryOp) fields.categoryOp.value = t && t.onlyCategoryOp === 'contains' ? 'contains' : 'eq';
         fields.on.checked = t ? !!t.enabled : true;
         whereRow.hidden = kickPage;
         autoRow.hidden = kickPage;
+        if (catRow) catRow.hidden = kickPage;   // Kick channel page timers have no category filter
         syncAutomation();
         syncQuota();
         showErrors([]);
@@ -142,6 +147,8 @@
             intervalMin: Number(fields.interval.value),
             onlyLive: fields.live.checked,
             minChatLines: fields.lines.value === '' ? 0 : Number(fields.lines.value),
+            onlyCategory: fields.category ? fields.category.value.trim() : '',
+            onlyCategoryOp: fields.categoryOp && fields.categoryOp.value === 'contains' ? 'contains' : 'eq',
             enabled: fields.on.checked,
         };
         call(editing ? 'PUT' : 'POST', '/stream/bot/api/timers' + (editing ? '/' + encodeURIComponent(editing) : ''), body).then(function (r) {

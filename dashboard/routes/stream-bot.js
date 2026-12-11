@@ -737,6 +737,7 @@ router.delete('/stream/bot/api/channels/:id', needApi, apiRoute(async (req, res)
     const before = id ? await sb.store.getChannel(profile.id, id).catch(() => null) : null;
     const ok = id ? await sb.store.unlinkChannel(profile.id, id) : false;
     if (!ok) return res.status(404).json({ ok: false, error: 'That channel is not linked.' });
+    let warning = null;
     sb.ingest.invalidate(profile.id);
     sb.io.invalidate(profile.id);
     if (before && (before.platform === 'twitch' || before.platform === 'kick')) {
@@ -747,13 +748,23 @@ router.delete('/stream/bot/api/channels/:id', needApi, apiRoute(async (req, res)
         const { pauseProvisionedChatChannel } = await import('../../services/certifried-bot/chat-channels.js');
         await unlinkChatChannel({ store: sb.store, profileId: profile.id, platform: before.platform, channelId: before.platform_user_id, log: logger,
             pause: () => pauseProvisionedChatChannel(pool, { platform: before.platform, channelId: before.platform_user_id }) });
+        // Reply as the streamer: a self link (this channel's own account as the "own bot") goes with the channel. Kept, it would count
+        // as a separate bot account and the loop guard would ignore the streamer's own chat (bot-accounts.js unlinkSelf). Tried twice;
+        // if it still fails the page says so (warn=own_account_kept) and points to Studio Web > Commands.
+        const { getBotAccounts } = await import('../../core/stream-bot/channel-basics/bot-accounts.js');
+        for (let attempt = 1; attempt <= 2; attempt++) {
+            try { await (await getBotAccounts()).unlinkSelf(profile.id, before.platform, before.platform_user_id); warning = null; break; } catch (err) {
+                warning = 'own_account_kept';
+                logger.warn(`${LOG} own account link not removed with the channel`, { attempt, error: err?.message });
+            }
+        }
     }
     if (before?.platform === 'youtube') {
         // YouTube Live (H-741): stop reading it now, and drop the sign-in (revoked at Google) unless multicast still uses it.
         sb.youtube?.service?.reload().catch(() => {});
         await sb.youtube?.forget?.(req.user.id).catch((err) => logger.warn(`${LOG} YouTube sign-in removal failed`, { error: err?.message }));
     }
-    res.json({ ok: true });
+    res.json({ ok: true, ...(warning ? { warning } : {}) });
 }));
 
 // ── YouTube Live (H-741): look for a live broadcast now (1 quota unit; once a minute per profile) ──

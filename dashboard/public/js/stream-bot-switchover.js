@@ -150,14 +150,14 @@
     function draw(p) {
         while (box.firstChild) box.removeChild(box.firstChild);
         box.setAttribute('aria-busy', 'false');
-        var all = p.automations.concat(p.commands, p.timers);
+        var all = p.automations.concat(p.commands, p.readymade || [], p.timers);
         var on = all.filter(function (x) { return x.state === 'turn_on'; });
         var attn = p.automations.filter(function (x) { return x.state === 'attention'; });
         var edited = all.filter(function (x) { return x.state === 'edited'; });
         var already = all.filter(function (x) { return x.state === 'already_on'; });
         var srcOff = all.filter(function (x) { return x.state === 'source_off'; });
         var counts = el('p', 'sbs-counts', 'Turns on ' + plural(on.filter(function (x) { return x.key[0] === 'a'; }).length, 'automation', 'automations') + ' (' + plural(p.counts.songs || 0, 'song request command', 'song request commands') + '), '
-            + plural(on.filter(function (x) { return x.key[0] === 'c'; }).length, 'chat command', 'chat commands') + ' and ' + plural(on.filter(function (x) { return x.key[0] === 't'; }).length, 'timer', 'timers')
+            + plural(on.filter(function (x) { return x.key[0] === 'c' || x.key[0] === 'r'; }).length, 'chat command', 'chat commands') + ' and ' + plural(on.filter(function (x) { return x.key[0] === 't'; }).length, 'timer', 'timers')
             + (p.channelSwitches.length ? ', and the Chat commands switch for ' + plural(p.channelSwitches.filter(function (x) { return x.state === 'turn_on'; }).length, 'channel', 'channels') : '')
             + '; ' + plural(p.counts.obsChanges || 0, 'OBS overlay swap', 'OBS overlay swaps') + '. ' + plural(attn.length, 'item needs', 'items need') + ' a look'
             + (srcOff.length ? '; ' + plural(srcOff.length, 'item was', 'items were') + ' off in Firebot or Streamer.bot and stays off' : '') + '.');
@@ -209,7 +209,7 @@
                 cb.type = 'checkbox'; cb.setAttribute('data-include', a.key);
                 lab.appendChild(cb);
                 if (a.key[0] === 'a') { var lk = el('a', null, nameOf(a)); lk.href = '/stream/bot/automations/' + encodeURIComponent(a.id); lab.appendChild(lk); }
-                else lab.appendChild(document.createTextNode(' ' + nameOf(a) + (a.key[0] === 't' ? ' (timer)' : ' (chat command)')));
+                else lab.appendChild(document.createTextNode(' ' + nameOf(a) + (a.key[0] === 't' ? ' (timer)' : a.key[0] === 'r' ? ' (ready-made command with your old reply)' : ' (chat command)')));
                 li.appendChild(lab);
                 uls.appendChild(li);
             });
@@ -220,7 +220,7 @@
             details.appendChild(el('summary', null, 'Turned on (' + (on.length + p.channelSwitches.filter(function (x) { return x.state === 'turn_on'; }).length) + ')'));
             var body = el('div', 'cf-expand-body');
             var ul2 = el('ul', 'sbs-list');
-            on.forEach(function (x) { ul2.appendChild(el('li', null, nameOf(x) + (x.songs ? ', song requests' : ''))); });
+            on.forEach(function (x) { ul2.appendChild(el('li', null, nameOf(x) + (x.songs ? ', song requests' : '') + (x.readyMade ? ', ready-made command with your old reply' : ''))); });
             p.channelSwitches.filter(function (x) { return x.state === 'turn_on'; }).forEach(function (x) { ul2.appendChild(el('li', null, x.name + (x.platform ? ' (' + (x.platform === 'kick' ? 'Kick' : 'Twitch') + ')' : ''))); });
             body.appendChild(ul2);
             details.appendChild(body);
@@ -288,7 +288,7 @@
         call('POST', '/stream/bot/api/switchover/apply', { include: include, obs: document.getElementById('sbs-obs').checked, closeApps: document.getElementById('sbs-close').checked, voiceThreshold: !!(vt && vt.checked) }).then(function (r) {
             if (!r.ok) { say('sbs-go-status', (r.data && r.data.error) || 'The switchover failed.', 'bad'); goBtn.disabled = false; return; }
             var res = r.data.result || {};
-            var text = 'Done: ' + plural(res.automations || 0, 'automation', 'automations') + ', ' + plural(res.commands || 0, 'command', 'commands') + ' and ' + plural(res.timers || 0, 'timer', 'timers') + ' on.';
+            var text = 'Done: ' + plural(res.automations || 0, 'automation', 'automations') + ', ' + plural((res.commands || 0) + (res.readymade || 0), 'command', 'commands') + ' and ' + plural(res.timers || 0, 'timer', 'timers') + ' on.';
             if (res.channels) text += ' Chat commands on for ' + plural(res.channels, 'channel', 'channels') + '.';
             if (res.steps) text += ' ' + plural(res.steps, 'OBS step', 'OBS steps') + ' pointed at the CertiFried overlay.';
             if (res.voice) text += res.voice.status === 'acked' ? ' Voice commands in Studio: ' + (VOICE_STATE[res.voice.state] || res.voice.state || 'no answer') + (res.voice.state === 'error' && res.voice.detail ? ' (' + res.voice.detail + ')' : '') + '.' : ' ' + (res.voice.error || 'Studio did not turn on voice commands.');

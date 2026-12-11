@@ -169,8 +169,9 @@ export function createRedemptionCounts({ db, table = 'twitch_redemption_events' 
          * carried (same rule as byViewer), and for the login given with the id when no id ever carried it (byViewer lists those
          * rows as that login's own entry, so the dashboard and !redeems agree); a login another id owns or two ids shared is never
          * claimed by an id. A login alone that nobody owns (or two ids shared) matches its id-less rows only.
+         * excludeRedemptionId leaves out the rows of that one redemption (the {reward.count} variable adds it back as 1).
          */
-        async forViewer(broadcasterId, { userId = null, login = null } = {}, { rewardId = null, days, limit = 5 } = {}) {
+        async forViewer(broadcasterId, { userId = null, login = null } = {}, { rewardId = null, days, limit = 5, excludeRedemptionId = null } = {}) {
             const b = String(broadcasterId);
             const own = await ownership(b);
             const lg = login ? String(login).toLowerCase() : null;
@@ -189,9 +190,17 @@ export function createRedemptionCounts({ db, table = 'twitch_redemption_events' 
             let sql = `SELECT reward_id, ${newestOf('reward_title')} AS title, COUNT(*) AS cnt, MAX(redeemed_at) AS last_at
                 FROM ${T} WHERE ${where(days)} AND (${who.join(' OR ')})`;
             if (rewardId) { sql += ' AND reward_id = ?'; params.push(String(rewardId)); }
+            if (excludeRedemptionId) { sql += ' AND (redemption_id IS NULL OR redemption_id <> ?)'; params.push(String(excludeRedemptionId)); }
             sql += ' GROUP BY reward_id ORDER BY cnt DESC, last_at DESC';
             const rows = await q(sql, params);
             return rows.slice(0, cap(limit, 5)).map((r) => ({ reward_id: r.reward_id, title: r.title ?? r.reward_id, count: Number(r.cnt), last_at: r.last_at }));
+        },
+
+        /** How many times one reward was redeemed in the channel in the period (byViewer's total: the same rows, one query). */
+        async rewardTotal(broadcasterId, rewardId, { days } = {}) {
+            if (!rewardId) return 0;
+            const rows = await q(`SELECT COUNT(*) AS total FROM ${T} WHERE ${where(days)} AND reward_id = ? AND ${hasViewer}`, [String(broadcasterId), String(rewardId)]);
+            return Number(rows[0]?.total) || 0;
         },
 
         /** The Twitch id that solely owns a login in this channel, or null when unknown or two ids used it. */
@@ -201,6 +210,34 @@ export function createRedemptionCounts({ db, table = 'twitch_redemption_events' 
         },
     };
     return api;
+}
+
+/** 1st, 2nd, 3rd, 4th, 11th, 12th, 13th, 21st, 101st, 111th … ('' for anything that is not a whole number of 0 or more). */
+export function ordinal(n) {
+    const v = Number(n);
+    if (!Number.isInteger(v) || v < 0) return '';
+    const h = v % 100;
+    const suffix = h >= 11 && h <= 13 ? 'th' : ({ 1: 'st', 2: 'nd', 3: 'rd' })[v % 10] || 'th';
+    return `${v}${suffix}`;
+}
+
+/**
+ * {reward.count} for a stream bot event: how many times the person behind a Twitch channel point redemption has redeemed
+ * that reward in the last 365 days, this one included, refunds not counted (forViewer's rules, so it agrees with !redeems
+ * and the dashboard card). null when it does not apply: not a Twitch redemption, no reward id, no redeemer id.
+ *
+ * The automation can run before or after the EventSub handler stores this redemption's row (twitch-analytics-ingest.js
+ * ingestRedemption). So the stored rows are counted WITHOUT this redemption's id (redemption_id = the event's
+ * metadata.redemptionId, both Twitch's event id) and 1 is added: one query, the same answer either way. An event without a
+ * redemption id (Twitch always sends one) is null too, since its row could not be told apart and might be counted twice.
+ */
+export async function countForEvent(counts, ev) {
+    const m = ev?.metadata || {};
+    if (!counts || ev?.platform !== 'twitch' || ev?.type !== 'redemption') return null;
+    if (!ev.channelId || !m.rewardId || !m.redemptionId || !ev.user?.id) return null;
+    const rows = await counts.forViewer(String(ev.channelId), { userId: String(ev.user.id), login: ev.user.login || null },
+        { rewardId: String(m.rewardId), days: DEFAULT_DAYS, limit: 1, excludeRedemptionId: String(m.redemptionId) });
+    return (rows[0]?.count || 0) + 1;
 }
 
 /**

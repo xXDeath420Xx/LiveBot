@@ -41,7 +41,7 @@ import { overlaysExport, overlaysDelete } from './overlays/privacy.js';
 import { devicesExport, devicesDelete } from './devices/privacy.js';
 import { viewersExport, viewersDelete } from './viewers/privacy.js';
 import { communityExport, communityDelete } from './community/privacy.js';
-import { lineupExport, lineupDelete } from './community/lineup-privacy.js';
+import { lineupExport, lineupDelete, withDiscordAccount } from './community/lineup-privacy.js';
 import { extrasExport, extrasDelete } from './extras/privacy.js';
 import { wave4Export, wave4Delete } from './wave4/privacy.js';
 import { wave4bExport, wave4bDelete } from './wave4b/privacy.js';
@@ -220,8 +220,8 @@ export function createStreamBotPrivacy({ store, db, rowLimit = 1000, soundsDir =
             const viewerRecords = (await viewersExport(db, { profileId: own?.profile?.id || null, accounts: await viewerAccounts(userId), prefix: store.prefix, rowLimit })).tables;
             // Community (migration 475): quotes, store, media share; as the streamer and as a viewer.
             Object.assign(viewerRecords, (await communityExport(db, { profileId: own?.profile?.id || null, accounts: await viewerAccounts(userId), prefix: store.prefix, rowLimit })).tables);
-            // Line-up: their place in any streamer's line-up.
-            for (const [name, rows] of Object.entries((await lineupExport({ db, store, accounts: await viewerAccounts(userId), rowLimit })).tables)) viewerRecords[name] = rows;
+            // Line-up: their place in any streamer's line-up, from chat and from Discord (key discord:<their id>).
+            for (const [name, rows] of Object.entries((await lineupExport({ db, store, accounts: withDiscordAccount(await viewerAccounts(userId), userId), rowLimit })).tables)) viewerRecords[name] = rows;
             // Wave B (migration 505): moderation log, chat history and shared bans; as the streamer and as a viewer.
             Object.assign(viewerRecords, (await moderationExport(db, { profileId: own?.profile?.id || null, accounts: await viewerAccounts(userId), prefix: store.prefix })).tables);
             // Wave C (migration 506): Effect board requests; as the streamer and as a viewer.
@@ -312,7 +312,7 @@ export function createStreamBotPrivacy({ store, db, rowLimit = 1000, soundsDir =
                 const viewer = await store.deleteViewer(accounts);
                 for (const [t, n] of Object.entries(await viewersDelete(db, { accounts, prefix: store.prefix }))) deleted[t] = (deleted[t] || 0) + n;   // their viewer records
                 for (const [t, n] of Object.entries(await communityDelete(db, { accounts, prefix: store.prefix }))) deleted[t] = (deleted[t] || 0) + n;   // their redemptions and media requests
-                for (const [t, n] of Object.entries(await lineupDelete({ db, store, accounts, onLineupChange }))) deleted[t] = (deleted[t] || 0) + n;   // their places in line-ups
+                for (const [t, n] of Object.entries(await lineupDelete({ db, store, accounts: withDiscordAccount(accounts, userId), onLineupChange }))) deleted[t] = (deleted[t] || 0) + n;   // their places in line-ups, Discord ones too
                 for (const [t, n] of Object.entries(await moderationDelete(db, { accounts, prefix: store.prefix }))) deleted[t] = (deleted[t] || 0) + n;   // their chat history lines, shared bans (migration 505)
                 for (const [t, n] of Object.entries(await effectsDelete(db, { accounts, prefix: store.prefix }))) deleted[t] = (deleted[t] || 0) + n;   // their Effect board requests (migration 506)
                 for (const [t, n] of Object.entries(await ttsDelete(db, { accounts, prefix: store.prefix }))) deleted[t] = (deleted[t] || 0) + n;   // their saved TTS voices and requests (migration 509)

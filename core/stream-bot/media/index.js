@@ -279,6 +279,7 @@ export async function attachMedia(box, o = {}) {
     // ── the live feed ──
     async function onPublish(profileId, pub) {
         if (!pub || pub.test) return;
+        if (pub.type === 'chat' && pub.metadata?.echo === true) return;   // sent by CertiFried (ingest.js): never a !gif or a vote
         if (pub.type === 'chat' && pub.message && ['twitch', 'kick', 'youtube'].includes(pub.platform)) {
             const profile = await profileOf(profileId);
             if (profile?.enabled) await onChat(profile, pub);

@@ -54,6 +54,7 @@ import { handleCommissionFalsePositive } from './buttons/commission_false_positi
 import { handleLinkReview } from './buttons/link_review.js';
 import { handlePrivacyDeleteButton } from './buttons/privacy_delete.js';
 import { handleStreamSignupAdd } from './buttons/stream_signup_add.js';
+import { handleLineupButton, handleLineupModal } from '../core/stream-bot/community/lineup-discord.js';
 import { handleJoinGateApply, handleJoinGateSubmit, handleJoinGateDecision } from './buttons/join_gate.js';
 import { handleSpammerScanConfirm, handleSpammerScanCancel } from './buttons/spammer_scan.js';
 import { handleNameFilterSave, handleNameFilterForce, handleNameFilterCancel, handleNameFilterImport } from './buttons/name_filter.js';
@@ -310,6 +311,8 @@ export const buttonHandlers = {
 
   // Stream signup button
   'stream_signup_add': handleStreamSignupAdd,
+  // The stream bot line-up panel: Join, Leave, My spot (core/stream-bot/community/lineup-discord.js; the panel is found by its message).
+  'sblineup:': handleLineupButton,
 
   // Giveaway panel — role-gated in code, because /manage is hidden from any role
   // without Manage Server and Discord filters that before we ever see it.
@@ -488,6 +491,8 @@ export const modalHandlers = {
   'forum_suggestion_submit': handleForumSuggestionSubmit,
   'forum_bug_report_submit': handleForumBugReportSubmit,
   'stream_signup_submit': handleStreamSignupSubmit,
+  // The line-up panel's note form (Join when the streamer asks for a note).
+  'sblineup:note': handleLineupModal,
   'giveaway_create_modal': handleGiveawayCreateModal,
   'selfpromo_join_modal': handleSelfPromoJoinModal,
   'selfpromo_friend_modal': handleSelfPromoFriendModal,

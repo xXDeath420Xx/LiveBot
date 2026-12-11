@@ -19,6 +19,9 @@ const TEXT_LIMITS = {
 };
 // On/off settings of migration 514 (all off by default, which is how tickets worked before).
 const NEW_FLAGS = ['confirm_close', 'claim_button', 'claim_locks_others', 'dm_transcript_on_close', 'close_on_member_leave'];
+// Website application page (migration 533): its address and two switches, off by default.
+const WEB_FLAGS = ['web_open', 'web_twitch_required'];
+const WEB_SLUG_RE = /^[a-z0-9][a-z0-9-]{1,38}[a-z0-9]$/;
 const MAX_EXTRA_ROLES = 25;
 const MAX_PADDING = 10;
 const MAX_OPEN_LIMIT = 50;
@@ -58,6 +61,12 @@ export function cleanPanel(guildId, body, partial) {
     if (sent('save_transcripts')) data.save_transcripts = flag(body.save_transcripts);
     if (sent('is_active')) data.is_active = flag(body.is_active);
     for (const key of NEW_FLAGS) if (sent(key)) data[key] = onFlag(body[key]);
+    for (const key of WEB_FLAGS) if (sent(key)) data[key] = onFlag(body[key]);
+    if (sent('web_slug')) {
+        const slug = String(body.web_slug ?? '').trim().toLowerCase();
+        if (slug && !WEB_SLUG_RE.test(slug)) return { error: 'Page address must be 3 to 40 lowercase letters, numbers and dashes, and cannot start or end with a dash.' };
+        data.web_slug = slug || null;
+    }
     if (sent('number_padding')) {
         const raw = body.number_padding == null ? '' : String(body.number_padding).trim();
         const n = raw === '' ? 0 : Number(raw);
@@ -220,8 +229,9 @@ router.post('/:guildId/ticket-panels', async (req, res) => {
                 save_transcripts, log_channel_id, alert_channel_id, is_active,
                 support_role_ids, closed_category_id, closed_name_format, claimed_name_format,
                 confirm_close, claim_button, claim_locks_others, max_open_per_user,
-                dm_transcript_on_close, close_on_member_leave, number_padding
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                dm_transcript_on_close, close_on_member_leave, number_padding,
+                web_slug, web_open, web_twitch_required
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
             [
                 guildId,
                 d.panel_name,
@@ -248,7 +258,10 @@ router.post('/:guildId/ticket-panels', async (req, res) => {
                 max_open_per_user !== undefined ? d.max_open_per_user : 1,
                 d.dm_transcript_on_close || 0,
                 d.close_on_member_leave || 0,
-                d.number_padding || 0
+                d.number_padding || 0,
+                d.web_slug || null,
+                d.web_open || 0,
+                d.web_twitch_required || 0
             ]
         );
 
@@ -270,7 +283,9 @@ router.post('/:guildId/ticket-panels', async (req, res) => {
         if (error.code === 'ER_DUP_ENTRY') {
             return res.status(400).json({
                 success: false,
-                error: 'A panel with this name already exists'
+                error: /web_slug/.test(error.message || '')
+                    ? 'That page address is taken. Choose another.'
+                    : 'A panel with this name already exists'
             });
         }
 
@@ -299,7 +314,8 @@ router.patch('/:guildId/ticket-panels/:panelId', async (req, res) => {
             'log_channel_id', 'alert_channel_id', 'is_active',
             'support_role_ids', 'closed_category_id', 'closed_name_format', 'claimed_name_format',
             'confirm_close', 'claim_button', 'claim_locks_others', 'max_open_per_user',
-            'dm_transcript_on_close', 'close_on_member_leave', 'number_padding'
+            'dm_transcript_on_close', 'close_on_member_leave', 'number_padding',
+            'web_slug', 'web_open', 'web_twitch_required'
         ];
 
         const updates = [];
@@ -343,7 +359,9 @@ router.patch('/:guildId/ticket-panels/:panelId', async (req, res) => {
         if (error.code === 'ER_DUP_ENTRY') {
             return res.status(400).json({
                 success: false,
-                error: 'A panel with this name already exists'
+                error: /web_slug/.test(error.message || '')
+                    ? 'That page address is taken. Choose another.'
+                    : 'A panel with this name already exists'
             });
         }
 

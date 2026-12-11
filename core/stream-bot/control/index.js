@@ -173,6 +173,7 @@ export async function attachControl(box) {
     const publish = feed.publish.bind(feed);
     feed.publish = (profileId, ev) => {
         publish(profileId, ev);
+        if (ev?.type === 'chat' && ev.metadata?.echo === true) return;   // sent by CertiFried (ingest.js): no votes, first words or arrivals
         try { polls.onChat(profileId, ev); } catch { /* votes are best effort */ }
         service.onPublish(profileId, ev).catch((err) => logger?.debug?.(`[StreamBotControl] publish hook: ${err?.message}`));
     };

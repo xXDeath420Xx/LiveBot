@@ -90,7 +90,8 @@ export function createLiveTools({ store, helix, kick, streamInfo = null, sendCha
                 if (platform === 'twitch') {
                     await helix.sayAsBroadcaster(profile.id, msg);
                 } else {
-                    const r = await sendChat({ profileId: profile.id, platform: 'kick', channelId: c.platform_user_id, login: c.login, text: msg });
+                    // typed: the streamer's own words, not an echo of CertiFried (own-bot-send.js)
+                    const r = await sendChat({ profileId: profile.id, platform: 'kick', channelId: c.platform_user_id, login: c.login, text: msg, typed: true });
                     if (!r?.ok) throw new ToolError(409, 'send_failed', String(r?.error || 'Kick did not accept the message.').slice(0, 300));
                 }
                 return { sent: true, platform };

@@ -55,6 +55,8 @@ export function timersTestDdl(table) {
         only_live TINYINT(1) NOT NULL DEFAULT 0,
         min_chat_lines INT NOT NULL DEFAULT 0,
         automation_id BIGINT UNSIGNED NULL,
+        only_category VARCHAR(300) NULL DEFAULT NULL,             -- migration 532
+        only_category_op VARCHAR(8) NOT NULL DEFAULT 'eq',        -- migration 532
         KEY idx_profile (profile_id)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`;
 }
