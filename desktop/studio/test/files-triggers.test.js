@@ -9,9 +9,12 @@ const { validateFolder, resolveInFolder, matchName, createFiles, createFileWatch
 const { validProcessName, parseTasklist, createProcessWatch } = require('../src/main/processes');
 const { validateTrigger, describeTrigger, createTriggerRunner, watchedNames, fileWatches } = require('../src/main/triggers');
 
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cf-files-'));
+// Own private root: the folder under test sits one level down, so "..\\out.txt" lands inside the root, never in the shared temp folder.
+const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cf-files-'));
+const tmp = path.join(root, 'folder');
+fs.mkdirSync(tmp);
 const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'cf-outside-'));
-test.after(() => { fs.rmSync(tmp, { recursive: true, force: true }); fs.rmSync(outside, { recursive: true, force: true }); });
+test.after(() => { fs.rmSync(root, { recursive: true, force: true }); fs.rmSync(outside, { recursive: true, force: true }); });
 const folders = [{ id: 'aaaaaaaaaaaa', name: 'Stream files', path: tmp }];
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -55,7 +58,7 @@ test('file.write and file.read_line: text files only, modes, limits, line choice
     await assert.rejects(files.write({ folder: 'Stream files', file: 'run.bat', text: 'calc' }), { code: 'bad_params' });
     await assert.rejects(files.write({ folder: 'Stream files', file: 'big.txt', text: 'x'.repeat(100 * 1024 + 1) }), { code: 'bad_params' });
     await assert.rejects(files.write({ folder: 'Stream files', file: '..\\out.txt', text: 'x' }), { code: 'bad_params' });
-    assert.equal(fs.existsSync(path.join(path.dirname(tmp), 'out.txt')), false);
+    assert.equal(fs.existsSync(path.join(root, 'out.txt')), false);
     assert.deepEqual(await files.readLine({ folder: 'Stream files', file: 'notes\\list.txt', line: 'first' }), { text: 'first', lines: 4 });
     assert.equal((await files.readLine({ folder: 'Stream files', file: 'notes\\list.txt', line: 'last' })).text, '!');
     assert.equal((await files.readLine({ folder: 'Stream files', file: 'notes\\list.txt', line: 'number', number: 2 })).text, 'second');

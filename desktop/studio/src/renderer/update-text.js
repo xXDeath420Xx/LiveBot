@@ -59,6 +59,10 @@
             tray: '',
         };
         switch (s.state) {
+            case 'app':
+                out.line = s.text || 'Updates come with CertiFried Studio';
+                out.canCheck = false;
+                break;
             case 'checking':
                 out.line = 'Checking for updates...';
                 out.canCheck = false;

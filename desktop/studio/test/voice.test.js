@@ -6,6 +6,9 @@
  */
 const test = require('node:test');
 const assert = require('node:assert/strict');
+// cleanup F1: Windows PowerShell is started by its full path inside %SystemRoot% (a fixed one off Windows)
+if (!process.env.SystemRoot) process.env.SystemRoot = 'C:\\Windows';
+const PS_EXE = require('../src/main/win-paths').powershellPath();
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -45,7 +48,7 @@ test('manager: grammar file, ready, threshold, repeats, push-to-talk gating, phr
     assert.deepEqual(v.phrases, ['start the raid', 'be right back'], 'cleaned and deduplicated');
     v.start();
     const p = f.procs[0];
-    assert.equal(p.cmd, 'powershell.exe');
+    assert.equal(p.cmd, PS_EXE);
     assert.deepEqual(p.args.slice(0, 5), ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File']);
     assert.deepEqual(p.args.slice(-2), ['-CatchAll', 'garbage'], 'the wildcard catch-all by default (0.2.10)');
     assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, 'voice-phrases.json'), 'utf8')), ['start the raid', 'be right back']);

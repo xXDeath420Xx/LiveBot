@@ -13,7 +13,12 @@
  *   budget  at most one fetch per account every 3 minutes, 20 requests per 15 minutes and 600 per day in total, across
  *           every process (x_fallback_calls, migration 507), each request after a random 0.4-2.5 s pause; one request
  *           at a time per process
- *   429     no request until X's reset time (x-rate-limit-reset, else 15 minutes); also when a response says only
+ *   share   (2026-12-11) the 3 minutes per account stretch when the day budget cannot cover every account: each account
+ *           gets a max-min fair share of 90% of perDay, so its fetches are spaced evenly (fairSpacingMs). Before this,
+ *           with FxTwitter's timeline down for everyone, 3 feeds polled every 5 minutes asked ~900 a day, the 600 cap
+ *           filled, and whichever account asked when a slot freed won: the others went 20+ minutes unread and
+ *           FeedHealth reported them down ("FxTwitter 404; fallback_rate_budget") over and over
+ *   429    no request until X's reset time (x-rate-limit-reset, else 15 minutes); also when a response says only
  *           one request is left in the window
  *   auth    401 / 403 / X's "could not authenticate", "bad token", "csrf", "account locked" or "suspended" codes: the
  *           session is stopped (status needs_new_cookie, "X session expired: paste a new cookie") and nothing is sent
@@ -35,6 +40,9 @@ export const LIMITS = Object.freeze({
     perWindow: 20,
     dayMs: 24 * 3600_000,
     perDay: 600,
+    fairShare: 0.9,          // spacing is planned against 90% of perDay, so the hard cap keeps headroom
+    rateWindowMs: 2 * 3600_000,   // an account's current rate = its requests in the last 2 hours, x12 for a day
+    activeAskMs: 10 * 60_000,     // an account that asked this recently is still polling (it competes for scarce slots)
     jitterMinMs: 400,
     jitterMaxMs: 2500,
     rateLimitDefaultMs: 15 * 60_000,
@@ -133,14 +141,74 @@ export function toXError(err) {
     return new XFallbackError(classifyX(status, codes), { status, codes, resetMs: reset > 0 ? reset * 1000 : null, where: requestKind(err?.config?.url) });
 }
 
-/** Pure: may `handle` be fetched now, given the requests of the last day ({ handle, at })? `cost` requests are needed. */
-export function checkBudget(calls, handle, now, limits = LIMITS, cost = 1) {
-    const mine = calls.filter(c => c.handle === handle && now - c.at < limits.perAccountMs);
-    if (mine.length) return { ok: false, reason: ERR.COOLDOWN, retryAt: Math.min(...mine.map(c => c.at)) + limits.perAccountMs };
+/**
+ * Pure: how far apart `handle`'s fetches must be, given the recent requests ({ handle, at }).
+ * Max-min fair share ("water-filling") of fairShare x perDay over each other account's CURRENT rate (its requests in
+ * the last rateWindowMs, as a daily rate): accounts that ask less than an even share (a slow watcher, a one-off
+ * lookup) keep what they ask, and the rest is split evenly among the busy accounts, `handle` always among them.
+ * The current rate, not the day's count: right after FxTwitter breaks the day holds little, and day counts would let
+ * every account poll flat out until the day cap filled (the failure this replaces). Never less than perAccountMs.
+ * One request per fetch is assumed (the user lookup is cached).
+ *
+ * Demand is the larger of an account's requests and its ASKS ({ handle, at }: every feed read that reached the
+ * fallback, refused or not). Requests alone undercount a starved account: one the day cap keeps refusing sends
+ * nothing, looks light, and the account that already wins the freed slots gets an ever larger share (live
+ * 2026-12-11 11:3x-11:5x: @ace_squall read every ~5 min while @crispy18live went 70+ minutes unread).
+ */
+export function fairSpacingMs(calls, handle, now, limits = LIMITS, asks = []) {
+    const windowMs = limits.rateWindowMs ?? 2 * 3600_000;
+    // daily rate of each OTHER account over `spanMs`
+    const rates = (list, spanMs) => {
+        const m = new Map();
+        for (const c of list) if (c.handle !== handle && now - c.at < windowMs) m.set(c.handle, (m.get(c.handle) || 0) + 1);
+        for (const [h, n] of m) m.set(h, n * limits.dayMs / spanMs);
+        return m;
+    };
+    const used = rates(calls, windowMs);   // the request log is shared and kept: it always covers the whole window
+    // asks are kept in memory from the process start: right after a restart they cover minutes, not 2 hours, so
+    // they are rated over the span actually seen (at least 10 minutes), or a starved account would look idle for an hour
+    const recent = asks.filter(a => now - a.at < windowMs);
+    if (recent.length) {
+        const seenMs = Math.min(windowMs, Math.max(10 * 60_000, now - Math.min(...recent.map(a => a.at))));
+        for (const [h, r] of rates(recent, seenMs)) used.set(h, Math.max(r, used.get(h) || 0));
+    }
+    let left = limits.perDay * (limits.fairShare ?? 1);
+    let sharers = used.size + 1;
+    for (const n of [...used.values()].sort((a, b) => a - b)) {
+        if (n > left / sharers) break;   // this one and every busier one take an even share of what is left
+        left -= n; sharers--;
+    }
+    const perDay = left / sharers;
+    return Math.max(limits.perAccountMs, perDay > 0 ? Math.ceil(limits.dayMs / perDay) : limits.dayMs);
+}
+
+/**
+ * Pure: may `handle` be fetched now, given the requests of the last day ({ handle, at })? `cost` requests are needed.
+ * `asks` are the recent feed reads that reached the fallback, served or not (see fairSpacingMs).
+ */
+export function checkBudget(calls, handle, now, limits = LIMITS, cost = 1, asks = []) {
+    const spacing = fairSpacingMs(calls, handle, now, limits, asks);
+    const mine = calls.filter(c => c.handle === handle && now - c.at < spacing);
+    if (mine.length) return { ok: false, reason: ERR.COOLDOWN, retryAt: Math.max(...mine.map(c => c.at)) + spacing };
     const win = calls.filter(c => now - c.at < limits.windowMs).map(c => c.at).sort((a, b) => a - b);
     if (win.length + cost > limits.perWindow) return { ok: false, reason: ERR.BUDGET, retryAt: win[Math.max(0, win.length + cost - limits.perWindow - 1)] + limits.windowMs };
     const day = calls.filter(c => now - c.at < limits.dayMs).map(c => c.at).sort((a, b) => a - b);
     if (day.length + cost > limits.perDay) return { ok: false, reason: ERR.BUDGET, retryAt: day[Math.max(0, day.length + cost - limits.perDay - 1)] + limits.dayMs };
+
+    // Scarce slots go to whoever has waited longest. When fewer requests are left than accounts that are asking right
+    // now and have waited longer than `handle`, they take them first; otherwise the account the cron happens to ask
+    // first wins every freed slot (live 2026-12-11: @wolfzgangz, asked last, was read half as often as the others).
+    const free = Math.min(limits.perDay - day.length, limits.perWindow - win.length) - cost + 1;
+    const activeMs = limits.activeAskMs ?? 10 * 60_000;
+    const lastServed = (h) => calls.reduce((m, c) => (c.handle === h && c.at > m ? c.at : m), -Infinity);
+    const mineLast = lastServed(handle);
+    const waitingLonger = new Set();
+    for (const a of asks) {
+        if (a.handle === handle || waitingLonger.has(a.handle) || now - a.at >= activeMs) continue;
+        const theirs = lastServed(a.handle);
+        if (theirs < mineLast && now - theirs >= limits.perAccountMs) waitingLonger.add(a.handle);
+    }
+    if (waitingLonger.size >= free) return { ok: false, reason: ERR.BUDGET, retryAt: now + 60_000 };
     return { ok: true };
 }
 
@@ -305,12 +373,22 @@ let sessionCache = null;    // { at, row }
 let clientCache = null;     // { key: cookie_sealed, client }
 const userIds = new Map();  // handle -> X user id (ids never change)
 const lock = new Mutex();
+// feed reads that reached the fallback's budget check, served or refused (fairSpacingMs). In memory: the X feeds
+// are read by one process (core/twitter-feed.js in the main bot), and the shared request log still caps the rest.
+let asks = [];
+
+function recordAsk(handle, now) {
+    const windowMs = deps.limits.rateWindowMs ?? 2 * 3600_000;
+    asks = asks.filter(a => now - a.at < windowMs);
+    asks.push({ handle, at: now });
+    return asks;
+}
 
 function store() { return deps.store || (deps.store = dbStore()); }
 function invalidate() { sessionCache = null; }
 
 /** Tests: replace dependencies ({ store, clientFactory, now, wait, rand, env, limits, log }). */
-export function _configureForTests(next = {}) { deps = { ...defaults, ...next }; sessionCache = null; clientCache = null; userIds.clear(); }
+export function _configureForTests(next = {}) { deps = { ...defaults, ...next }; sessionCache = null; clientCache = null; userIds.clear(); asks = []; }
 
 async function session(fresh = false) {
     const now = deps.now();
@@ -403,7 +481,7 @@ export async function fetchViaXFallback(handle, count = 20, { purpose = 'feed' }
         const cost = 1 + (userIds.has(h) ? 0 : 1);
         let calls;
         try { calls = await store().calls(now - deps.limits.dayMs); } catch { return fail(ERR.NOT_CONFIGURED); }
-        const budget = checkBudget(calls, h, now, deps.limits, cost);
+        const budget = checkBudget(calls, h, now, deps.limits, cost, purpose === 'test' ? asks : recordAsk(h, now));
         if (!budget.ok) return fail(budget.reason, { retryAt: budget.retryAt });
 
         let step = 'setup';

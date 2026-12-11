@@ -45,11 +45,12 @@ function createTools({ config, obs, logger = null, request = async () => ({}), o
     const apps = createAppControl({ enabled: () => !!t().apps, logger, ...(spawnImpl ? { spawnImpl } : {}) });
     const printers = createPrinters({ getList: () => t().printers?.devices || [], enabled: () => !!t().printers?.enabled, logger, ...(spawnImpl ? { spawnImpl } : {}), ...(fsImpl ? { fsImpl } : {}), ...(net ? { net } : {}) });
     const ocr = createOcr({ obs, enabled: () => !!t().ocr, ...(spawnImpl ? { spawnImpl } : {}) });
+    const reader = privacyOcr || createOcrWorker({ logger, ...(spawnImpl ? { spawnImpl } : {}) });
     const privacy = createPrivacyGuard({
         obs, logger, onActivity, onChange: () => onChange(),
         getSettings: () => t().privacy || {},
         saveHidden: (hidden) => config.update({ tools: { privacy: { hidden } } }),
-        ocr: privacyOcr || createOcrWorker({ ...(spawnImpl ? { spawnImpl } : {}) }),
+        ocr: reader,
     });
     const pages = createLocalOverlay({ port: Number(t().localPort) || 43392, logger, getStyle: () => ({ ...t().captions }) });
     let pagesError = null;
@@ -189,7 +190,7 @@ function createTools({ config, obs, logger = null, request = async () => ({}), o
         onObsStatus: (status) => privacy.onObsStatus(status),
         async start() { await applyAll(); },
         close() { chat.stop(); captions?.stop(); motion.cancelAll(); pages.stop().catch(() => {}); privacy.stop(); },
-        _parts: { motion, prompts, apps, printers, ocr, pages, captions, translator, chat, privacy },
+        _parts: { motion, prompts, apps, printers, ocr, pages, captions, translator, chat, privacy, reader },
     };
     return api;
 }

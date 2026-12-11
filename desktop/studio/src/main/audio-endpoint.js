@@ -9,9 +9,11 @@
  *
  *   ENDPOINT_SCRIPT                fixed PowerShell text, sent as -EncodedCommand (no quoting on the command line)
  *   parseEndpoint(stdout) → id | null
- *   createDefaultPlayback({ spawnImpl, now, ttlMs, timeoutMs, platform })  .get() → Promise<id | null>  (never rejects)
+ *   createDefaultPlayback({ spawnImpl, now, ttlMs, timeoutMs, platform, env })  .get() → Promise<id | null>  (never rejects)
+ *     Windows PowerShell by its full path from env's %SystemRoot% (win-paths.js); untrusted: null, nothing started (F1)
  */
 const childProcess = require('node:child_process');
+const { powershellPath } = require('./win-paths');
 
 const ENDPOINT_SCRIPT = [
     "$ErrorActionPreference = 'Stop'",
@@ -55,7 +57,7 @@ function parseEndpoint(out) {
     return m ? m[0].toLowerCase() : null;
 }
 
-function createDefaultPlayback({ spawnImpl = null, now = () => Date.now(), ttlMs = 60_000, timeoutMs = 15_000, platform = process.platform } = {}) {
+function createDefaultPlayback({ spawnImpl = null, now = () => Date.now(), ttlMs = 60_000, timeoutMs = 15_000, platform = process.platform, env = process.env } = {}) {
     let cache = null;     // { at, value }
     let inflight = null;
     function ask() {
@@ -64,9 +66,11 @@ function createDefaultPlayback({ spawnImpl = null, now = () => Date.now(), ttlMs
             let done = false;
             let t = null;
             const finish = (v) => { if (!done) { done = true; clearTimeout(t); resolve(v); } };
+            const exe = powershellPath(env);
+            if (!exe) { resolve(null); return; }
             let c;
             try {
-                c = (spawnImpl || childProcess.spawn)('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-EncodedCommand', ENCODED],
+                c = (spawnImpl || childProcess.spawn)(exe, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-EncodedCommand', ENCODED],
                     { windowsHide: true, shell: false });
             } catch { resolve(null); return; }
             t = setTimeout(() => { try { c.kill(); } catch { /* gone */ } finish(null); }, timeoutMs);

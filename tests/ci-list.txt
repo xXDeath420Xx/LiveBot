@@ -122,6 +122,7 @@ tests/manage-nav.test.js
 tests/marketplace-filter.test.js
 tests/message-images.test.js
 tests/message-threats.test.js
+tests/review-alert-ping.test.js
 tests/moderation-joining-accuracy.test.js
 tests/modmail-format.test.js
 tests/modreason-aliases-everywhere.test.js

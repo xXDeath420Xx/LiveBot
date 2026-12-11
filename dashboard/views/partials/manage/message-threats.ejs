@@ -63,6 +63,30 @@
                     <select id="mtCardChannel" class="form-select" aria-describedby="mtCardChannel-desc"></select>
                 </div>
             </div>
+            <div class="cf-row cf-row--stack">
+                <div class="cf-row-text">
+                    <label class="cf-row-label" for="mtPingRolePick">Ping on review alerts: roles</label>
+                    <p class="cf-row-desc">Mentioned when an alert waits for Ban or Dismiss (AI moderation and the other checks here). Automatic actions never ping.
+                        They only get a notification if they can see the evidence channel.</p>
+                </div>
+                <div class="cf-input-group mt-group">
+                    <select id="mtPingRolePick" class="form-select"></select>
+                    <button type="button" class="btn btn-secondary" id="mtPingRoleAdd">Add role</button>
+                </div>
+                <div id="mtPingRoles" class="cf-chips"></div>
+            </div>
+            <div class="cf-row cf-row--stack">
+                <div class="cf-row-text">
+                    <label class="cf-row-label" for="mtPingMemberQuery">Ping on review alerts: members</label>
+                    <p class="cf-row-desc">Search by name or paste a user ID. Up to 10 roles and 10 members.</p>
+                </div>
+                <div class="cf-input-group mt-group">
+                    <input type="search" id="mtPingMemberQuery" class="form-control" placeholder="Name or user ID" autocomplete="off" maxlength="64">
+                    <button type="button" class="btn btn-secondary" id="mtPingMemberFind">Find</button>
+                </div>
+                <div id="mtPingMemberResults" class="cf-chips" aria-live="polite"></div>
+                <div id="mtPingMembers" class="cf-chips"></div>
+            </div>
             <div class="cf-section-foot">
                 <button type="button" class="btn btn-primary" data-save="card">Save</button>
             </div>
@@ -459,6 +483,9 @@
   let reviews = [];
   const selected = new Set();
   let everyoneRoles = [];
+  let pingRoles = [];
+  let pingMembers = [];          // [{ id, displayName, username }]
+  const MAX_PINGS = 10;
 
   // DOM builder: every server value goes in through textContent / attributes, never markup.
   function el(tag, attrs = {}, ...kids) {
@@ -535,6 +562,10 @@
     $('mtCardChannel').replaceChildren(el('option', { value: '', text: 'Use the Phishing Detection alert channel' }),
       ...textChannels.map(c => el('option', { value: c.id, 'data-kind': 'text', text: `#${c.name}${c.parentName ? ` (${c.parentName})` : ''}` })));
     $('mtCardChannel').value = s.threatChannelId || '';
+    pingRoles = [...(s.reviewPing?.roles || [])];
+    pingMembers = (state.reviewPingMembers || []).map(m => ({ id: m.id, displayName: m.displayName, username: m.username }));
+    $('mtPingMemberResults').replaceChildren();
+    renderPings();
 
     $('mtObfEnabled').checked = s.obf.enabled;
     options($('mtObfAction'), o.obf, ACTION_LABEL, s.obf.action);
@@ -574,6 +605,22 @@
       : 'The bot needs the Manage Server permission to read and create AutoMod rules.';
     $('mtInstallRule').disabled = !can() || !state.botPerms.manageGuild;
     for (const b of root.querySelectorAll('[data-save]')) b.disabled = !can();
+    for (const id of ['mtPingRoleAdd', 'mtPingMemberFind']) $(id).disabled = !can();
+  }
+
+  function renderPings() {
+    const byId = Object.fromEntries(state.roles.map(r => [r.id, r.name]));
+    const chip = (label, title, onRemove) => el('span', { class: 'cf-chip', title },
+      el('span', { text: label }),
+      el('button', { type: 'button', class: 'cf-chip-remove', title: 'Remove', 'aria-label': `Remove ${label}`, onclick: onRemove }, icon('fas fa-times')));
+    $('mtPingRolePick').replaceChildren(el('option', { value: '', text: 'Pick a role to ping…' }),
+      ...state.roles.filter(r => !pingRoles.includes(r.id)).map(r => el('option', { value: r.id, text: r.name, 'data-color': r.color || null })));
+    $('mtPingRoles').replaceChildren(...(pingRoles.length
+      ? pingRoles.map(id => chip(`@${byId[id] || id}`, `@${byId[id] || id}`, () => { pingRoles = pingRoles.filter(r => r !== id); renderPings(); }))
+      : [el('span', { class: 'mt-muted', text: 'No roles pinged.' })]));
+    $('mtPingMembers').replaceChildren(...(pingMembers.length
+      ? pingMembers.map(m => chip(`@${m.displayName || m.username || m.id}`, m.id, () => { pingMembers = pingMembers.filter(x => x.id !== m.id); renderPings(); }))
+      : [el('span', { class: 'mt-muted', text: 'No members pinged.' })]));
   }
 
   function renderEveryoneRoles() {
@@ -767,7 +814,7 @@
 
   // ── events ──────────────────────────────────────────────────────────────
   const SAVES = {
-    card: () => ({ threat_channel_id: $('mtCardChannel').value || null }),
+    card: () => ({ threat_channel_id: $('mtCardChannel').value || null, review_ping_roles: pingRoles, review_ping_users: pingMembers.map(m => m.id) }),
     obf: () => ({ obf_enabled: $('mtObfEnabled').checked, obf_action: $('mtObfAction').value, obf_timeout_minutes: Number($('mtObfTimeout').value), obf_review_alerts: $('mtObfReview').checked }),
     everyone: () => ({ everyone_enabled: $('mtEveryoneEnabled').checked, everyone_timeout_minutes: Number($('mtEveryoneTimeout').value), everyone_strict: $('mtEveryoneStrict').checked,
       everyone_webhooks: $('mtEveryoneWebhooks').value, everyone_allowed_roles: everyoneRoles }),
@@ -787,6 +834,33 @@
     const id = $('mtEveryoneRolePick').value;
     if (id && !everyoneRoles.includes(id)) { everyoneRoles.push(id); renderEveryoneRoles(); notice('Role added: press Save to keep it.'); }
   });
+  $('mtPingRoleAdd').addEventListener('click', () => {
+    const id = $('mtPingRolePick').value;
+    if (!id || pingRoles.includes(id)) return;
+    if (pingRoles.length >= MAX_PINGS) { showError(`At most ${MAX_PINGS} roles.`); return; }
+    pingRoles.push(id); renderPings(); notice('Role added: press Save to keep it.');
+  });
+  async function findPingMembers() {
+    const q = $('mtPingMemberQuery').value.trim();
+    const box = $('mtPingMemberResults');
+    if (!q) { box.replaceChildren(); return; }
+    showError('');
+    try {
+      const out = await req(api(`/members?q=${encodeURIComponent(q)}`));
+      const rows = out.members.filter(m => !pingMembers.some(x => x.id === m.id)).map(m => el('button', {
+        type: 'button', class: 'btn btn-secondary btn-sm', title: m.id,
+        onclick: () => {
+          if (pingMembers.length >= MAX_PINGS) { showError(`At most ${MAX_PINGS} members.`); return; }
+          pingMembers.push({ id: m.id, displayName: m.displayName, username: m.username });
+          box.replaceChildren(); $('mtPingMemberQuery').value = '';
+          renderPings(); notice('Member added: press Save to keep it.');
+        },
+      }, icon('fas fa-plus'), ` ${m.displayName || m.username || m.id}${m.username && m.displayName !== m.username ? ` (${m.username})` : ''}`));
+      box.replaceChildren(...(rows.length ? rows : [el('span', { class: 'mt-muted', text: 'No members found.' })]));
+    } catch (err) { showError(err.message); }
+  }
+  $('mtPingMemberFind').addEventListener('click', findPingMembers);
+  $('mtPingMemberQuery').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); findPingMembers(); } });
   $('mtBreakerReset').addEventListener('click', () => {
     if (!confirm('Turn automatic bans back on? Check the recent bans first.')) return;
     act(() => post('/breaker/reset'), 'Circuit breaker reset. Automatic bans are back on.');

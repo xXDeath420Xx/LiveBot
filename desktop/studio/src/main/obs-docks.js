@@ -14,14 +14,20 @@
  *   obsDir(env)                          %APPDATA%\obs-studio (CF_STUDIO_OBS_DIR for tests)
  *   locateDockConfig(dir)                → { file, kind: 'user.ini' | 'global.ini' }   throws not_found
  *   readDocks(file) / planDocks(existing, ours) / writeDocks({ file, docks, now })
- *   isObsRunning({ execFileSync })       true when obs64.exe / obs32.exe / obs.exe is running
- *   addDocks({ dir, docks, running, now }) → { file, kind, backup, added, kept }   throws obs_running, not_found
+ *   isObsRunning({ execFile, env, timeoutMs })  → Promise: true when obs64.exe / obs32.exe / obs.exe is running, false
+ *                                        when not, null when Studio cannot tell (tasklist failed or took over timeoutMs,
+ *                                        10 s, or no trusted %SystemRoot%: H16). Final fix 7: asynchronous (execFile), so
+ *                                        the main process never waits on tasklist; never rejects
+ *   addDocks({ dir, docks, running, now }) → { file, kind, backup, added, kept }   throws obs_running, obs_unknown (running
+ *                                        null: nothing is written), not_found
  *   iniGet(text, section, key) / iniSet(text, section, key, value)   line-based; everything else kept byte for byte
  */
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const childProcess = require('node:child_process');
+const { system32Path } = require('./win-paths');
+const { isApp } = require('./host');
 
 const DOCK_PATH = /\/stream\/bot\/dock\//;
 
@@ -135,16 +141,27 @@ function writeDocks({ file, docks, now = Date.now() }) {
     return { backup, ...plan };
 }
 
-function isObsRunning({ execFileSync = childProcess.execFileSync } = {}) {
-    try {
-        const out = execFileSync('tasklist', ['/FO', 'CSV', '/NH'], { encoding: 'utf8', windowsHide: true, timeout: 10000 });
-        return /^"(obs64|obs32|obs)\.exe"/im.test(out);
-    } catch {
-        return true;   // cannot tell: act as if it is running, so nothing is written
-    }
+function isObsRunning({ execFile = childProcess.execFile, env = process.env, timeoutMs = 10000 } = {}) {
+    // Task 2.1: inside the all-in-one app OBS is the host itself, so it is always running
+    if (isApp(env)) return Promise.resolve(true);
+    // H16: tasklist.exe by its full System32 path; without a trusted %SystemRoot% it cannot tell (null)
+    const tasklist = system32Path('tasklist.exe', env);
+    if (!tasklist) return Promise.resolve(null);
+    return new Promise((resolve) => {
+        try {
+            execFile(tasklist, ['/FO', 'CSV', '/NH'], { encoding: 'utf8', windowsHide: true, timeout: timeoutMs, maxBuffer: 8 * 1024 * 1024 }, (err, out) => {
+                // cannot tell: addDocks writes nothing (and says so), the setup page does not claim OBS is open
+                if (err) { resolve(null); return; }
+                resolve(/^"(obs64|obs32|obs)\.exe"/im.test(String(out ?? '')));
+            });
+        } catch {
+            resolve(null);
+        }
+    });
 }
 
 function addDocks({ dir, docks, running, now = Date.now() }) {
+    if (running === null) throw fail('obs_unknown', 'Studio could not check whether OBS is running, so it changed nothing (OBS overwrites this list when it closes). Close OBS if it is open, then try again.');
     if (running) throw fail('obs_running', 'Close OBS first. OBS saves this list when it closes, so a change made while it runs would be lost.');
     for (const d of docks) {
         const u = new URL(d.url);

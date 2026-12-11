@@ -17,7 +17,8 @@
  *     exists()
  *   sealLocal(key, text) → base64 of iv (12) + tag (16) + ciphertext
  *   openLocal(key, b64)  → text; throws when the data was changed or the key is wrong (GCM authentication)
- *   restrictToUser(file, { logger, execFileSync }) → true when icacls succeeded (Windows only; elsewhere chmod 600)
+ *   restrictToUser(file, { logger, execFileSync, env }) → true when icacls succeeded (Windows only; elsewhere chmod 600);
+ *                    icacls.exe by its full System32 path (H16), not started when %SystemRoot% cannot be trusted
  *
  * Key bytes and secret values are never logged.
  */
@@ -25,20 +26,23 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const childProcess = require('node:child_process');
+const { system32Path, NO_SYSTEM_ROOT } = require('./win-paths');
 
 const KEY_FILE = 'local-key.bin';
 const KEY_BYTES = 32;
 const IV_BYTES = 12;
 const TAG_BYTES = 16;
 
-function restrictToUser(file, { logger = null, execFileSync = childProcess.execFileSync, platform = process.platform, user = process.env.USERNAME } = {}) {
+function restrictToUser(file, { logger = null, execFileSync = childProcess.execFileSync, platform = process.platform, user = process.env.USERNAME, env = process.env } = {}) {
     if (platform !== 'win32') {
         try { fs.chmodSync(file, 0o600); return true; } catch { return false; }
     }
     try {
         if (!user) throw new Error('USERNAME is not set');
         // Arguments as an array: no shell, so nothing in the path or the user name is interpreted.
-        execFileSync('icacls', [file, '/inheritance:r', '/grant:r', `${user}:F`], { stdio: 'ignore', windowsHide: true, timeout: 10000 });
+        const icacls = system32Path('icacls.exe', env);
+        if (!icacls) throw new Error(NO_SYSTEM_ROOT);
+        execFileSync(icacls, [file, '/inheritance:r', '/grant:r', `${user}:F`], { stdio: 'ignore', windowsHide: true, timeout: 10000 });
         return true;
     } catch (e) {
         logger?.warn?.('Could not limit the local key file to this Windows user; it keeps the folder\'s permissions', { error: e?.code || e?.message });

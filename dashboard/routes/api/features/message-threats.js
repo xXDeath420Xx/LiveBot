@@ -108,6 +108,11 @@ router.get('/', async (req, res) => {
             ocrRules: rules,
             counts,
             stats,
+            // names for the members pinged on review alerts (settings.reviewPing.users); a member who left still shows
+            reviewPingMembers: await Promise.all(settings.reviewPing.users.map(async (id) => {
+                if (!guild.members.cache.has(id)) await guild.members.fetch(id).catch(() => null);
+                return userBits(guild, id);
+            })),
         });
     } catch (err) {
         fail(res, 'load message threats', err);
@@ -120,11 +125,18 @@ router.post('/settings', async (req, res) => {
     const patch = {};
     const allowed = ['obf_enabled', 'obf_action', 'obf_timeout_minutes', 'obf_review_alerts', 'everyone_enabled', 'everyone_timeout_minutes',
         'everyone_strict', 'everyone_allowed_roles', 'everyone_webhooks', 'qr_enabled', 'qr_strict', 'qr_action', 'qr_timeout_minutes',
-        'ocr_rules_enabled', 'ocr_timeout_minutes', 'esc_enabled', 'esc_action', 'esc_review_alerts', 'threat_channel_id'];
+        'ocr_rules_enabled', 'ocr_timeout_minutes', 'esc_enabled', 'esc_action', 'esc_review_alerts', 'threat_channel_id',
+        'review_ping_roles', 'review_ping_users'];
     for (const k of allowed) if (k in b) patch[k] = b[k];
     if (patch.threat_channel_id && !req.guildObject.channels.cache.has(String(patch.threat_channel_id))) {
         return res.status(400).json({ error: 'That channel is not in this server.' });
     }
+    // review-alert pings: only this server's roles (never @everyone: the server's own id); members are checked on Add
+    if ('review_ping_roles' in patch) {
+        if (!Array.isArray(patch.review_ping_roles)) return res.status(400).json({ error: 'Pick the roles from the list.' });
+        patch.review_ping_roles = patch.review_ping_roles.map(String).filter(id => id !== req.guildObject.id && req.guildObject.roles.cache.has(id));
+    }
+    if ('review_ping_users' in patch && !Array.isArray(patch.review_ping_users)) return res.status(400).json({ error: 'Pick the members from the search.' });
     if (Array.isArray(patch.everyone_allowed_roles)) patch.everyone_allowed_roles = patch.everyone_allowed_roles.map(String).filter(id => req.guildObject.roles.cache.has(id));
     try {
         const out = await mt.saveSettings(req.guildObject, patch, req.user.id);
@@ -133,6 +145,28 @@ router.post('/settings', async (req, res) => {
         res.json(out);
     } catch (err) {
         fail(res, 'save the settings', err);
+    }
+});
+
+/**
+ * GET /members?q= — find members to ping on review alerts: a name prefix (Discord's member search) or an exact id.
+ * Bots are left out. At most 10.
+ */
+router.get('/members', async (req, res) => {
+    const guild = req.guildObject;
+    const q = String(req.query.q || '').trim().replace(/^<@!?(\d+)>$/, '$1').replace(/^@/, '').slice(0, 64);
+    if (!q) return res.json({ members: [] });
+    try {
+        let found = [];
+        if (SNOWFLAKE.test(q)) {
+            const m = guild.members.cache.get(q) || await guild.members.fetch(q).catch(() => null);
+            if (m) found = [m];
+        } else {
+            found = [...(await guild.members.search({ query: q, limit: 10 })).values()];
+        }
+        res.json({ members: found.filter(m => !m.user?.bot).slice(0, 10).map(m => userBits(guild, m.id)) });
+    } catch (err) {
+        fail(res, 'search the members', err);
     }
 });
 

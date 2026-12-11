@@ -49,7 +49,7 @@
         for (const b of document.querySelectorAll('.nav-item')) b.setAttribute('aria-current', b.dataset.tab === name ? 'page' : 'false');
         for (const s of document.querySelectorAll('.tab')) s.hidden = s.id !== `tab-${name}`;
         if (name === 'sounds' && !devicesLoaded) loadDevices();
-        if (name === 'voice') loadMicrophones();
+        if (name === 'voice') { loadMicrophones(); if (S && S.voice && S.voice.settings.pc && S.voice.settings.pc.enabled) loadPc(); }
         if (name === 'setup') refreshSetup();
         if (name === 'hotkeys' && S && S.engine.features.includes('request')) call('automations:refresh').catch(() => {});
     }
@@ -68,6 +68,10 @@
     function render() {
         if (!S) return;
         document.documentElement.dataset.theme = S.app.theme || 'dark';
+        // Task 2.1 (spec section 8): inside the all-in-one app the OBS connection is automatic and nothing is written into
+        // stock OBS, so those controls go (the setup tab, scenes and overlays stay)
+        for (const e of document.querySelectorAll('[data-host-electron]')) e.hidden = S.host === 'app';
+        for (const e of document.querySelectorAll('[data-host-app]')) e.hidden = S.host !== 'app';
         $('version').textContent = `Version ${S.version}${S.isPortable ? ' (portable)' : ''}`;
 
         const eTone = S.paired ? (ENGINE_TONE[S.engine.status] || '') : 'bad';
@@ -86,7 +90,7 @@
         if (lk && lk.status === 'ended' && lk.error) setMsg('link-msg', lk.error, 'bad');
         else if (lk && lk.status === 'waiting') setMsg('link-msg', '');
         $('obs-offer').hidden = !S.obs.offerImport;
-        $('obs-import-status').hidden = !S.obs.offerImport;
+        $('obs-import-status').hidden = !S.obs.offerImport || S.host === 'app';
         $('engine-device').textContent = S.paired ? (S.device.name || `Device ${S.device.id}`) : '-';
         $('engine-server').textContent = S.server.replace(/^https?:\/\//, '');
         $('engine-reconnect').disabled = !S.paired;
@@ -882,10 +886,7 @@
         $('voice-input-warn-text').textContent = inp.bus ? `"${inp.label}" looks like a mix or a virtual input, not a microphone. It can carry game sound and music, which sets commands off when nobody said them.${inp.suggestion ? '' : ' Pick your microphone below.'}` : '';
         $('voice-input-fix').hidden = !inp.suggestion;
         $('voice-input-fix').textContent = inp.suggestion ? `Use ${inp.suggestion.label}` : '';
-        const last = v.status.lastHeard;
-        $('voice-last').textContent = !last ? '' : last.outcome === 'noise' || last.outcome === 'nowake' ? 'Last heard: something that is not one of your commands.'
-            : last.outcome === 'wake' ? 'Last heard: the wake phrase. Say a command.'
-                : `Last heard: "${last.text || last.phrase}", ${Math.round((last.confidence || 0) * 100)}% sure${last.accepted ? '' : ` (not run: ${(OUTCOME_TEXT[last.outcome] || 'not counted').toLowerCase()})`}`;
+        $('voice-last').textContent = lastHeardText(v.status.lastHeard);
         if (document.activeElement !== $('voice-mode')) $('voice-mode').value = v.settings.mode;
         if (document.activeElement !== $('voice-engine')) $('voice-engine').value = v.settings.engine || 'auto';
         $('voice-ptt-wrap').hidden = v.settings.mode !== 'ptt';
@@ -925,6 +926,7 @@
         voiceLog = (v.log || []).slice(0, 200);
         renderVoiceLog();
         setMeter(v.settings.enabled ? v.level : 0);
+        renderPc(v);
     }
     // ── 0.2.13: Teach Studio how you say it ──
     const pctText = (n) => (n == null ? '' : `${Math.round(n * 100)}%`);
@@ -1023,7 +1025,29 @@
     function seconds(ms) { const n = Math.round(ms / 1000); return n === 0 ? 'none' : n < 120 ? `${n} s` : `${Math.round(n / 60)} min`; }
     let voiceLog = [];
     const OUTCOME_TEXT = { fired: 'Ran', below: 'Not sure enough', cooldown: 'Waiting (ran recently)', noise: 'Not a command', disabled: 'Automation is off',
-        short: 'Ignored: not speech', nowake: 'No wake phrase', wake: 'Wake phrase heard' };
+        short: 'Ignored: not speech', nowake: 'No wake phrase', wake: 'Wake phrase heard',
+        // 0.2.31: a privacy-guard word (nothing kept), and PC voice commands
+        private: 'Not logged (private word)', 'pc-done': 'PC command: done', 'pc-refused': 'PC command: refused', 'pc-confirm': 'PC command: waiting for confirm',
+        'pc-cancelled': 'PC command: cancelled', 'pc-lead': 'Listening for a PC command', 'pc-held': 'Waiting for the rest of the command' };
+    const isPc = (outcome) => typeof outcome === 'string' && outcome.startsWith('pc-');
+    /** The plain words for a PC action id ('minimise a window'), from the main process; '' when unknown. */
+    function pcLabelText(action) {
+        const L = (S && S.voice && S.voice.pcLabels) || {};
+        return typeof action === 'string' && Object.prototype.hasOwnProperty.call(L, action) ? L[action] : '';
+    }
+    /** "Last heard": for a PC line or a private word only what happened (never the words); no quotes around nothing. */
+    function lastHeardText(last) {
+        if (!last) return '';
+        if (last.outcome === 'private') return `Last heard: ${OUTCOME_TEXT.private}.`;
+        if (isPc(last.outcome)) {
+            const label = pcLabelText(last.action);
+            return `Last heard: ${OUTCOME_TEXT[last.outcome] || 'a PC command'}${label ? ` (${label})` : ''}.`;
+        }
+        if (last.outcome === 'noise' || last.outcome === 'nowake') return 'Last heard: something that is not one of your commands.';
+        if (last.outcome === 'wake') return 'Last heard: the wake phrase. Say a command.';
+        const words = last.text || last.phrase;
+        return `Last heard: ${words ? `"${words}"` : 'a command'}, ${Math.round((last.confidence || 0) * 100)}% sure${last.accepted ? '' : ` (not run: ${(OUTCOME_TEXT[last.outcome] || 'not counted').toLowerCase()})`}`;
+    }
     const secs = (ms) => `${(ms / 1000).toFixed(ms < 10000 ? 1 : 0)} s`;
     function vadText(e) {
         if (!e.vad) return '';
@@ -1032,6 +1056,11 @@
     }
     function outcomeText(e) {
         const base = OUTCOME_TEXT[e.outcome] || e.outcome;
+        if (isPc(e.outcome)) {
+            const label = pcLabelText(e.action);
+            const code = e.outcome === 'pc-refused' && typeof e.result === 'string' && /^[a-z][a-z_-]{0,29}$/.test(e.result) ? e.result.replace(/[_-]/g, ' ') : '';
+            return `${base}${label || code ? ` (${[label, code].filter(Boolean).join(', ')})` : ''}`;
+        }
         return e.outcome === 'fired' && Number.isFinite(e.latencyMs) ? `${base}, ${secs(e.latencyMs)} after you stopped` : base;
     }
     // 0.2.21: paged and filtered (voice-log-view.js); page 1 is live, a later page stays put and offers "N new"
@@ -1043,7 +1072,7 @@
         $('voice-log').tBodies[0].replaceChildren(...r.rows.map((e) => el('tr', null,
             el('td', { class: 'num', text: time(e.lastT || e.t) }),
             el('td', { class: e.outcome === 'short' ? 'quiet' : '', text: vadText(e) }),
-            el('td', { class: e.heard ? '' : 'quiet', text: e.heard ? `"${e.heard}"` : (e.outcome === 'noise' || e.outcome === 'nowake' || e.outcome === 'below' ? 'Words not kept' : '') }),
+            el('td', { class: e.heard ? '' : 'quiet', text: e.heard ? `"${e.heard}"` : (e.outcome === 'noise' || e.outcome === 'nowake' || e.outcome === 'below' || e.outcome === 'private' ? 'Words not kept' : '') }),
             el('td', { class: e.phrase ? '' : 'quiet', text: (e.phrase || e.closest || '') + (e.via === 'alias' && e.phrase ? ' (how you say it)' : '') }),
             el('td', { class: 'num', text: e.confidence == null ? '' : `${Math.round((e.confidence || 0) * 100)}%${e.threshold != null ? ` of ${Math.round(e.threshold * 100)}%` : ''}` }),
             el('td', { class: `out-${e.outcome}`, text: outcomeText(e) }),
@@ -1097,6 +1126,204 @@
         $('voice-ptt').value = name;
         call('voice:settings', { pttKey: name }).then(() => setMsg('voice-msg', `Hold ${name} to talk.`, 'ok')).catch((err) => setMsg('voice-msg', err.message, 'bad'));
     });
+    // ── 0.2.31: Control this PC by voice (voice.pc). The main process checks every change before it is saved. ──
+    const KNOWN_FOLDER_NAMES = ['Desktop', 'Documents', 'Downloads', 'Music', 'Pictures', 'Videos', 'Screenshots'];
+    const nameKey = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, '');
+    let pcApps = [];      // { id, name, store, squirrel } of the Start-menu apps, from voice:pc-help
+    let pcAppsPending = false;   // H10: main's first Start-menu scan has not ended yet ('voice-pc-apps' says when it has)
+    let pcHelp = null;    // the last voice:pc-help answer
+    const pcSettings = () => (S && S.voice && S.voice.settings.pc) || {};
+    const pcList = (k) => (Array.isArray(pcSettings()[k]) ? pcSettings()[k] : []);
+    const appName = (id) => { const a = pcApps.find((x) => x.id === id); return a ? a.name : String(id || '').replace(/^a-/, '').replace(/-/g, ' '); };
+    // Saves run one after another. patch may be a function: it is called when its turn comes, so it builds on the list
+    // the previous save left (a rename saved on blur, then a Remove click, keeps the rename).
+    // A patch function may answer null: nothing to save after all (H6), and false is returned.
+    let pcQueue = Promise.resolve();
+    function pcSet(patch, msgId, okText) {
+        const run = pcQueue.then(async () => {
+            let r;
+            try {
+                const body = typeof patch === 'function' ? patch() : patch;
+                if (body == null) return false;
+                r = await call('voice:pc-set', body);
+            } catch (err) {
+                // H5: a message that cannot be shown never stops the saves queued after this one
+                try { setMsg(msgId, err.message, 'bad'); } catch (e) { /* ignore */ }
+                return false;
+            }
+            try {
+                if (r && r.pc && S && S.voice) S.voice.settings.pc = r.pc;
+                if (okText) setMsg(msgId, typeof okText === 'function' ? okText() : okText, 'ok');
+                if ((r && r.pc && r.pc.enabled) || !$('pc-help').hidden) loadPc();
+            } catch (e) { /* saved; only the page could not show it */ }
+            return true;
+        });
+        pcQueue = run.catch(() => false);
+        return run;
+    }
+    let pcLoading = null;   // one voice:pc-help call at a time
+    function loadPc() {
+        if (!pcLoading) {
+            pcLoading = (async () => {
+                try {
+                    pcHelp = await call('voice:pc-help');
+                    pcApps = Array.isArray(pcHelp.apps) ? pcHelp.apps : [];
+                    pcAppsPending = pcHelp.appsPending === true;
+                } catch (err) { setMsg('pc-msg', err.message, 'bad'); return; }
+                if (S && S.voice) renderPc(S.voice);
+            })().finally(() => { pcLoading = null; });
+        }
+        return pcLoading;
+    }
+    // desktopOnly: the "Open files with" picker leaves out Store apps (F3) and Squirrel Update.exe apps (H17): neither can
+    // be handed a file, and main refuses both there too
+    function fillApps(id, keep, desktopOnly) {
+        const sel = $(id);
+        const cur = keep ? sel.value : '';
+        const list = pcApps.filter((a) => !(desktopOnly && (a.store || a.squirrel))).sort((a, b) => a.name.localeCompare(b.name));
+        // H10: while main's first scan runs the list may still be short or empty
+        const none = pcAppsPending ? 'Looking for apps in the Start menu...' : desktopOnly ? 'No desktop programs found in the Start menu' : 'No apps found in the Start menu';
+        sel.replaceChildren(el('option', { value: '', text: list.length ? 'Pick an app' : none }), ...list.map((a) => el('option', { value: a.id, text: a.name })));
+        if (cur && list.some((a) => a.id === cur)) sel.value = cur;
+    }
+    const removeBtn = (label, onclick) => el('button', { class: 'btn small ghost', type: 'button', text: 'Remove', 'aria-label': `Remove ${label}`, onclick });
+    function renderPc(v) {
+        const pc = (v.settings && v.settings.pc) || {};
+        const on = !!pc.enabled;
+        const paused = on && v.engine === 'windows';   // the live engine; a help answer can be minutes old
+        // Task 12b: live = OBS connected and streaming (as main.js isLive()); recording alone does not pause it
+        const snap = (S && S.obs && S.obs.snapshot) || {};
+        const liveOff = on && !!(snap.connected && snap.streaming) && pc.whileLive !== true;
+        if (document.activeElement !== $('pc-enabled')) $('pc-enabled').checked = on;
+        $('pc-enabled').disabled = !v.available;
+        if (document.activeElement !== $('pc-while-live')) $('pc-while-live').checked = pc.whileLive === true;
+        $('pc-while-live').disabled = !v.available;
+        pill('pc-pill', !on ? 'Off' : paused || liveOff ? 'Paused' : 'On', !on ? '' : paused || liveOff ? 'warn' : 'ok');
+        $('pc-paused').hidden = !paused;
+        $('pc-live-paused').hidden = !liveOff;
+        $('pc-settings').hidden = !on;
+        if (document.activeElement !== $('pc-lead')) $('pc-lead').value = pc.leadWord || 'computer';
+        // a folder's name is not redrawn while it is being typed
+        const folders = Array.isArray(pc.folders) ? pc.folders : [];
+        const typing = document.activeElement && document.activeElement.tagName === 'INPUT' && $('pc-folders').contains(document.activeElement);
+        if (!typing) {
+            // each row acts on the list as it is when the save runs, found by its path (never a copy from this render)
+            $('pc-folders').tBodies[0].replaceChildren(...folders.map((f) => el('tr', null,
+                el('td', null, el('input', { value: f.name, maxlength: '40', spellcheck: 'false', 'aria-label': `Name you say for ${f.path}`, onchange: (e) => {
+                    const name = e.target.value.replace(/\s+/g, ' ').trim();
+                    if (!name || name === f.name) { e.target.value = f.name; return; }
+                    pcSet(() => ({ folders: pcList('folders').map((x) => (x.path === f.path ? { name, path: x.path } : x)) }), 'pc-folders-msg', `Say "${name}" for this folder now.`).then((ok) => { if (!ok) e.target.value = f.name; });
+                } })),
+                el('td', { text: f.path }),
+                el('td', { class: 'right' }, removeBtn(f.name, () => pcSet(() => ({ folders: pcList('folders').filter((x) => x.path !== f.path) }), 'pc-folders-msg', `${f.name} removed.`))))));
+        }
+        $('pc-folders').hidden = !folders.length;
+        $('pc-folders-empty').hidden = folders.length > 0;
+        $('pc-folders-fold').querySelector('summary').textContent = `Folders (${folders.length})`;
+        const nicks = Array.isArray(pc.nicknames) ? pc.nicknames : [];
+        $('pc-nicknames').tBodies[0].replaceChildren(...nicks.map((n) => el('tr', null,
+            el('td', { text: n.name }), el('td', { text: appName(n.app) }),
+            el('td', { class: 'right' }, removeBtn(`the nickname ${n.name}`, () => pcSet(() => ({ nicknames: pcList('nicknames').filter((x) => !(x.name === n.name && x.app === n.app)) }), 'pc-nick-msg', `"${n.name}" removed.`))))));
+        $('pc-nicknames').hidden = !nicks.length;
+        $('pc-nicknames-empty').hidden = nicks.length > 0;
+        $('pc-nick-fold').querySelector('summary').textContent = `Nicknames (${nicks.length})`;
+        const openWith = Array.isArray(pc.openWith) ? pc.openWith : [];
+        $('pc-openwith').tBodies[0].replaceChildren(...openWith.map((id) => el('tr', null,
+            el('td', { text: appName(id) }),
+            el('td', { class: 'right' }, removeBtn(appName(id), () => pcSet(() => ({ openWith: pcList('openWith').filter((x) => x !== id) }), 'pc-open-msg', `Files are no longer opened in ${appName(id)}.`))))));
+        $('pc-openwith').hidden = !openWith.length;
+        $('pc-openwith-empty').hidden = openWith.length > 0;
+        $('pc-open-fold').querySelector('summary').textContent = `Open files with (${openWith.length})`;
+        if (document.activeElement !== $('pc-nick-app')) fillApps('pc-nick-app', true);
+        if (document.activeElement !== $('pc-open-app')) fillApps('pc-open-app', true, true);
+        // stream phrases that would also parse as a PC command
+        const clash = on && pcHelp && Array.isArray(pcHelp.collisions) ? pcHelp.collisions : [];
+        setMsg('pc-collisions', clash.length ? `These stream commands also sound like PC commands, or start with the lead word; the stream command wins: ${clash.map((p) => `"${p}"`).join(', ')}.` : '', 'warn');
+        // "What can I say"
+        const groups = pcHelp && Array.isArray(pcHelp.groups) ? pcHelp.groups : [];
+        $('pc-help-list').tBodies[0].replaceChildren(...groups.flatMap((g) => [
+            el('tr', null, el('th', { colspan: '2', text: g.title })),
+            ...(g.items || []).map((it) => el('tr', null, el('td', { text: `"${it.say}"` }), el('td', { text: it.label }))),
+        ]));
+    }
+    async function openPcHelp() {
+        $('pc-help').hidden = false;
+        await loadPc();
+        $('pc-help').scrollIntoView({ block: 'nearest' });
+    }
+    $('pc-help-open').addEventListener('click', () => { openPcHelp(); });
+    $('pc-help-close').addEventListener('click', () => { $('pc-help').hidden = true; });
+    // "computer, what can I say"
+    api.on('voice-pc-help', () => { showTab('voice'); openPcHelp(); });
+    // H10: main's first Start-menu scan has ended: the app lists and the collisions are asked for again
+    api.on('voice-pc-apps', () => { if (pcSettings().enabled || !$('pc-help').hidden || pcAppsPending) loadPc(); });
+    $('pc-enabled').addEventListener('change', async (e) => {
+        const on = e.target.checked;
+        const ok = await pcSet({ enabled: on }, 'pc-msg', on ? `PC control is on. Say "${pcSettings().leadWord || 'computer'}" first, then the command.` : 'PC control is off.');
+        if (!ok) e.target.checked = !on;
+    });
+    $('pc-while-live').addEventListener('change', async (e) => {
+        const keep = e.target.checked;
+        const ok = await pcSet({ whileLive: keep }, 'pc-msg', keep ? 'PC voice control stays on while you stream.' : "PC voice control is paused while you're streaming.");
+        if (!ok) e.target.checked = !keep;
+    });
+    // H7: the field and the message show the lead word as main saved it (what is listened for: "um computer" is "computer")
+    async function savePcLead(input) {
+        const lead = () => pcSettings().leadWord || 'computer';
+        const w = input.value.replace(/\s+/g, ' ').trim();
+        if (!w) { input.value = lead(); setMsg('pc-msg', `The lead word stays "${input.value}".`, ''); return false; }
+        const ok = await pcSet({ leadWord: w }, 'pc-msg', () => `Say "${lead()}" first, for example "${lead()}, minimise Chrome".`);
+        input.value = lead();
+        return ok;
+    }
+    $('pc-lead').addEventListener('change', (e) => { savePcLead(e.target); });
+    // The name a picked folder is added under: its own ("Clips"), or "Clips 2" ... when taken (the known folders keep
+    // theirs). H8: a name with no letters A to Z or digits ("Видео") can never be said, so it is added as "Folder" and the
+    // message says why.
+    function pcFolderName(picked, folders) {
+        const taken = new Set([...KNOWN_FOLDER_NAMES, ...folders.map((f) => f.name)].map(nameKey));
+        const sayable = !!nameKey(picked);
+        const base = sayable ? String(picked).slice(0, 36).trim() : 'Folder';
+        let name = base;
+        for (let n = 2; taken.has(nameKey(name)); n++) name = `${base} ${n}`;
+        return { name, sayable };
+    }
+    async function addPcFolder() {
+        let r;
+        try { r = await call('voice:pc-pick-folder'); } catch (err) { setMsg('pc-folders-msg', err.message, 'bad'); return false; }
+        if (!r || !r.path) return false;
+        const sameAs = () => pcList('folders').find((f) => f.path.toLowerCase() === r.path.toLowerCase());
+        let same = sameAs();
+        if (same) { setMsg('pc-folders-msg', `That folder is already there as "${same.name}".`, ''); return false; }
+        let added = null;
+        // H6: looked at again when this save's turn comes: a save queued before it may have added the same folder
+        const ok = await pcSet(() => {
+            same = sameAs();
+            if (same) return null;
+            const folders = pcList('folders');
+            added = pcFolderName(r.name, folders);
+            return { folders: [...folders, { name: added.name, path: r.path }] };
+        }, 'pc-folders-msg', () => (added.sayable ? `Added. Say it as "${added.name}", or type another name for it.`
+            : `Added as "${added.name}": "${r.name}" has no letters A to Z or digits, and Studio matches what you say by those. Type the name you will say for it.`));
+        if (!ok && same) setMsg('pc-folders-msg', `That folder is already there as "${same.name}".`, '');
+        return ok;
+    }
+    $('pc-folder-add').addEventListener('click', () => { addPcFolder(); });
+    $('pc-nick-form').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const name = $('pc-nick-name').value.replace(/\s+/g, ' ').trim();
+        const app = $('pc-nick-app').value;
+        if (!name || !app) { setMsg('pc-nick-msg', 'Type a nickname and pick the app it stands for.', 'bad'); return; }
+        if (await pcSet(() => ({ nicknames: [...pcList('nicknames'), { name, app }] }), 'pc-nick-msg', `"${name}" now also means ${appName(app)}.`)) $('pc-nick-name').value = '';
+    });
+    $('pc-open-form').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const app = $('pc-open-app').value;
+        if (!app) { setMsg('pc-open-msg', 'Pick a program from the list.', 'bad'); return; }
+        if (pcList('openWith').includes(app)) { setMsg('pc-open-msg', `${appName(app)} is already on the list.`, ''); return; }
+        await pcSet(() => ({ openWith: [...pcList('openWith'), app] }), 'pc-open-msg', `Files can now be opened in ${appName(app)}.`);
+    });
+
     function renderPrograms() {
         const list = S.programs || [];
         $('programs-table').tBodies[0].replaceChildren(...list.map((p) => el('tr', null,
@@ -1155,7 +1382,7 @@
         if (!setup || !S) return;
         const wsOk = S.obs.status === 'connected';
         pill('step-ws-pill', wsOk ? 'Connected' : 'Not connected', wsOk ? 'ok' : 'warn');
-        $('step-ws-import').hidden = wsOk;
+        $('step-ws-import').hidden = wsOk || S.host === 'app';
         pill('step-docks-pill', setup.docksInObs >= 3 ? 'Added' : setup.dockConfig ? 'Not added' : 'OBS not found', setup.docksInObs >= 3 ? 'ok' : '');
         $('step-docks-running').hidden = !setup.obsRunning;
         $('step-docks-add').disabled = setup.obsRunning || !setup.dockConfig || !S.engine.features.includes('request');

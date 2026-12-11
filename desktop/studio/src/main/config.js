@@ -50,7 +50,12 @@ const DEFAULTS = Object.freeze({
         engine: 'auto', matchThreshold: 0.8, wakePhrase: 'hey studio', inputDeviceLabel: null, inputPickedBy: null, inputPickedAt: null,
         // 0.2.13: "Teach Studio how you say it": how many takes to ask for, and whether the takes' audio is kept (off: the audio
         // is never written to disk and is gone once Whisper has written it down).
-        trainTakes: 8, keepRecordings: false },
+        trainTakes: 8, keepRecordings: false,
+        // 0.2.31: PC voice commands (Whisper only), off until turned on. leadWord: the first word of every PC command; folders:
+        // the owner's own folders [{ name, path }]; nicknames: other names for an app [{ name, app }]; openWith: the app ids
+        // the owner approved for "open ... in <app>" (none: that command is refused); whileLive (Task 12b): keep PC control on while
+        // streaming (off: paused while OBS streams, so viewers' text-to-speech cannot run a PC command).
+        pc: { enabled: false, leadWord: 'computer', folders: [], nicknames: [], openWith: [], whileLive: false } },
     // 0.2.10: Sound Alerts and Blerp sources whose audio CertiFried manages, with their old settings for undo (alert-audio.js).
     alertAudio: { managed: false, at: null, sources: [] },
     // 0.2.11: programs the server's "Run a program on your PC" step may start, by name (programs.js). Empty: none.

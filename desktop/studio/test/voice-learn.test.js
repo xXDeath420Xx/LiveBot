@@ -237,9 +237,20 @@ function trainerSetup({ keep = false, answers = [] } = {}) {
         learn: async (c, r) => { learned.push({ id: c.automationId, ...r }); return { ok: true }; }, recordingsDir: dir, keepRecordings: () => k, wavBytes, now: () => 1_800_000_000_000 });
     const say = (text) => capture && capture({ kind: 'take', text, samples: new Float32Array(16000), asrMs: 5, vad: { speechMs: 900 } });
     return { tr, say, learned, dir, voice, isCapturing: () => !!capture, setKeep: (v) => { k = v; }, short: () => capture && capture({ kind: 'short', vad: {} }),
+        private: () => capture && capture({ kind: 'short', vad: { reason: 'private' } }),
         unclear: () => capture && capture({ kind: 'short', vad: { speechMs: 1400, prob: 0.62, reason: 'unclear' } }), answers };
 }
 const filesIn = (d) => (fs.existsSync(d) ? fs.readdirSync(d, { recursive: true }).filter((f) => f.endsWith('.wav')) : []);
+
+test('0.2.31: a take dropped for a private word keeps no words and learns nothing', () => {
+    const x = trainerSetup();
+    x.tr.start({ key: 'run bitch run!', takes: 3 });
+    x.private();
+    assert.match(x.tr.view().note, /private words/);
+    assert.equal(x.tr.view().takes.length, 0);
+    assert.equal(x.tr.view().good, 0);
+    assert.deepEqual(x.learned, []);
+});
 
 test('trainer: takes until enough, Whisper\'s silence words do not count, delete a bad take, save aliases and the threshold', async () => {
     const x = trainerSetup();
@@ -362,8 +373,9 @@ test('0.2.13: learn and train IPC, the summary for CertiFried, the page and its 
     assert.ok(main.indexOf("process.env.ORT_DISABLE_TELEMETRY = '1';") < main.indexOf('require('), 'the Microsoft telemetry in onnxruntime is off before anything loads');
     assert.match(main, /handle\('voice:learn'/);
     assert.match(main, /engine\.request\('voice\.learn'/);
-    assert.match(main, /closest: e\.closest \|\| null, closestAutomationId: e\.closestAutomationId \|\| null/);
-    assert.match(main, /heard: v\.logAllSpeech && v\.shareSpeechText \? \(e\.heard \|\| null\) : null/, 'the words go to CertiFried only with both switches on');
+    const srvLog = fs.readFileSync(path.join(ROOT, 'src', 'main', 'voice-server-log.js'), 'utf8');   // 0.2.31: moved out of main.js
+    assert.match(srvLog, /closest: e\.closest \|\| null, closestAutomationId: e\.closestAutomationId \|\| null/);
+    assert.match(srvLog, /heard: v\.logAllSpeech && v\.shareSpeechText \? \(e\.heard \|\| null\) : null/, 'the words go to CertiFried only with both switches on');
     assert.match(main, /aliases: words\(p\.aliases, true\), negatives: words\(p\.negatives, false\)/, 'voice.phrases sync');
     const pre = fs.readFileSync(path.join(ROOT, 'src', 'preload', 'preload.js'), 'utf8');
     for (const c of ['voice:train', 'voice:learn']) assert.ok(pre.includes(`'${c}'`), c);

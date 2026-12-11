@@ -54,6 +54,88 @@
         }
     });
 
+    // ── 0.2.31: PC voice commands' 'pc-feedback' tones, on the same output device as Studio's sounds ──
+    // done: one 120 ms 880 Hz blip; confirm: two 660 Hz blips (120 ms, 80 ms apart); refused: one 200 ms 220 Hz.
+    // Sine at 30 % gain with 5 ms linear fades in and out (no clicks). One AudioContext, suspended again when it is quiet.
+    // H1: a tone starts PC_LEAD after the context's current time, held at 0 until then: a start AT currentTime can be in
+    // the past by the time the audio thread renders it, and the tone then jumps in mid-fade (a click). One quiet timer at
+    // a time (a newer tone's replaces an older one's); a suspend still under way is waited for and the context resumed.
+    const PC_TONES = {
+        done: [{ hz: 880, at: 0, dur: 0.12 }],
+        confirm: [{ hz: 660, at: 0, dur: 0.12 }, { hz: 660, at: 0.2, dur: 0.12 }],
+        refused: [{ hz: 220, at: 0, dur: 0.2 }],
+    };
+    const PC_GAIN = 0.3;
+    const PC_FADE = 0.005;
+    const PC_LEAD = 0.01;
+    let toneCtx = null;
+    let toneSink = '';          // '' = the Windows default output (an AudioContext starts there)
+    let toneIdle = null;
+    let toneGen = 0;            // the newest tone asked; only it sets the quiet timer
+    let toneSuspend = null;     // the suspend() under way, if any
+    let toneBusyUntil = 0;      // Date.now() when the last tone scheduled so far ends
+    function stopQuietTimer() { if (toneIdle) { clearTimeout(toneIdle); toneIdle = null; } }
+    async function toneContext(sinkId) {
+        if (toneSuspend) { try { await toneSuspend; } catch (e) { /* ignore */ } }
+        if (!toneCtx || toneCtx.state === 'closed') { toneCtx = new AudioContext(); toneSink = ''; }
+        const want = sinkId && sinkId !== 'default' ? String(sinkId) : '';
+        if (want !== toneSink && typeof toneCtx.setSinkId === 'function') {
+            // device unplugged: this tone stays on the output it had; the next one tries again
+            try { await toneCtx.setSinkId(want); toneSink = want; } catch (e) { /* see above */ }
+        }
+        if (toneSuspend) { try { await toneSuspend; } catch (e) { /* ignore */ } }
+        if (toneCtx.state === 'suspended') { try { await toneCtx.resume(); } catch (e) { /* ignore */ } }
+        return toneCtx;
+    }
+    bridge.onPcFeedback(async (req) => {
+        const tones = req && Object.prototype.hasOwnProperty.call(PC_TONES, req.kind) ? PC_TONES[req.kind] : null;
+        if (!tones) return;
+        const gen = ++toneGen;
+        let playMs = 0;   // how long this tone plays from now (0 when it could not be scheduled)
+        try {
+            stopQuietTimer();
+            const ctx = await toneContext(req.sinkId);
+            const now = ctx.currentTime;
+            const t0 = now + PC_LEAD;
+            let end = t0;
+            for (const t of tones) {
+                const start = t0 + t.at;
+                const stop = start + t.dur;
+                const osc = ctx.createOscillator();
+                osc.type = 'sine';
+                osc.frequency.value = t.hz;
+                const g = ctx.createGain();
+                g.gain.setValueAtTime(0, now);
+                g.gain.setValueAtTime(0, start);
+                g.gain.linearRampToValueAtTime(PC_GAIN, start + PC_FADE);
+                g.gain.setValueAtTime(PC_GAIN, stop - PC_FADE);
+                g.gain.linearRampToValueAtTime(0, stop);
+                osc.connect(g).connect(ctx.destination);
+                osc.onended = () => { try { osc.disconnect(); g.disconnect(); } catch (e) { /* ignore */ } };
+                osc.start(start);
+                osc.stop(stop);
+                end = Math.max(end, stop);
+            }
+            playMs = Math.ceil((end - now) * 1000);
+        } catch (e) { /* a missing tone is not worth an error */ } finally {
+            // fix round 1: the newest tone always arms the quiet timer, even when it failed, and the timer waits for the
+            // end of every tone still playing (an older one may outlast a newer one that could not be scheduled)
+            toneBusyUntil = Math.max(toneBusyUntil, Date.now() + playMs);
+            if (gen === toneGen) armQuietTimer(gen);
+            else if (toneIdle) armQuietTimer(toneGen);   // an older tone scheduled after the newest one's timer was armed
+        }
+    });
+    function armQuietTimer(gen) {
+        stopQuietTimer();
+        toneIdle = setTimeout(() => {
+            toneIdle = null;
+            if (gen !== toneGen || !toneCtx || toneCtx.state !== 'running') return;
+            const s = Promise.resolve().then(() => toneCtx.suspend()).catch(() => {});
+            toneSuspend = s;
+            s.then(() => { if (toneSuspend === s) toneSuspend = null; });
+        }, Math.max(0, toneBusyUntil - Date.now()) + 1000);
+    }
+
     // ── voice commands: microphone capture at 16 kHz mono, handed to the main process ──
     // 0.2.27: a microphone that goes away (unplugged, or a virtual one such as NVIDIA Broadcast restarting) or stops sending
     // sound is reopened by itself, every 2 seconds until it is back; before, voice commands stayed deaf until Studio restarted.

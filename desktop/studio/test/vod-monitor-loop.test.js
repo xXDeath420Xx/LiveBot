@@ -7,6 +7,9 @@
  */
 const test = require('node:test');
 const assert = require('node:assert/strict');
+// cleanup F1: Windows PowerShell is started by its full path inside %SystemRoot% (a fixed one off Windows)
+if (!process.env.SystemRoot) process.env.SystemRoot = 'C:\\Windows';
+const PS_EXE = require('../src/main/win-paths').powershellPath();
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -206,7 +209,7 @@ test('Windows default playback device: parsed, asked once per minute (cached, al
     let answer = `ENDPOINT ${VM_INPUT}\n`;
     const fakeSpawn = (file, args, opts) => {
         spawns++;
-        assert.equal(file, 'powershell.exe');
+        assert.equal(file, PS_EXE);
         assert.equal(opts.shell, false);
         assert.ok(args.includes('-EncodedCommand'));
         assert.equal(Buffer.from(args[args.length - 1], 'base64').toString('utf16le'), ENDPOINT_SCRIPT);

@@ -97,6 +97,89 @@ test('budget: one fetch per account every 3 minutes, 20 per 15 minutes, 600 per 
     assert.equal(xf.checkBudget(day.slice(1), 'a', now).ok, true);
 });
 
+test('fair share: spacing stays 3 minutes while the day budget covers everyone, and stretches evenly when it cannot', () => {
+    const now = 10_000_000_000;
+    const H = 3600_000;
+    assert.equal(xf.fairSpacingMs([], 'a', now), LIMITS.perAccountMs, 'one account: 540/day allows every 2.7 min, so the 3-min floor holds');
+    // n calls spread over the last 2 hours (the rate window): n x 12 per day
+    const busy = (h, n) => Array.from({ length: n }, (_, i) => ({ handle: h, at: now - 2 * H + 1000 + i * Math.floor((2 * H - 2000) / n) }));
+    // 2 other feeds every 5 min (288/day each) + a 30-min watcher (48/day): the watcher keeps its 48, the 3 feeds split 492
+    const calls = [...busy('ace', 24), ...busy('wolf', 24), ...busy('fort', 4)];
+    const s = xf.fairSpacingMs(calls, 'crispy', now);
+    assert.equal(s, Math.ceil(24 * H / ((540 - 48) / 3)));
+    assert.ok(s > 8 * 60_000 && s < 9 * 60_000, `about 8.8 minutes, got ${s}`);
+    // a one-off lookup (1 call = 12/day) does not take a full share from the busy accounts
+    const withOneOff = [...calls, { handle: 'someone', at: now - H }];
+    assert.equal(xf.fairSpacingMs(withOneOff, 'crispy', now), Math.ceil(24 * H / ((540 - 12 - 48) / 3)));
+    // only the current rate counts: a busy morning 3 hours ago does not slow anyone now
+    assert.equal(xf.fairSpacingMs(busy('ace', 500).map(c => ({ ...c, at: c.at - 3 * H })), 'crispy', now), LIMITS.perAccountMs);
+
+    const cd = xf.checkBudget([...calls, { handle: 'crispy', at: now - 5 * 60_000 }], 'crispy', now);
+    assert.equal(cd.reason, ERR.COOLDOWN, '5 min is inside the stretched spacing');
+    assert.equal(cd.retryAt, now - 5 * 60_000 + s);
+});
+
+// The X feed cron: every 5 minutes the 3 feeds ask in this order (ace first, as live), the watcher every 30 minutes.
+// Every ask is recorded (as fetchViaXFallback does), served or not. Gaps are measured from `start` for the feeds.
+function simulateFeeds({ start, hours, calls = [] }) {
+    const asks = [];
+    const feeds = ['ace_squall', 'crispy18live', 'wolfzgangz'];
+    const lastOk = new Map(feeds.map(h => [h, start]));
+    let maxGap = 0; let budgetRefusals = 0; let maxDay = 0;
+    const served = new Map();
+    for (let t = start; t < start + hours * 3600_000; t += 5 * 60_000) {
+        const due = [...feeds];
+        if ((t - start) % (30 * 60_000) === 0) due.push('fortnitestatus');
+        for (const h of due) {
+            const now = t + due.indexOf(h) * 3000;   // they ask a few seconds apart, as the cron's loop does
+            asks.push({ handle: h, at: now });
+            const recent = asks.filter(a => now - a.at < LIMITS.rateWindowMs);
+            const b = xf.checkBudget(calls.filter(c => now - c.at < LIMITS.dayMs), h, now, LIMITS, 1, recent);
+            if (b.reason === ERR.BUDGET) budgetRefusals++;
+            if (!b.ok) continue;
+            calls.push({ handle: h, at: now });
+            served.set(h, (served.get(h) || 0) + 1);
+            if (h !== 'fortnitestatus') { maxGap = Math.max(maxGap, now - lastOk.get(h)); lastOk.set(h, now); }
+            maxDay = Math.max(maxDay, calls.filter(c => now - c.at < LIMITS.dayMs).length);
+        }
+    }
+    const end = start + hours * 3600_000;
+    for (const h of feeds) maxGap = Math.max(maxGap, end - lastOk.get(h));   // still unread at the end counts too
+    return { maxGap, budgetRefusals, maxDay, served };
+}
+
+test('fair share, 2026-12-11 load: FxTwitter down, 3 feeds every 5 min + a 30-min watcher -> no account unread 20 min, cap never hit', () => {
+    const r = simulateFeeds({ start: 10_000_000_000, hours: 48 });
+    assert.equal(r.budgetRefusals, 0, 'the hard caps are never what stops a fetch');
+    assert.ok(r.maxDay <= LIMITS.perDay, `at most ${LIMITS.perDay} in any day, saw ${r.maxDay}`);
+    assert.ok(r.maxGap < 20 * 60_000, `every feed account is read within FeedHealth's 20 minutes, worst gap ${r.maxGap / 60_000} min`);
+});
+
+test('fair share, live 2026-12-11 11:32: a full day window, the last 2 h all @ace_squall -> the starved accounts get the freed slots', async () => {
+    // the state the first fix was deployed into: 600 requests in the last day, the older half sparse (slots free again
+    // at yesterday's rate, ~15 an hour, measured live), the newer half dense, and the last 2 hours all @ace_squall
+    // because the cron asks for ace first and requests alone made ace look like the only busy account
+    const start = 10_000_000_000;
+    const older = Array.from({ length: 180 }, (_, i) => start - LIMITS.dayMs + 60_000 + i * 240_000);          // 12 h, 15/h
+    const newer = Array.from({ length: 420 }, (_, i) => start - 12 * 3600_000 + 60_000 + i * Math.floor((12 * 3600_000 - 120_000) / 420));
+    const calls = [...older, ...newer].map((at, i) => ({ at, handle: start - at < 2 * 3600_000 ? 'ace_squall' : ['ace_squall', 'crispy18live', 'wolfzgangz'][i % 3] }));
+    assert.equal(calls.length, LIMITS.perDay);
+    // the requests alone say crispy and wolfz are idle; their asks say they are not
+    const asks = Array.from({ length: 24 }, (_, i) => ['crispy18live', 'wolfzgangz'].map(h => ({ handle: h, at: start - 2 * 3600_000 + 60_000 + i * 300_000 }))).flat();
+    assert.equal(xf.fairSpacingMs(calls, 'ace_squall', start), LIMITS.perAccountMs, 'requests alone: ace looks like the only busy account');
+    assert.equal(xf.fairSpacingMs(calls, 'ace_squall', start, LIMITS, asks), LIMITS.dayMs / 180, 'with the asks, ace gets a third of 540: every 8 minutes');
+
+    const r = simulateFeeds({ start, hours: 12, calls });
+    // ~15 slots an hour free up, 2 go to the watcher: ~13 for 3 feeds, so on a 5-minute cron some gaps are 20 minutes.
+    // That is capacity, not unfairness; FeedHealth gives X 25 minutes so it does not call those accounts down.
+    const { DOWN_AFTER_MS } = await import('../core/feeds/feed-health.js');
+    assert.ok(r.maxGap <= 20 * 60_000, `no feed account goes over 20 minutes unread while the full window drains, worst gap ${r.maxGap / 60_000} min`);
+    assert.ok(r.maxGap < DOWN_AFTER_MS.twitter, 'and never as long as FeedHealth waits before calling an X source down');
+    assert.ok(r.maxDay <= LIMITS.perDay);
+    const n = ['ace_squall', 'crispy18live', 'wolfzgangz'].map(h => r.served.get(h) || 0);
+    assert.ok(Math.min(...n) >= 0.85 * Math.max(...n), `the three feeds are read about equally often: ${n.join(' / ')}`);
+});
+
 // ---------------------------------------------------------------- error classes
 test('X errors reduce to a class: auth, lock, rate limit, not found, upstream', () => {
     assert.equal(xf.classifyX(401), ERR.SESSION);

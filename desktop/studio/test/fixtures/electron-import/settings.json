@@ -1,0 +1,9 @@
+{
+  "server": "https://certifriedmultitool.com",
+  "device": { "id": "dev-123", "name": "Test PC", "pairedAt": "2026-11-01T00:00:00.000Z" },
+  "obs": { "enabled": true, "host": "127.0.0.1", "port": 4455, "allowRaw": false },
+  "sound": { "outputDeviceId": "9f1c2e7a5b", "outputDeviceLabel": "Speakers (Test Audio)", "masterVolume": 80, "defaultMode": "queue", "syncDashboard": true },
+  "app": { "startWithWindows": true, "startMinimised": true, "theme": "dark", "checkUpdates": true },
+  "voice": { "enabled": true, "inputDeviceId": "e68a09ef", "inputDeviceLabel": "Microphone (Test)", "obsSource": "Mic/Aux", "threshold": 0.7 },
+  "hotkeys": [{ "id": "h1", "accelerator": "F13", "action": "sound:airhorn" }]
+}

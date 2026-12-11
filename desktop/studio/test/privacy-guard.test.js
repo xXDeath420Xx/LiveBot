@@ -6,6 +6,9 @@
  */
 const test = require('node:test');
 const assert = require('node:assert/strict');
+// cleanup F1: Windows PowerShell is started by its full path inside %SystemRoot% (a fixed one off Windows)
+if (!process.env.SystemRoot) process.env.SystemRoot = 'C:\\Windows';
+const PS_EXE = require('../src/main/win-paths').powershellPath();
 const fs = require('node:fs');
 const path = require('node:path');
 const { EventEmitter } = require('node:events');
@@ -232,7 +235,7 @@ test('the words and the text read never reach a log, an activity line or the sta
 test('the long-lived reader: one PowerShell for many pictures, started again only when it died, stopped on request', async () => {
     const children = [];
     const fakeSpawn = (file, args, opts) => {
-        assert.equal(file, 'powershell.exe');
+        assert.equal(file, PS_EXE);
         assert.equal(opts.shell, false);
         assert.equal(Buffer.from(args[args.indexOf('-EncodedCommand') + 1], 'base64').toString('utf16le'), OCR_WORKER_SCRIPT);
         const c = new EventEmitter();

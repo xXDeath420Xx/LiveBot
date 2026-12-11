@@ -102,7 +102,7 @@ test('input helper: starts only while needed, answers requests, passes events, r
     const broken = createInputHelper({ helperPath: 'x.exe', exists: () => true, spawnImpl: () => { throw new Error('cannot start'); },
         setTimer: (fn, ms) => { waits.push(ms); return waits.length < 6 ? setTimeout(fn, 1) : null; }, clearTimer: clearTimeout });
     broken.acquire('midi');
-    await tick(40);
+    for (let i = 0; i < 200 && waits.length < 6; i++) await tick(10);   // chained timers: wait for them, not a fixed time (a 1 ms timer can take ~15 ms on Windows)
     assert.deepEqual(waits.slice(0, 6), [2000, 4000, 8000, 16000, 32000, 60000], 'a helper that cannot start waits longer each time, up to 60 s');
     broken.close();
     h.release('midi');

@@ -38,6 +38,25 @@ export const BREAKER_WINDOW_MS = 10 * 60_000;
 export const REVIEW_MIN = 3;
 export const DELETE_SECONDS = 3600;          // "delete the last hour" on a ban
 export const MAX_TIMEOUT_MIN = 40320;       // Discord's 28-day cap
+export const MAX_REVIEW_PINGS = 10;         // roles, and members, pinged on one review alert
+
+/**
+ * The ping line posted with a review alert, or null when nobody is to be pinged. allowedMentions names exactly the
+ * chosen roles and members, so nothing else in the card (the member it is about, @everyone in the quoted message)
+ * can ping anyone.
+ * @param {{ reviewPing?: { roles?: string[], users?: string[] } }} settings
+ * @returns {{ content: string, allowedMentions: { parse: [], roles: string[], users: string[] } } | null}
+ */
+export function reviewPingMessage(settings) {
+    const ok = (list) => [...new Set((list || []).map(String).filter(id => /^\d{15,25}$/.test(id)))].slice(0, MAX_REVIEW_PINGS);
+    const roles = ok(settings?.reviewPing?.roles);
+    const users = ok(settings?.reviewPing?.users);
+    if (!roles.length && !users.length) return null;
+    return {
+        content: [...roles.map(id => `<@&${id}>`), ...users.map(id => `<@${id}>`)].join(' '),
+        allowedMentions: { parse: [], roles, users },
+    };
+}
 
 const json = (value, fallback) => {
     try { const v = typeof value === 'string' ? JSON.parse(value) : value; return v ?? fallback; } catch { return fallback; }
@@ -57,6 +76,8 @@ export function settingsFrom(row) {
         scanImages: !!Number(r.scan_images ?? 0),
         alertChannelId: r.alert_channel_id || null,
         threatChannelId: r.threat_channel_id || null,
+        // Pinged on every review alert (a card waiting for Ban / Dismiss); migration 535, empty = nobody.
+        reviewPing: { roles: ids(r.review_ping_roles).slice(0, MAX_REVIEW_PINGS), users: ids(r.review_ping_users).slice(0, MAX_REVIEW_PINGS) },
         obf: {
             enabled: !!Number(r.obf_enabled ?? 0),
             action: pick(r.obf_action, OBF_ACTIONS, 'ban'),
@@ -101,6 +122,8 @@ const SETTING_COLUMNS = {
     ocr_rules_enabled: 'bool', ocr_timeout_minutes: 'minutes',
     esc_enabled: 'bool', esc_action: ESC_ACTIONS, esc_review_alerts: 'bool', esc_rule_ids: 'ids',
     threat_channel_id: 'channel',
+    // Who is pinged on a review alert (migration 535).
+    review_ping_roles: 'pingIds', review_ping_users: 'pingIds',
     nsfw_img_enabled: 'bool', nsfw_img_action: NSFW_IMAGE_ACTIONS, nsfw_img_timeout_minutes: 'minutes',
     nsfw_img_act_threshold: 'score', nsfw_img_review_threshold: 'score', nsfw_img_review_alerts: 'bool', nsfw_img_daily_cap: 'count',
     esc_multichannel_enabled: 'bool', esc_signature_enabled: 'bool', esc_auto_action: AUTO_ACTIONS,
@@ -130,9 +153,10 @@ export function cleanSettingsPatch(patch) {
             const min = kind === 'minutes0' ? 0 : 1;
             if (!Number.isFinite(n) || n < min || n > 40320) return { ok: false, error: `${col.replace(/_/g, ' ')} must be ${min}-40320 minutes.` };
             values[col] = n;
-        } else if (kind === 'ids') {
-            const list = (Array.isArray(v) ? v : []).map(String).filter(id => /^\d{15,25}$/.test(id));
-            values[col] = JSON.stringify([...new Set(list)].slice(0, 100));
+        } else if (kind === 'ids' || kind === 'pingIds') {
+            const list = [...new Set((Array.isArray(v) ? v : []).map(String).filter(id => /^\d{15,25}$/.test(id)))];
+            if (kind === 'pingIds' && list.length > MAX_REVIEW_PINGS) return { ok: false, error: `A review alert can ping at most ${MAX_REVIEW_PINGS} roles and ${MAX_REVIEW_PINGS} members.` };
+            values[col] = JSON.stringify(list.slice(0, 100));
         } else if (kind === 'score' || kind === 'count') {
             const n = Number(v);
             const [lo, hi] = kind === 'score' ? [NSFW_MIN, NSFW_MAX] : [NSFW_MIN_CAP, NSFW_MAX_CAP];

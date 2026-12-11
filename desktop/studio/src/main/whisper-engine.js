@@ -31,6 +31,7 @@ const os = require('node:os');
 const crypto = require('node:crypto');
 const { spawn: defaultSpawn, execFile } = require('node:child_process');
 const { FEED } = require('./site');
+const { system32Path } = require('./win-paths');
 
 // Models: ggml conversions published by the whisper.cpp project on Hugging Face (huggingface.co/ggerganov/whisper.cpp).
 const HF = 'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/';
@@ -299,7 +300,10 @@ function createWhisperEngine({ binDir, dataDir, logger = null, spawnImpl = defau
         try { pid = Number(JSON.parse(fs.readFileSync(pidFile, 'utf8')).pid) || 0; } catch { return; }
         await fsp.rm(pidFile, { force: true });
         if (!pid || pid === process.pid) return;
-        const image = await new Promise((resolve) => execFile('tasklist', ['/FI', `PID eq ${pid}`, '/FO', 'CSV', '/NH'], { windowsHide: true, timeout: 10000 },
+        // H16: tasklist.exe by its full System32 path; without a trusted %SystemRoot% the leftover is left alone
+        const tasklist = system32Path('tasklist.exe');
+        if (!tasklist) return;
+        const image = await new Promise((resolve) => execFile(tasklist, ['/FI', `PID eq ${pid}`, '/FO', 'CSV', '/NH'], { windowsHide: true, timeout: 10000 },
             (e, out) => resolve(e ? '' : (String(out).match(/^"([^"]+)","(\d+)"/m) || []).slice(1))));
         if (Array.isArray(image) && image[0]?.toLowerCase() === 'whisper-server.exe' && Number(image[1]) === pid) {
             try { process.kill(pid); log('info', 'ended a whisper-server left from before', { pid }); } catch { /* gone */ }

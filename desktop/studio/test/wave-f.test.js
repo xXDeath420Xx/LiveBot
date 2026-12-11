@@ -9,6 +9,9 @@
  */
 const test = require('node:test');
 const assert = require('node:assert/strict');
+// cleanup F1: Windows PowerShell is started by its full path inside %SystemRoot% (a fixed one off Windows)
+if (!process.env.SystemRoot) process.env.SystemRoot = 'C:\\Windows';
+const PS_EXE = require('../src/main/win-paths').powershellPath();
 const net = require('node:net');
 const http = require('node:http');
 const os = require('node:os');
@@ -241,12 +244,12 @@ test('audio meters: obs.js asks OBS for meters only while wanted (reidentify) an
 // ── Windows app control (#58) ──
 test('app control: the command builder never puts server text on a command line', () => {
     const w = buildAppCommand({ kind: 'window', program: 'Spotify.exe', action: 'focus' });
-    assert.equal(w.file, 'powershell.exe');
+    assert.equal(w.file, PS_EXE);
     assert.ok(w.args.includes('-NoProfile') && w.args.includes('-NonInteractive'));
     assert.deepEqual(w.env, { CF_APP_NAME: 'spotify.exe', CF_APP_ACTION: 'focus' });
     assert.ok(!w.args.join(' ').toLowerCase().includes('spotify'), 'the name is only in the environment');
     const c = buildAppCommand({ kind: 'window', program: 'discord.exe', action: 'close' });
-    assert.deepEqual(c, { file: 'taskkill.exe', args: ['/IM', 'discord.exe'], env: {} }, 'no /F, one argument');
+    assert.deepEqual(c, { file: require('../src/main/win-paths').system32Path('taskkill.exe'), args: ['/IM', 'discord.exe'], env: {}, close: true }, 'no /F, one argument (H16: full path)');
     const v = buildAppCommand({ kind: 'volume', program: 'spotify.exe', action: 'set', volume: '33.4' });
     assert.deepEqual(v.env, { CF_APP_NAME: 'spotify.exe', CF_APP_ACTION: 'set', CF_APP_VOLUME: '33' });
     assert.ok(!v.args.join(' ').includes('33'), 'the volume is only in the environment');
@@ -275,7 +278,7 @@ test('app control: off by default, spawn without a shell, rate limit, taskkill a
         spawned.push({ file, args, opts });
         const c = new EventEmitter(); c.stdout = new EventEmitter(); c.stderr = new EventEmitter(); c.kill = () => {};
         setImmediate(() => {
-            if (file === 'taskkill.exe') { c.stderr.emit('data', args[1] === 'gone.exe' ? 'ERROR: The process "gone.exe" not found.' : ''); c.emit('close', args[1] === 'gone.exe' ? 128 : 0); return; }
+            if (file === require('../src/main/win-paths').system32Path('taskkill.exe')) { c.stderr.emit('data', args[1] === 'gone.exe' ? 'ERROR: The process "gone.exe" not found.' : ''); c.emit('close', args[1] === 'gone.exe' ? 128 : 0); return; }
             c.stdout.emit('data', 'OK 1 50 on\n'); c.emit('close', 0);
         });
         return c;
@@ -385,7 +388,7 @@ test('printers: a network printer gets the bytes over TCP; a COM port through mo
     await assert.rejects(p.print({ printer: 'Desk', text: '  ' }), { code: 'bad_params' });
     const s = await p.send({ device: 'Sign', text: 'ON' });
     assert.equal(s.bytes, 3);
-    assert.deepEqual(modes[0], ['mode.com', 'COM3:', 'BAUD=9600', 'PARITY=N', 'DATA=8', 'STOP=1']);
+    assert.deepEqual(modes[0], [require('../src/main/win-paths').system32Path('mode.com'), 'COM3:', 'BAUD=9600', 'PARITY=N', 'DATA=8', 'STOP=1']);
     assert.equal(writes[0].data.toString('ascii'), 'ON\n');
     await assert.rejects(p.send({ device: 'Ghost', text: 'x' }), /does not exist/);
     await assert.rejects(p.print({ printer: 'Dead', text: 'x' }), { code: 'failed' });
