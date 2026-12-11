@@ -33,6 +33,9 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { FEED } = require('./site');
+const { isApp } = require('./host');
+
+const APP_UPDATE_TEXT = 'Updates come with CertiFried Studio';
 
 const NIL_UUID = '00000000-0000-0000-0000-000000000000';
 const CHECK_EVERY_MS = 2 * 60 * 60 * 1000;
@@ -86,10 +89,21 @@ function createUpdater({
     app, logger = null, isPortable = false, feedUrl = FEED, fetchImpl = globalThis.fetch, onStatus = () => {},
     loadAutoUpdater = () => require('electron-updater').autoUpdater,
     timers = { setTimeout, clearTimeout }, now = Date.now,
-    everyMs = CHECK_EVERY_MS, retryMs = RETRY_MS, firstMs = FIRST_CHECK_MS,
+    everyMs = CHECK_EVERY_MS, retryMs = RETRY_MS, firstMs = FIRST_CHECK_MS, env = process.env,
 }) {
     let current = null;
     try { current = app.getVersion(); } catch { /* tests */ }
+    // Task 2.1: inside the all-in-one app the app updates Studio. No electron-updater, no timers, no feed requests.
+    if (isApp(env)) {
+        const text = APP_UPDATE_TEXT;
+        const snap = () => ({ state: 'app', status: 'app', text, current, lastCheckAt: null, lastOkAt: null, nextCheckAt: null, failures: 0, auto: false });
+        return {
+            check() { return Promise.resolve(snap()); },
+            start() {}, stop() {}, installNow() { return false; },
+            state: () => ({ status: 'app', text }),
+            get status() { return snap(); },
+        };
+    }
     let core = { state: 'idle' };
     const meta = { lastCheckAt: null, lastOkAt: null, nextCheckAt: null, failures: 0, auto: false };
     let timer = null;
@@ -201,6 +215,7 @@ function createUpdater({
             au.quitAndInstall(false, true);
             return true;
         },
+        state: () => snapshot(),
         get status() { return snapshot(); },
     };
 }

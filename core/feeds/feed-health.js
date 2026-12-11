@@ -25,7 +25,7 @@ import logger from '../../utils/logger.js';
 
 /** How long a source may go without a good check before it counts as down (it also needs minFails in a row). */
 export const DOWN_AFTER_MS = Object.freeze({
-    twitter: 20 * 60_000,
+    twitter: 25 * 60_000,    // the X cookie fallback may read an account only every 20 min while its day budget is full (x-fallback.js)
     bluesky: 10 * 60_000,
     youtube: 60 * 60_000,
     tiktok: 90 * 60_000,

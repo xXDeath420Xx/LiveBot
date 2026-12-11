@@ -11,8 +11,8 @@
  *     close()
  *     onEvent({ type: 'process.started' | 'process.stopped', name })   the first look only records what is running
  */
-const path = require('node:path');
 const childProcess = require('node:child_process');
+const { system32Path, NO_SYSTEM_ROOT } = require('./win-paths');
 
 function validProcessName(n) {
     const s = String(n ?? '').trim().toLowerCase();
@@ -28,14 +28,16 @@ function parseTasklist(text) {
     return out;
 }
 
-function tasklist() {
+/** The running programs' names (H16: tasklist.exe by its full System32 path; rejected without a trusted %SystemRoot%). */
+function tasklist({ env = process.env, execFile = childProcess.execFile } = {}) {
     return new Promise((resolve, reject) => {
-        const exe = path.win32.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tasklist.exe');
-        childProcess.execFile(exe, ['/fo', 'csv', '/nh'], { windowsHide: true, timeout: 10000, shell: false, maxBuffer: 4 * 1024 * 1024 }, (err, stdout) => (err ? reject(err) : resolve(parseTasklist(stdout))));
+        const exe = system32Path('tasklist.exe', env);
+        if (!exe) { reject(new Error(NO_SYSTEM_ROOT)); return; }
+        execFile(exe, ['/fo', 'csv', '/nh'], { windowsHide: true, timeout: 10000, shell: false, maxBuffer: 4 * 1024 * 1024 }, (err, stdout) => (err ? reject(err) : resolve(parseTasklist(stdout))));
     });
 }
 
-function createProcessWatch({ getNames = () => [], onEvent = () => {}, list = tasklist, setTimer = setTimeout, clearTimer = clearTimeout, intervalMs = 5000, logger = null } = {}) {
+function createProcessWatch({ getNames = () => [], onEvent = () => {}, list = () => tasklist(), setTimer = setTimeout, clearTimer = clearTimeout, intervalMs = 5000, logger = null } = {}) {
     let timer = null;
     let seen = null;      // name → running, for the watched names
     let busy = false;
@@ -74,4 +76,4 @@ function createProcessWatch({ getNames = () => [], onEvent = () => {}, list = ta
     };
 }
 
-module.exports = { validProcessName, parseTasklist, createProcessWatch };
+module.exports = { validProcessName, parseTasklist, createProcessWatch, tasklist };

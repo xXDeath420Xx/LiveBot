@@ -13,7 +13,9 @@
  * hands it to this module, which writes it to the helper's stdin. Nothing is recorded or saved, and no audio leaves the
  * PC; only the matched phrase text is sent to CertiFried (as a voice.phrase event).
  *
- *   createVoice({ helperPath, spawnImpl, tmpDir, logger, getSettings, onPhrase, onLog, onStatus, isEnabled, now })
+ *   createVoice({ helperPath, spawnImpl, tmpDir, logger, getSettings, onPhrase, onLog, onStatus, isEnabled, now, env })
+ *     env: where %SystemRoot% is read; the helper runs in Windows PowerShell by its full path (win-paths.js), and when
+ *     %SystemRoot% cannot be trusted nothing starts: state error (cleanup F1)
  *     setPhrases(list)    the commands to listen for: strings, or { text, confidence, cooldownMs, automationId }
  *                         (confidence: this command's own setting instead of the global one, or null; cooldownMs: how long
  *                         after it fired before it can fire again, default 10 s). Restarts the helper when the phrases changed.
@@ -36,6 +38,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawn: defaultSpawn } = require('node:child_process');
+const { powershellPath, NO_SYSTEM_ROOT } = require('./win-paths');
 
 const RELEASE_SILENCE = Buffer.alloc(16000 * 2 / 2);   // 0.5 s
 const REPEAT_MS = 1500;               // never twice within this, whatever the cooldown
@@ -75,7 +78,7 @@ function normaliseCommand(c) {
     };
 }
 
-function createVoice({ helperPath, spawnImpl = defaultSpawn, tmpDir, logger = null, getSettings = () => ({}), onPhrase = () => {}, onLog = () => {}, onStatus = () => {}, isEnabled = () => true, now = () => Date.now() }) {
+function createVoice({ helperPath, spawnImpl = defaultSpawn, tmpDir, logger = null, getSettings = () => ({}), onPhrase = () => {}, onLog = () => {}, onStatus = () => {}, isEnabled = () => true, now = () => Date.now(), env = process.env }) {
     let phrases = [];
     let commands = new Map();   // phrase -> { text, confidence, cooldownMs, automationId }
     let requested = null;       // the catch-all the running helper was asked for
@@ -97,13 +100,15 @@ function createVoice({ helperPath, spawnImpl = defaultSpawn, tmpDir, logger = nu
 
     function launch() {
         if (!phrases.length) { set('error', ERRORS.no_phrases); return; }
+        const exe = powershellPath(env);
+        if (!exe) { set('error', NO_SYSTEM_ROOT); return; }
         const grammar = path.join(tmpDir, 'voice-phrases.json');
         fs.mkdirSync(tmpDir, { recursive: true });
         fs.writeFileSync(grammar, JSON.stringify(phrases), 'utf8');
         requested = wantCatchAll();
         catchAll = null;
         set('starting');
-        const p = spawnImpl('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', helperPath, '-GrammarFile', grammar, '-CatchAll', requested],
+        const p = spawnImpl(exe, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', helperPath, '-GrammarFile', grammar, '-CatchAll', requested],
             { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
         proc = p;
         blocked = false;

@@ -7,7 +7,8 @@
  *   sound.js          play queue + library      hotkeys.js  global hotkeys and key sending
  *   updater.js        electron-updater feed     logger.js   rotating, redacted log
  *   lights/           Phase 5: Govee LAN, Hue, LIFX, Nanoleaf, Elgato, Litra (found on the LAN / USB only after Find lights)
- *   voicemeeter.js    Phase 5: Voicemeeter Remote API (off until turned on)
+ *   voicemeeter.js    Phase 5: Voicemeeter Remote API (off until turned on; PC control's volume commands log in for
+ *                     the call even while it is off: pc-vm-master.js, cleanup L1 / R49)
  *   heart-rate.js     0.2.14: heart rate from a watch or strap over Bluetooth LE (off until a device is chosen), sent to
  *                     CertiFried at most once a second for overlays and automations
  *   bridge-server.js  Phase 5: the Stream Deck plugin's connection, 127.0.0.1 only (off until turned on)
@@ -60,7 +61,28 @@ const { sourceHandlers } = require('./obs-sources');
 const { createVoice, clampThreshold } = require('./voice');
 // 0.2.12: Silero voice activity detection + Whisper (voice-vad.js, whisper-engine.js, voice-whisper.js); voice.js (System.Speech)
 // is kept only as the last resort when Whisper cannot run on this PC.
-const { createWhisperVoice, clampMatch } = require('./voice-whisper');
+const { createWhisperVoice, clampMatch, isStreamWhole, streamFires } = require('./voice-whisper');
+// 0.2.31 (J1): a long stretch of speech is matched against the stream commands in a worker thread (all of it, not only its
+// start and end, ruling R36), so the main thread never stalls on it
+const { createStreamMatcher } = require('./stream-matcher');
+const { SERVER_OUTCOME, voiceSummary, isPcOutcome } = require('./voice-server-log');
+const { prepareWords, containsPrivate } = require('./privacy-guard');
+const { createPrivateCheck } = require('./private-cache');
+const { isLiveFrom } = require('./live-state');
+// 0.2.31: PC voice commands ("computer, minimise Chrome"): windows, volume, files and folders, Whisper engine only. Nothing about
+// them goes to CertiFried: the server log gets an empty 'noise' line (voice-server-log.js), the activity list a plain label.
+const { createWin32 } = require('./pc-win32');
+const { createPcAudio } = require('./pc-audio');
+const { createPcLists } = require('./pc-lists');
+const { createPcFiles } = require('./pc-files');
+const { createPcRun } = require('./pc-run');
+const { HOST } = require('./host');
+const { claim, isHeld, ELECTRON_MUTEX, APP_MUTEX } = require('./exclusive');
+const { createVmMaster } = require('./pc-vm-master');
+const { createPcVoice } = require('./pc-voice');
+const { parse: parsePcCommand, collisions: pcCollisions } = require('./pc-match');
+const { pcActivity, PC_LABELS } = require('./pc-labels');
+const { cleanPcPatch, newFolderPaths, pcHelpGroups } = require('./pc-settings');
 // 0.2.13: "Teach Studio how you say it" (voice-train.js) and learning from the voice log: "heard as" aliases and
 // "not a command" examples, saved on the automation through CertiFried (voice.learn) and synced back through voice.phrases.
 const { createVoiceTrainer, clampTakes } = require('./voice-train');
@@ -94,6 +116,23 @@ const isInstalled = app.isPackaged && !isPortable && fs.existsSync(path.join(pat
 const startedHidden = process.argv.includes('--hidden');
 
 // ── single instance ──────────────────────────────────────────────────────────────────────────
+// Task 2.1: the Electron Studio and the all-in-one app never run together. Claim ours first, then look for the app's
+// Local\CertiFriedStudio-App; if it is held, give ours back and leave (silently when started hidden / at login).
+if (HOST === 'electron') {
+    let mine = null;
+    try { mine = claim(ELECTRON_MUTEX); } catch { /* the mutex is a courtesy to the app: never stop Studio */ }
+    let appRunning = false;
+    try { appRunning = isHeld(APP_MUTEX); } catch { /* cannot tell: carry on */ }
+    if (appRunning) {
+        try { mine?.release(); } catch { /* ignore */ }
+        if (startedHidden) {
+            try { createLogger({ dir: path.join(app.getPath('userData'), 'logs') }).info('[host] the CertiFried Studio app is running; this Studio exits (started hidden)'); } catch { /* ignore */ }
+        } else {
+            dialog.showErrorBox('CertiFried Studio', 'The new CertiFried Studio app is running. Close it first, then open this one.');
+        }
+        app.exit(0);
+    }
+}
 if (!app.requestSingleInstanceLock()) {
     app.quit();
 } else {
@@ -150,7 +189,7 @@ function uiState() {
         s.obs = { ...s.obs, port: 4455 };
     }
     return {
-        version: app.getVersion(), isPortable, isInstalled,
+        version: app.getVersion(), isPortable, isInstalled, host: HOST,
         paired: config.hasSecret('deviceToken'), device: s.device, server: s.server, storage: storageView(),
         engine: { status: engine?.status || 'idle', label: ENGINE_STATUS[engine?.status || 'idle'] || engine?.status, features: engine?.features || [] },
         obs: { status: obs.status, label: OBS_STATUS[obs.status] || obs.status, detail: obs.detail, snapshot: obsSummary(), settings: s.obs, hasPassword: config.hasSecret('obsPassword'),
@@ -404,7 +443,7 @@ function starterStatus() {
     };
 }
 
-function setupStatus() {
+async function setupStatus() {
     const dir = obsDir();
     let config_ = null;
     let ours = 0;
@@ -415,7 +454,7 @@ function setupStatus() {
     const assets = path.join(ASSETS, 'obs-theme');
     return {
         obsDir: dir,
-        obsRunning: isObsRunning(),
+        obsRunning: await isObsRunning(),       // final fix 7: asynchronous (tasklist never blocks the main process)
         dockConfig: config_ ? config_.kind : null,
         docksInObs: ours,
         docksReady: !!dockUrls,
@@ -669,6 +708,7 @@ function onVodChange(v) {
 
 let voice = null;            // the engine in use: whisperVoice, or windowsVoice (System.Speech) as the last resort
 let whisperVoice = null;
+let streamMatcher = null;    // J1: the worker thread that matches long stretches (started on first use)
 let windowsVoice = null;
 let voiceFallback = null;    // { reason, at } while Windows speech recognition stands in because Whisper could not start
 let lastVoiceState = null;
@@ -678,6 +718,186 @@ let lastLevel = 0;
 let levelTimer = null;
 let ptt = null;        // { keycode } while the push-to-talk hook runs
 let trainer = null;    // 0.2.13 voice-train.js
+// 0.2.31: PC voice commands (pc-*.js), made with the Whisper engine at startup
+let pcAudio = null;    // the volume helper (one PowerShell, started on first use, stopped on quit)
+let pcLists = null;    // apps, windows, folders, monitors
+let pcFiles = null;    // select / move / copy / undo of files in the folder list
+let pcVoice = null;
+let pcAppsFailed = false;
+
+/** The short tone for a PC command (done, confirm, refused), played by the hidden audio window on the sound output device. */
+const PC_FEEDBACK = new Set(['done', 'confirm', 'refused']);
+function pcFeedback(kind) {
+    if (!PC_FEEDBACK.has(kind) || !audioWindow || audioWindow.isDestroyed()) return;
+    audioWindow.webContents.send('audio:pc-feedback', { kind, sinkId: config.get().sound.outputDeviceId || 'default' });
+}
+
+/** Refresh the folder cache, then let pc-files check those folders once in the background (E7: answered before use). */
+function refreshPcFolders() {
+    Promise.resolve(pcLists?.refreshFolders?.()).then(() => pcFiles?.warm?.()).catch(() => {});
+}
+
+/**
+ * H2: PC control can hear a command now: switched on, voice commands on and the microphone open (fix round 1), the
+ * Whisper engine, not paused for the stream.
+ */
+function pcListening() {
+    const v = config.get().voice;
+    if (!pcLists || !pcVoice || !v.pc?.enabled || !v.enabled || (micState !== 'on' && !voiceFileInput()) || voice !== whisperVoice) return false;
+    try { return !pcVoice.paused(); } catch { return false; }
+}
+
+/**
+ * Rescan the Start menu (Store apps too) for "open <app>", and the folder cache while PC control is on. Asynchronous
+ * (pc-lists F5); never rejects. The timed rescan (every 10 minutes) runs only while PC control can hear a command (R28,
+ * H2: not while it is off or paused for the stream, nor while voice commands are off); a scan the streamer caused
+ * (switching PC control on, the Voice tab's lists: R35) runs regardless.
+ */
+function refreshPcApps({ timed = false } = {}) {
+    if (!pcLists || (timed && !pcListening())) return Promise.resolve(false);
+    if (config.get().voice.pc?.enabled) refreshPcFolders();   // the folder cache too (it also refreshes itself every minute)
+    let scan;
+    try { scan = Promise.resolve(pcLists.refreshApps()); } catch (e) { scan = Promise.reject(e); }
+    return scan.then(() => { pcAppsFailed = false; return true; }, (e) => {
+        if (!pcAppsFailed) log.warn('the Start menu could not be read for PC voice commands', { error: e?.message });
+        pcAppsFailed = true;
+        return false;
+    });
+}
+
+// H15: the first scan since PC control was switched on (or since Studio started with it on). App names count once it has
+// ended: until then a PC command waits for it (at most PC_APPS_WAIT_MS; stream commands never wait for it) and the Voice tab
+// shows what it has, then is told through 'voice-pc-apps' (H10: it never waits for a scan). A failed scan counts as ended,
+// so nothing waits on it again; fix round 1: one that failed or found no apps at all is run again when asked
+// (firstPcApps()) from PC_APPS_RETRY_MS after it ended, so the Voice tab's saves are not refused until a toggle.
+const PC_APPS_WAIT_MS = 4000;
+const PC_APPS_RETRY_MS = 15000;
+const PC_APPS_RETRY_MAX_MS = 5 * 60 * 1000;   // fix round 2: 15 s, 30 s, 1 min ... at most 5 min; back to 15 s after a good scan
+let pcAppsFirst = null;
+let pcAppsReady = false;
+let pcAppsRetryAt = 0;      // the first scan ended without apps: from this time a new one may start (0 = it was fine)
+let pcAppsRetryMs = PC_APPS_RETRY_MS;
+function firstPcApps({ again = false } = {}) {
+    if (again) forgetPcApps();
+    if (pcAppsFirst && pcAppsRetryAt && Date.now() >= pcAppsRetryAt) pcAppsFirst = null;
+    if (!pcAppsFirst) {
+        pcAppsRetryAt = 0;
+        const p = refreshPcApps().then((ok) => {
+            if (pcAppsFirst !== p) return;
+            let none = true;
+            // final fix 6: the count only (stats() touches no window: lists() would load user32 and list them)
+            try { none = !(pcLists?.stats().apps > 0); } catch { none = true; }
+            if (ok && !none) { pcAppsRetryAt = 0; pcAppsRetryMs = PC_APPS_RETRY_MS; } else {
+                pcAppsRetryAt = Date.now() + pcAppsRetryMs;
+                pcAppsRetryMs = Math.min(pcAppsRetryMs * 2, PC_APPS_RETRY_MAX_MS);
+            }
+            pcAppsReady = true;
+            send('voice-pc-apps', {});
+        });
+        pcAppsFirst = p;
+    }
+    return pcAppsFirst;
+}
+function forgetPcApps() { pcAppsFirst = null; pcAppsReady = false; pcAppsRetryAt = 0; pcAppsRetryMs = PC_APPS_RETRY_MS; }
+/** The first scan when none ran yet and PC control can hear now (fix round 2: also when the microphone opens later). */
+function startPcAppsIfListening() {
+    if (!pcAppsReady && !pcAppsFirst && pcListening()) firstPcApps();
+}
+async function pcAppsWait(ms = PC_APPS_WAIT_MS) {
+    if (pcAppsReady) return;
+    let t = null;
+    await Promise.race([firstPcApps(), new Promise((res) => { t = setTimeout(res, ms); t.unref?.(); })]);
+    clearTimeout(t);
+}
+
+// H9: network folders (\\server\share) the streamer picked in the folder dialog, the only new ones voice:pc-set looks up
+const pcPickedFolders = new Set();
+const PC_PICKED_MAX = 20;
+
+/** An app as the Voice tab gets it: never offered under "Open files with": a Store app (F3), a Squirrel Update.exe app (H17). */
+const pcAppView = (a) => ({ id: a.id, name: a.name, store: a.store === true, squirrel: a.squirrel === true });
+/** The Start-menu apps for the Voice tab's checks ({ id, name, store, squirrel }), after the first scan (R35: also while PC control is off). */
+async function pcAppList() {
+    if (!pcLists) return [];
+    // final fix 6: the apps only (pc-lists apps(): no window or monitor is read, user32 is not loaded)
+    const read = () => { try { return pcLists.apps() || []; } catch (e) { log.warn('the Start menu apps could not be listed', { error: e?.message }); return []; } };
+    let apps = read();
+    if (!apps.length || !pcAppsReady || pcAppsRetryAt) {
+        await firstPcApps();
+        apps = read();
+    }
+    return apps.map(pcAppView);
+}
+
+/**
+ * H3: PC voice commands' helpers, made at startup. Any failure leaves PC control out (logged) and never stops stream
+ * voice commands: createWhisperVoice then gets pc: null. Nothing here touches the PC until a lead-word command is heard
+ * with PC control on: user32 loads on the first window call, the volume helper starts on the first volume command.
+ */
+function createPcHelpers({ automationOn }) {
+    try {
+        const pcWin32 = createWin32();
+        pcAudio = createPcAudio({ logger: log });
+        const knownFolderPath = (key) => { try { return app.getPath(key); } catch { return null; } };
+        pcLists = createPcLists({
+            win32: pcWin32,
+            readShortcut: (p) => shell.readShortcutLink(p),
+            startMenuDirs: [
+                path.join(app.getPath('appData'), 'Microsoft', 'Windows', 'Start Menu', 'Programs'),
+                path.join(process.env.ProgramData || 'C:\\ProgramData', 'Microsoft', 'Windows', 'Start Menu', 'Programs'),
+            ],
+            getSettings: () => config.get().voice,
+            knownFolders: () => [['Desktop', 'desktop'], ['Documents', 'documents'], ['Downloads', 'downloads'], ['Music', 'music'], ['Pictures', 'pictures'], ['Videos', 'videos']]
+                .map(([name, key]) => ({ name, path: knownFolderPath(key) })).filter((f) => f.path),
+            logger: log,
+        });
+        // the folders from pc-lists' cache: no window, monitor or Start-menu reading, and no disk access, per file command
+        pcFiles = createPcFiles({ getFolders: () => pcLists.folders(), logger: log });
+        // L1 (R49): "volume up / down / set / mute" drive the Voicemeeter input strip the Windows default playback device
+        // feeds when that device is a Voicemeeter virtual input and Voicemeeter runs (Voicemeeter puts the Windows volume
+        // back), else the Windows volume as before. voicemeeter is made later at startup: read when a command runs.
+        const pcMaster = createVmMaster({ audio: pcAudio, voicemeeter: () => voicemeeter, logger: log });
+        const pcRunAudio = { master: (op, v) => pcMaster.master(op, v), app: (...a) => pcAudio.app(...a), mic: (op) => pcAudio.mic(op) };
+        const pcRun = createPcRun({
+            win32: pcWin32, audio: pcRunAudio, files: pcFiles, lists: pcLists, shell,
+            onHelp: () => send('voice-pc-help', {}),
+            getOpenWith: () => config.get().voice.pc?.openWith || [],
+            logger: log,
+        });
+        pcVoice = createPcVoice({
+            getSettings: () => config.get().voice,
+            // H15: a command's app names are read once the first Start-menu scan has ended (waited for at most PC_APPS_WAIT_MS)
+            getLists: async () => { await pcAppsWait(); return pcLists.lists(); },
+            parse: parsePcCommand,
+            run: (intent, opts) => pcRun.run(intent, opts),
+            // the tie rule: a whole stream phrase after the lead word is the stream command's, not the PC's
+            // (E2) only a stream command that would fire: its automation on, not cooling down
+            // R43 (cleanup K1): pc-voice asks with { minScore } when the words after the lead word start a PC command
+            isStreamWhole: (t, o) => isStreamWhole(t, whisperVoice.commandList(), config.get().voice, { isEnabled: automationOn, coolingDown: (c) => whisperVoice.coolingDown(c), minScore: o?.minScore }),
+            // final fix 4: stream speech said just after a PC command that waits for the first scan does not wait too
+            streamFires: (t) => streamFires(t, whisperVoice.commandList(), config.get().voice, { isEnabled: automationOn, coolingDown: (c) => whisperVoice.coolingDown(c) }),
+            // final fix 1: a command that waited (the first scan) never runs after voice, PC control or the mic went off
+            isListening: () => pcListening(),
+            // last notes (1): whether a judgement waiting for the first scan may become a held start (no wait, no disk)
+            peekLists: () => pcLists.lists(),
+            onFeedback: (kind) => pcFeedback(kind),
+            // "this window" is pinned to the window in front when the command is understood (never re-read at "confirm")
+            foreground: () => pcWin32.foreground(),
+            // Task 12b (owner, 2026-12-10): paused while OBS streams unless voice.pc.whileLive (viewers' text-to-speech)
+            isLive: () => isLive(),
+            logger: log,
+        });
+        return true;
+    } catch (e) {
+        log.error('PC voice commands could not start; stream voice commands carry on without them', { error: e?.message });
+        try { pcAudio?.stop(); } catch { /* ignore */ }
+        pcAudio = null; pcLists = null; pcFiles = null; pcVoice = null;
+        return false;
+    }
+}
+
+/** A voice log line PC control decided: its words are never taught to a command or sent to CertiFried. */
+const isPcLine = (e) => isPcOutcome(e?.outcome);
 
 function voiceView() {
     const v = config.get().voice;
@@ -688,7 +908,8 @@ function voiceView() {
         commands: commands.map((c) => ({ text: c.text, key: c.text.toLowerCase(), automationId: c.automationId || null, automationName: c.automationName || null, confidence: c.confidence ?? null, cooldownMs: c.cooldownMs ?? null,
             aliases: (c.aliases || []).map((a) => a.text).slice(0, 50), negatives: (c.negatives || []).length, trained: c.trained || null })),
         log: voiceLog.slice(0, VOICE_LOG_MAX), available: process.platform === 'win32', held: voice ? voice.held : false,
-        training: trainer ? trainer.view() : null, canLearn: !!engine?.supports('request') };
+        training: trainer ? trainer.view() : null, canLearn: !!engine?.supports('request'),
+        pcLabels: PC_LABELS };   // 0.2.31: plain words for PC lines in the voice log, from the action id (never what was heard)
 }
 
 const MIC_ERRORS = {
@@ -792,6 +1013,9 @@ function pickVoice() {
 
 let applying = Promise.resolve();
 let filePlay = null;
+/** Last notes (2): testing only: CF_STUDIO_VOICE_FILE plays a WAV file instead of the microphone (filePlay set while voice
+ * commands are on); PC control hears it as it would the microphone (pcListening). */
+function voiceFileInput() { return !!process.env.CF_STUDIO_VOICE_FILE && !!filePlay; }
 /** Voice on or off with the current settings. Calls are queued, so a burst of setting changes applies in order. */
 function applyVoice() {
     applying = applying.then(applyVoiceNow).catch((e) => log.warn('voice settings could not be applied', { error: e?.message }));
@@ -890,20 +1114,6 @@ let voiceOutbox = [];
 let voiceFlushTimer = null;
 let voiceLogServer = true;   // false after a server answered unknown_method (older than 0.2.10); tried again at reconnect
 
-// 0.2.12: 'short' (a burst the voice detector dropped) and 'wake' stay on this PC; 'nowake' is ordinary speech to the server.
-const SERVER_OUTCOME = { fired: 'fired', below: 'below', cooldown: 'cooldown', noise: 'noise', disabled: 'disabled', nowake: 'noise' };
-
-function voiceSummary(e) {
-    const v = config.get().voice;
-    const outcome = SERVER_OUTCOME[e.outcome];
-    // 0.2.13: the id (so the dashboard can teach from a line), the closest command also for "not a command", and whether an
-    // alias matched. The words go only with both "log all speech" and "show the words on the dashboard", for every outcome,
-    // so the dashboard can learn from near misses and undo a wrong run.
-    return { id: e.id || null, t: e.t, phrase: outcome === 'noise' ? null : (e.phrase || null), confidence: e.confidence ?? 0, threshold: e.threshold ?? null, outcome, automationId: e.automationId || null,
-        heard: v.logAllSpeech && v.shareSpeechText ? (e.heard || null) : null,
-        closest: e.closest || null, closestAutomationId: e.closestAutomationId || null, via: e.via || null, alias: e.via === 'alias' ? (e.alias || null) : null };
-}
-
 function onVoiceLog(entry) {
     const t = entry.t || Date.now();
     if (entry.outcome === 'short') {
@@ -923,15 +1133,18 @@ function onVoiceLog(entry) {
     voiceLog.unshift(e);
     if (voiceLog.length > VOICE_LOG_MAX) voiceLog.length = VOICE_LOG_MAX;
     send('voice-log', e);
+    // 0.2.31: a finished PC command is one line in Recent activity (its action and result code, nothing it named)
+    const line = pcActivity(e);
+    if (line) addActivity(line);
     if (!SERVER_OUTCOME[e.outcome]) return;
-    voiceOutbox.push(voiceSummary(e));
+    voiceOutbox.push(voiceSummary(e, config.get().voice));
     if (voiceOutbox.length > VOICE_LOG_MAX) voiceOutbox = voiceOutbox.slice(-VOICE_LOG_MAX);
     if (!voiceFlushTimer) voiceFlushTimer = setTimeout(() => { voiceFlushTimer = null; sendVoiceLog({}); }, 3000);
 }
 
 async function sendVoiceLog({ replace = false, clear = false }) {
     if (!engine?.supports('request') || !voiceLogServer) return;
-    const entries = replace ? voiceLog.slice().reverse().filter((e) => SERVER_OUTCOME[e.outcome]).map(voiceSummary) : voiceOutbox;
+    const entries = replace ? voiceLog.slice().reverse().filter((e) => SERVER_OUTCOME[e.outcome]).map((x) => voiceSummary(x, config.get().voice)) : voiceOutbox;
     if (!replace && !clear && !entries.length) return;
     if (!replace) voiceOutbox = [];
     try {
@@ -963,7 +1176,7 @@ async function voiceLearn(automationId, ops) {
 function voiceNegatives(cmd) {
     const out = [];
     for (const e of voiceLog) {
-        if (!e.heard || e.learned?.kind === 'alias') continue;
+        if (!e.heard || e.learned?.kind === 'alias' || isPcLine(e)) continue;
         if (e.outcome === 'noise' || e.outcome === 'nowake') out.push(e.heard);
         else if ((e.outcome === 'fired' || e.outcome === 'cooldown') && e.automationId && e.automationId !== cmd.automationId) out.push(e.heard);
     }
@@ -976,6 +1189,8 @@ async function learnFromLog({ id, action, automationId }) {
     if (!LEARN_ACTIONS.has(action)) throw new Error('Unknown action');
     const e = voiceLog.find((x) => x.id === id);
     if (!e) throw new Error('That line is no longer in the list.');
+    // 0.2.31: a PC command can name a window or a file; its words stay on this PC, so nothing is learned from it
+    if (isPcLine(e)) throw new Error('PC commands stay on this PC, so Studio does not learn from them.');
     const words = normaliseWords(e.heard || '');
     const cmdFor = (aid) => voiceCommands(config.get().voice).find((c) => c.automationId === aid) || null;
     if (action === 'undo') {
@@ -1269,7 +1484,7 @@ function trayImage(on) {
 
 // 0.2.16: "live" means OBS is streaming. Studio never restarts itself, and while live the tray will not restart it either.
 function isLive() {
-    try { const snap = obs?.snapshot?.(); return !!(snap && snap.connected && snap.streaming); } catch { return false; }
+    return isLiveFrom(() => obs?.snapshot?.());
 }
 
 // Screenshots for the guide only (unpackaged): CF_STUDIO_DEMO_UPDATE='{"state":"ready","version":"0.2.17"}'.
@@ -1655,11 +1870,11 @@ function registerIpc() {
     });
 
     // OBS setup checklist
-    handle('setup:status', async () => ({ setup: setupStatus() }));
+    handle('setup:status', async () => ({ setup: await setupStatus() }));
     handle('docks:prepare', async ({ regenerate }) => ({ urls: await prepareDocks(!!regenerate) }));
     handle('docks:add', async () => {
         const urls = await prepareDocks(false);
-        const r = addDocks({ dir: obsDir(), docks: DOCKS.map((d) => ({ title: d.title, url: urls[d.key] })), running: isObsRunning() });
+        const r = addDocks({ dir: obsDir(), docks: DOCKS.map((d) => ({ title: d.title, url: urls[d.key] })), running: await isObsRunning() });
         log.info('docks added to OBS', { kind: r.kind, added: r.added, kept: r.kept, replaced: r.replaced });
         addActivity({ kind: 'info', title: `Added ${r.added} CertiFried docks to OBS`, detail: `Backup saved as ${path.basename(r.backup)}`, ok: true });
         return { result: { added: r.added, kept: r.kept, replaced: r.replaced, kind: r.kind, backup: path.basename(r.backup) } };
@@ -1706,7 +1921,7 @@ function registerIpc() {
         const value = scene === STARTER_CREATE ? STARTER_CREATE : String(scene || '').slice(0, 256);
         if (value && value !== STARTER_CREATE && !(obs.snapshot().scenes || []).includes(value)) throw new Error('That scene is not in OBS any more. Check again.');
         config.update({ obsSetup: { starterPicks: { [slot.name]: value } } });
-        return { setup: setupStatus() };
+        return { setup: await setupStatus() };
     });
 
     // voice commands
@@ -1783,6 +1998,69 @@ function registerIpc() {
         if (!list) throw new Error('Connect Studio to CertiFried to fetch your voice commands.');
         return { phrases: list };
     });
+    // 0.2.31: "Control this PC by voice" (voice.pc). Every change is checked here before it is saved (pc-settings.js). These
+    // settings stay on this PC: folder paths and app names are not reported to CertiFried.
+    handle('voice:pc-set', async (p) => {
+        const cur = config.get().voice.pc || {};
+        const scanned = p.nicknames !== undefined || p.openWith !== undefined ? await pcAppList() : [];
+        const appIds = scanned.map((a) => a.id);
+        // F3 / H17: a file is handed only to a desktop program that takes it (not a Store app, not a Squirrel Update.exe app)
+        const openWithIds = scanned.filter((a) => !a.store && !a.squirrel).map((a) => a.id);
+        // only new or changed paths are looked up, asynchronously (an offline NAS must not stall the main process), and
+        // given up on after 5 s; a network path only when it was picked in the folder dialog (H9)
+        const picked = (f) => pcPickedFolders.has(f);
+        const found = new Set();
+        await Promise.all(newFolderPaths(p, cur, { picked }).map(async (f) => {
+            const isDir = fs.promises.stat(f).then((st) => st.isDirectory(), () => false);
+            const late = new Promise((res) => { setTimeout(() => res(false), 5000).unref?.(); });
+            if (await Promise.race([isDir, late])) found.add(f);
+        }));
+        const r = cleanPcPatch(p, { appIds, openWithIds, exists: (f) => found.has(f), current: cur, picked });
+        if (!r.ok) throw new Error(r.error);
+        config.update({ voice: { pc: r.value } });
+        // on / off as saved: a patch carries `enabled` only when it changes it (the Folders list sends { folders } alone)
+        const pcOn = config.get().voice.pc?.enabled === true;
+        // the folder list may have changed: checked again in the background (never on the next utterance), only while
+        // PC control is on (switching it on refreshes them through the first app scan)
+        if (pcOn && cur.enabled) refreshPcFolders();
+        // H15: switched on: a fresh first Start-menu scan; app names count once it has ended (never awaited here: H10)
+        if (pcOn && !cur.enabled) firstPcApps({ again: true });
+        // PC control switched off: the volume helper (a PowerShell) is stopped; it starts again on the next volume command
+        if (!pcOn && cur.enabled) {
+            forgetPcApps();
+            try { pcAudio?.stop(); } catch (e) { log.warn('the volume helper did not stop', { error: e?.message }); }
+        }
+        pushState();
+        return { pc: config.get().voice.pc };
+    });
+    handle('voice:pc-pick-folder', async () => {
+        const r = await dialog.showOpenDialog(mainWindow, { title: 'Pick a folder for PC voice commands', properties: ['openDirectory'] });
+        const picked = r.canceled ? null : (r.filePaths[0] || null);
+        if (!picked) return { name: null, path: null };
+        // H9: a network folder chosen here may be saved (and looked up) by voice:pc-set; only paths picked in this dialog
+        pcPickedFolders.delete(picked);
+        pcPickedFolders.add(picked);
+        while (pcPickedFolders.size > PC_PICKED_MAX) pcPickedFolders.delete(pcPickedFolders.values().next().value);
+        // a drive (D:\) has no base name: "D"
+        const name = (path.basename(picked) || picked.replace(/[^a-z0-9]+/gi, ' ')).replace(/\s+/g, ' ').trim().slice(0, 40);
+        return { name, path: picked };
+    });
+    handle('voice:pc-help', async () => {
+        const v = config.get().voice;
+        // H10: answered at once with what is known; the first Start-menu scan (started here if none ran: R35) tells the
+        // Voice tab through 'voice-pc-apps' when it has ended, and the tab asks again (H15: collisions with app names then)
+        if (!pcAppsReady || pcAppsRetryAt) firstPcApps();
+        let lists = null;
+        try { lists = pcLists ? pcLists.lists() : null; } catch { lists = null; }
+        const phrases = (Array.isArray(v.commands) && v.commands.length ? v.commands.map((c) => c?.text) : v.phrases || []).filter((t) => typeof t === 'string');
+        return {
+            groups: pcHelpGroups(v.pc?.leadWord),
+            collisions: lists ? pcCollisions(phrases, lists, v.pc?.leadWord).slice(0, 20) : [],
+            paused: voice === windowsVoice,
+            apps: (lists?.apps || []).map(pcAppView),
+            appsPending: !!pcLists && !pcAppsReady,
+        };
+    });
     ipcMain.on('voice:pcm', (e, buf) => {
         if (!audioWindow || e.sender !== audioWindow.webContents || !buf) return;
         const b = Buffer.from(buf);
@@ -1801,6 +2079,8 @@ function registerIpc() {
         micError = micState === 'error' ? (MIC_ERRORS[reason] || 'The microphone could not be opened.') : null;
         if (micState === 'error') log.warn(reason === 'DeviceLost' ? 'microphone lost, reopening' : 'microphone could not start', { reason });
         else if (micState === 'on' && wasLost) log.info('microphone reopened');
+        // fix round 2: the microphone opening can let PC control hear commands: the first app scan starts then, if none ran
+        if (micState === 'on') { try { startPcAppsIfListening(); } catch { /* ignore */ } }
         pushState();
     });
 
@@ -1996,7 +2276,14 @@ app.whenReady().then(() => {
     // 0.2.23: one Whisper for voice commands and live captions; neither stops it while the other still uses it.
     const sharedWhisper = shareRecogniser(whisperEngine);
     captionsRecogniser = sharedWhisper.user('captions');
+    // 0.2.31: a transcript with a private word is dropped; the prepared list is rebuilt only when the words change
+    const isPrivate = createPrivateCheck({ getWords: () => config.get().tools?.privacy?.words, prepareWords, containsPrivate });
+    // 0.2.31: PC voice commands (H3: a failure here leaves them out and never stops stream voice commands)
+    createPcHelpers({ automationOn });
+    streamMatcher = createStreamMatcher({ logger: log });
     whisperVoice = createWhisperVoice({
+        isPrivate,
+        matcher: streamMatcher,
         vad: createSileroVad({ modelPath: path.join(voiceDir, 'silero_vad.onnx') }),
         recogniser: sharedWhisper.user('voice'),
         getSettings: () => config.get().voice, logger: log,
@@ -2004,6 +2291,8 @@ app.whenReady().then(() => {
         onLog: onVoiceLog,
         isEnabled: automationOn,
         onStatus: voiceStatus,
+        pc: pcVoice,
+        pcWords: () => (pcLists ? pcLists.promptWords() : []),
     });
     whisperVoice.onEngineFailed = onWhisperFailed;
     trainer = createVoiceTrainer({
@@ -2048,7 +2337,9 @@ app.whenReady().then(() => {
         pushState();
         reportState();
     });
-    obs.on('state', () => { reportState(); pushState(); updateTray(); });
+    // B2: the stream going on or off is looked at at once, so a PC confirm asked before it cannot outlive it in silence
+    // H15: a stream that ended can let PC control hear commands again: the first app scan starts then, if it never ran
+    obs.on('state', () => { try { pcVoice?.paused?.(); startPcAppsIfListening(); } catch { /* ignore */ } reportState(); pushState(); updateTray(); });
     obs.on('obs-event', (name, data) => {
         vodSafe.onObsEvent(name, data);
         tools?.onObsEvent(name, data);
@@ -2127,6 +2418,10 @@ app.whenReady().then(() => {
     // Keep the dashboard's lists fresh: automations every 5 minutes, sounds every 15.
     setInterval(() => { refreshAutomations().catch(() => {}); refreshVoicePhrases().catch(() => {}); }, 5 * 60 * 1000).unref?.();
     setInterval(() => { if (config.get().sound.syncDashboard) syncSounds().catch(() => {}); }, 15 * 60 * 1000).unref?.();
+    // 0.2.31: the Start menu for "computer, open <app>": the first scan a few seconds after startup (never during it) when PC
+    // control can hear commands (H15: a PC command before then waits for it), then every 10 minutes while it can (H2)
+    setTimeout(() => { if (pcListening()) firstPcApps(); }, 5000).unref?.();
+    setInterval(() => { if ((!pcAppsReady || pcAppsRetryAt) && pcListening()) firstPcApps(); else refreshPcApps({ timed: true }); }, 10 * 60 * 1000).unref?.();
 }).catch((err) => {
     // Only reached when settings cannot be read or the window cannot be made at all.
     try { log?.error('the app could not start', { error: err?.message }); } catch { /* ignore */ }
@@ -2139,6 +2434,10 @@ app.on('before-quit', () => { quitting = true; });
 app.on('will-quit', () => {
     // 0.2.12: both engines; whisper-server is a child process that Windows would otherwise leave running
     try { stopPtt(); whisperVoice?.stop(); windowsVoice?.stop(); } catch { /* ignore */ }
+    // J1: the stream matcher's worker thread
+    try { streamMatcher?.stop(); } catch { /* ignore */ }
+    // 0.2.31: the PC voice commands' volume helper (a PowerShell) would otherwise outlive Studio
+    try { pcAudio?.stop(); } catch { /* ignore */ }
     try { globalShortcut.unregisterAll(); } catch { /* ignore */ }
     try { engine?.stop(); } catch { /* ignore */ }
     try { obs?.stop(); } catch { /* ignore */ }

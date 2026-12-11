@@ -147,7 +147,7 @@ test('icacls: argument array, no shell; a failure is logged and not fatal', () =
     const file = path.join(tmp(), 'k.bin');
     fs.writeFileSync(file, 'x');
     assert.equal(restrictToUser(file, { platform: 'win32', user: 'Tester', execFileSync: (cmd, args, opts) => { calls.push({ cmd, args, shell: opts?.shell }); } }), true);
-    assert.deepEqual(calls[0], { cmd: 'icacls', args: [file, '/inheritance:r', '/grant:r', 'Tester:F'], shell: undefined });
+    assert.deepEqual(calls[0], { cmd: require('../src/main/win-paths').system32Path('icacls.exe'), args: [file, '/inheritance:r', '/grant:r', 'Tester:F'], shell: undefined });
     const warnings = [];
     const ok = restrictToUser(file, { platform: 'win32', user: 'Tester', logger: { warn: (m, meta) => warnings.push([m, meta]) }, execFileSync: () => { const e = new Error('icacls exited 5'); e.code = 'EACCES'; throw e; } });
     assert.equal(ok, false);

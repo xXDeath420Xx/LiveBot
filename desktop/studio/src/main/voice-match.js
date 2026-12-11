@@ -12,6 +12,33 @@
  *                                                now"); a little lower for every extra word beyond four, so a phrase said
  *                                                on its own wins over one buried in a long sentence
  *   matchCommands(transcript, cmds)  { best: { cmd, ...scoreCommand } | null, second } over the commands (objects with .text)
+ *   matchWindows(text)               0.2.31 (ruling R36): the parts of a stretch the stream matcher looks at. Up to
+ *                                    WINDOW_WHOLE (100) characters: the whole text. Longer: its start (the first WINDOW_HEAD
+ *                                    characters, cut back to a word boundary) and its end (the last WINDOW_TAIL, cut forward
+ *                                    to a word boundary). A command is said at the start or the end of a long stretch;
+ *                                    matching all 600 characters against 123 commands took 0.35-2 s on Electron's main thread
+ *   matchStretch(transcript, cmds)   matchCommands over matchWindows(transcript): the window whose best scores highest (the
+ *                                    first, the start, on a tie); its { best, second }. J1: the main thread's match (every
+ *                                    transcript up to 100 characters; a long one only when the worker cannot answer)
+ *   matchParts(text)                 J1: the text itself, then its matchWindows() not already in the list: [text] up to 100
+ *                                    characters, else [text, head, tail]
+ *   matchFull(transcript, cmds)      J1: matchCommands over matchParts(transcript), the best as in matchStretch (the whole
+ *                                    text first on a tie). Up to 100 characters it IS matchStretch; a longer stretch is
+ *                                    matched all through (a command in its middle is found) and never scores lower than
+ *                                    matchStretch would. A command found inside a long stretch ("contains") loses up to
+ *                                    0.08 for the extra words around it (8 or more past 4 extra words), so it scores at
+ *                                    most ~0.92 there (the R36 windows, 18+ words, have the same cap): a command whose own
+ *                                    threshold is above that (a calibration raised up to CAL_MAX 0.95, or a manual one up
+ *                                    to 0.98) fires only when said on its own, never from the middle of a long stretch.
+ *                                    Costs 0.3-2 s for 600 characters and 120 commands, so it runs only in the stream
+ *                                    matcher's worker thread (voice-match-worker.js, stream-matcher.js)
+ *   wholeChecker(transcript)         J1: (text, threshold) => scoreWhole(transcript, text) >= threshold, the transcript
+ *                                    normalised once; text may also be wordsOf(text), so a phrase checked against several
+ *                                    transcripts is normalised once; a text that cannot reach the threshold (an upper
+ *                                    bound from the lengths: edit distance >= the length difference; the word score's
+ *                                    precision <= its
+ *                                    longest heard words) is not scored at all. The same answers as scoreWhole, so a long
+ *                                    transcript against 120 phrases costs well under a millisecond (it was ~20 ms)
  *   stripWake(transcript, wake)      { found, rest } whether the transcript starts with the wake phrase ("hey studio"),
  *                                    allowing one word before it, and what was said after it
  *   biasPrompt(phrases, aliases)     Whisper's initial prompt. 0.2.28: the distinct words of the phrases, then of the most
@@ -43,7 +70,10 @@
  */
 
 const FILLERS = new Set(['uh', 'um', 'umm', 'erm', 'er', 'hmm', 'mm', 'ah']);
-const MAX_LEN = 200;
+// 0.2.31 (final review I6): 600, the length voice-whisper hands on (MATCH_CHARS): a 20 s stretch is long, and a command at
+// its end must not be cut off here (it was 200). The stream matcher itself looks only at matchWindows() of a long stretch
+// (ruling R36); pc-voice and the wake phrase read its start
+const MAX_LEN = 600;
 
 function normalise(text) {
     return String(text ?? '')
@@ -214,6 +244,8 @@ const CAL_CEIL = 0.8;
 
 const textOf = (x) => (typeof x === 'string' ? x : x?.text);
 function sameText(a, b) { const x = normalise(a); return !!x && x === normalise(b); }
+/** J1: the normalised words of a text, as the matcher compares them (for wholeChecker). */
+function wordsOf(text) { return tokens(normalise(text)); }
 
 /** Whole-utterance closeness, without the "contains" window: "not a command" examples are whole things that were said. */
 function scoreWhole(transcript, text) {
@@ -239,6 +271,70 @@ function scoreCommand(transcript, cmd) {
     }
     const penalty = negScore >= NEG_MIN ? NEG_WEIGHT * Math.max(0, negScore - best.score + NEG_MARGIN) : 0;
     return { ...best, score: round(best.score - penalty), phraseScore: phrase.score, negScore: round(negScore), penalty: round(penalty) };
+}
+
+const WINDOW_WHOLE = 100;
+const WINDOW_HEAD = 100;
+const WINDOW_TAIL = 150;
+
+function matchWindows(text) {
+    const s = String(text ?? '');
+    if (s.length <= WINDOW_WHOLE) return [s];
+    let head = s.slice(0, WINDOW_HEAD);
+    if (/\S/.test(s[WINDOW_HEAD])) {
+        // the cut falls inside a word: back to the space before it (a text with no space there keeps the hard cut)
+        const at = head.search(/\s\S*$/);
+        if (at > 0) head = head.slice(0, at);
+    }
+    const from = Math.max(0, s.length - WINDOW_TAIL);
+    let tail = s.slice(from);
+    if (from > 0 && /\S/.test(s[from - 1])) {
+        // the cut falls inside a word: on to the space after it
+        const at = tail.search(/\s/);
+        if (at >= 0 && at < tail.length - 1) tail = tail.slice(at + 1);
+    }
+    const out = [];
+    for (const w of [head.trim(), tail.trim()]) if (w && !out.includes(w)) out.push(w);
+    return out.length ? out : [s];
+}
+
+function pickBest(parts, commands) {
+    let pick = null;
+    for (const w of parts) {
+        const r = matchCommands(w, commands);
+        if (!pick || (r.best && (!pick.best || r.best.score > pick.best.score))) pick = r;
+    }
+    return pick;
+}
+
+function matchStretch(transcript, commands) { return pickBest(matchWindows(transcript), commands); }
+
+function matchParts(text) {
+    const s = String(text ?? '');
+    const out = [s];
+    for (const w of matchWindows(s)) if (!out.includes(w)) out.push(w);
+    return out;
+}
+
+function matchFull(transcript, commands) { return pickBest(matchParts(transcript), commands); }
+
+function wholeChecker(transcript) {
+    const h = tokens(normalise(transcript));
+    const hJoined = h.join('').length;
+    const hSpaced = h.join(' ').length;
+    // the heard words' lengths, longest first, summed: top[k] = the k longest together
+    const top = [0];
+    for (const n of h.map((w) => w.length).sort((a, b) => b - a)) top.push(top[top.length - 1] + n);
+    const ratio = (a, b) => Math.min(a, b) / Math.max(a, b);
+    return (text, threshold) => {
+        const p = Array.isArray(text) ? text : tokens(normalise(text));
+        if (!h.length || !p.length) return 0 >= threshold;
+        // similarity(x, y) <= min / max of their lengths; F1 <= 2P / (1 + P) with P <= the |p| longest heard words / all
+        const pr = top[Math.min(p.length, h.length)] / hJoined;
+        const bound = Math.max(ratio(hJoined, p.join('').length), ratio(hSpaced, p.join(' ').length), pr > 0 ? (2 * pr) / (1 + pr) : 0);
+        if (round(bound + 1e-9) < threshold) return false;
+        return round(compare(h, p)) >= threshold;
+    };
 }
 
 function matchCommands(transcript, commands) {
@@ -290,5 +386,5 @@ function calibrate({ cmd, takes, negatives = [] }) {
     return { threshold, lowest, perTake, negMax: round(negMax), overlaps: overlaps.slice(0, 10), raised };
 }
 
-module.exports = { normalise, similarity, editDistance, scorePhrase, scoreWhole, scoreCommand, matchCommands, stripWake, biasPrompt, calibrate, sameText, WAKE_DEFAULT,
+module.exports = { normalise, similarity, editDistance, scorePhrase, scoreWhole, scoreCommand, matchCommands, matchWindows, matchStretch, matchParts, matchFull, wholeChecker, wordsOf, WINDOW_WHOLE, WINDOW_HEAD, WINDOW_TAIL, stripWake, biasPrompt, calibrate, sameText, WAKE_DEFAULT,
     NEG_MIN, NEG_MARGIN, NEG_WEIGHT, CAL_MARGIN, CAL_FLOOR, CAL_MAX, CAL_CEIL, PROMPT_MAX, promptWords };

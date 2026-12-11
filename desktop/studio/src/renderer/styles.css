@@ -163,10 +163,13 @@ details.advanced summary { cursor: pointer; color: var(--cf-text-2); font-size: 
 /* 0.2.10: voice log */
 .voice-log td { font-size: 13px; vertical-align: top; }
 .voice-log td.num { font-variant-numeric: tabular-nums; white-space: nowrap; }
-.voice-log .out-fired { color: var(--cf-success); }
-.voice-log .out-below, .voice-log .out-cooldown, .voice-log .out-disabled { color: var(--cf-warning); }
-.voice-log .out-noise, .voice-log .out-short, .voice-log .out-nowake, .voice-log .out-wake, .voice-log .quiet { color: var(--cf-text-3); }
+.voice-log .out-fired, .voice-log .out-pc-done { color: var(--cf-success); }
+.voice-log .out-below, .voice-log .out-cooldown, .voice-log .out-disabled, .voice-log .out-pc-refused, .voice-log .out-pc-confirm { color: var(--cf-warning); }
+.voice-log .out-noise, .voice-log .out-short, .voice-log .out-nowake, .voice-log .out-wake, .voice-log .out-private, .voice-log .out-pc-lead, .voice-log .out-pc-held, .voice-log .out-pc-cancelled, .voice-log .quiet { color: var(--cf-text-3); }
 #tab-voice .banner.warn p { margin: 0 0 6px; }
+/* 0.2.31: PC voice commands */
+#pc-help { margin-top: 10px; }
+#pc-folders td input { width: 100%; max-width: 220px; }
 .privacy { margin-top: 12px; border-top: 1px solid var(--cf-border); padding-top: 10px; }
 .privacy summary { cursor: pointer; color: var(--cf-text-2); font-size: 13px; }
 /* 0.2.13: teaching voice commands */

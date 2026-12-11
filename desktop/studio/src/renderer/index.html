@@ -96,7 +96,7 @@
           <p class="msg" id="obs-note"></p>
           <p class="muted" id="obs-offer" hidden>OBS asked for a password. Studio can take it from OBS's own settings on this PC.</p>
           <p class="msg" id="obs-import-status-msg" role="status"></p>
-          <div class="actions"><button class="btn" id="obs-reconnect">Reconnect</button><button class="btn primary" type="button" id="obs-import-status" hidden>Use my OBS settings</button><button class="btn ghost" data-goto="settings">OBS settings</button></div>
+          <div class="actions"><button class="btn" id="obs-reconnect">Reconnect</button><button class="btn primary" type="button" id="obs-import-status" hidden>Use my OBS settings</button><button class="btn ghost" data-goto="settings" data-host-electron>OBS settings</button></div>
         </div>
       </div>
 
@@ -655,6 +655,59 @@
           <button class="btn ghost" type="button" id="voice-train-cancel">Cancel</button>
         </div>
       </div>
+      <div class="card" id="pc-card">
+        <div class="card-head"><h2>PC voice commands</h2><span class="pill" id="pc-pill">Off</span></div>
+        <label class="check"><input type="checkbox" id="pc-enabled"> Control this PC by voice</label>
+        <label class="check"><input type="checkbox" id="pc-while-live"> Keep PC voice control on while streaming</label>
+        <p class="muted">While you stream, viewers' text-to-speech can be heard by your mic and could say a PC command. Off by default.</p>
+        <p class="muted">Say the lead word first, for example "computer, minimise Chrome".</p>
+        <p class="msg warn" id="pc-paused" role="status" hidden>PC voice control is paused while Studio uses Windows speech recognition.</p>
+        <p class="msg warn" id="pc-live-paused" role="status" hidden>PC voice control is paused while you're streaming.</p>
+        <p class="muted">Studio can open and switch apps, move and close windows, change the volume, pause or skip music, and open, move or copy files in folders you name. Closing something and moving or copying files wait for you to say "confirm" or "do it" within 6 seconds; "cancel" stops them. Nothing is ever deleted. It works only with Whisper, and needs no wake phrase. CertiFried is only told that speech was heard: never the words, window names or file names.</p>
+        <div class="actions tight"><button class="btn" type="button" id="pc-help-open">What can I say</button></div>
+        <div id="pc-help" hidden>
+          <table class="table" id="pc-help-list"><thead><tr><th>Say</th><th>What it does</th></tr></thead><tbody></tbody></table>
+          <div class="actions"><button class="btn ghost" type="button" id="pc-help-close">Close the list</button></div>
+        </div>
+        <p class="msg warn" id="pc-collisions" role="status"></p>
+        <p class="msg" id="pc-msg" role="status"></p>
+        <div id="pc-settings">
+          <div class="form-grid">
+            <label class="field"><span>Lead word</span><input id="pc-lead" maxlength="40" spellcheck="false" placeholder="computer" value="computer"></label>
+          </div>
+          <details class="privacy" id="pc-folders-fold">
+            <summary>Folders</summary>
+            <p class="muted">Folders you can name in a command, as in "computer, move the newest clip to Clips". Desktop, Documents, Downloads, Music, Pictures and Videos are always there and need no adding. The name is what you say: change it to anything easy to say.</p>
+            <table class="table" id="pc-folders"><thead><tr><th>Name you say</th><th>Folder</th><th></th></tr></thead><tbody></tbody></table>
+            <p class="empty" id="pc-folders-empty">No folders of your own yet.</p>
+            <div class="actions"><button class="btn" type="button" id="pc-folder-add">Add folder</button></div>
+            <p class="msg" id="pc-folders-msg" role="status"></p>
+          </details>
+          <details class="privacy" id="pc-nick-fold">
+            <summary>Nicknames</summary>
+            <p class="muted">Another name for an app in your Start menu, for example "browser" for Google Chrome. Then "computer, open browser" works too.</p>
+            <table class="table" id="pc-nicknames"><thead><tr><th>Nickname</th><th>App</th><th></th></tr></thead><tbody></tbody></table>
+            <p class="empty" id="pc-nicknames-empty">No nicknames yet.</p>
+            <form id="pc-nick-form" class="row-form">
+              <label class="field"><span>Nickname</span><input id="pc-nick-name" maxlength="40" spellcheck="false" placeholder="browser"></label>
+              <label class="field grow"><span>App</span><select id="pc-nick-app"></select></label>
+              <button class="btn" type="submit">Add</button>
+            </form>
+            <p class="msg" id="pc-nick-msg" role="status"></p>
+          </details>
+          <details class="privacy" id="pc-open-fold">
+            <summary>Open files with</summary>
+            <p class="muted">The programs voice may hand a file to, as in "computer, open the newest clip in VLC". No other program is used. Programs that run scripts or macros (PowerShell, Python, Office and the like) are refused even if you add them.</p>
+            <table class="table" id="pc-openwith"><thead><tr><th>Program</th><th></th></tr></thead><tbody></tbody></table>
+            <p class="empty" id="pc-openwith-empty">None yet, so "open ... in ..." is refused.</p>
+            <form id="pc-open-form" class="row-form">
+              <label class="field grow"><span>Program</span><select id="pc-open-app"></select></label>
+              <button class="btn" type="submit">Add</button>
+            </form>
+            <p class="msg" id="pc-open-msg" role="status"></p>
+          </details>
+        </div>
+      </div>
       <div class="card">
         <div class="card-head"><h2>What Studio heard</h2><div class="actions tight"><button class="btn" type="button" id="voice-log-clear">Clear</button></div></div>
         <p class="muted">Everything the voice detector picked up, newest first (the last 200): how long the speech was, what Whisper wrote down, the command it was closest to, how close, and what happened. "Ran" also says how long after you stopped speaking. Use it to see why a command did or did not run. This list is kept only while Studio is open. CertiFried gets the same list without your words: only the command it matched, how close it was and what happened.</p>
@@ -671,6 +724,13 @@
               <option value="nowake">No wake phrase</option>
               <option value="wake">Wake phrase heard</option>
               <option value="short">Ignored: not speech</option>
+              <option value="private">Not logged (private word)</option>
+              <option value="pc-done">PC command: done</option>
+              <option value="pc-refused">PC command: refused</option>
+              <option value="pc-confirm">PC command: waiting for confirm</option>
+              <option value="pc-cancelled">PC command: cancelled</option>
+              <option value="pc-lead">Listening for a PC command</option>
+              <option value="pc-held">Waiting for the rest of the command</option>
             </select>
           </label>
           <label class="field grow">Heard
@@ -708,10 +768,11 @@
         <li class="card" id="step-ws">
           <div class="card-head"><h2>1. OBS WebSocket</h2><span class="pill" id="step-ws-pill"></span></div>
           <p class="muted">Studio talks to OBS through OBS's WebSocket server.</p>
-          <div class="actions"><button class="btn" type="button" id="step-ws-import">Use my OBS settings</button><button class="btn ghost" type="button" data-goto="settings">OBS settings</button></div>
+          <p class="msg ok" data-host-app hidden>Connected to CertiFried Studio automatically</p>
+          <div class="actions" data-host-electron><button class="btn" type="button" id="step-ws-import">Use my OBS settings</button><button class="btn ghost" type="button" data-goto="settings">OBS settings</button></div>
           <p class="msg" id="step-ws-msg" role="status"></p>
         </li>
-        <li class="card" id="step-docks">
+        <li class="card" id="step-docks" data-host-electron>
           <div class="card-head"><h2>2. CertiFried docks</h2><span class="pill" id="step-docks-pill"></span></div>
           <p class="muted">Adds three docks to OBS: CertiFried Activity (live events), CertiFried Controls (run automations, counters) and CertiFried Chat (Twitch and Kick chat). Studio writes them into OBS's settings file, keeps your other docks, and first saves a backup copy of that file next to it. OBS must be closed, because it rewrites that file when it closes. Each dock address carries a key that can only show your events and chat and run your automations; you can remove it on the Devices page.</p>
           <p class="msg" id="step-docks-running" hidden>OBS is running. Close OBS, then choose Add CertiFried docks.</p>
@@ -724,7 +785,7 @@
             <table class="table" id="step-docks-table"><tbody></tbody></table>
           </details>
         </li>
-        <li class="card" id="step-theme">
+        <li class="card" id="step-theme" data-host-electron>
           <div class="card-head"><h2>3. CertiFried theme</h2><span class="pill" id="step-theme-pill"></span></div>
           <p class="muted">Copies three styles, CertiFried, CertiFried Light and CertiFried Sand, into OBS's themes folder. Studio does not switch your theme: afterwards, in OBS open Settings, Appearance, keep Theme on Yami and pick a CertiFried Style. Needs OBS 30.2 or later; restart OBS if they are not listed.</p>
           <div class="actions"><button class="btn primary" type="button" id="step-theme-install">Install the CertiFried theme</button></div>
@@ -766,6 +827,8 @@
       </div>
       <div class="card">
         <h2>OBS</h2>
+        <p class="msg ok" data-host-app hidden>Connected to CertiFried Studio automatically</p>
+        <div data-host-electron>
         <p class="muted">Use my OBS settings reads the port and password from OBS on this PC. Or in OBS open <strong>Tools → WebSocket Server Settings</strong>, turn on the server, and copy the port and password from <strong>Show Connect Info</strong>.</p>
         <div class="actions tight"><button class="btn" type="button" id="obs-import">Use my OBS settings</button></div>
         <p class="msg" id="obs-import-msg" role="status"></p>
@@ -781,6 +844,7 @@
           <p class="msg" id="obs-msg" role="status"></p>
           <div class="actions"><button class="btn primary" type="submit">Save and connect</button></div>
         </form>
+        </div>
         <label class="check"><input type="checkbox" id="obs-raw"> Allow automations' "OBS: raw request" step</label>
         <p class="muted">Off unless you need it. Requests that could show your stream key or change your OBS profile, outputs or folders are refused either way.</p>
         <p class="msg" id="obs-raw-msg" role="status"></p>

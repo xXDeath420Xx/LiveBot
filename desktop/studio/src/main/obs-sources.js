@@ -24,9 +24,10 @@
  *                       closing the window). Only those two names can ever be closed; OBS and everything else never.
  *
  * Errors are short reason codes: obs_not_connected, obs_live, bad_params, scene_not_found, name_taken, overlay_not_found,
- * obs_error, not_windows.
+ * obs_error, not_windows, failed (studio.close_apps: Windows did not say where its own programs are, H16).
  */
 const childProcess = require('node:child_process');
+const { system32Path, NO_SYSTEM_ROOT } = require('./win-paths');
 
 const BOUNDS = ['OBS_BOUNDS_NONE', 'OBS_BOUNDS_STRETCH', 'OBS_BOUNDS_SCALE_INNER', 'OBS_BOUNDS_SCALE_OUTER', 'OBS_BOUNDS_SCALE_TO_WIDTH', 'OBS_BOUNDS_SCALE_TO_HEIGHT', 'OBS_BOUNDS_MAX_ONLY'];
 const MONITOR = { none: 'OBS_MONITORING_TYPE_NONE', monitor: 'OBS_MONITORING_TYPE_MONITOR_ONLY', both: 'OBS_MONITORING_TYPE_MONITOR_AND_OUTPUT' };
@@ -224,25 +225,40 @@ async function setSceneItems(obs, params = {}) {
     return { changes: out };
 }
 
-function running(image, execFileSync) {
-    const outp = execFileSync('tasklist', ['/FI', `IMAGENAME eq ${image}`, '/FO', 'CSV', '/NH'], { encoding: 'utf8', windowsHide: true, timeout: 10000 });
-    return String(outp).toLowerCase().includes(`"${image.toLowerCase()}"`);
+/** Follow-up: a program run asynchronously (execFile, timeoutMs): its output, or a rejection (failed, timed out). */
+function runFile(execFile, file, args, timeoutMs) {
+    return new Promise((resolve, reject) => {
+        try {
+            execFile(file, args, { encoding: 'utf8', windowsHide: true, timeout: timeoutMs }, (err, out) => (err ? reject(err) : resolve(String(out ?? ''))));
+        } catch (e) { reject(e); }
+    });
 }
 
-async function closeApps(params = {}, { execFileSync = childProcess.execFileSync, platform = process.platform, wait = (ms) => new Promise((r) => setTimeout(r, ms)), settleMs = 4000 } = {}) {
+async function running(image, execFile, tasklist, timeoutMs) {
+    const outp = await runFile(execFile, tasklist, ['/FI', `IMAGENAME eq ${image}`, '/FO', 'CSV', '/NH'], timeoutMs);
+    return outp.toLowerCase().includes(`"${image.toLowerCase()}"`);
+}
+
+// Follow-up (final fix wave): tasklist / taskkill run asynchronously (execFile with a time limit), never blocking the main
+// process; a tasklist that fails or times out rejects the action as before
+async function closeApps(params = {}, { execFile = childProcess.execFile, platform = process.platform, wait = (ms) => new Promise((r) => setTimeout(r, ms)), settleMs = 4000, env = process.env, timeoutMs = 10000 } = {}) {
     if (platform !== 'win32') throw fail('not_windows', 'only on Windows');
     const apps = Array.isArray(params.apps) ? [...new Set(params.apps.map(String))] : [];
     if (!apps.length || apps.some((a) => !CLOSABLE[a])) throw fail('bad_params', 'apps must be firebot and/or streamerbot');
+    // H16: tasklist.exe and taskkill.exe by their full System32 path; nothing is started without a trusted %SystemRoot%
+    const tasklist = system32Path('tasklist.exe', env);
+    const taskkill = system32Path('taskkill.exe', env);
+    if (!tasklist || !taskkill) throw fail('failed', NO_SYSTEM_ROOT);
     const out = [];
     for (const app of apps) {
         const { image } = CLOSABLE[app];
-        const wasRunning = running(image, execFileSync);
+        const wasRunning = await running(image, execFile, tasklist, timeoutMs);
         let closed = false;
         if (wasRunning) {
             // No /F: the program is asked to close as if its window's close button was pressed, and can save its settings.
-            try { execFileSync('taskkill', ['/IM', image], { stdio: 'ignore', windowsHide: true, timeout: 10000 }); } catch { /* it may refuse or be gone */ }
+            try { await runFile(execFile, taskkill, ['/IM', image], timeoutMs); } catch { /* it may refuse or be gone */ }
             await wait(settleMs);
-            closed = !running(image, execFileSync);
+            closed = !(await running(image, execFile, tasklist, timeoutMs));
         }
         out.push({ app, image, wasRunning, closed, stillRunning: wasRunning && !closed });
     }
@@ -250,13 +266,13 @@ async function closeApps(params = {}, { execFileSync = childProcess.execFileSync
 }
 
 /** The handlers for router.js `extra` (main.js passes resolveOverlay). */
-function sourceHandlers(obs, { resolveOverlay, execFileSync, platform } = {}) {
+function sourceHandlers(obs, { resolveOverlay, execFile, platform } = {}) {
     return {
         'obs.output_status': () => outputStatus(obs),
         'obs.scene_items': (p) => sceneItems(obs, p),
         'obs.add_browser_source': (p) => addBrowserSource(obs, p, { resolveOverlay }),
         'obs.set_scene_items': (p) => setSceneItems(obs, p),
-        'studio.close_apps': (p) => closeApps(p, { ...(execFileSync ? { execFileSync } : {}), ...(platform ? { platform } : {}) }),
+        'studio.close_apps': (p) => closeApps(p, { ...(execFile ? { execFile } : {}), ...(platform ? { platform } : {}) }),
     };
 }
 

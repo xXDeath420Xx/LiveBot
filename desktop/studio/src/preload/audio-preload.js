@@ -10,6 +10,8 @@ contextBridge.exposeInMainWorld('audioBridge', {
     ended: (id) => ipcRenderer.send('audio:ended', id),
     error: (id, reason) => ipcRenderer.send('audio:error', id, reason),
     reply: (id, value) => ipcRenderer.send('audio:reply', id, value),
+    // 0.2.31: the short tone after a PC voice command ({ kind: done | confirm | refused, sinkId })
+    onPcFeedback: (fn) => ipcRenderer.on('audio:pc-feedback', (_e, req) => fn(req)),
     // voice commands: microphone on/off, and audio + level out (audio never leaves the PC; main pipes it to the helper)
     onVoiceStart: (fn) => ipcRenderer.on('voice:start', (_e, req) => fn(req)),
     onVoiceStop: (fn) => ipcRenderer.on('voice:stop', () => fn()),

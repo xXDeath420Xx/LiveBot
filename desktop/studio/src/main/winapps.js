@@ -13,14 +13,17 @@
  * device, ISimpleAudioVolume per session of that program), compiled from the C# below by Add-Type on each run, so a call
  * takes about a second. No shell is used: spawn(file, args) only.
  *
- *   buildAppCommand({ kind: 'window' | 'volume', program, action, volume }) → { file, args, env } | throws bad_params
+ *   buildAppCommand({ kind: 'window' | 'volume', program, action, volume }, { env = process.env } = {}) → { file, args, env } | throws bad_params
+ *     The PowerShell is Windows PowerShell by its full path from env's %SystemRoot% (win-paths.js); when %SystemRoot%
+ *     cannot be trusted: throws failed, nothing is started (cleanup F1).
  *   parseOutput(kind, action, stdout) → result | throws not_running / failed
- *   createAppControl({ enabled, spawnImpl, logger, now })
+ *   createAppControl({ enabled, spawnImpl, logger, now, env })
  *     .run(kind, params) → { program, action, ... }   codes: off, bad_params, protected, not_running, failed, rate
  *   At most 20 runs a minute.
  */
 const { spawn } = require('node:child_process');
 const { validProcessName } = require('./processes');
+const { powershellPath, system32Path, NO_SYSTEM_ROOT } = require('./win-paths');
 
 const WINDOW_ACTIONS = Object.freeze(['focus', 'minimise', 'restore', 'close']);
 const VOLUME_ACTIONS = Object.freeze(['set', 'mute', 'unmute', 'toggle_mute', 'get']);
@@ -66,23 +69,34 @@ namespace CfAudio {
     [PreserveSig] int SetMasterVolume(float level, ref Guid ctx); [PreserveSig] int GetMasterVolume(out float level);
     [PreserveSig] int SetMute(bool mute, ref Guid ctx); [PreserveSig] int GetMute(out bool mute); }
   public static class Sessions {
+    // Every COM object made here is released before Apply returns (pc-audio.js runs this in a PowerShell that lives on).
+    static void Release(object o) { if (o != null && Marshal.IsComObject(o)) Marshal.ReleaseComObject(o); }
     public static string Apply(uint[] pids, string action, float level) {
       var want = new HashSet<uint>(pids); int hit = 0; float last = -1; bool lastMute = false; Guid none = Guid.Empty;
-      var en = (IMMDeviceEnumerator)new MMDeviceEnumeratorCo(); IMMDeviceCollection col; en.EnumAudioEndpoints(0, 1, out col);
-      int dc; col.GetCount(out dc); Guid iid = typeof(IAudioSessionManager2).GUID;
-      for (int d = 0; d < dc; d++) {
-        IMMDevice dev; col.Item(d, out dev); object o; if (dev.Activate(ref iid, 23, IntPtr.Zero, out o) != 0) continue;
-        IAudioSessionEnumerator se; ((IAudioSessionManager2)o).GetSessionEnumerator(out se); int sc; se.GetCount(out sc);
-        for (int i = 0; i < sc; i++) {
-          IAudioSessionControl2 s; se.GetSession(i, out s); uint pid; s.GetProcessId(out pid); if (!want.Contains(pid)) continue;
-          var v = (ISimpleAudioVolume)s; hit++;
-          if (action == "set") v.SetMasterVolume(level, ref none);
-          else if (action == "mute") v.SetMute(true, ref none);
-          else if (action == "unmute") v.SetMute(false, ref none);
-          else if (action == "toggle_mute") { bool m; v.GetMute(out m); v.SetMute(!m, ref none); }
-          v.GetMasterVolume(out last); v.GetMute(out lastMute);
+      IMMDeviceEnumerator en = null; IMMDeviceCollection col = null;
+      try {
+        en = (IMMDeviceEnumerator)new MMDeviceEnumeratorCo(); en.EnumAudioEndpoints(0, 1, out col);
+        int dc; col.GetCount(out dc); Guid iid = typeof(IAudioSessionManager2).GUID;
+        for (int d = 0; d < dc; d++) {
+          IMMDevice dev = null; object o = null; IAudioSessionEnumerator se = null;
+          try {
+            col.Item(d, out dev); if (dev.Activate(ref iid, 23, IntPtr.Zero, out o) != 0) continue;
+            ((IAudioSessionManager2)o).GetSessionEnumerator(out se); int sc; se.GetCount(out sc);
+            for (int i = 0; i < sc; i++) {
+              IAudioSessionControl2 s = null;
+              try {
+                se.GetSession(i, out s); uint pid; s.GetProcessId(out pid); if (!want.Contains(pid)) continue;
+                var v = (ISimpleAudioVolume)s; hit++;
+                if (action == "set") v.SetMasterVolume(level, ref none);
+                else if (action == "mute") v.SetMute(true, ref none);
+                else if (action == "unmute") v.SetMute(false, ref none);
+                else if (action == "toggle_mute") { bool m; v.GetMute(out m); v.SetMute(!m, ref none); }
+                v.GetMasterVolume(out last); v.GetMute(out lastMute);
+              } finally { Release(s); }
+            }
+          } finally { Release(se); Release(o); Release(dev); }
         }
-      }
+      } finally { Release(col); Release(en); }
       return hit == 0 ? "NO_AUDIO" : ("OK " + hit + " " + Math.Round(last * 100) + " " + (lastMute ? "muted" : "on"));
     }
   }
@@ -104,14 +118,24 @@ function cleanProgram(program, action) {
     return name;
 }
 
-function buildAppCommand({ kind, program, action, volume } = {}) {
+function buildAppCommand({ kind, program, action, volume } = {}, { env = process.env } = {}) {
+    const ps = () => {
+        const file = powershellPath(env);
+        if (!file) throw err('failed', NO_SYSTEM_ROOT);
+        return file;
+    };
     if (kind === 'window') {
         const a = WINDOW_ACTIONS.includes(action) ? action : null;
         if (!a) throw err('bad_params', 'Pick what to do with the window');
         const name = cleanProgram(program, a);
         // Closing: taskkill (no /F) asks the program to close, like clicking X; the name is one argument, no shell.
-        if (a === 'close') return { file: 'taskkill.exe', args: ['/IM', name], env: {} };
-        return { file: 'powershell.exe', args: [...PS_ARGS, WINDOW_SCRIPT], env: { CF_APP_NAME: name, CF_APP_ACTION: a } };
+        // H16: taskkill.exe by its full System32 path; close: true marks it for run()
+        if (a === 'close') {
+            const file = system32Path('taskkill.exe', env);
+            if (!file) throw err('failed', NO_SYSTEM_ROOT);
+            return { file, args: ['/IM', name], env: {}, close: true };
+        }
+        return { file: ps(), args: [...PS_ARGS, WINDOW_SCRIPT], env: { CF_APP_NAME: name, CF_APP_ACTION: a } };
     }
     if (kind === 'volume') {
         const a = VOLUME_ACTIONS.includes(action) ? action : null;
@@ -123,7 +147,7 @@ function buildAppCommand({ kind, program, action, volume } = {}) {
             if (volume === '' || volume == null || !Number.isFinite(vol) || vol < 0 || vol > 100) throw err('bad_params', 'The volume is 0 to 100');
             vol = Math.round(vol);
         }
-        return { file: 'powershell.exe', args: [...PS_ARGS, VOLUME_SCRIPT], env: { CF_APP_NAME: name, CF_APP_ACTION: a, CF_APP_VOLUME: String(vol) } };
+        return { file: ps(), args: [...PS_ARGS, VOLUME_SCRIPT], env: { CF_APP_NAME: name, CF_APP_ACTION: a, CF_APP_VOLUME: String(vol) } };
     }
     throw err('bad_params', 'unknown kind');
 }
@@ -137,7 +161,7 @@ function parseOutput(kind, action, out) {
     return kind === 'volume' ? { sessions: Number(m[1]), volume: Number(m[2]), muted: m[3] === 'muted' } : { windows: Number(m[1]) };
 }
 
-function createAppControl({ enabled = () => false, spawnImpl = spawn, logger = null, now = () => Date.now(), timeoutMs = 20000 } = {}) {
+function createAppControl({ enabled = () => false, spawnImpl = spawn, logger = null, now = () => Date.now(), timeoutMs = 20000, env = process.env } = {}) {
     let runs = [];
     function runChild(cmd) {
         return new Promise((resolve, reject) => {
@@ -155,14 +179,14 @@ function createAppControl({ enabled = () => false, spawnImpl = spawn, logger = n
     return {
         async run(kind, p = {}) {
             if (!enabled()) throw err('off', 'App control is off in Studio (Tools tab)');
-            const cmd = buildAppCommand({ kind, program: p.program, action: p.action, volume: p.volume });
+            const cmd = buildAppCommand({ kind, program: p.program, action: p.action, volume: p.volume }, { env });
             const t = now();
             runs = runs.filter((x) => t - x < 60_000);
             if (runs.length >= 20) throw err('rate', 'At most 20 app commands a minute');
             runs.push(t);
             const r = await runChild(cmd);
             const name = cmd.env.CF_APP_NAME || validProcessName(p.program);
-            if (cmd.file === 'taskkill.exe') {
+            if (cmd.close) {
                 if (r.code === 128 || /not found/i.test(r.errText)) throw err('not_running', 'That program is not running');
                 if (r.code !== 0) throw err('failed', String(r.errText || 'Windows refused').trim().slice(0, 160));
                 return { program: name, action: 'close', asked: true };
@@ -173,4 +197,4 @@ function createAppControl({ enabled = () => false, spawnImpl = spawn, logger = n
     };
 }
 
-module.exports = { WINDOW_ACTIONS, VOLUME_ACTIONS, PROTECTED, buildAppCommand, parseOutput, createAppControl, WINDOW_SCRIPT, VOLUME_SCRIPT };
+module.exports = { WINDOW_ACTIONS, VOLUME_ACTIONS, PROTECTED, NO_CLOSE, AUDIO_CS, buildAppCommand, parseOutput, createAppControl, WINDOW_SCRIPT, VOLUME_SCRIPT };

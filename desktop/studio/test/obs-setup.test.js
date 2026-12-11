@@ -56,6 +56,10 @@ test('docks: OBS running → refused and untouched; closed → backup, keep thei
     const file = path.join(dir, 'user.ini');
     fs.writeFileSync(file, USER_INI);
     assert.throws(() => addDocks({ dir, docks: DOCKS, running: true }), { code: 'obs_running' });
+    // fix round 1: Studio cannot tell whether OBS runs: nothing written, and it says so (not "Close OBS first")
+    const before = fs.readFileSync(path.join(dir, 'user.ini'), 'utf8');
+    assert.throws(() => addDocks({ dir, docks: DOCKS, running: null }), (e) => e.code === 'obs_unknown' && /could not check whether OBS is running/.test(e.message) && !/^Close OBS first/.test(e.message));
+    assert.equal(fs.readFileSync(path.join(dir, 'user.ini'), 'utf8'), before, 'nothing written');
     assert.equal(fs.readFileSync(file, 'utf8'), USER_INI, 'not touched while OBS runs');
     assert.equal(fs.readdirSync(dir).length, 1, 'no backup either');
     const r = addDocks({ dir, docks: DOCKS, running: false, now: Date.parse('2026-11-19T13:00:00Z') });
@@ -77,10 +81,24 @@ test('docks: OBS running → refused and untouched; closed → backup, keep thei
     assert.equal(planDocks([], DOCKS).added, 3);
 });
 
-test('running OBS is detected from the process list; if the list cannot be read, it counts as running', () => {
-    assert.equal(isObsRunning({ execFileSync: () => '"explorer.exe","1"\r\n"obs64.exe","4242","Console"\r\n' }), true);
-    assert.equal(isObsRunning({ execFileSync: () => '"explorer.exe","1"\r\n"obs-browser-page.exe","2"\r\n' }), false);
-    assert.equal(isObsRunning({ execFileSync: () => { throw new Error('no tasklist'); } }), true);
+test('running OBS is detected from the process list; if the list cannot be read, Studio cannot tell (null)', async () => {
+    // final fix 7: asynchronous (execFile with a callback), never execFileSync on the main process
+    const answer = (out, err = null) => (cmd, args, opts, cb) => setImmediate(() => cb(err, out, ''));
+    assert.equal(await isObsRunning({ execFile: answer('"explorer.exe","1"\r\n"obs64.exe","4242","Console"\r\n') }), true);
+    assert.equal(await isObsRunning({ execFile: answer('"explorer.exe","1"\r\n"obs-browser-page.exe","2"\r\n') }), false);
+    assert.equal(await isObsRunning({ execFile: answer('', new Error('no tasklist')) }), null, 'fix round 1: cannot tell is not "running"');
+    assert.equal(await isObsRunning({ execFile: () => { throw new Error('spawn failed'); } }), null);
+    // the time limit is handed to execFile (it kills tasklist and answers with an error: cannot tell)
+    let opts = null;
+    assert.equal(await isObsRunning({ timeoutMs: 1234, execFile: (cmd, args, o, cb) => { opts = o; setImmediate(() => cb(Object.assign(new Error('timed out'), { killed: true, signal: 'SIGTERM' }), '', '')); } }), null);
+    assert.equal(opts.timeout, 1234);
+    assert.equal(opts.windowsHide, true);
+    // nothing synchronous: the promise is pending until the process answers
+    let done = false;
+    const p = isObsRunning({ execFile: answer('"obs64.exe","1"\r\n') }).then((v) => { done = true; return v; });
+    assert.equal(done, false);
+    assert.equal(await p, true);
+    assert.doesNotMatch(fs.readFileSync(path.join(__dirname, '..', 'src', 'main', 'obs-docks.js'), 'utf8'), /execFileSync/, 'obs-docks never blocks on a process');
 });
 
 test('profile basic.ini found by its Name (folder names differ) and backed up', () => {

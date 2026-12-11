@@ -10,6 +10,15 @@
  *                                  macroButtons: bool, profiles: [file names] }
  *                              Works while turned off (logs in for the read, then out again and unloads).
  *     run(action, params)      one of VOICEMEETER_ACTIONS; resolves with the result or throws Error with .code
+ *     session(fn)              PC control (cleanup L1, R49): fn(s) runs logged in, also while turned off (like detect():
+ *                              logged out and unloaded again afterwards, so the integration keeps its off state; turning
+ *                              it off during a session logs out when the session ends; overlapping sessions and detect()
+ *                              calls share one login, ended after the last). Throws voicemeeter_not_installed (with
+ *                              loadFailed: true when the DLL is there but will not load) / voicemeeter_not_running /
+ *                              voicemeeter_error before fn runs. Never starts Voicemeeter.
+ *                              s = { type, hwStrips, strips: [as detect()], read(target) → { gain, muted },
+ *                                    run(action, params) for 'voicemeeter.gain' and 'voicemeeter.mute' only (recorded as run()) }
+ *                              s works only while fn runs. Resolves with fn's result.
  *     handlers()               { 'voicemeeter.mute': fn(params), ... } for the router's `extra`
  *     status()                 { enabled, loaded, loggedIn, dllPath }
  *     close()                  logs out and unloads
@@ -169,6 +178,7 @@ function createVoicemeeter({
     const injected = !!binding;
     let dllPath = null;
     let loggedIn = false;
+    let holds = 0;               // detect() calls and PC sessions in progress: while off, unloaded when the last one ends
     const log = (lvl, m, meta) => { try { logger?.[lvl]?.(`[voicemeeter] ${m}`, meta); } catch { /* ignore */ } };
     const note = (entry) => {
         try {
@@ -177,17 +187,26 @@ function createVoicemeeter({
         } catch { /* recording is best effort */ }
     };
 
-    async function load() {
-        if (vm) return vm;
-        if (!dllPath) dllPath = await locate();
-        if (!dllPath) throw fail('voicemeeter_not_installed', 'VoicemeeterRemote64.dll was not found');
-        try {
-            vm = loadBinding(dllPath);
-        } catch (e) {
-            log('warn', 'could not load the Remote API', { message: e?.message });
-            throw fail('voicemeeter_not_installed', 'the Voicemeeter Remote API could not be loaded');
+    // One load at a time (L1 fix 2): calls that arrive while the DLL is being found and loaded share that load, so it is
+    // never loaded twice (a second handle would leak). A DLL that is there but will not load: voicemeeter_not_installed
+    // with loadFailed = true (PC control answers failed for it; detect() still says not installed).
+    let loading = null;
+    function load() {
+        if (vm) return Promise.resolve(vm);
+        if (!loading) {
+            loading = (async () => {
+                if (!dllPath) dllPath = await locate();
+                if (!dllPath) throw fail('voicemeeter_not_installed', 'VoicemeeterRemote64.dll was not found');
+                try {
+                    vm = loadBinding(dllPath);
+                } catch (e) {
+                    log('warn', 'could not load the Remote API', { message: e?.message });
+                    throw Object.assign(fail('voicemeeter_not_installed', 'the Voicemeeter Remote API could not be loaded'), { loadFailed: true });
+                }
+                return vm;
+            })().finally(() => { loading = null; });
         }
-        return vm;
+        return loading;
     }
 
     function login() {
@@ -203,6 +222,8 @@ function createVoicemeeter({
         loggedIn = false;
         if (vm && !injected) { try { vm.unload?.(); } catch { /* ignore */ } vm = null; }
     }
+    /** Turned off and nothing in progress needs the login: log out and unload. */
+    function release() { if (!on && holds === 0) unload(); }
 
     /** Voicemeeter's layout for its running type; throws voicemeeter_not_running. */
     function layout() {
@@ -246,16 +267,17 @@ function createVoicemeeter({
         } catch { return []; }
     }
 
-    async function ready() {
-        if (!on) throw fail('voicemeeter_off', 'Voicemeeter is turned off in Studio');
+    // allowOff: PC control's session (it logged in for the call), never the router's actions
+    async function ready(allowOff = false) {
+        if (!on && !allowOff) throw fail('voicemeeter_off', 'Voicemeeter is turned off in Studio');
         await load();
         login();
         return layout();
     }
 
     // ---- actions --------------------------------------------------------------------------------------------------
-    async function mute(p) {
-        const l = await ready();
+    async function mute(p, allowOff) {
+        const l = await ready(allowOff);
         const t = parseTarget(p.target, l);
         const state = String(p.state ?? 'toggle');
         if (!['mute', 'unmute', 'toggle'].includes(state)) throw fail('bad_params', 'state is mute, unmute or toggle');
@@ -270,8 +292,8 @@ function createVoicemeeter({
         return { target: t.id, muted };
     }
 
-    async function gain(p) {
-        const l = await ready();
+    async function gain(p, allowOff) {
+        const l = await ready(allowOff);
         const t = parseTarget(p.target, l);
         const mode = String(p.mode ?? 'set');
         if (mode !== 'set' && mode !== 'adjust') throw fail('bad_params', 'mode is set or adjust');
@@ -343,18 +365,72 @@ function createVoicemeeter({
 
     const ACTIONS = { 'voicemeeter.mute': mute, 'voicemeeter.gain': gain, 'voicemeeter.profile': profile, 'voicemeeter.macro': macro };
 
-    async function run(action, params = {}) {
+    async function runAction(action, params, allowOff) {
         const fn = ACTIONS[action];
         if (!fn) throw fail('unsupported_action');
         const p = params && typeof params === 'object' ? params : {};
-        const result = await fn(p);
+        const result = await fn(p, allowOff);
         note({ action, params: p, result });
         return result;
+    }
+    const run = (action, params = {}) => runAction(action, params, false);
+
+    /** Every strip of the running layout as detect() lists it (labels read now). */
+    function stripList(l) {
+        const label = (param) => {
+            try { const r = vm.getString(`${param}.Label`); return r.rc === 0 ? String(r.value).slice(0, 100) : ''; } catch { return ''; }
+        };
+        const out = [];
+        for (let i = 0; i < l.strips; i++) {
+            const isVirtual = i >= l.hwStrips;
+            const lab = label(`Strip[${i}]`);
+            const n = isVirtual ? i - l.hwStrips + 1 : i + 1;
+            out.push({ index: i, label: lab, name: lab || (isVirtual ? `Virtual input ${n}` : `Hardware input ${n}`), isVirtual });
+        }
+        return { out, label };
+    }
+
+    const SESSION_ACTIONS = new Set(['voicemeeter.gain', 'voicemeeter.mute']);
+    async function session(fn) {
+        holds++;
+        let live = true;
+        try {
+            await load();
+            login();
+            const l = layout();
+            refresh();
+            const alive = () => { if (!live) throw fail('voicemeeter_off', 'the Voicemeeter session has ended'); };
+            const s = {
+                type: l.type,
+                hwStrips: l.hwStrips,
+                strips: stripList(l).out,
+                read(target) {
+                    alive();
+                    const t = parseTarget(target, l);
+                    refresh();
+                    const g = vm.getFloat(`${t.param}.Gain`);
+                    check(g.rc, `${t.id} gain`);
+                    const m = vm.getFloat(`${t.param}.Mute`);
+                    check(m.rc, `${t.id} mute`);
+                    return { gain: round1(g.value), muted: m.value >= 0.5 };
+                },
+                async run(action, params) {
+                    alive();
+                    if (!SESSION_ACTIONS.has(action)) throw fail('unsupported_action');
+                    return runAction(action, params, true);
+                },
+            };
+            return await fn(s);
+        } finally {
+            live = false;
+            holds--;
+            release();
+        }
     }
 
     async function detect() {
         const out = { installed: false, dllPath: null, running: false, type: null, version: null, strips: [], buses: [], macroButtons: false, profiles: listProfiles() };
-        const wasIn = loggedIn;
+        holds++;
         try {
             try { await load(); } catch (e) {
                 if (e.code === 'voicemeeter_not_installed') return out;
@@ -370,21 +446,15 @@ function createVoicemeeter({
             const v = vm.getVersion();
             out.version = v.rc === 0 ? versionString(v.value) : null;
             refresh();
-            const label = (param) => {
-                try { const r = vm.getString(`${param}.Label`); return r.rc === 0 ? String(r.value).slice(0, 100) : ''; } catch { return ''; }
-            };
-            for (let i = 0; i < l.strips; i++) {
-                const isVirtual = i >= l.hwStrips;
-                const lab = label(`Strip[${i}]`);
-                const n = isVirtual ? i - l.hwStrips + 1 : i + 1;
-                out.strips.push({ index: i, label: lab, name: lab || (isVirtual ? `Virtual input ${n}` : `Hardware input ${n}`), isVirtual });
-            }
+            const { out: strips, label } = stripList(l);
+            out.strips = strips;
             l.buses.forEach((b, i) => { const lab = label(`Bus[${i}]`); out.buses.push({ index: i, label: lab, name: lab || b }); });
             try { out.macroButtons = !!vm.hasMacro && vm.macroIsDirty() >= 0; } catch { out.macroButtons = false; }
             return out;
         } finally {
-            // Detect while turned off: leave nothing loaded or logged in.
-            if (!on && !wasIn) unload();
+            // Detect while turned off: leave nothing loaded or logged in (once no PC session needs it either).
+            holds--;
+            release();
         }
     }
 
@@ -392,7 +462,7 @@ function createVoicemeeter({
         const next = !!en;
         if (next === on) return;
         on = next;
-        if (!on) { unload(); log('info', 'turned off'); return; }
+        if (!on) { release(); log('info', 'turned off'); return; }
         log('info', 'turned on');
         load().then(() => { if (on) login(); }).catch((e) => log('info', 'not ready', { code: e.code }));
     }
@@ -401,6 +471,7 @@ function createVoicemeeter({
         configure,
         detect,
         run,
+        session,
         handlers: () => Object.fromEntries(VOICEMEETER_ACTIONS.map((a) => [a, (p) => run(a, p)])),
         status: () => ({ enabled: on, loaded: !!vm, loggedIn, dllPath: injected ? null : dllPath }),
         close: unload,

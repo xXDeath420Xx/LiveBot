@@ -194,6 +194,120 @@ test('through the router: handlers() plug into extra, errors become reason codes
     assert.deepEqual(fakeRecord.map((r) => r.call), ['setFloat']);
 });
 
+// cleanup L1 (R49): PC control's session, for the master volume through a Voicemeeter input strip.
+test('L1 session: logs in for the call while turned off, then out and unloaded again; the integration stays off', async () => {
+    let loads = 0;
+    const binding = fakeVoicemeeterBinding(null, { type: 'potato', labels: { 'Strip[5]': 'Desktop Audio' } });
+    const vm = createVoicemeeter({ locate: async () => 'C:\\VB\\VoicemeeterRemote64.dll', loadBinding: () => { loads++; return binding; }, documentsDir: docs });
+    const seen = await vm.session(async (s) => {
+        assert.equal(binding.state.loggedIn, true, 'logged in for the call');
+        assert.equal(s.type, 'potato');
+        assert.equal(s.hwStrips, 5);
+        assert.deepEqual(s.strips.map((x) => [x.index, x.isVirtual]), [[0, false], [1, false], [2, false], [3, false], [4, false], [5, true], [6, true], [7, true]]);
+        assert.equal(s.strips[5].label, 'Desktop Audio');
+        assert.deepEqual(s.read('strip:5'), { gain: 0, muted: false });
+        assert.deepEqual(await s.run('voicemeeter.gain', { target: 'strip:5', mode: 'set', gain: -20.9 }), { target: 'strip:5', gain: -20.9 });
+        assert.deepEqual(await s.run('voicemeeter.mute', { target: 'strip:5', state: 'mute' }), { target: 'strip:5', muted: true });
+        assert.deepEqual(s.read('strip:5'), { gain: -20.9, muted: true });
+        // PC control's session changes gain and mute only: never a profile or a macro button
+        assert.equal(await code(s.run('voicemeeter.profile', { profile: 'Streaming.xml' })), 'unsupported_action');
+        assert.equal(await code(s.run('voicemeeter.macro', { button: 0, state: 'press' })), 'unsupported_action');
+        return 'done';
+    });
+    assert.equal(seen, 'done');
+    assert.equal(loads, 1);
+    assert.equal(binding.state.loggedIn, false, 'logged out again');
+    assert.deepEqual(vm.status(), { enabled: false, loaded: false, loggedIn: false, dllPath: 'C:\\VB\\VoicemeeterRemote64.dll' });
+    // still off for everyone else: the router's actions keep answering voicemeeter_off
+    assert.equal(await code(vm.run('voicemeeter.mute', { target: 'strip:5', state: 'unmute' })), 'voicemeeter_off');
+    assert.equal(binding.state.params['Strip[5].Mute'], 1, 'the refused action changed nothing');
+});
+
+test('L1 session: while turned on it keeps the login; a session that throws still logs out when off', async () => {
+    const { vm, binding } = make({ type: 'banana' });
+    await vm.session(async (s) => { assert.equal(s.type, 'banana'); assert.equal(s.hwStrips, 3); });
+    assert.equal(binding.state.loggedIn, true, 'on: the integration keeps its login');
+    assert.equal(vm.status().enabled, true);
+    const off = createVoicemeeter({ binding: fakeVoicemeeterBinding(), documentsDir: docs });
+    await assert.rejects(off.session(async () => { throw Object.assign(new Error('boom'), { code: 'failed' }); }), { code: 'failed' });
+    assert.equal(off.status().loggedIn, false);
+});
+
+test('L1 session: not running and not installed answer before fn runs; Voicemeeter is never started', async () => {
+    const binding = fakeVoicemeeterBinding(null, { running: false });
+    const vm = createVoicemeeter({ binding, documentsDir: docs });
+    let ran = false;
+    assert.equal(await code(vm.session(() => { ran = true; })), 'voicemeeter_not_running');
+    assert.equal(ran, false);
+    assert.equal(binding.state.loggedIn, false, 'logged out again');
+    assert.equal(binding.state.running, false, 'not started');
+    const none = createVoicemeeter({ locate: async () => null, documentsDir: docs });
+    assert.equal(await code(none.session(() => { ran = true; })), 'voicemeeter_not_installed');
+    assert.equal(ran, false);
+});
+
+test('L1 session: turning the integration off during a session logs out when the session ends, not under it', async () => {
+    const { vm, binding } = make();
+    await vm.session(async (s) => {
+        vm.configure({ enabled: false });
+        assert.equal(binding.state.loggedIn, true, 'kept for the session in progress');
+        assert.deepEqual(await s.run('voicemeeter.mute', { target: 'strip:3', state: 'mute' }), { target: 'strip:3', muted: true });
+    });
+    assert.equal(binding.state.loggedIn, false, 'logged out once the session ended');
+    assert.equal(await code(vm.run('voicemeeter.mute', { target: 'strip:3', state: 'unmute' })), 'voicemeeter_off');
+});
+
+test('L1 fix 6: two overlapping sessions and a detect() while off: logged out and unloaded only after the last one', async () => {
+    let loads = 0;
+    const binding = fakeVoicemeeterBinding(null, { type: 'potato' });
+    const vm = createVoicemeeter({ locate: async () => 'C:\\VB\\VoicemeeterRemote64.dll', loadBinding: () => { loads++; return binding; }, documentsDir: docs });
+    const gate = () => { let open; const p = new Promise((r) => { open = r; }); return { p, open }; };
+    const ga = gate();
+    const gb = gate();
+    const started = [];
+    const a = vm.session(async (s) => { started.push('a'); await ga.p; return s.read('strip:5'); });
+    const b = vm.session(async (s) => { started.push('b'); await gb.p; return s.read('strip:6'); });
+    while (started.length < 2) await new Promise((r) => setImmediate(r));
+    const d = await vm.detect();
+    assert.equal(d.running, true);
+    assert.equal(binding.state.loggedIn, true, 'detect ended, two sessions still need the login');
+    assert.equal(vm.status().loaded, true);
+    ga.open();
+    assert.deepEqual(await a, { gain: 0, muted: false });
+    assert.equal(binding.state.loggedIn, true, 'one session still in progress');
+    assert.equal(vm.status().loaded, true);
+    gb.open();
+    assert.deepEqual(await b, { gain: 0, muted: false });
+    assert.equal(binding.state.loggedIn, false, 'logged out after the last one');
+    assert.deepEqual(vm.status(), { enabled: false, loaded: false, loggedIn: false, dllPath: 'C:\\VB\\VoicemeeterRemote64.dll' });
+    assert.equal(loads, 1, 'one DLL load for all three');
+});
+
+test('L1 fix 2: concurrent first loads load the DLL once (no second handle leaked)', async () => {
+    let loads = 0;
+    let unloads = 0;
+    const binding = fakeVoicemeeterBinding(null, { type: 'potato' });
+    binding.unload = () => { unloads++; };
+    let release;
+    const located = new Promise((r) => { release = r; });
+    const vm = createVoicemeeter({ locate: () => located, loadBinding: () => { loads++; return binding; }, documentsDir: docs });
+    const all = Promise.all([vm.session((s) => s.type), vm.session((s) => s.type), vm.detect()]);
+    release('C:\\VB\\VoicemeeterRemote64.dll');
+    const [t1, t2, d] = await all;
+    assert.deepEqual([t1, t2, d.type], ['potato', 'potato', 'potato']);
+    assert.equal(loads, 1, 'loaded once');
+    assert.equal(unloads, 1, 'unloaded once, after the last');
+    assert.equal(vm.status().loaded, false);
+});
+
+test('L1 fix 4: a DLL that is there but will not load is marked loadFailed (detect still says not installed)', async () => {
+    const vm = createVoicemeeter({ locate: async () => 'C:\\VB\\VoicemeeterRemote64.dll', loadBinding: () => { throw new Error('bad image'); }, documentsDir: docs });
+    await assert.rejects(vm.session(() => 1), (e) => e.code === 'voicemeeter_not_installed' && e.loadFailed === true);
+    const none = createVoicemeeter({ locate: async () => null, documentsDir: docs });
+    await assert.rejects(none.session(() => 1), (e) => e.code === 'voicemeeter_not_installed' && !e.loadFailed);
+    assert.equal((await vm.detect()).installed, false);
+});
+
 test('locator: UninstallString folder first, then the default folder; never a shell', async () => {
     const out = '\r\nHKEY_LOCAL_MACHINE\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\VB:Voicemeeter {17359A74-1236-5467}\r\n'
         + '    UninstallString    REG_SZ    "D:\\Audio\\VB\\Voicemeeter\\voicemeeterprosetup.exe" /u\r\n';

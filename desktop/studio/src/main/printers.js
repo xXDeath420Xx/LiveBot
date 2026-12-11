@@ -23,6 +23,7 @@
 const netMod = require('node:net');
 const fsMod = require('node:fs');
 const { spawn } = require('node:child_process');
+const { system32Path } = require('./win-paths');
 
 const KINDS = Object.freeze(['escpos_tcp', 'escpos_serial', 'serial']);
 const BAUDS = Object.freeze([1200, 2400, 4800, 9600, 19200, 38400, 57600, 115200]);
@@ -114,7 +115,7 @@ function serialBytes({ text = '', mode = 'text', ending = 'lf' } = {}) {
 
 const modeArgs = (com, baud) => [`${com}:`, `BAUD=${baud}`, 'PARITY=N', 'DATA=8', 'STOP=1'];
 
-function createPrinters({ getList = () => [], enabled = () => true, net = netMod, fsImpl = fsMod, spawnImpl = spawn, logger = null, now = () => Date.now(), timeoutMs = 8000 } = {}) {
+function createPrinters({ getList = () => [], enabled = () => true, net = netMod, fsImpl = fsMod, spawnImpl = spawn, logger = null, now = () => Date.now(), timeoutMs = 8000, env = process.env } = {}) {
     let jobs = [];
     const busy = new Map();
     const find = (nm) => (getList() || []).find((d) => d.name.toLowerCase() === String(nm ?? '').trim().toLowerCase());
@@ -131,7 +132,10 @@ function createPrinters({ getList = () => [], enabled = () => true, net = netMod
     }
     function setMode(d) {
         return new Promise((resolve) => {
-            const c = spawnImpl('mode.com', modeArgs(d.com, d.baud), { windowsHide: true, shell: false });
+            // H16: mode.com by its full System32 path; without a trusted %SystemRoot% the port keeps the speed it has
+            const mode = system32Path('mode.com', env);
+            if (!mode) { resolve(false); return; }
+            const c = spawnImpl(mode, modeArgs(d.com, d.baud), { windowsHide: true, shell: false });
             const t = setTimeout(() => { try { c.kill(); } catch { /* gone */ } resolve(false); }, 5000);
             t.unref?.();
             c.on('error', () => { clearTimeout(t); resolve(false); });

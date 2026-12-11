@@ -93,7 +93,9 @@ function createVoiceTrainer({ voice, getCommand, getNegatives = () => [], learn,
         if (x.kind === 'short') {
             // 0.2.27: the voice detector drops two different things; only one of them is "too short"
             const v = x.vad || {};
-            s.note = v.reason === 'unclear'
+            s.note = v.reason === 'private'
+                ? 'That contained one of your private words, so Studio did not keep it. Say the phrase again without it.'
+                : v.reason === 'unclear'
                 ? `Studio heard ${(Math.max(0, Number(v.speechMs) || 0) / 1000).toFixed(1)} s of sound but was only ${Math.round((Number(v.prob) || 0) * 100)}% sure it was a voice. Check Studio is listening to your microphone (Studio, Voice), then say it again at your normal volume.`
                 : 'That was too short to be speech. Say the whole phrase.';
             update();

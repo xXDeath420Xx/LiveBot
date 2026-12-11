@@ -51,7 +51,7 @@ import { classifyHost } from './link-policy.js';
 import { analyzeMessage, mightContainLink, techniqueLabel } from './obfuscated-url.js';
 import {
     settingsFrom, scoreEscalation, breakerCheck, breakerRecord, underBreaker, qrUrls, qrDecision, explainUrl,
-    validateOcrRule, matchOcrRules, threatReason, automodRuleSpec, everyoneAuthorised, cleanSettingsPatch,
+    validateOcrRule, matchOcrRules, threatReason, automodRuleSpec, everyoneAuthorised, cleanSettingsPatch, reviewPingMessage,
     OCR_ACTIONS, DELETE_SECONDS, MAX_OCR_RULES, AUTOMOD_RULE_NAME,
     BREAKER_LIMIT, BREAKER_WINDOW_MS,
 } from './message-threat-logic.js';
@@ -432,7 +432,10 @@ async function postCard(guild, settings, { source, outcome, user, member, channe
             new ButtonBuilder().setCustomId(`mthreat_undo:${detectionId}`).setLabel(label).setEmoji('↩️').setStyle(ButtonStyle.Secondary),
         ));
     }
-    const sent = await ch.send({ embeds: [embed], components, allowedMentions: { parse: [] } }).catch(() => null);
+    // A review alert (it waits for Ban / Dismiss) pings the roles and members chosen for that (migration 535); every
+    // other card, and every other mention in the card, stays silent.
+    const ping = buttons && user ? reviewPingMessage(settings) : null;
+    const sent = await ch.send({ ...(ping ? { content: ping.content } : {}), embeds: [embed], components, allowedMentions: ping?.allowedMentions ?? { parse: [] } }).catch(() => null);
     if (sent && detectionId) await rememberCard(guild.id, detectionId, sent.channelId ?? ch.id, sent.id);
     return !!sent;
 }
