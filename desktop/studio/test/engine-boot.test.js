@@ -160,8 +160,20 @@ test('engineEnv: host flags and the app config root for OBS; CF_STUDIO_USER_DATA
     assert.equal('CF_STUDIO_USER_DATA' in env, false);
     const fresh = engineEnv({ userData: 'C:\\ud' }, { APPDATA: 'C:\\R' });
     assert.equal('CF_STUDIO_USER_DATA' in fresh, false);
-    assert.equal(env.CF_STUDIO_OBS_DIR, path.join('C:\\Users\\u\\AppData\\Roaming', 'certifried-studio-app'));
-    assert.equal(env.CF_STUDIO_OBS_CONFIG, path.join('C:\\Users\\u\\AppData\\Roaming', 'certifried-studio-app', 'plugin_config', 'obs-websocket', 'config.json'));
+});
+
+test('engineEnv (R19): the OBS folder and websocket config are the app config root, the folder holding userData, also portable', () => {
+    const installed = engineEnv({ userData: 'C:\\Users\\u\\AppData\\Roaming\\certifried-studio-app\\studio' }, { APPDATA: 'C:\\Elsewhere' });
+    assert.equal(installed.CF_STUDIO_OBS_DIR, path.join('C:\\Users\\u\\AppData\\Roaming', 'certifried-studio-app'));
+    assert.equal(installed.CF_STUDIO_OBS_CONFIG, path.join('C:\\Users\\u\\AppData\\Roaming', 'certifried-studio-app', 'plugin_config', 'obs-websocket', 'config.json'));
+    // portable: <app>\config\certifried-studio-app\studio, never %APPDATA%'s installed config root
+    const portable = engineEnv({ userData: 'D:\\Portable CF\\config\\certifried-studio-app\\studio' }, { APPDATA: 'C:\\Users\\u\\AppData\\Roaming' });
+    assert.equal(portable.CF_STUDIO_OBS_DIR, path.join('D:\\Portable CF\\config', 'certifried-studio-app'));
+    assert.equal(portable.CF_STUDIO_OBS_CONFIG, path.join('D:\\Portable CF\\config', 'certifried-studio-app', 'plugin_config', 'obs-websocket', 'config.json'));
+    // an inherited value is replaced
+    const inherited = engineEnv({ userData: 'E:\\cf\\studio' }, { CF_STUDIO_OBS_DIR: 'C:\\old', CF_STUDIO_OBS_CONFIG: 'C:\\old\\config.json' });
+    assert.equal(inherited.CF_STUDIO_OBS_DIR, 'E:\\cf');
+    assert.equal(inherited.CF_STUDIO_OBS_CONFIG, path.join('E:\\cf', 'plugin_config', 'obs-websocket', 'config.json'));
 });
 
 test('writeObsSettings: port and 127.0.0.1 into settings.json, password into the obsPassword secret; an empty password is tolerated', () => {
@@ -190,7 +202,7 @@ test('writeObsSettings: port and 127.0.0.1 into settings.json, password into the
  * APPDATA and LOCALAPPDATA are temp folders; OBS points at a free port nothing listens on. An inherited
  * CF_STUDIO_USER_DATA (a decoy folder) must be ignored (R8).
  */
-async function startEngine({ beforeHandshake, userData = tmp('cfs-eng-ud-'), appData = tmp('cfs-eng-appdata-') } = {}) {
+async function startEngine({ beforeHandshake, userData = tmp('cfs-eng-ud-'), appData = tmp('cfs-eng-appdata-'), stubs = {} } = {}) {
     const decoy = tmp('cfs-eng-decoy-');
     const port = await freePort();
     const TOKEN = `tok-${'Z'.repeat(40)}`;
@@ -209,7 +221,7 @@ async function startEngine({ beforeHandshake, userData = tmp('cfs-eng-ud-'), app
     let nextId = 1;
     // a stub answer can race the test's own stdin.end() (the engine asks the bridge something while it quits): drop it
     e.send = (obj) => { if (!child.stdin.writableEnded && !child.stdin.destroyed) child.stdin.write(encodeJson(obj)); };
-    const STUBS = { 'sound.devices': [], 'mic.sources': [], 'dialog.open': { canceled: true, filePaths: [] }, 'prompt.show': { value: null }, 'shell.readShortcut': {} };
+    const STUBS = { 'sound.devices': [], 'mic.sources': [], 'dialog.open': { canceled: true, filePaths: [] }, 'prompt.show': { value: null }, 'shell.readShortcut': {}, 'docks.imported': { docks: [] }, ...stubs };
     const dec = createFrameDecoder({
         onError: (err) => e.decodeErrors.push(err.message),
         onFrame: (type, payload) => {
@@ -393,6 +405,154 @@ test('the dock page from the real engine: /auth cookie, index.html with the shim
         assert.equal(result.code, 0);
         const everything = e.stderr + JSON.stringify(e.events) + fs.readFileSync(path.join(e.userData, 'logs', 'studio.log'), 'utf8');
         assert.ok(!everything.includes(e.TOKEN), 'the token never appears in output or logs');
+    } finally {
+        if (e.child.exitCode === null) e.child.kill();
+    }
+});
+
+test('Task 2.10: picking a sound device saves its label with its id; it lasts across a restart and goes to sound.play', { timeout: 120000 }, async () => {
+    const OUT = '{0.0.0.00000000}.{5a1b-test}';
+    const devices = [{ id: 'default', label: 'Default' }, { id: OUT, label: 'Speakers (Test Audio)' }, { id: '{0.0.0.00000000}.{other}', label: 'Headphones (USB)' }];
+    const userData = tmp('cfs-eng-ud-');
+    const settingsFile = () => JSON.parse(fs.readFileSync(path.join(userData, 'settings.json'), 'utf8')).sound;
+    const soundOf = async (e) => (await e.hostRequest('test.invoke', { channel: 'state:get' })).result.state.sound.settings;
+    let e = await startEngine({ userData, stubs: { 'sound.devices': devices }, beforeHandshake: (ud) => { fs.mkdirSync(path.join(ud, 'Sounds'), { recursive: true }); fs.writeFileSync(path.join(ud, 'Sounds', 'ding.wav'), 'RIFF'); } });
+    try {
+        // the Sound tab lists the outputs, then the person picks one: its label is saved with the id
+        assert.equal((await e.hostRequest('test.invoke', { channel: 'sound:devices' })).result.devices.length, 3);
+        assert.equal((await e.hostRequest('test.invoke', { channel: 'sound:settings', payload: { outputDeviceId: OUT } })).result.ok, true);
+        let s = await soundOf(e);
+        assert.equal(s.outputDeviceId, OUT);
+        assert.equal(s.outputDeviceLabel, 'Speakers (Test Audio)');
+        assert.equal(settingsFile().outputDeviceLabel, 'Speakers (Test Audio)', 'written to settings.json');
+
+        // a sound goes to the bridge with both
+        await e.hostRequest('test.invoke', { channel: 'sound:test', payload: { name: 'ding' } });
+        const play = await e.waitFor(() => e.requests.find((r) => r.method === 'sound.play'), 5000);
+        assert.ok(play, 'sound.play sent');
+        assert.equal(play.params.sinkId, OUT);
+        assert.equal(play.params.sinkLabel, 'Speakers (Test Audio)');
+
+        // the default device has no label
+        await e.hostRequest('test.invoke', { channel: 'sound:settings', payload: { outputDeviceId: 'default' } });
+        s = await soundOf(e);
+        assert.deepEqual([s.outputDeviceId, s.outputDeviceLabel], ['default', '']);
+        // another volume change leaves the device and its label alone
+        await e.hostRequest('test.invoke', { channel: 'sound:settings', payload: { outputDeviceId: '{0.0.0.00000000}.{other}' } });
+        await e.hostRequest('test.invoke', { channel: 'sound:settings', payload: { masterVolume: 61 } });
+        s = await soundOf(e);
+        assert.deepEqual([s.outputDeviceId, s.outputDeviceLabel, s.masterVolume], ['{0.0.0.00000000}.{other}', 'Headphones (USB)', 61]);
+        e.send({ event: 'host.quit', data: {} });
+        assert.equal((await e.exitWithin(5000))?.code, 0);
+    } finally {
+        if (e.child.exitCode === null) e.child.kill();
+    }
+
+    // the next start: still there. Picking before the list was asked for this run looks the label up itself; a device
+    // that is gone (the "Saved device (not plugged in)" entry) keeps the label it had
+    e = await startEngine({ userData, stubs: { 'sound.devices': devices.slice(0, 2) } });
+    try {
+        let s = await soundOf(e);
+        assert.deepEqual([s.outputDeviceId, s.outputDeviceLabel], ['{0.0.0.00000000}.{other}', 'Headphones (USB)']);
+        await e.hostRequest('test.invoke', { channel: 'sound:settings', payload: { outputDeviceId: '{0.0.0.00000000}.{other}' } });
+        s = await soundOf(e);
+        assert.equal(s.outputDeviceLabel, 'Headphones (USB)', 'not in the list now: the saved label stays');
+        await e.hostRequest('test.invoke', { channel: 'sound:settings', payload: { outputDeviceId: OUT } });
+        s = await soundOf(e);
+        assert.equal(s.outputDeviceLabel, 'Speakers (Test Audio)', 'found by asking for the list');
+        await e.hostRequest('test.invoke', { channel: 'sound:settings', payload: { outputDeviceId: 'gone-device' } });
+        s = await soundOf(e);
+        assert.deepEqual([s.outputDeviceId, s.outputDeviceLabel], ['gone-device', ''], 'an unknown device has no label');
+        e.send({ event: 'host.quit', data: {} });
+        assert.equal((await e.exitWithin(5000))?.code, 0);
+    } finally {
+        if (e.child.exitCode === null) e.child.kill();
+    }
+
+    // a device saved before labels were kept (settings.json without one) gets its name the first time it is listed
+    const raw = JSON.parse(fs.readFileSync(path.join(userData, 'settings.json'), 'utf8'));
+    raw.sound.outputDeviceId = OUT;
+    delete raw.sound.outputDeviceLabel;
+    fs.writeFileSync(path.join(userData, 'settings.json'), JSON.stringify(raw));
+    e = await startEngine({ userData, stubs: { 'sound.devices': devices } });
+    try {
+        assert.equal((await soundOf(e)).outputDeviceLabel, '');
+        await e.hostRequest('test.invoke', { channel: 'sound:devices' });
+        assert.equal((await soundOf(e)).outputDeviceLabel, 'Speakers (Test Audio)');
+        assert.equal(settingsFile().outputDeviceLabel, 'Speakers (Test Audio)');
+        e.send({ event: 'host.quit', data: {} });
+        assert.equal((await e.exitWithin(5000))?.code, 0);
+    } finally {
+        if (e.child.exitCode === null) e.child.kill();
+    }
+});
+
+test('Task 2.7: a saved dock key reaches the app at start as docks.set {docks:[{id, title, url}]}; never logged', { timeout: 90000, skip: process.platform !== 'win32' && 'DPAPI' }, async () => {
+    const KEY = `sbk_${'D'.repeat(22)}`;
+    const urls = Object.fromEntries(['activity', 'controls', 'chat'].map((k) => [k, `https://certifriedmultitool.com/stream/bot/dock/${k}?key=${KEY}`]));
+    const e = await startEngine({
+        beforeHandshake: (userData) => {
+            const { createSafeStorage } = require('../src/engine/dpapi');
+            createConfig({ dir: userData, safeStorage: createSafeStorage() }).setSecret('dockUrls', JSON.stringify(urls));
+        },
+    });
+    try {
+        const req = await e.waitFor(() => e.requests.find((r) => r.method === 'docks.set'), 10000);
+        assert.ok(req, `docks.set sent (got ${[...new Set(e.methods)].join(', ')})`);
+        assert.deepEqual(req.params, { docks: [
+            { id: 'activity', title: 'CertiFried Activity', url: urls.activity },
+            { id: 'controls', title: 'CertiFried Controls', url: urls.controls },
+            { id: 'chat', title: 'CertiFried Chat', url: urls.chat },
+        ], notice: '' });
+        // the saved key was used as it was: Studio did not ask the server for a new one (it is not even connected)
+        const st = await e.hostRequest('test.invoke', { channel: 'state:get' });
+        assert.equal(st.result.state.docks.ready, true);
+        await new Promise((r) => setTimeout(r, 500));
+        assert.equal(e.requests.filter((r) => r.method === 'docks.set').length, 1, 'sent once; unchanged lists are not sent again');
+
+        e.send({ event: 'host.quit', data: {} });
+        assert.ok(await e.exitWithin(5000), 'exited within 5 s of host.quit');
+        const everything = e.stderr + JSON.stringify(e.events) + fs.readFileSync(path.join(e.userData, 'logs', 'studio.log'), 'utf8');
+        assert.ok(!everything.includes(KEY), 'the dock key never appears in output or logs');
+    } finally {
+        if (e.child.exitCode === null) e.child.kill();
+    }
+});
+
+test('Task 2.7 fix round 1: no key and no import: docks without addresses, no new key made; the import keeps the user.ini key', { timeout: 120000, skip: process.platform !== 'win32' && 'DPAPI' }, async () => {
+    // 1. nothing anywhere: the three docks, not set up; Studio asks nobody for a key
+    let e = await startEngine();
+    try {
+        const req = await e.waitFor(() => e.requests.find((r) => r.method === 'docks.set'), 10000);
+        assert.ok(req, `docks.set sent (got ${[...new Set(e.methods)].join(', ')})`);
+        assert.deepEqual(req.params.docks.map((d) => [d.id, d.url]), [['activity', ''], ['controls', ''], ['chat', '']]);
+        assert.ok(!e.methods.includes('docks.importDone'), 'nothing imported: nothing to take out');
+        e.send({ event: 'host.quit', data: {} });
+        await e.exitWithin(5000);
+    } finally {
+        if (e.child.exitCode === null) e.child.kill();
+    }
+
+    // 2. the app's user.ini had only two CertiFried docks: their key is kept (DPAPI), all three addresses are built
+    //    from it and sent; importDone names exactly those two entries
+    const KEY = `sbk_${require('node:crypto').randomBytes(16).toString('base64url')}`;
+    const urls = Object.fromEntries(['activity', 'controls', 'chat'].map((k) => [k, `https://certifriedmultitool.com/stream/bot/dock/${k}?key=${KEY}`]));
+    const imported = [{ id: 'chat', title: 'My chat', url: urls.chat }, { id: 'activity', title: 'My activity', url: urls.activity }];
+    e = await startEngine({ stubs: { 'docks.imported': { docks: imported } } });
+    try {
+        const req = await e.waitFor(() => e.requests.find((r) => r.method === 'docks.set'), 10000);
+        assert.ok(req);
+        assert.deepEqual(req.params.docks.map((d) => d.url), [urls.activity, urls.controls, urls.chat]);
+        const done = e.requests.find((r) => r.method === 'docks.importDone');
+        assert.ok(done);
+        assert.deepEqual(done.params, { docks: imported.map(({ title, url }) => ({ title, url })) });
+        assert.ok(e.methods.indexOf('docks.importDone') < e.methods.indexOf('docks.set'), 'kept before the first docks.set');
+        e.send({ event: 'host.quit', data: {} });
+        assert.ok(await e.exitWithin(5000));
+        const { createSafeStorage } = require('../src/engine/dpapi');
+        assert.deepEqual(JSON.parse(createConfig({ dir: e.userData, safeStorage: createSafeStorage() }).getSecret('dockUrls')), urls);
+        const everything = e.stderr + JSON.stringify(e.events) + fs.readFileSync(path.join(e.userData, 'logs', 'studio.log'), 'utf8');
+        assert.ok(!everything.includes(KEY), 'the dock key never appears in output or logs');
     } finally {
         if (e.child.exitCode === null) e.child.kill();
     }

@@ -21,6 +21,26 @@
  *   addDocks({ dir, docks, running, now }) → { file, kind, backup, added, kept }   throws obs_running, obs_unknown (running
  *                                        null: nothing is written), not_found
  *   iniGet(text, section, key) / iniSet(text, section, key, value)   line-based; everything else kept byte for byte
+ *
+ * The dock addresses themselves (main.js prepareDocks asks the server: request docks.key):
+ *   DOCKS                                [{ key: 'activity' | 'controls' | 'chat', title }]
+ *   checkDockUrls(urls, { origin, siteHost })  → { activity, controls, chat }: each an address on Studio's own server
+ *                                        (origin) or https://<siteHost>, on a dock page; throws otherwise
+ *   dockKeyOf(url)                       the dock key in a dock address (?key=sbk_…), or null
+ *   pickImportedDockKey(list, check)     Task 2.7: the app's user.ini CertiFried docks ([{id, title, url}] from the
+ *                                        bridge, in that list's order): the first usable dock address with a key
+ *                                        decides; its key and origin give all three addresses (as the server builds
+ *                                        them, core/stream-bot/dock.js dockUrls), so a partial set (only chat, say)
+ *                                        still keeps the key. → { urls, key, taken: [{title, url}] (the entries with
+ *                                        that key, which the bridge may remove), conflicts (entries with another key,
+ *                                        left alone) } or null. Never throws
+ *   savedDockUrls(config, check) / saveDockUrls(config, urls) / forgetDockUrls(config)
+ *                                        Task 2.7, the all-in-one app only: its built-in docks keep the same dock key
+ *                                        from one start to the next (a new key revokes the old one and loses the chat
+ *                                        and channel permissions the owner switched on for it on the Devices page), so
+ *                                        the addresses are kept as the secret 'dockUrls' (DPAPI, like the device
+ *                                        token). savedDockUrls checks them again (null when missing, unreadable, or
+ *                                        for another server). Electron Studio still never saves them.
  */
 const fs = require('node:fs');
 const path = require('node:path');
@@ -30,6 +50,13 @@ const { system32Path } = require('./win-paths');
 const { isApp } = require('./host');
 
 const DOCK_PATH = /\/stream\/bot\/dock\//;
+const DOCKS = Object.freeze([
+    Object.freeze({ key: 'activity', title: 'CertiFried Activity' }),
+    Object.freeze({ key: 'controls', title: 'CertiFried Controls' }),
+    Object.freeze({ key: 'chat', title: 'CertiFried Chat' }),
+]);
+const DOCK_URLS_SECRET = 'dockUrls';
+const DOCK_KEY_RE = /^sbk_[A-Za-z0-9_-]{1,64}$/;
 
 function fail(code, message) { const e = new Error(message); e.code = code; return e; }
 
@@ -206,4 +233,68 @@ function backupProfileIni({ dir, profileName, now = Date.now() }) {
     return path.basename(backup);
 }
 
-module.exports = { obsDir, locateDockConfig, readDocks, planDocks, writeDocks, isObsRunning, addDocks, iniGet, iniSet, findProfileIni, backupProfileIni, DOCK_PATH };
+function checkDockUrls(urls, { origin, siteHost }) {
+    const out = {};
+    for (const d of DOCKS) {
+        const u = new URL(String(urls?.[d.key] || ''));
+        // Only addresses on this app's own server, on a dock page, are ever written into OBS.
+        if (u.origin !== origin && !(u.protocol === 'https:' && u.hostname === siteHost)) throw new Error('CertiFried sent a dock address for another site.');
+        if (!DOCK_PATH.test(u.pathname)) throw new Error('CertiFried sent an unexpected dock address.');
+        out[d.key] = u.href;
+    }
+    return out;
+}
+
+function dockKeyOf(url) {
+    try {
+        const k = new URL(String(url)).searchParams.get('key');
+        return k && DOCK_KEY_RE.test(k) ? k : null;
+    } catch {
+        return null;
+    }
+}
+
+function pickImportedDockKey(list, check) {
+    let key = null;
+    let origin = null;
+    const taken = [];
+    let conflicts = 0;
+    for (const d of Array.isArray(list) ? list : []) {
+        if (!d || typeof d.url !== 'string') continue;
+        let u;
+        try { u = new URL(d.url); } catch { continue; }
+        if (u.origin !== check.origin && !(u.protocol === 'https:' && u.hostname === check.siteHost)) continue;
+        if (!DOCK_PATH.test(u.pathname)) continue;
+        const k = dockKeyOf(d.url);
+        if (!k) continue;
+        if (key === null) { key = k; origin = u.origin; }
+        if (k === key && u.origin === origin) taken.push({ title: typeof d.title === 'string' ? d.title : '', url: d.url });
+        else conflicts++;
+    }
+    if (!key) return null;
+    try {
+        const urls = checkDockUrls(Object.fromEntries(DOCKS.map((dd) => [dd.key, `${origin}/stream/bot/dock/${dd.key}?key=${encodeURIComponent(key)}`])), check);
+        return { urls, key, taken, conflicts };
+    } catch {
+        return null;
+    }
+}
+
+function savedDockUrls(config, check) {
+    try {
+        const text = config.getSecret(DOCK_URLS_SECRET);
+        return text ? checkDockUrls(JSON.parse(text), check) : null;
+    } catch {
+        return null;   // unreadable, or for another server: a new key is asked for
+    }
+}
+
+function saveDockUrls(config, urls) {
+    return config.setSecret(DOCK_URLS_SECRET, JSON.stringify(urls));
+}
+
+function forgetDockUrls(config) {
+    if (config.hasSecret(DOCK_URLS_SECRET)) config.setSecret(DOCK_URLS_SECRET, null);
+}
+
+module.exports = { DOCKS, checkDockUrls, dockKeyOf, pickImportedDockKey, savedDockUrls, saveDockUrls, forgetDockUrls, DOCK_URLS_SECRET, obsDir, locateDockConfig, readDocks, planDocks, writeDocks, isObsRunning, addDocks, iniGet, iniSet, findProfileIni, backupProfileIni, DOCK_PATH };

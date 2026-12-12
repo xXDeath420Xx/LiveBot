@@ -88,6 +88,29 @@ function fakeBackend() {
     return b;
 }
 
+test('Task 2.10: the saved device label goes with the device id to the player; the default device has none', async () => {
+    const backend = fakeBackend();
+    backend.auto = true;
+    const settings = { masterVolume: 100, outputDeviceId: '{0.0.0.00000000}.{abc}', outputDeviceLabel: 'Speakers (Test Audio)' };
+    const p = createSoundPlayer({ backend, getSettings: () => settings, startTimeoutMs: 200 });
+    backend.player = p;
+    await p.play({ src: 'file:///a.mp3' });
+    assert.equal(backend.played[0].sinkId, '{0.0.0.00000000}.{abc}');
+    assert.equal(backend.played[0].sinkLabel, 'Speakers (Test Audio)');
+    settings.outputDeviceId = 'default';
+    await p.play({ src: 'file:///b.mp3' });
+    assert.equal(backend.played[1].sinkId, 'default');
+    assert.equal(backend.played[1].sinkLabel, '', 'the default device is never looked up by a name');
+    delete settings.outputDeviceId;
+    delete settings.outputDeviceLabel;
+    await p.play({ src: 'file:///c.mp3' });
+    assert.deepEqual([backend.played[2].sinkId, backend.played[2].sinkLabel], ['default', '']);
+    settings.outputDeviceId = 'dev-1';
+    settings.outputDeviceLabel = 42;
+    await p.play({ src: 'file:///d.mp3' });
+    assert.equal(backend.played[3].sinkLabel, '', 'a label that is not text is not sent');
+});
+
 test('sound queue: overlap plays at once; queue waits its turn; stop-all clears; volume and device applied', async () => {
     const backend = fakeBackend();
     backend.auto = true;

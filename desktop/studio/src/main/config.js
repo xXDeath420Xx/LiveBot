@@ -37,7 +37,9 @@ const DEFAULTS = Object.freeze({
     device: { id: null, name: null, pairedAt: null },
     // 0.2.15: allowRaw lets an automation's "OBS: raw request" step through (off; some requests are never allowed, obs-actions.js).
     obs: { enabled: true, host: '127.0.0.1', port: 4455, allowRaw: false },
-    sound: { outputDeviceId: 'default', masterVolume: 100, defaultMode: 'overlap', syncDashboard: true },
+    // 0.2.32: outputDeviceLabel is the picked device's name, saved with its id; the app finds the device by it when the id is
+    // unknown (Electron's device ids are not Windows' own), and the Electron import keeps a named device.
+    sound: { outputDeviceId: 'default', outputDeviceLabel: '', masterVolume: 100, defaultMode: 'overlap', syncDashboard: true },
     hotkeys: [],
     app: { startWithWindows: false, startMinimised: true, theme: 'dark', checkUpdates: true },
     // Voice commands: microphone off until the person turns it on.
@@ -108,7 +110,8 @@ const DEFAULTS = Object.freeze({
     mcp: { enabled: false, port: 43394, tools: {} },
 });
 
-const SECRET_NAMES = new Set(['deviceToken', 'obsPassword', 'streamdeckToken', 'mcpToken']);
+// Task 2.7: dockUrls, the all-in-one app's built-in dock addresses (they hold the dock key; obs-docks.js).
+const SECRET_NAMES = new Set(['deviceToken', 'obsPassword', 'streamdeckToken', 'mcpToken', 'dockUrls']);
 // Phase 5: one secret per paired light (Hue bridge user, Nanoleaf token), named dev:<driver>:<id>.
 const DEVICE_SECRET = /^dev:[a-z0-9-]{1,20}:[A-Za-z0-9._-]{1,80}$/;
 const isSecretName = (n) => SECRET_NAMES.has(n) || DEVICE_SECRET.test(String(n));

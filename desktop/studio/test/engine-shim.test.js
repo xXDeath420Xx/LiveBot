@@ -43,7 +43,6 @@ function fakeLink(replies = {}) {
 function make(opts = {}) {
     const link = opts.link || fakeLink(opts.replies);
     const opened = [];
-    const spawned = [];
     const exits = [];
     const native = { knownFolder: (k) => ({ appData: 'C:\\Users\\u\\AppData\\Roaming', documents: 'C:\\Users\\u\\Documents', pictures: 'C:\\Users\\u\\Pictures', desktop: 'C:\\Users\\u\\Desktop' })[k] || null,
         shellOpen: async (t) => { opened.push(t); return t.includes('missing') ? { ok: false, error: 'The file or folder was not found' } : { ok: true }; } };
@@ -51,11 +50,10 @@ function make(opts = {}) {
     const shim = createElectronShim({
         link, native, safeStorage,
         handshake: { v: 1, userData: 'C:\\Temp\\ud', resourcesPath: 'C:\\App\\resources', appVersion: '33.0.3-cf.2', hostExe: 'C:\\App\\certifried-studio.exe', obs: { port: 4455, password: '' }, token: 'tok', httpPort: 0 },
-        spawnImpl: (cmd, args, o) => { spawned.push({ cmd, args, o }); return { on() {}, unref() {} }; },
         exit: (code) => exits.push(code),
         env: { SystemRoot: 'C:\\Windows' },
     });
-    return { shim, e: shim.electron, link, opened, spawned, exits };
+    return { shim, e: shim.electron, link, opened, exits };
 }
 
 // ── parity with main.js ──────────────────────────────────────────────────────────────────────
@@ -178,8 +176,25 @@ test('app: paths, version, packaged, single instance, protocol, login item', asy
     e.session.defaultSession.setPermissionRequestHandler(() => {});
     e.app.setLoginItemSettings({ openAtLogin: true, args: ['--hidden'] });
     await tick();
-    assert.deepEqual(link.requests.map((r) => r.method), ['app.setLoginItem']);
-    assert.deepEqual(link.requests[0].params, { openAtLogin: true });
+    assert.deepEqual(link.requests.map((r) => r.method), ['app.registerLinks', 'app.setLoginItem']);
+    assert.deepEqual(link.requests[1].params, { openAtLogin: true });
+});
+
+test('app.setAsDefaultProtocolClient: certifried-studio asks the app to register its links (app.registerLinks); nothing else', async () => {
+    const { e, link } = make();
+    // main.js app:registerLinks passes its own exe and no args; the app registers itself, whatever path was given.
+    assert.equal(e.app.setAsDefaultProtocolClient('certifried-studio', 'C:\\App\\studio-engine\\node.exe', []), true);
+    await tick();
+    assert.deepEqual(link.of('app.registerLinks').map((r) => r.params), [{}]);
+    // Another scheme is not the app's to register.
+    assert.equal(e.app.setAsDefaultProtocolClient('mailto'), false);
+    await tick();
+    assert.equal(link.requests.length, 1);
+    // A refusal from the app is quiet (main.js already answered {registered: true}).
+    const refused = make({ replies: { 'app.registerLinks': Object.assign(new Error('nope'), { code: 'failed' }) } });
+    assert.equal(refused.e.app.setAsDefaultProtocolClient('certifried-studio'), true);
+    await tick();
+    assert.equal(refused.link.of('app.registerLinks').length, 1);
 });
 
 test('app.whenReady resolves only after the handshake is marked ready', async () => {
@@ -271,7 +286,7 @@ test('dock window: pushes reach subscribers, show/focus send window.show, regist
 test('audio window: sends map to sound/mic methods, bridge events come back as the ipcMain events main.js expects', async () => {
     const replies = {
         'sound.devices': [{ id: '{out-1}', label: 'Speakers' }],
-        'mic.sources': [{ id: 'Mic/Aux', label: 'Mic/Aux' }, { name: 'Headset' }],
+        'mic.sources': [{ id: 'Mic/Aux', label: 'Mic/Aux', group: 'mic' }, { name: 'Headset' }, { id: 'Desktop Audio', label: 'Desktop Audio', group: 'desktop' }],
         'mic.start': new Error('no source'),
     };
     const { e, link } = make({ replies });
@@ -281,23 +296,26 @@ test('audio window: sends map to sound/mic methods, bridge events come back as t
     for (const ch of ['audio:started', 'audio:ended', 'audio:error', 'audio:reply', 'voice:pcm', 'voice:level', 'voice:mic']) {
         e.ipcMain.on(ch, (ev, ...args) => got.push([ch, ev.sender === audio.webContents, ...args]));
     }
-    audio.webContents.send('audio:play', { id: 's1', src: 'file:///C:/s/a.mp3', volume: 0.5, sinkId: 'default' });
+    audio.webContents.send('audio:play', { id: 's1', src: 'file:///C:/s/a.mp3', volume: 0.5, sinkId: '{out-1}', sinkLabel: 'Speakers' });
     audio.webContents.send('audio:stop', 's1');
-    audio.webContents.send('audio:pc-feedback', { kind: 'done', sinkId: 'default' });
+    audio.webContents.send('audio:pc-feedback', { kind: 'done', sinkId: '{out-1}', sinkLabel: 'Speakers' });
     audio.webContents.send('voice:start', { deviceId: 'Mic/Aux' });
     audio.webContents.send('voice:stop');
     audio.webContents.send('audio:devices', { id: 'q1', kind: 'audiooutput' });
     audio.webContents.send('audio:devices', { id: 'q2', kind: 'audioinput' });
     for (let i = 0; i < 5; i++) await tick();
     assert.deepEqual(link.requests.map((r) => r.method), ['sound.play', 'sound.stop', 'sound.tone', 'mic.start', 'mic.stop', 'sound.devices', 'mic.sources']);
-    assert.deepEqual(link.of('sound.play')[0].params, { id: 's1', src: 'file:///C:/s/a.mp3', volume: 0.5, sinkId: 'default' });
+    // Task 2.10: the saved device's label goes along, so the bridge can find the device by name when the id is unknown
+    assert.deepEqual(link.of('sound.play')[0].params, { id: 's1', src: 'file:///C:/s/a.mp3', volume: 0.5, sinkId: '{out-1}', sinkLabel: 'Speakers' });
     assert.deepEqual(link.of('sound.stop')[0].params, { id: 's1' });
-    assert.deepEqual(link.of('sound.tone')[0].params, { kind: 'done', sinkId: 'default' });
+    assert.deepEqual(link.of('sound.tone')[0].params, { kind: 'done', sinkId: '{out-1}', sinkLabel: 'Speakers' });
     assert.deepEqual(link.of('mic.start')[0].params, { deviceId: 'Mic/Aux' });
     const replyOut = got.find((g) => g[0] === 'audio:reply' && g[2] === 'q1');
     assert.deepEqual(replyOut, ['audio:reply', true, 'q1', [{ id: '{out-1}', groupId: '', label: 'Speakers' }]]);
     const replyIn = got.find((g) => g[0] === 'audio:reply' && g[2] === 'q2');
-    assert.deepEqual(replyIn, ['audio:reply', true, 'q2', [{ id: 'Mic/Aux', groupId: '', label: 'Mic/Aux' }, { id: 'Headset', groupId: '', label: 'Headset' }]]);
+    // mic.sources' group (fix round 1) passes through, so main.js picks only a microphone
+    assert.deepEqual(replyIn, ['audio:reply', true, 'q2', [{ id: 'Mic/Aux', groupId: '', label: 'Mic/Aux', group: 'mic' }, { id: 'Headset', groupId: '', label: 'Headset' },
+        { id: 'Desktop Audio', groupId: '', label: 'Desktop Audio', group: 'desktop' }]]);
     assert.deepEqual(got.find((g) => g[0] === 'voice:mic'), ['voice:mic', true, 'error', 'mic_error'], 'a refused mic.start reads as a mic error');
 
     got.length = 0;
@@ -512,23 +530,92 @@ test('dialog, clipboard: bridge round trips with Electron return shapes', async 
     assert.deepEqual(await failing.e.dialog.showOpenDialog({}, {}), { canceled: true, filePaths: [] });
 });
 
-test('shell: openExternal/openPath through ShellExecute, showItemInFolder through explorer, readShortcutLink through the bridge', async () => {
-    const { e, link, opened, spawned } = make({ replies: { 'shell.readShortcut': { target: 'C:\\P\\app.exe', args: '-x', cwd: 'C:\\P', description: 'App', icon: 'C:\\P\\app.ico', iconIndex: 2, extra: 1 } } });
+/** The bridge's shell.open as plugin host-shell.cpp answers it: '' or Windows' failure text; Studio's refusals: bad_params. */
+const bridgeOpen = (p) => (p.target.includes('missing') ? 'The file or folder was not found'
+    : /^(https?:\/\/|[A-Za-z]:\\|\\\\[^\\?.:]+\\[^\\:]+)/.test(p.target) ? ''
+        : Object.assign(new Error('Studio opens only web links (http, https) and files or folders named by their full drive or network path'), { code: 'bad_params' }));
+const replyWith = (fn) => (p) => { const r = fn(p); if (r instanceof Error) throw r; return r; };
+
+test('shell (R20b): openExternal/openPath through the app (shell.open), showItemInFolder through shell.launch, readShortcutLink through the bridge', async () => {
+    const { e, link, opened } = make({ replies: { 'shell.open': replyWith(bridgeOpen), 'shell.launch': { pid: 77 },
+        'shell.readShortcut': { target: 'C:\\P\\app.exe', args: '-x', cwd: 'C:\\P', description: 'App', icon: 'C:\\P\\app.ico', iconIndex: 2, extra: 1 } } });
     await e.shell.openExternal('https://certifriedmultitool.com/x');
     assert.equal(await e.shell.openPath('C:\\Sounds'), '');
     assert.equal(await e.shell.openPath('C:\\missing'), 'The file or folder was not found');
-    await assert.rejects(e.shell.openExternal('https://missing.test'));
-    assert.deepEqual(opened, ['https://certifriedmultitool.com/x', 'C:\\Sounds', 'C:\\missing', 'https://missing.test']);
-    e.shell.showItemInFolder('C:\\Games\\script.lua');
-    assert.equal(spawned.length, 1);
-    assert.equal(spawned[0].cmd, 'C:\\Windows\\explorer.exe');
-    assert.deepEqual(spawned[0].args, ['/select,"C:\\Games\\script.lua"']);
-    assert.equal(spawned[0].o.windowsVerbatimArguments, true);
+    await assert.rejects(e.shell.openExternal('https://missing.test'), /not found/);
+    assert.deepEqual(link.of('shell.open').map((r) => r.params), [{ target: 'https://certifriedmultitool.com/x' }, { target: 'C:\\Sounds' }, { target: 'C:\\missing' }, { target: 'https://missing.test' }]);
+    assert.ok(link.of('shell.open').every((r) => r.opts?.timeoutMs === 60000), 'a slow target (a sleeping share) gets a minute');
+    // a target the app refuses (bad_params): openPath answers the refusal as its text, openExternal rejects with it
+    const refused = 'Studio opens only web links (http, https) and files or folders named by their full drive or network path';
+    assert.equal(await e.shell.openPath('\\\\?\\C:\\x'), refused);
+    // R29: a network folder goes to the app like any other path
+    assert.equal(await e.shell.openPath('\\\\nas\\Stream Clips'), '');
+    assert.deepEqual(link.of('shell.open').at(-1).params, { target: '\\\\nas\\Stream Clips' });
+    await assert.rejects(e.shell.openExternal('ms-settings:privacy'), (err) => err.message === refused);
+    assert.deepEqual(opened, [], 'nothing is opened from the engine itself');
+    e.shell.showItemInFolder('C:\\Games\\my script.lua');
+    await tick();
+    assert.deepEqual(link.of('shell.launch').map((r) => r.params), [{ file: 'C:\\Windows\\explorer.exe', args: ['/select,', 'C:\\Games\\my script.lua'], hidden: false }]);
+    e.shell.showItemInFolder('C:\\Games\\"quoted".lua');
+    e.shell.showItemInFolder('');
+    await tick();
+    assert.equal(link.of('shell.launch').length, 1, 'a quote or no path: nothing started');
     const sc = await e.shell.readShortcutLink('C:\\Start\\App.lnk');
     assert.deepEqual(sc, { target: 'C:\\P\\app.exe', args: '-x', cwd: 'C:\\P', description: 'App', icon: 'C:\\P\\app.ico', iconIndex: 2 });
     assert.deepEqual(link.of('shell.readShortcut')[0].params, { path: 'C:\\Start\\App.lnk' });
     const broken = make({ replies: { 'shell.readShortcut': new Error('not a link') } });
     await assert.rejects(broken.e.shell.readShortcutLink('C:\\x.lnk'));
+});
+
+test('shell.open: the engine never opens anything itself; busy keeps the app\'s message; the link failing is a result text', async () => {
+    // fix round 1: no fallback to the engine's own shell thread, even for an app without shell.open
+    const busy = make({ replies: { 'shell.open': Object.assign(new Error('the app is still busy opening other things; try again in a moment'), { code: 'busy' }) } });
+    assert.equal(await busy.e.shell.openPath('C:\\Sounds'), 'the app is still busy opening other things; try again in a moment');
+    await assert.rejects(busy.e.shell.openExternal('https://certifriedmultitool.com/x'), /still busy/);
+    assert.deepEqual(busy.opened, []);
+    for (const code of ['timeout', 'link_closed', 'host_stopping', 'unknown_method']) {
+        const { e, opened } = make({ replies: { 'shell.open': Object.assign(new Error('x'), { code }) } });
+        assert.equal(await e.shell.openPath('C:\\Sounds'), `Windows could not open it (${code})`);
+        await assert.rejects(e.shell.openExternal('https://certifriedmultitool.com/x'), new RegExp(`\\(${code}\\)`));
+        assert.deepEqual(opened, [], `${code}: never opened by the engine instead`);
+    }
+    const odd = make({ replies: { 'shell.open': { not: 'a string' } } });
+    assert.equal(await odd.e.shell.openPath('C:\\Sounds'), '', 'an answer that is not a text is no error');
+});
+
+test('shell.launch / shell.runScript (app only, R20b): the app starts the program; its refusals keep their code', async () => {
+    const { e, link } = make({ replies: { 'shell.launch': { pid: 4321 }, 'shell.runScript': { pid: 99 } } });
+    assert.deepEqual(await e.shell.launch({ file: 'C:\\Code\\Code.exe', args: ['--x', 5], cwd: 'C:\\Code', hidden: 1 }), { pid: 4321 });
+    assert.deepEqual(link.of('shell.launch')[0].params, { file: 'C:\\Code\\Code.exe', args: ['--x', '5'], cwd: 'C:\\Code', hidden: true });
+    assert.deepEqual(await e.shell.launch({ file: 'C:\\Windows\\explorer.exe' }), { pid: 4321 });
+    assert.deepEqual(link.of('shell.launch')[1].params, { file: 'C:\\Windows\\explorer.exe', args: [], hidden: false });
+    assert.deepEqual(await e.shell.runScript({ file: 'C:\\Tools\\scene.bat', args: ['one'], cwd: 'C:\\Tools' }), { pid: 99 });
+    assert.deepEqual(link.of('shell.runScript')[0].params, { file: 'C:\\Tools\\scene.bat', args: ['one'], cwd: 'C:\\Tools' });
+    const odd = make({ replies: { 'shell.launch': { pid: 'x' } } });
+    assert.deepEqual(await odd.e.shell.launch({ file: 'C:\\a.exe' }), { pid: null });
+    const refused = make({ replies: { 'shell.launch': Object.assign(new Error('Studio does not start command shells (cmd, PowerShell) this way'), { code: 'protected' }),
+        'shell.runScript': Object.assign(new Error('Studio does not pass % to a batch file'), { code: 'protected' }) } });
+    await assert.rejects(refused.e.shell.launch({ file: 'C:\\Windows\\System32\\cmd.exe' }), (err) => err.code === 'protected' && /command shells/.test(err.message));
+    await assert.rejects(refused.e.shell.runScript({ file: 'C:\\x.bat', args: ['%PATH%'] }), (err) => err.code === 'protected');
+});
+
+test('CF_SMOKE=1 only: state:get carries the engine\'s count of PCM frames it received (smoke.pcmFrames)', async () => {
+    const frame = () => ({ level: 0.1, samples: Buffer.alloc(1024) });
+    for (const smoke of [true, false]) {
+        const link = fakeLink();
+        const shim = createElectronShim({ link, native: { knownFolder: () => null, shellOpen: async () => ({ ok: true }) }, safeStorage: {}, exit: () => {},
+            handshake: { v: 1, userData: 'C:\\ud' }, env: smoke ? { CF_SMOKE: '1' } : {} });
+        shim.electron.ipcMain.handle('state:get', async () => ({ ok: true, state: { voice: { mic: 'on' } } }));
+        shim.electron.ipcMain.handle('other', async () => ({ ok: true, state: { x: 1 } }));
+        link.firePcm(frame());   // counted even before the audio window exists
+        const audio = new shim.electron.BrowserWindow({});
+        audio.loadFile('audio.html');
+        for (let i = 0; i < 11; i++) link.firePcm(frame());
+        const r = await shim.registry.invoke('state:get', {});
+        if (smoke) assert.deepEqual(r, { ok: true, state: { voice: { mic: 'on' }, smoke: { pcmFrames: 12 } } });
+        else assert.deepEqual(r, { ok: true, state: { voice: { mic: 'on' } } }, 'nothing extra without CF_SMOKE');
+        assert.deepEqual(await shim.registry.invoke('other', {}), { ok: true, state: { x: 1 } }, 'only state:get');
+    }
 });
 
 test('the shell thread: answers come back from the worker; a dying thread fails only its own calls; the next call starts anew', async () => {
@@ -590,7 +677,7 @@ test('exitProcess: a plain process exit while no shell call is pending', async (
     // (a pending call takes the TerminateProcess path; test/engine-boot.test.js proves it with a 30 s native Sleep)
 });
 
-test('the real shell thread opens nothing for a missing path, answers off the event loop, and openPath gives the error text', { skip: process.platform !== 'win32' && 'Windows only' }, async () => {
+test('the real shell thread opens nothing for a missing path, answers off the event loop, and gives openPath\'s error text', { skip: process.platform !== 'win32' && 'Windows only' }, async () => {
     const thread = createShellThread();
     try {
         const native = createNative({ shellThread: thread });
@@ -602,10 +689,6 @@ test('the real shell thread opens nothing for a missing path, answers off the ev
         const r = await pending;
         assert.equal(ticked, true, 'the event loop ran while Windows was asked');
         assert.deepEqual(r, { ok: false, error: 'The file or folder was not found' });
-        const { e } = make();
-        const shim = createElectronShim({ link: fakeLink(), handshake: { userData: 'C:\\ud' }, native, safeStorage: e.safeStorage, exit: () => {} });
-        assert.equal(await shim.electron.shell.openPath(missing), 'The file or folder was not found');
-        await assert.rejects(shim.electron.shell.openExternal(missing), /not found/);
     } finally { await thread.stop(); }
 });
 

@@ -30,6 +30,11 @@ const esmData = {
 #edit-streamer-modal .esm-name { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; font-weight: 600; color: var(--cf-text); overflow-wrap: anywhere; }
 #edit-streamer-modal .esm-meta { font-size: var(--cf-text-xs); color: var(--cf-text-3); }
 #edit-streamer-modal .esm-head-actions { display: flex; align-items: center; flex-wrap: wrap; gap: var(--cf-2); }
+#edit-streamer-modal .esm-rename { padding: 0 2px; font-size: var(--cf-text-xs); font-weight: 500; }
+#edit-streamer-modal .esm-rename-row { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--cf-2); margin: var(--cf-2) 0 var(--cf-3); }
+#edit-streamer-modal .esm-rename-row[hidden] { display: none; }
+#edit-streamer-modal .esm-rename-row .esm-rename-field { flex: 1 1 220px; }
+#edit-streamer-modal .esm-rename-row .form-text { flex-basis: 100%; margin: 0; }
 #edit-streamer-modal .st-sub-group { margin-top: var(--cf-2); padding-top: var(--cf-3); border-top: 1px solid var(--cf-border); font-size: var(--cf-text-sm); font-weight: 600; color: var(--cf-text); }
 #edit-streamer-modal .st-add-platform { padding: var(--cf-4); border: 1px solid var(--cf-border); border-radius: var(--cf-radius); }
 #edit-streamer-modal .st-danger-zone { margin-top: var(--cf-5); padding: var(--cf-4); border: 1px solid color-mix(in srgb, var(--cf-danger) 45%, var(--cf-border)); border-radius: var(--cf-radius); }
@@ -234,7 +239,16 @@ document.addEventListener('DOMContentLoaded', () => {
         const name = el('span', 'esm-name esm-plat esm-plat-' + platform);
         if (platform === 'kick') { const k = el('span', 'esm-kick', 'K'); k.setAttribute('aria-hidden', 'true'); name.appendChild(k); }
         else if (ICON[platform]) { const i = el('i', ICON[platform]); i.setAttribute('aria-hidden', 'true'); name.appendChild(i); }
-        name.appendChild(document.createTextNode(`${PLATFORM[platform] || sub.platform} · ${sub.platform_username || streamer.name}`));
+        name.appendChild(document.createTextNode(`${PLATFORM[platform] || sub.platform} · `));
+        name.appendChild(el('span', 'esm-account', sub.platform_username || streamer.name));
+        // The streamer changed their name on the platform (2026-12-11): the server renames it only when the new name is
+        // this same account (same platform user id); a different account is added with "Add a platform".
+        const renameBtn = el('button', 'btn btn-link btn-sm esm-rename', 'Change');
+        renameBtn.type = 'button';
+        renameBtn.dataset.esmRename = String(subId);
+        renameBtn.setAttribute('aria-label', `Change the ${PLATFORM[platform] || sub.platform} username`);
+        renameBtn.setAttribute('aria-expanded', 'false');
+        name.appendChild(renameBtn);
         title.appendChild(name);
         const channelName = ESM.channels.find(c => String(c.id) === String(sub.announcement_channel_id))?.name;
         title.appendChild(el('span', 'esm-meta',
@@ -248,6 +262,32 @@ document.addEventListener('DOMContentLoaded', () => {
         actions.appendChild(del);
         head.append(title, actions);
         card.appendChild(head);
+
+        const renameRow = el('div', 'esm-rename-row');
+        renameRow.id = `sub-rename-row-${subId}`;
+        renameRow.hidden = true;
+        const rnField = el('div', 'esm-rename-field');
+        const rnInput = el('input', 'form-control form-control-sm');
+        rnInput.id = `sub-rename-${subId}`;
+        rnInput.maxLength = 100;
+        rnInput.autocomplete = 'off';
+        rnInput.spellcheck = false;
+        rnInput.value = sub.platform_username || '';
+        // Enter saves the name instead of submitting the whole dialog.
+        rnInput.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); rnSave.click(); } else if (ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); rnCancel.click(); } });
+        rnField.append(label(rnInput.id, `New ${PLATFORM[platform] || sub.platform} username`), rnInput);
+        const rnSave = el('button', 'btn btn-sm btn-primary', 'Save name');
+        rnSave.type = 'button';
+        rnSave.dataset.esmRenameSave = String(subId);
+        const rnCancel = el('button', 'btn btn-sm btn-secondary', 'Cancel');
+        rnCancel.type = 'button';
+        rnCancel.dataset.esmRenameCancel = String(subId);
+        const rnStatus = el('span', 'cf-status-line');
+        rnStatus.setAttribute('role', 'status');
+        rnStatus.setAttribute('aria-live', 'polite');
+        const rnHelp = el('small', 'form-text', 'For when this same account changed its name on ' + (PLATFORM[platform] || sub.platform) + '. Every server following it gets the new name.');
+        renameRow.append(rnField, rnSave, rnCancel, rnStatus, rnHelp);
+        card.appendChild(renameRow);
 
         const grid = el('div', 'row g-3');
         // Where and who
@@ -412,6 +452,45 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // Delete a subscription.
     subscriptionsContainer.addEventListener('click', async (e) => {
+        // Change a username (the account renamed on the platform).
+        const rnOpen = e.target.closest('[data-esm-rename]');
+        const rnCancel = e.target.closest('[data-esm-rename-cancel]');
+        const rnSave = e.target.closest('[data-esm-rename-save]');
+        if (rnOpen || rnCancel) {
+            const id = (rnOpen || rnCancel).dataset[rnOpen ? 'esmRename' : 'esmRenameCancel'];
+            const row = document.getElementById(`sub-rename-row-${id}`);
+            const opener = subscriptionsContainer.querySelector(`[data-esm-rename="${id}"]`);
+            row.hidden = rnCancel ? true : !row.hidden;
+            opener.setAttribute('aria-expanded', String(!row.hidden));
+            if (!row.hidden) document.getElementById(`sub-rename-${id}`).focus(); else opener.focus();
+            return;
+        }
+        if (rnSave) {
+            const id = rnSave.dataset.esmRenameSave;
+            const input = document.getElementById(`sub-rename-${id}`);
+            const status = rnSave.parentNode.querySelector('.cf-status-line');
+            const wanted = input.value.trim().replace(/^@/, '');
+            if (!wanted) { setStatus(status, 'Enter the new username.', 'warn'); input.focus(); return; }
+            rnSave.disabled = true;
+            setStatus(status, 'Checking the account', '');
+            try {
+                const r = await fetch(`/api/guilds/${ESM.guildId}/streaming/subscriptions/${encodeURIComponent(id)}/username`, {
+                    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: wanted }),
+                });
+                const j = await r.json().catch(() => ({}));
+                if (!r.ok || j.success === false) throw new Error(j.error || `Request failed (${r.status})`);
+                const card = document.getElementById(`sub-card-${id}`);
+                card.querySelector('.esm-account').textContent = j.username;
+                input.value = j.username;
+                setStatus(status, j.unchanged ? 'That is already its name.' : `Saved: now ${j.username}.`, 'ok');
+                if (!j.unchanged) editStreamerModal.dataset.changed = '1';
+            } catch (err) {
+                setStatus(status, err.message, 'bad');
+            } finally {
+                rnSave.disabled = false;
+            }
+            return;
+        }
         const del = e.target.closest('[data-esm-remove]');
         const test = e.target.closest('[data-esm-test]');
         if (del) {

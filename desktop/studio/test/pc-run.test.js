@@ -133,7 +133,7 @@ function setup(over = {}) {
     x.realpath = over.realpath || (async (p) => p);
     const logger = { info: (...a) => x.logs.push(a), warn: (...a) => x.logs.push(a), error: (...a) => x.logs.push(a) };
     x.runner = createPcRun({ win32: x.win32, audio: x.audio, files: x.files, lists: x.lists, shell: x.shell, spawnImpl: x.spawnImpl,
-        onHelp: () => { x.helps += 1; }, now: () => x.t, logger, getOpenWith: over.getOpenWith || (() => APPROVED), realpath: x.realpath, ...(over.env ? { env: over.env } : {}) });
+        onHelp: () => { x.helps += 1; }, now: () => x.t, logger, getOpenWith: over.getOpenWith || (() => APPROVED), realpath: x.realpath, ...(over.env ? { env: over.env } : {}), ...(over.launch ? { launch: over.launch } : {}) });
     // the confirm word was said (pc-voice passes { confirmed: true } only then); x.runRaw for anything else
     x.run = (action, targets = {}) => x.runner.run({ action, targets }, { confirmed: true });
     x.runRaw = (...a) => x.runner.run(...a);
@@ -1275,4 +1275,52 @@ test('G12: a window that was minimised when half / monitor began is minimised ag
     w2.place = () => false;
     assert.equal((await setup({ win32: w2 }).run('window.monitor', { window: '105', monitor: 'm-1' })).code, 'refused');
     assert.ok(!w2.calls.some((c) => c[0] === 'show'));
+});
+
+// ── Task 2.10b (R20b): in the CertiFried Studio app the app starts the programs (bridge shell.launch) ──
+function fakeLaunch({ fail = null, hang = false } = {}) {
+    const calls = [];
+    const impl = async (o) => {
+        calls.push(o);
+        if (hang) return new Promise(() => {});
+        if (fail) throw fail;
+        return { pid: 321 };
+    };
+    impl.calls = calls;
+    return impl;
+}
+
+test('R20b: with launch (the app), a Store app and file.openIn go to launch, never spawn; .lnk and folders still open through shell', async () => {
+    const launch = fakeLaunch();
+    const x = setup({ lists: storeLists(), launch });
+    assert.deepEqual(await x.run('app.open', { app: 'a-notepad' }), { ok: true });
+    assert.equal(launch.calls.length, 1);
+    assert.match(launch.calls[0].file, /^[A-Za-z]:\\.*\\explorer\.exe$/i, 'Windows\' own Explorer by its full path');
+    assert.deepEqual(launch.calls[0].args, ['shell:AppsFolder\\Microsoft.WindowsNotepad_8wekyb3d8bbwe!App']);
+    assert.equal((await x.run('file.openIn', TABLE['file.openIn'][0])).ok, true);
+    assert.deepEqual(launch.calls[1], { file: 'C:\\Code\\Code.exe', args: ['--reuse-window', '--profile', 'Work Stuff', SHOT] });
+    assert.equal(x.spawnImpl.calls.length, 0, 'nothing spawned by Studio itself');
+    assert.equal((await x.run('app.open', { app: 'a-discord' })).ok, true);
+    assert.equal((await x.run('folder.open', { folder: 'f-downloads' })).ok, true);
+    assert.deepEqual(x.opened, ['C:\\Menu\\Discord.lnk', 'C:\\Users\\x\\Downloads'], 'shell.openPath (the app\'s shell.open in the engine)');
+    assert.equal(launch.calls.length, 2);
+});
+
+test('R20b: the app refusing (protected) stays protected; any other failure, or no answer in time, is failed', async () => {
+    const protectedErr = Object.assign(new Error('Studio does not start command shells (cmd, PowerShell) this way'), { code: 'protected' });
+    const p = setup({ launch: fakeLaunch({ fail: protectedErr }) });
+    assert.deepEqual(await p.run('file.openIn', TABLE['file.openIn'][0]), { ok: false, code: 'protected', error: 'Studio does not start command shells (cmd, PowerShell) this way' });
+    for (const code of ['failed', 'bad_params', 'timeout', 'link_closed', 'host_stopping', undefined]) {
+        const f = setup({ lists: storeLists(), launch: fakeLaunch({ fail: Object.assign(new Error(`launch ${code}`), { code }) }) });
+        const r = await f.run('app.open', { app: 'a-notepad' });
+        assert.equal(r.code, 'failed', String(code));
+        assert.equal(r.error, `launch ${code}`);
+    }
+    // no answer within SPAWN_WAIT_MS (5 s): failed, never a command that waits forever
+    const t = setup({ lists: storeLists(), launch: fakeLaunch({ hang: true }) });
+    const started = Date.now();
+    const alive = setInterval(() => {}, 1000);   // the runner's own timer is unref'd (the engine's link keeps it alive)
+    const r = await t.run('app.open', { app: 'a-notepad' }).finally(() => clearInterval(alive));
+    assert.deepEqual(r, { ok: false, code: 'failed', error: 'the program did not start' });
+    assert.ok(Date.now() - started >= 4900, 'waited the 5 s');
 });

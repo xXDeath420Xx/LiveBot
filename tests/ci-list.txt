@@ -340,6 +340,7 @@ tests/wave-a-bot-accounts.test.js
 tests/wave-a-routes.test.js
 tests/stream-bot-backfill.test.js
 tests/announce-template.test.js
+tests/streamer-rename.test.js
 tests/eventsub-ledger-prune.test.js
 tests/wave-b-filters.test.js
 tests/wave-b-keywords.test.js

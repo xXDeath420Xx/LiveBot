@@ -4,7 +4,8 @@
  *
  * Playback happens in a hidden renderer (src/renderer/audio.html) with HTML audio and setSinkId, so a sound can go
  * to any output device. This module decides what plays when and talks to that renderer through `backend`:
- *   backend.play({ id, src, volume, sinkId })   the renderer answers onStarted(id) / onError(id, reason)
+ *   backend.play({ id, src, volume, sinkId, sinkLabel })   the renderer answers onStarted(id) / onError(id, reason);
+ *                                               sinkLabel is the saved device's name ('' for the default device)
  *   backend.stop(id | null)                     null stops everything
  *
  *   createSoundPlayer({ backend, getSettings, logger, startTimeoutMs })
@@ -50,11 +51,13 @@ function createSoundPlayer({ backend, getSettings = () => ({}), logger = null, s
     }
 
     function start(item, isQueued) {
-        const sinkId = (getSettings() || {}).outputDeviceId || 'default';
+        const s = getSettings() || {};
+        const sinkId = s.outputDeviceId || 'default';
+        const sinkLabel = sinkId !== 'default' && typeof s.outputDeviceLabel === 'string' ? s.outputDeviceLabel : '';
         playing.set(item.id, { name: item.name, queued: isQueued });
         if (isQueued) queueBusy = item.id;
         try {
-            backend.play({ id: item.id, src: item.src, volume: effectiveVolume(item.volume), sinkId });
+            backend.play({ id: item.id, src: item.src, volume: effectiveVolume(item.volume), sinkId, sinkLabel });
         } catch (e) {
             finish(item.id, e.message || 'playback_failed');
         }

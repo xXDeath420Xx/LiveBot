@@ -45,6 +45,7 @@ import { handleScheduleStyle, handleScheduleLayout, handleScheduleBackground,
          handleScheduleStyleModal, handleScheduleNow } from './buttons/schedule_style.js';
 import { handleTreeGrow, handleTreeRefresh } from './buttons/tree_grow.js';
 import { handleTradeButton as handleDigimonTrade } from '../commands/games/digimon.js';
+import { handleButton as handleLfgButton, handlePanelButton as handleLfgPanelButton, handlePanelModal as handleLfgPanelModal } from '../commands/games/arcade-lfg-handler.js';
 import { handleTreeCatch } from './buttons/tree_catch.js';
 import { handleCatGameButton, handleCatQuestButton } from './buttons/catbot_game.js';
 import { handleBossButton as handleGuildBossButton } from '../core/critters/views.js';
@@ -293,6 +294,13 @@ export const buttonHandlers = {
   'tree_grow': handleTreeGrow,
   // Prefix match: `dgt:accept:<trade id>`, `dgt:decline:<id>`, `dgt:cancel:<id>`. Survives restarts, unlike a collector.
   'dgt:': handleDigimonTrade,
+  // LFG posts (/arcade lfg and the sign-up panel). events/interactionCreate.js looked these up as a command named
+  // 'lfg', which no longer exists (LFG lives under /arcade), so Join / Leave / Close went unanswered until 2026-12-11.
+  'lfg_join': handleLfgButton,
+  'lfg_leave': handleLfgButton,
+  'lfg_close': handleLfgButton,
+  // Sign-up panel buttons: `lfgp:<activity>:<role id>:<game>` opens the form.
+  'lfgp:': handleLfgPanelButton,
   // Prefix match: the encounter id rides in the customId (`gat_net:12`, `gat_basket:12:3`).
   'gat_net': handleTreeCatch,
   'gat_basket': handleTreeCatch,
@@ -454,6 +462,8 @@ export const selectMenuHandlers = {
  * Maps modal customId prefixes to their handlers
  */
 export const modalHandlers = {
+  // The LFG sign-up panel's form: `lfgpm:<activity>:<role id>:<game>` posts the LFG card.
+  'lfgpm:': handleLfgPanelModal,
   // Reason for rejecting a suggestion from its review card.
   'sgr:rejectmodal:': handleSuggestionRejectModal,
   // Right-click "Report DM spam" modal (commands/context/report-dm-spam.js). customId carries the

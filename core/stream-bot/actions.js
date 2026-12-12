@@ -21,6 +21,10 @@ export const LIMITS = Object.freeze({
 });
 
 const f = (name, kind, label, extra = {}) => ({ name, kind, label, ...extra });
+/** The nine places on the 1920×1080 overlay (the same list as overlays/config.js POSITIONS; a test keeps them equal). */
+export const ALERT_POSITIONS = Object.freeze(['top-left', 'top', 'top-right', 'left', 'center', 'right', 'bottom-left', 'bottom', 'bottom-right']);
+const ALERT_POSITION_LABEL = Object.freeze({ 'top-left': 'Top left', top: 'Top centre', 'top-right': 'Top right', left: 'Middle left', center: 'Centre', right: 'Middle right',
+    'bottom-left': 'Bottom left', bottom: 'Bottom centre', 'bottom-right': 'Bottom right' });
 
 export const ACTION_TYPES = [   // not frozen: registerActionType() adds feature actions (core/stream-bot/music)
     { type: 'chat.send', label: 'Send a chat message', target: 'server', group: 'Chat',
@@ -132,7 +136,16 @@ export const ACTION_TYPES = [   // not frozen: registerActionType() adds feature
         // Phase 5: the device field is the light picker (Studio's lights and cloud lights; core/stream-bot/devices). More light actions register there.
         fields: [f('device', 'light', 'Light', { optional: true }), f('color', 'color', 'Colour', { default: '#9146ff' }), f('brightness', 'number', 'Brightness (0-100)', { min: 0, max: 100, default: 100 }), f('durationMs', 'number', 'For (ms, 0 = stay)', { min: 0, max: 600000, default: 0 })] },
     { type: 'overlay.alert', label: 'Show an overlay alert', target: 'overlay', capability: 'alert', group: 'Overlay', phase: 3,
-        fields: [f('title', 'template', 'Title'), f('message', 'template', 'Message', { optional: true }), f('durationMs', 'number', 'Show for (ms)', { min: 1000, max: 60000, default: 6000 }), f('style', 'text', 'Style', { optional: true, default: 'default' })], templates: ['title', 'message'] },
+        // 2026-12-11 (Crispy's "What Digimon are you?"): an optional picture above the text, chosen by name so a variable can
+        // pick it ({args.digimon}), words to colour, and which overlay shows it. On a Text and media overlay it sits at
+        // `position`; on an alert box the box's own position is used. Old steps (no picture) are stored and shown as before.
+        fields: [f('title', 'template', 'Title'), f('message', 'template', 'Message', { optional: true }), f('durationMs', 'number', 'Show for (ms)', { min: 1000, max: 60000, default: 6000 }), f('style', 'text', 'Style', { optional: true, default: 'default' }),
+            f('media', 'text', 'Picture or video above the text (its name in your media, or a variable such as {args.digimon})', { optional: true, suggest: 'media' }),
+            f('highlight', 'template', 'Words in the title to colour, such as {user.name}', { optional: true }),
+            f('highlightColor', 'color', 'Colour for those words', { optional: true, default: '#f5d547' }),
+            f('overlay', 'overlay', 'Overlay', { optional: true, overlayTypes: ['alerts', 'canvas'] }),
+            f('position', 'select', 'Where on screen (Text and media overlay)', { options: [...ALERT_POSITIONS], optionLabels: { ...ALERT_POSITION_LABEL }, default: 'top-left' })],
+        templates: ['title', 'message', 'media', 'highlight'] },
 ];
 
 const BY_TYPE = new Map(ACTION_TYPES.map((a) => [a.type, a]));
@@ -512,6 +525,20 @@ export function validateActions(list, ctx = {}, depth = 0, inLoop = false) {
                 out.durationMs = Number.isFinite(d) ? Math.min(60000, Math.max(1000, Math.round(d))) : 6000;
                 out.style = /^[a-z0-9_-]{1,40}$/i.test(String(s.style || '')) ? String(s.style) : 'default';
                 if (!out.title) err('enter the title.');
+                // The picture, coloured words and overlay are kept only when set, so older steps keep their stored shape.
+                const media = txt(s.media, 200).trim();
+                const highlight = txt(s.highlight, LIMITS.template).trim();
+                if (media) out.media = media;
+                if (highlight) {
+                    out.highlight = highlight;
+                    out.highlightColor = COLOR.test(String(s.highlightColor || '')) ? String(s.highlightColor).toLowerCase() : '#f5d547';
+                }
+                if (s.overlay !== '' && s.overlay != null) {
+                    if (/^\d{1,15}$/.test(String(s.overlay))) out.overlay = Number(s.overlay);
+                    else err('pick an overlay from the list.');
+                }
+                // Only a chosen Text and media overlay uses a position (an alert box has its own), so it is kept with an overlay.
+                if (out.overlay) out.position = pick(s.position, ALERT_POSITIONS, 'top-left');
                 break;
             }
             default:

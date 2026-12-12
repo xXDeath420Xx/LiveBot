@@ -60,14 +60,29 @@
     if (mediaForm) {
         mediaForm.addEventListener('submit', function (e) {
             e.preventDefault();
-            var file = document.getElementById('sbo-media-file').files[0];
-            if (!file) { say('sbo-up-status', 'Choose a file first.', 'bad'); return; }
-            var name = document.getElementById('sbo-media-name').value.trim() || file.name;
-            say('sbo-up-status', 'Uploading…');
-            call('POST', '/stream/bot/api/overlays/media?name=' + encodeURIComponent(name), undefined, file).then(function (r) {
-                if (!r.ok) { say('sbo-up-status', errorOf(r, 'The upload failed.'), 'bad'); return; }
-                window.location.reload();
-            });
+            var files = Array.prototype.slice.call(document.getElementById('sbo-media-file').files || []);
+            if (!files.length) { say('sbo-up-status', 'Choose a file first.', 'bad'); return; }
+            var typed = document.getElementById('sbo-media-name').value.trim();
+            // Several files go one at a time (the server checks the limits per file); each keeps its own file name, and a
+            // failed one is listed while the rest still upload.
+            var done = 0;
+            var failed = [];
+            var one = function (i) {
+                if (i >= files.length) {
+                    if (!failed.length) { window.location.reload(); return; }
+                    say('sbo-up-status', done + ' of ' + files.length + ' uploaded. Not uploaded: ' + failed.join('; '), 'bad');
+                    if (done) setTimeout(function () { window.location.reload(); }, 6000);
+                    return;
+                }
+                var file = files[i];
+                var name = (files.length === 1 && typed) || file.name;
+                say('sbo-up-status', 'Uploading ' + (i + 1) + ' of ' + files.length + '…');
+                call('POST', '/stream/bot/api/overlays/media?name=' + encodeURIComponent(name), undefined, file).then(function (r) {
+                    if (r.ok) done++; else failed.push(file.name + ' (' + errorOf(r, 'the upload failed') + ')');
+                    one(i + 1);
+                });
+            };
+            one(0);
         });
     }
     document.querySelectorAll('[data-delete-media]').forEach(function (b) {

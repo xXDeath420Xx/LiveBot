@@ -8,7 +8,7 @@ import pool from '../utils/db.js';
 import { makeTables, makeProfile, fakeEncryption } from './fixtures/stream-bot-tables.js';
 import { overlaysDdl, OVERLAY_TABLES } from '../migrations/459_stream_bot_overlays.js';
 import {
-    OVERLAY_TYPES, ALERT_KEYS, alertKeyFor, alertAmount, pickVariation, sampleFor, defaultConfig, validateConfig, withDefaults, goalIncrement, typesFor, tierNumber,
+    OVERLAY_TYPES, ALERT_KEYS, alertKeyFor, alertAmount, pickVariation, sampleFor, defaultConfig, validateConfig, withDefaults, goalIncrement, typesFor, tierNumber, POSITIONS,
 } from '../core/stream-bot/overlays/config.js';
 import { createOverlayStore } from '../core/stream-bot/overlays/store.js';
 import { createMediaLibrary, sniffMedia } from '../core/stream-bot/overlays/media.js';
@@ -372,6 +372,62 @@ test('overlay actions go to the chosen overlay, wait in the queue while none is 
     offA(); off(); offPreview();
     svc.close();
     for (const o of [a, canvas]) await ostore.remove(profile.id, o.id);
+});
+
+test('a picture alert (Crispy\'s Digimon): its picture found by name, on a chosen Text and media overlay at its spot; a missing picture still shows the text', async () => {
+    const { svc, media } = makeService();
+    const gif = (await media.add(profile.id, { name: 'Gomamon.gif', buffer: Buffer.concat([Buffer.from('GIF89a'), Buffer.alloc(64)]) })).media;
+    assert.equal(gif.name, 'Gomamon', 'the file name without its extension');
+    const a = (await ostore.create(profile.id, { type: 'alerts', name: 'Alerts' })).overlay;
+    const canvas = (await ostore.create(profile.id, { type: 'canvas', name: 'Digimon' })).overlay;
+    const box = page();
+    const cv = page();
+    const offA = await svc.attach(a, box);
+    const offC = await svc.attach(canvas, cv);
+    const params = { overlay: canvas.id, title: 'Zach202125 is a Gomamon!', message: '', durationMs: 6000, media: 'gomamon', highlight: 'Zach202125', highlightColor: '#f5d547', position: 'top-left' };
+    const d = await svc.dispatch({ profileId: profile.id, target: 'overlay', capability: 'alert', actionType: 'overlay.alert', params, queueSeconds: 30 });
+    assert.equal(d.status, 'sent');
+    const f = cv.last('action');
+    assert.equal(f.action, 'overlay.alert');
+    assert.deepEqual(f.params.media, { kind: 'image', src: `media/${gif.id}` }, 'found by name in any case');
+    assert.equal(f.params.highlight, 'Zach202125');
+    assert.equal(f.params.position, 'top-left');
+    assert.equal(f.params.overlay, undefined);
+    assert.equal(box.last('action'), undefined, 'only the chosen overlay, not the alert box');
+
+    await svc.dispatch({ profileId: profile.id, target: 'overlay', capability: 'alert', actionType: 'overlay.alert', params: { ...params, media: 'Agumon', title: 'Pip is a Agumon!' }, queueSeconds: 30 });
+    const g = cv.last('action');
+    assert.equal(g.params.title, 'Pip is a Agumon!');
+    assert.equal(g.params.media, undefined, 'no file called Agumon: the text still shows, without a picture');
+
+    // Not chosen: an alert goes to alert boxes only, never to a Text and media overlay.
+    const before = cv.all('action').length;
+    await svc.dispatch({ profileId: profile.id, target: 'overlay', capability: 'alert', actionType: 'overlay.alert', params: { title: 'plain', durationMs: 5000 }, queueSeconds: 30 });
+    assert.equal(box.last('action').params.title, 'plain');
+    assert.equal(cv.all('action').length, before);
+    offA(); offC();
+    svc.close();
+    for (const o of [a, canvas]) await ostore.remove(profile.id, o.id);
+    await media.remove(profile.id, gif.id);
+});
+
+test('the alert action: picture, coloured words and overlay are kept only when set, so older steps keep their stored shape', () => {
+    const old = { type: 'overlay.alert', title: '{user.name}', message: '{message}', durationMs: 5000, style: 'default' };
+    const v1 = actionsMod.validateActions([old]);
+    assert.ok(v1.ok, v1.errors.join(' '));
+    assert.deepEqual(Object.keys(v1.value[0]).sort(), ['durationMs', 'message', 'queueSeconds', 'style', 'title', 'type']);
+    const v2 = actionsMod.validateActions([{ ...old, title: '{user.name} is a {args.digimon}!', media: ' {args.digimon} ', highlight: '{user.name}', highlightColor: '#F5D547', overlay: '12', position: 'top-left' }]);
+    assert.ok(v2.ok, v2.errors.join(' '));
+    assert.equal(v2.value[0].media, '{args.digimon}');
+    assert.equal(v2.value[0].highlightColor, '#f5d547');
+    assert.equal(v2.value[0].overlay, 12);
+    assert.equal(v2.value[0].position, 'top-left');
+    const v3 = actionsMod.validateActions([{ ...old, highlight: 'x', highlightColor: 'red', position: 'nowhere', overlay: '' }]);
+    assert.equal(v3.value[0].highlightColor, '#f5d547', 'a bad colour falls back');
+    assert.equal(v3.value[0].position, undefined, 'no overlay chosen: no position kept');
+    assert.equal(actionsMod.validateActions([{ ...old, overlay: 'abc' }]).ok, false);
+    assert.ok(actionsMod.actionType('overlay.alert').templates.includes('media'), 'the picture name may be a variable');
+    assert.deepEqual([...actionsMod.ALERT_POSITIONS], [...POSITIONS], 'the same nine places as the overlays');
 });
 
 test('event list, counter, goal (with progress kept between saves) and now playing follow the live feed', async () => {

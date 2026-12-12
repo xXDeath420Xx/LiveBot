@@ -5,7 +5,13 @@
  * and mute), pc-files (select, move, copy, undo), pc-lists (shortcuts, folders) and Electron's shell.
  *
  *   createPcRun({ win32, audio, files, lists, shell, spawnImpl = spawn, onHelp, now = Date.now, logger, selfProcess,
- *                 getOpenWith = () => [], env = process.env, realpath = fs.promises.realpath })
+ *                 getOpenWith = () => [], env = process.env, realpath = fs.promises.realpath, launch = null })
+ *     launch({file, args}) -> Promise   the CertiFried Studio app (Task 2.10b, ruling R20b; main.js passes the app's
+ *                    shell.launch): every program pc-run starts (a Store app's Explorer, file.openIn's program) is started
+ *                    by the app from its own process instead of spawn, so it is not in studio-engine's job and lives on
+ *                    when the engine restarts. Its refusal ('protected') stays protected; any other failure, or no answer
+ *                    within SPAWN_WAIT_MS, is failed. .lnk files and folders still go to shell.openPath (in the app: its
+ *                    shell.open). Without it (Electron): spawn, as below.
  *     realpath(p)    a shortcut target's real, long path (G7; Windows: GetFinalPathNameByHandleW expands 8.3 names)
  *     env            where %SystemRoot% is read (F1): Windows' own Explorer is %SystemRoot%\explorer.exe, and nothing is
  *                    started when %SystemRoot% is missing, relative or not a plain drive path (win-paths.js windowsPath)
@@ -149,7 +155,7 @@ const isData = (file) => DATA_EXT.has(path.win32.extname(lower(fileName(file).re
 const splitArgs = splitWinArgs;
 
 function createPcRun({ win32, audio, files, lists, shell, spawnImpl = spawn, onHelp = null, now = () => Date.now(), logger = null,
-    selfProcess = path.basename(process.execPath), getOpenWith = () => [], env = process.env, realpath = fs.promises.realpath } = {}) {
+    selfProcess = path.basename(process.execPath), getOpenWith = () => [], env = process.env, realpath = fs.promises.realpath, launch = null } = {}) {
     const stamps = [];
     // Task 2.1: the all-in-one app that hosts Studio is protected like Studio's own exe
     const hostExe = hostExeName(env);
@@ -305,7 +311,26 @@ function createPcRun({ win32, audio, files, lists, shell, spawnImpl = spawn, onH
         return {};
     }
 
+    /** R20b: the app starts it (launch); answered within SPAWN_WAIT_MS or failed. */
+    async function startInApp(file, args) {
+        let timer = null;
+        try {
+            await Promise.race([
+                Promise.resolve().then(() => launch({ file, args })),
+                new Promise((resolve, reject) => {
+                    timer = setTimeout(() => reject(err('failed', 'the program did not start')), SPAWN_WAIT_MS);
+                    timer.unref?.();
+                }),
+            ]);
+        } catch (e) {
+            throw err(e?.code === 'protected' ? 'protected' : 'failed', e?.message || String(e));
+        } finally {
+            clearTimeout(timer);
+        }
+    }
+
     function start(file, args) {
+        if (typeof launch === 'function') return startInApp(file, args);
         return new Promise((resolve, reject) => {
             let child;
             try { child = spawnImpl(file, args, { ...SPAWN_OPTS }); } catch (e) { reject(err('failed', e?.message || String(e))); return; }

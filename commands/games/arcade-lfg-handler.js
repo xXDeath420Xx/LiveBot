@@ -1,4 +1,4 @@
-import { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle, PermissionFlagsBits } from 'discord.js';
+import { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle, PermissionFlagsBits, ModalBuilder, TextInputBuilder, TextInputStyle } from 'discord.js';
 import pool from '../../utils/db.js';
 import logger from '../../utils/logger.js';
 import { displayNameFor } from '../../utils/display-name.js';
@@ -59,22 +59,50 @@ export async function markLfgMessageClosed(client, post, label = 'Closed') {
     }
 }
 
-export async function handleCreate(interaction) {
-    const game = interaction.options.getString('game');
-    const activity = interaction.options.getString('activity');
-    const maxPlayers = interaction.options.getInteger('players');
-    const description = interaction.options.getString('description') || 'No additional details';
-    const timeStr = interaction.options.getString('time');
+/** The roster line under a post: who is in the group, host first (at most 25 mentions, well under a field's 1024). */
+export function rosterText(userIds) {
+    const ids = [...new Set((userIds || []).map(String))].slice(0, 25);
+    return ids.length ? ids.map((id) => `<@${id}>`).join(', ') : 'Nobody yet';
+}
+const ROSTER_FIELD = '📋 Group';
+/** Set (or add) the roster field on an LFG embed, found by name so the older positional fields stay where they are. */
+function setRoster(embed, userIds) {
+    const fields = embed.data.fields || [];
+    const at = fields.findIndex((f) => f.name === ROSTER_FIELD);
+    const field = { name: ROSTER_FIELD, value: rosterText(userIds), inline: false };
+    if (at >= 0) fields[at] = field; else embed.addFields(field);
+}
+async function participantIds(lfgId) {
+    const [rows] = await pool.execute('SELECT user_id FROM lfg_participants WHERE lfg_id = ? ORDER BY id ASC', [lfgId]);
+    return rows.map((r) => r.user_id);
+}
 
+export async function handleCreate(interaction) {
+    return postLfg(interaction, {
+        game: interaction.options.getString('game'),
+        activity: interaction.options.getString('activity'),
+        maxPlayers: interaction.options.getInteger('players'),
+        description: interaction.options.getString('description') || 'No additional details',
+        timeStr: interaction.options.getString('time'),
+    });
+}
+
+/**
+ * Post an LFG card (the slash command and the sign-up panel's form both come here).
+ * `pingRoleId` (the panel's button, e.g. a "Raids" role) is pinged instead of the page's ping role when it still exists.
+ */
+export async function postLfg(interaction, { game, activity, maxPlayers, description, timeStr, pingRoleId: askedPing = null, separate = false }) {
     // LFG & Music Quiz page: LFG channel, ping role, auto-close hours.
     const cfg = await getFeatureConfig('arcade', interaction.guildId);
     const { channel: target, configuredButUnusable } = resolveLfgChannel(interaction, cfg);
-    const pingRoleId = cfg.lfg_ping_role_id && interaction.guild.roles.cache.has(String(cfg.lfg_ping_role_id))
-        ? String(cfg.lfg_ping_role_id) : null;
+    const roleOk = (id) => id && interaction.guild.roles.cache.has(String(id));
+    const pingRoleId = roleOk(askedPing) ? String(askedPing)
+        : roleOk(cfg.lfg_ping_role_id) ? String(cfg.lfg_ping_role_id) : null;
     const hours = lfgExpireHours(cfg);
     // A ping only notifies on a new message, never on the edit of a deferred reply, and a post in another
     // channel is a new message anyway: both are sent with channel.send and the member gets a private link.
-    const postSeparately = target.id !== interaction.channelId || !!pingRoleId;
+    // The panel's form always posts the card as its own message (never as the reply to the form).
+    const postSeparately = separate || target.id !== interaction.channelId || !!pingRoleId;
 
     await interaction.deferReply({ ephemeral: postSeparately });
 
@@ -99,6 +127,7 @@ export async function handleCreate(interaction) {
             embed.addFields({ name: '🕐 Start Time', value: timeStr, inline: true });
         }
         embed.addFields({ name: '⏳ Closes', value: `<t:${closesAt}:R>`, inline: true });
+        setRoster(embed, [interaction.user.id]);
 
         const row = new ActionRowBuilder()
             .addComponents(
@@ -244,6 +273,7 @@ export async function handleButton(interaction) {
             const newCount = post.current_players + 1;
             const embed = EmbedBuilder.from(interaction.message.embeds[0]);
             embed.data.fields[0].value = `${newCount}/${post.max_players}`;
+            setRoster(embed, await participantIds(post.id));
 
             if (newCount >= post.max_players) {
                 embed.data.fields[1].value = 'Full';
@@ -274,6 +304,7 @@ export async function handleButton(interaction) {
             const embed = EmbedBuilder.from(interaction.message.embeds[0]);
             embed.data.fields[0].value = `${newCount}/${post.max_players}`;
             embed.data.fields[1].value = 'Open';
+            setRoster(embed, await participantIds(post.id));
 
             await interaction.update({ embeds: [embed] });
             return interaction.followUp({ content: '✅ You left the group.', ephemeral: true });
@@ -299,4 +330,108 @@ export async function handleButton(interaction) {
         console.error('[LFG Button Error]', error);
         return interaction.reply({ content: '❌ An error occurred.', ephemeral: true });
     }
+}
+
+// ── Sign-up panel (2026-12-11, Ironbound's World of Warcraft section) ─────────────────────────────────────────────
+// A message with one button per activity (Raid / Dungeon / Questing). A button opens a short form (players, start
+// time, details); sending it posts the normal LFG card above, pinging the role the button names. Everything the
+// buttons need rides in their custom ids (`lfgp:<activity>:<role id or empty>:<game>`), so a panel keeps working
+// after restarts with no table of its own. Routed by interactions/handlerRegistry.js ('lfgp:' buttons, 'lfgpm:' forms).
+
+/** The activities a panel button can start, with the form's starting player count (2-25, the slash command's range). */
+export const LFG_PANEL_ACTIVITIES = Object.freeze({
+    raid: { label: 'Raid', emoji: '⚔️', players: 20 },
+    dungeon: { label: 'Dungeon', emoji: '🗝️', players: 5 },
+    quest: { label: 'Questing', emoji: '🧭', players: 5 },
+});
+const GAME_MAX = 60;
+const SNOWFLAKE = /^\d{17,20}$/;
+
+/** `lfgp:raid:<roleId>:<game>` (or `lfgpm:` for the form). The game goes last so it may hold a colon. Pure. */
+export function lfgPanelId(prefix, activity, roleId, game) {
+    return `${prefix}:${activity}:${SNOWFLAKE.test(String(roleId || '')) ? roleId : ''}:${String(game || '').slice(0, GAME_MAX)}`;
+}
+/** The reverse of lfgPanelId, or null for an id that is not a panel's. Pure. */
+export function parseLfgPanelId(customId) {
+    const m = /^(lfgpm?):([a-z]+):(\d{17,20})?:(.{1,60})$/s.exec(String(customId || ''));
+    if (!m || !Object.hasOwn(LFG_PANEL_ACTIVITIES, m[2])) return null;
+    return { prefix: m[1], activity: m[2], roleId: m[3] || null, game: m[4] };
+}
+
+/**
+ * The panel message as plain JSON (sendable by a client or the REST API).
+ * buttons: [{ activity, roleId? }] in the order shown; title, text and colour are optional.
+ */
+export function buildLfgPanel({ game, buttons, title = null, text = null, color = 0xf8b700 }) {
+    const name = String(game || '').trim().slice(0, GAME_MAX);
+    if (!name) throw new Error('buildLfgPanel: game is required');
+    const list = (buttons || []).filter((b) => Object.hasOwn(LFG_PANEL_ACTIVITIES, b?.activity)).slice(0, 5);
+    if (!list.length) throw new Error('buildLfgPanel: at least one known activity');
+    const embed = new EmbedBuilder()
+        .setColor(color)
+        .setTitle(title || `${name} sign-ups`)
+        .setDescription(text || 'Start a group with a button below: say how many players, when, and what you are running. '
+            + 'Everyone else joins from the post with **Join**, and the post lists who is in.');
+    const row = new ActionRowBuilder().addComponents(list.map((b) => {
+        const a = LFG_PANEL_ACTIVITIES[b.activity];
+        return new ButtonBuilder().setCustomId(lfgPanelId('lfgp', b.activity, b.roleId, name))
+            .setLabel(`Start a ${a.label.toLowerCase()} group`).setEmoji(a.emoji).setStyle(ButtonStyle.Primary);
+    }));
+    return { embeds: [embed.toJSON()], components: [row.toJSON()] };
+}
+
+/** The form's answer for players: a whole number 2-25, or null. Pure. */
+export function lfgPlayers(text) {
+    const s = String(text ?? '').trim();
+    if (!/^\d{1,2}$/.test(s)) return null;
+    const n = Number(s);
+    return n >= 2 && n <= 25 ? n : null;
+}
+
+async function lfgEnabled(guildId) {
+    const cfg = await getFeatureConfig('arcade', guildId).catch(() => ({}));
+    return !(cfg?.lfg_enabled === false || cfg?.lfg_enabled === 0 || cfg?.lfg_enabled === '0');
+}
+
+/** A panel button: open the form for that activity. */
+export async function handlePanelButton(interaction) {
+    const p = parseLfgPanelId(interaction.customId);
+    if (!p || p.prefix !== 'lfgp') return interaction.reply({ content: '❌ This button is out of date.', ephemeral: true });
+    if (!(await lfgEnabled(interaction.guildId))) return interaction.reply({ content: '❌ LFG is turned off in this server.', ephemeral: true });
+    const a = LFG_PANEL_ACTIVITIES[p.activity];
+    const input = (id, label, style, extra = {}) => {
+        const t = new TextInputBuilder().setCustomId(id).setLabel(label).setStyle(style).setRequired(!!extra.required);
+        if (extra.value) t.setValue(extra.value);
+        if (extra.placeholder) t.setPlaceholder(extra.placeholder);
+        if (extra.max) t.setMaxLength(extra.max);
+        return new ActionRowBuilder().addComponents(t);
+    };
+    const modal = new ModalBuilder()
+        .setCustomId(lfgPanelId('lfgpm', p.activity, p.roleId, p.game))
+        .setTitle(`${a.label}: ${p.game}`.slice(0, 45))
+        .addComponents(
+            input('players', 'Players (including you, 2-25)', TextInputStyle.Short, { required: true, value: String(a.players), max: 2 }),
+            input('time', 'Start time', TextInputStyle.Short, { placeholder: 'e.g. Tonight 8pm ET, in 30 minutes', max: 100 }),
+            input('details', 'What are you running?', TextInputStyle.Paragraph, { placeholder: 'e.g. Heroic raid, need 2 tanks and a healer', max: 500 }),
+        );
+    return interaction.showModal(modal);
+}
+
+/** The panel's form was sent: post the LFG card. */
+export async function handlePanelModal(interaction) {
+    const p = parseLfgPanelId(interaction.customId);
+    if (!p || p.prefix !== 'lfgpm') return interaction.reply({ content: '❌ This form is out of date.', ephemeral: true });
+    if (!(await lfgEnabled(interaction.guildId))) return interaction.reply({ content: '❌ LFG is turned off in this server.', ephemeral: true });
+    const players = lfgPlayers(interaction.fields.getTextInputValue('players'));
+    if (!players) return interaction.reply({ content: '❌ Players must be a whole number from 2 to 25.', ephemeral: true });
+    const field = (id) => { try { return interaction.fields.getTextInputValue(id).trim(); } catch { return ''; } };
+    return postLfg(interaction, {
+        game: p.game,
+        activity: p.activity,
+        maxPlayers: players,
+        description: field('details') || 'No additional details',
+        timeStr: field('time') || null,
+        pingRoleId: p.roleId,
+        separate: true,
+    });
 }

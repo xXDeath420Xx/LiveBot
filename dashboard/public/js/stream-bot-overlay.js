@@ -120,8 +120,13 @@
             if (!inner) { report(frame.id, false, 'no media'); return; }
             var pct = (page.mediaSizes && page.mediaSizes[p.size]) || 35;
             inner.style.width = Math.round(1920 * pct / 100) + 'px';
-        } else if (frame.action === 'overlay.alert' && type === 'alerts') {
-            enqueue({ id: frame.id, layout: 'text', animation: 'rise', title: p.title || '', detail: p.message || '', message: '', durationMs: p.durationMs || 6000 });
+        } else if (frame.action === 'overlay.alert' && (type === 'alerts' || type === 'canvas')) {
+            // 2026-12-11: an optional picture above the text, words to colour, and on a Text and media overlay its own place
+            // (`at`). Queued like every alert, so two redemptions in a row show one after the other.
+            var pic = p.media && p.media.src ? p.media : null;
+            enqueue({ id: frame.id, layout: pic ? 'stacked' : 'text', media: pic, animation: 'rise', title: p.title || '', name: p.highlight || null,
+                accentColor: p.highlight ? (p.highlightColor || null) : null, detail: p.message || '', message: '', durationMs: p.durationMs || 6000,
+                at: type === 'canvas' ? (p.position || 'top-left') : null });
             report(frame.id, true);
             return;
         } else if (window.__sboFx && window.__sboFx.show(frame, { el: el, placed: placed, report: report, url: url, leave: leave, layer: layer, page: page, cfg: cfg, type: type })) {
@@ -166,13 +171,13 @@
         return t;
     }
     function showAlert(a, done) {
-        var host = codeHost();
+        var host = a.at ? null : codeHost();
         if (host) { showCoded(host, a, done); return; }
-        if (!slot) {
+        if (!a.at && !slot) {
             slot = el('div', 'sbo-alert-slot');
             widget.appendChild(slot);
         }
-        slot.className = 'sbo-alert-slot sbo-alert-slot--' + (cfg.position || 'center');
+        if (!a.at) slot.className = 'sbo-alert-slot sbo-alert-slot--' + (cfg.position || 'center');
         var box = el('div', 'sbo-alert sbo-alert--' + (a.layout || 'stacked') + ' sbo-in--' + (a.animation || 'rise'));
         // this alert's own font and colours (the alert editor), over the alert box's
         if (a.fontCss) box.style.fontFamily = a.fontCss;
@@ -202,8 +207,9 @@
         if (a.message && over) { var under = el('div', 'sbo-alert-under sbo-panel'); under.appendChild(el('p', 'sbo-alert-message', a.message)); box.appendChild(under); }
         var delay = Math.max(0, Math.min(5000, Number(a.textDelayMs) || 0));
         if (delay) { txt.classList.add('sbo-text-wait'); setTimeout(function () { txt.classList.remove('sbo-text-wait'); txt.classList.add('sbo-in--fade'); }, delay); }
-        clear(slot);
-        slot.appendChild(box);
+        // A Text and media overlay places the alert at the action's spot (one of nine) instead of the alert box's slot.
+        var shown = box;
+        if (a.at) { shown = placed(a.at, box); layer.appendChild(shown); } else { clear(slot); slot.appendChild(box); }
         var minMs = Math.max(2000, Math.min(30000, Number(a.durationMs) || 6000));
         var started = Date.now();
         var speaking = false;
@@ -212,7 +218,8 @@
             if (finished) return;
             if (speaking || Date.now() - started < minMs) return;
             finished = true;
-            leave(box, done, a.exit);
+            // The box animates out (the placed wrapper keeps its centring transform), then the wrapper goes too.
+            leave(box, function () { if (shown !== box && shown.parentNode) shown.parentNode.removeChild(shown); if (done) done(); }, a.exit);
         }
         function speak() {
             if (!a.tts || !a.tts.src || !soundOn) return;

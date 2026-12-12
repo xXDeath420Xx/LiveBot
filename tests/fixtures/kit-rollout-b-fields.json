@@ -1755,6 +1755,7 @@
         "/api/guilds/:x/live-style",
         "/api/guilds/:x/streaming",
         "/api/guilds/:x/streaming/live-role-check",
+        "/api/guilds/:x/streaming/subscriptions/:x/username",
         "/api/guilds/:x/streaming/subscriptions/bulk-update",
         "/api/guilds/:x/streaming/test-alert",
         "/manage/222222222222222222/add-streamer",
@@ -2425,6 +2426,7 @@
     "accuracy pass (2026-11-19, levels and engagement): birthday cards gained the hidden subtitle_font_color_shown field. The subtitle colour picker was given #ffffff99, which a colour input reads as black, so saving a card made an unset subtitle black; the picker now shows a valid colour and the save keeps the stored colour unless the picker was changed.",
     "2026-11-19 final-b (H-715): giveaways gained the Create giveaway panel control (#gw-panel-channel with #gw-panel-channel-desc, #gw-panel-status, #gw-panel-save); its script calls GET/PUT /api/guilds/:id/giveaways/panel (core/giveaway-panel.js), which posts, updates, moves or removes the panel the host roles gate.",
     "2026-11-19 licence cleanup (clean-room critters rewrite): the owo page (page key owo) renders the new partial critters.ejs; the old owo.ejs entry is replaced by a capture of critters.ejs taken when it was written. It is a new page, not a rebuild of the old one.",
-    "2026-11-20 fix wave 5: streaming gained the auto-track Minimum level fields (min_level, #f-streaming-min_level, #at-minlevel-<id>; H-810); self-promo gained the live-promotion switch (live_promo_filter, #sp-live-filter, section sp-livefilter-title; H-811); achievements lost data-feature-switch on its announcements switch (it is not a master switch, H-808); minigames reworded. Entries re-captured."
+    "2026-11-20 fix wave 5: streaming gained the auto-track Minimum level fields (min_level, #f-streaming-min_level, #at-minlevel-<id>; H-810); self-promo gained the live-promotion switch (live_promo_filter, #sp-live-filter, section sp-livefilter-title; H-811); achievements lost data-feature-switch on its announcements switch (it is not a master switch, H-808); minigames reworded. Entries re-captured.",
+    "2026-12-11: streaming gained POST /api/guilds/:x/streaming/subscriptions/:x/username (the edit dialog’s Change by an account name, for a streamer who renamed on the platform); nothing it had was dropped."
   ]
 }

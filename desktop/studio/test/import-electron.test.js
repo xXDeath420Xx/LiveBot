@@ -149,6 +149,10 @@ test('the import brings over settings, sounds, voice files and every secret; `fr
     assert.equal(s.sound.outputDeviceLabel, 'Speakers (Test Audio)');
     assert.equal(s.sound.masterVolume, 80);
     assert.equal(s.voice.obsSource, '');
+    // R25: Electron's microphone id is a Chromium device id, meaningless in the app (its sources are OBS's): 'default',
+    // so the app picks the mic itself (the bridge's Mic/Aux first)
+    assert.notEqual(orig.voice.inputDeviceId, 'default', 'the fixture has a real device id');
+    assert.equal(s.voice.inputDeviceId, 'default');
     assert.equal(s.voice.inputDeviceLabel, 'Microphone (Test)');
 
     // backup: the config root as it was, without backups\ and logs\ and browser caches, named like the installer's;

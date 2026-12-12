@@ -54,7 +54,7 @@ const { ACTION_LABELS, EVENT_LABELS, ENGINE_STATUS, OBS_STATUS, summarise } = re
 const ROOT = path.join(__dirname, '..', '..');
 const ASSETS = path.join(ROOT, 'assets');
 const { SITE, PAGES, SOURCE } = require('./site');
-const { obsDir, locateDockConfig, readDocks, isObsRunning, addDocks, backupProfileIni, DOCK_PATH } = require('./obs-docks');
+const { obsDir, locateDockConfig, readDocks, isObsRunning, addDocks, backupProfileIni, DOCK_PATH, DOCKS, checkDockUrls, savedDockUrls, saveDockUrls, forgetDockUrls, dockKeyOf, pickImportedDockKey } = require('./obs-docks');
 const { themesDirFor, themeInstalled, installTheme, matchStarterScenes, createStarterScenes, STARTER_SCENES, STARTER_CREATE } = require('./obs-setup');
 const { cleanOverlays, browserInputs, planOverlay, addOverlay } = require('./obs-overlays');
 const { sourceHandlers } = require('./obs-sources');
@@ -76,7 +76,8 @@ const { createPcAudio } = require('./pc-audio');
 const { createPcLists } = require('./pc-lists');
 const { createPcFiles } = require('./pc-files');
 const { createPcRun } = require('./pc-run');
-const { HOST } = require('./host');
+const { HOST, isApp } = require('./host');
+const { fallbackMic, appDefaultMic } = require('./voice-input');
 const { claim, isHeld, ELECTRON_MUTEX, APP_MUTEX } = require('./exclusive');
 const { createVmMaster } = require('./pc-vm-master');
 const { createPcVoice } = require('./pc-voice');
@@ -95,6 +96,10 @@ const { createVodSafe } = require('./vod-safe');
 const { createHeartRate, createSender } = require('./heart-rate');
 const { createAlertAudio } = require('./alert-audio');
 const { validateProgram, createProgramRunner, MAX_PROGRAMS } = require('./programs');
+// Task 2.10b (R20b): in the CertiFried Studio app, programs Studio starts (PC voice commands, "Run a program") are started by
+// the app from its own process (studio-engine's shell.launch / shell.runScript), so they are not in the engine's job, whose
+// processes end with the engine. Electron starts them itself (spawn).
+const appLaunch = isApp() ? { launch: (o) => shell.launch(o), runScript: (o) => shell.runScript(o) } : {};
 const { parseKeys } = require('./hotkeys');
 const { createLights } = require('./lights');
 const { loadSandbox, fakeHid } = require('./sandbox');
@@ -405,27 +410,20 @@ function adoptToken(token, deviceId, name, title) {
 
 // ── "Sign in with CertiFried": approve in the browser ───────────────────────────────────────
 // ── OBS docks, theme and starter scenes ("Set up OBS for CertiFried"; each change is its own click) ──────
-const DOCKS = Object.freeze([
-    { key: 'activity', title: 'CertiFried Activity' },
-    { key: 'controls', title: 'CertiFried Controls' },
-    { key: 'chat', title: 'CertiFried Chat' },
-]);
-let dockUrls = null;   // { activity, controls, chat } from the server, for this run (the dock key is not saved by Studio)
+// DOCKS (obs-docks.js): activity, controls, chat
+// { activity, controls, chat } from the server, for this run. Electron Studio never saves the dock key; inside the
+// all-in-one app the docks are built in, so the addresses are kept as a secret (obs-docks.js savedDockUrls, Task 2.7).
+let dockUrls = null;
+const dockUrlCheck = () => ({ origin: checkServer(config.get().server), siteHost: new URL(SITE).hostname });
 
 async function prepareDocks(regenerate = false) {
+    if (!dockUrls && !regenerate && isApp()) dockUrls = savedDockUrls(config, dockUrlCheck());
     if (dockUrls && !regenerate) return dockUrls;
     if (!engine?.supports('request')) throw new Error('Connect Studio to CertiFried first (and the server needs the dock update).');
     const r = await engine.request('docks.key', {}, 15000);
-    const origin = checkServer(config.get().server);
-    const urls = {};
-    for (const d of DOCKS) {
-        const u = new URL(String(r?.urls?.[d.key] || ''));
-        // Only addresses on this app's own server, on a dock page, are ever written into OBS.
-        if (u.origin !== origin && !(u.protocol === 'https:' && u.hostname === new URL(SITE).hostname)) throw new Error('CertiFried sent a dock address for another site.');
-        if (!DOCK_PATH.test(u.pathname)) throw new Error('CertiFried sent an unexpected dock address.');
-        urls[d.key] = u.href;
-    }
+    const urls = checkDockUrls(r?.urls, dockUrlCheck());
     dockUrls = urls;
+    if (isApp() && saveDockUrls(config, urls) === 'memory') log.warn('the dock addresses could not be saved; a new dock key is asked for at the next start');
     log.info('dock addresses ready', { regenerated: regenerate });
     pushState();
     return dockUrls;
@@ -729,7 +727,33 @@ let pcAppsFailed = false;
 const PC_FEEDBACK = new Set(['done', 'confirm', 'refused']);
 function pcFeedback(kind) {
     if (!PC_FEEDBACK.has(kind) || !audioWindow || audioWindow.isDestroyed()) return;
-    audioWindow.webContents.send('audio:pc-feedback', { kind, sinkId: config.get().sound.outputDeviceId || 'default' });
+    audioWindow.webContents.send('audio:pc-feedback', { kind, ...soundSink() });
+}
+
+/** The sound output device: its id, and its saved name ('' for the default device; the app looks a device up by it). */
+function soundSink() {
+    const s = config.get().sound;
+    const sinkId = s.outputDeviceId || 'default';
+    return { sinkId, sinkLabel: sinkId !== 'default' && typeof s.outputDeviceLabel === 'string' ? s.outputDeviceLabel : '' };
+}
+
+// ── 0.2.32: the sound output device's name, saved with its id whenever the person picks one ──
+// The renderer sends only the id (sound:settings); the name comes from the list sound:devices gave last (asked again when
+// the id is not in it). audio.js names a device it got no label for 'Output <n>': that is not a name, so it is not saved.
+let soundOutputs = [];
+const usableLabel = (d) => (d && typeof d.label === 'string' && d.label.trim() && !/^Output \d+$/.test(d.label) ? d.label.slice(0, 200) : '');
+async function outputDeviceLabel(id) {
+    if (id === 'default') return '';
+    let hit = soundOutputs.find((d) => d && d.id === id);
+    if (!hit) {
+        const fresh = await audioRequest('devices', {});
+        if (Array.isArray(fresh)) soundOutputs = fresh;
+        hit = soundOutputs.find((d) => d && d.id === id);
+    }
+    if (hit) return usableLabel(hit);
+    const saved = config.get().sound;
+    // the saved device, picked again while it is unplugged ('Saved device (not plugged in)'): its name stays
+    return saved.outputDeviceId === id && typeof saved.outputDeviceLabel === 'string' ? saved.outputDeviceLabel : '';
 }
 
 /** Refresh the folder cache, then let pc-files check those folders once in the background (E7: answered before use). */
@@ -859,7 +883,7 @@ function createPcHelpers({ automationOn }) {
         const pcMaster = createVmMaster({ audio: pcAudio, voicemeeter: () => voicemeeter, logger: log });
         const pcRunAudio = { master: (op, v) => pcMaster.master(op, v), app: (...a) => pcAudio.app(...a), mic: (op) => pcAudio.mic(op) };
         const pcRun = createPcRun({
-            win32: pcWin32, audio: pcRunAudio, files: pcFiles, lists: pcLists, shell,
+            win32: pcWin32, audio: pcRunAudio, files: pcFiles, lists: pcLists, shell, launch: appLaunch.launch,
             onHelp: () => send('voice-pc-help', {}),
             getOpenWith: () => config.get().voice.pc?.openWith || [],
             logger: log,
@@ -945,7 +969,8 @@ async function resolveVoiceInput() {
     const comm = list.find((d) => d && d.id === 'communications');
     const commReal = comm ? (real.find((d) => comm.groupId && d.groupId === comm.groupId) || real.find((d) => stripDefault(d.label) === stripDefault(comm.label)) || null) : null;
     const isBus = (d) => !!d && BUS_INPUT.test(stripDefault(d.label));
-    const mic = commReal && !isBus(commReal) ? commReal : (real.find((d) => !isBus(d) && /mic/i.test(d.label)) || real.find((d) => !isBus(d)) || null);
+    // R25: in the app, only a microphone of the bridge's mic.sources (group 'mic') that is not a bus (voice-input.js)
+    const mic = commReal && !isBus(commReal) ? commReal : fallbackMic(real, { isBus, app: isApp() });
     let id = v.inputDeviceId;
     if (!id || id === 'default' || id === 'communications') {
         const pick = commReal || mic || null;
@@ -959,16 +984,22 @@ async function resolveVoiceInput() {
             id = 'communications';
             if (!commNoticeShown) {
                 commNoticeShown = true;
-                addActivity({ kind: 'info', title: "Voice commands use your Windows communications microphone", detail: 'Studio could not list your microphones yet. Pick one in Studio, Voice.', ok: true });
+                // the app: 'communications' is OBS's Mic/Aux source (the bridge's default)
+                if (isApp()) addActivity({ kind: 'info', title: "Voice commands use OBS's Mic/Aux", detail: 'Studio found no microphone to pick by itself. Pick one in Studio, Voice.', ok: true });
+                else addActivity({ kind: 'info', title: "Voice commands use your Windows communications microphone", detail: 'Studio could not list your microphones yet. Pick one in Studio, Voice.', ok: true });
                 log.info('voice input: communications device, no device list');
             }
         }
     }
     const cur = real.find((d) => d.id === id);
     if (cur && stripDefault(cur.label) !== config.get().voice.inputDeviceLabel) config.update({ voice: { inputDeviceLabel: stripDefault(cur.label) } });
-    const label = cur ? stripDefault(cur.label) : (config.get().voice.inputDeviceLabel || null);
+    // the app: 'communications' is what the bridge listens to then (appDefaultMic, OBS's Mic/Aux), shown by its name so a
+    // bus there is warned about; never a saved label from Electron
+    const appDefault = isApp() && id === 'communications' ? appDefaultMic(real) : null;
+    const label = cur ? stripDefault(cur.label) : isApp() && id === 'communications' ? (appDefault ? stripDefault(appDefault.label) : null)
+        : (config.get().voice.inputDeviceLabel || null);
     const bus = BUS_INPUT.test(label || '');
-    inputView = { id, label: label || (id === 'communications' ? 'Windows communications microphone' : null), bus, missing: !cur && real.length > 0 && id !== 'communications', pickedBy: config.get().voice.inputPickedBy || null,
+    inputView = { id, label: label || (id === 'communications' ? (isApp() ? "OBS's Mic/Aux" : 'Windows communications microphone') : null), bus, missing: !cur && real.length > 0 && id !== 'communications', pickedBy: config.get().voice.inputPickedBy || null,
         suggestion: bus && mic && mic.id !== id ? { id: mic.id, label: stripDefault(mic.label) } : null };
     return id;
 }
@@ -1552,6 +1583,8 @@ function registerIpc() {
         if (engine) { engine.removeAllListeners(); engine.stop(); engine = null; }
         config.setSecret('deviceToken', null);
         config.update({ device: { id: null, pairedAt: null } });
+        dockUrls = null;                 // that pairing's dock key
+        forgetDockUrls(config);
         automations = [];
         addActivity({ kind: 'info', title: 'Unpaired. Remove the device on the dashboard too.', ok: true });
         updateTray();
@@ -1605,7 +1638,10 @@ function registerIpc() {
 
     handle('sound:settings', async ({ outputDeviceId, masterVolume, defaultMode, syncDashboard }) => {
         const patch = {};
-        if (typeof outputDeviceId === 'string' && outputDeviceId.length <= 200) patch.outputDeviceId = outputDeviceId || 'default';
+        if (typeof outputDeviceId === 'string' && outputDeviceId.length <= 200) {
+            patch.outputDeviceId = outputDeviceId || 'default';
+            patch.outputDeviceLabel = await outputDeviceLabel(patch.outputDeviceId);
+        }
         if (masterVolume !== undefined) { const v = Number(masterVolume); if (Number.isFinite(v)) patch.masterVolume = Math.max(0, Math.min(100, Math.round(v))); }
         if (defaultMode === 'queue' || defaultMode === 'overlap') patch.defaultMode = defaultMode;
         if (syncDashboard !== undefined) patch.syncDashboard = !!syncDashboard;
@@ -1615,6 +1651,11 @@ function registerIpc() {
     });
     handle('sound:devices', async () => {
         const devices = (await audioRequest('devices', {})) || [];
+        if (devices.length) soundOutputs = devices;
+        // a device saved before 0.2.32 (no name yet) gets its name the first time it is in the list
+        const saved = config.get().sound;
+        const label = saved.outputDeviceId !== 'default' && !saved.outputDeviceLabel ? usableLabel(devices.find((d) => d && d.id === saved.outputDeviceId)) : '';
+        if (label) config.update({ sound: { outputDeviceLabel: label } });
         log.debug('audio outputs listed', { count: devices.length, named: devices.filter((d) => d.label && !/^Output \d+$/.test(d.label)).length });
         return { devices };
     });
@@ -1801,7 +1842,7 @@ function registerIpc() {
         return { path: r.canceled ? null : (r.filePaths[0] || null) };
     });
     handle('programs:save', async ({ program }) => {
-        const v = validateProgram(program || {});
+        const v = validateProgram(program || {}, { app: isApp() });
         if (!v.ok) throw new Error(v.error);
         const list = (config.get().programs || []).filter((x) => x.id !== v.value.id);
         if (list.some((x) => x.name.toLowerCase() === v.value.name.toLowerCase())) throw new Error('Another program already has that name.');
@@ -1872,6 +1913,32 @@ function registerIpc() {
     // OBS setup checklist
     handle('setup:status', async () => ({ setup: await setupStatus() }));
     handle('docks:prepare', async ({ regenerate }) => ({ urls: await prepareDocks(!!regenerate) }));
+    // Task 2.7, the app's built-in docks (studio-engine's dock sync through the registry; not in the page's CALLS, so
+    // the page cannot reach them). docks:current never makes a dock key; docks:adopt keeps the key of CertiFried docks
+    // the app's OBS settings already had, only when Studio has none.
+    handle('docks:current', async () => {
+        if (!dockUrls && isApp()) dockUrls = savedDockUrls(config, dockUrlCheck());
+        return { urls: dockUrls };
+    });
+    // docks: [{id, title, url}] in user.ini order. adopted: Studio uses that key (kept now, or already the same one);
+    // taken: exactly the entries with that key, which the bridge may take out of user.ini. Entries with another key are
+    // left alone (and logged). Studio's own, different key is never replaced.
+    handle('docks:adopt', async ({ docks }) => {
+        if (!isApp()) throw new Error('only in the CertiFried Studio app');
+        const pick = pickImportedDockKey(docks, dockUrlCheck());
+        if (!pick) return { adopted: false, taken: [] };
+        if (pick.conflicts) log.warn('the app\'s OBS settings have CertiFried docks with another dock key too; kept the first, left the others', { others: pick.conflicts });
+        const have = dockUrls || savedDockUrls(config, dockUrlCheck());
+        if (have) {
+            const same = dockKeyOf(have.chat) === pick.key;
+            return { adopted: same, taken: same ? pick.taken : [] };
+        }
+        if (saveDockUrls(config, pick.urls) === 'memory') throw new Error('the dock addresses could not be saved');
+        dockUrls = pick.urls;
+        log.info('kept the dock key of the CertiFried docks in the app\'s OBS settings', { docks: pick.taken.length });
+        pushState();
+        return { adopted: true, taken: pick.taken };
+    });
     handle('docks:add', async () => {
         const urls = await prepareDocks(false);
         const r = addDocks({ dir: obsDir(), docks: DOCKS.map((d) => ({ title: d.title, url: urls[d.key] })), running: await isObsRunning() });
@@ -2177,7 +2244,7 @@ app.whenReady().then(() => {
         },
     });
     vodSafe.onChange(onVodChange);
-    programRunner = createProgramRunner({ getList: () => config.get().programs || [], logger: log });
+    programRunner = createProgramRunner({ getList: () => config.get().programs || [], logger: log, ...appLaunch });
     // 0.2.15: Wave 3 inputs, files and app integrations. The input helper is unpacked next to app.asar like the Bluetooth ones.
     extras = createExtras({
         config, logger: log, uio, obs,
