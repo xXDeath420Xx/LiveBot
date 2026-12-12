@@ -378,7 +378,7 @@ test('actions: every Phase 2 type validates; Phase 1 steps stay valid', async ()
     for (const a of ACTION_TYPES) {
         if (a.type.startsWith('obs.')) assert.deepEqual([a.target, a.capability], ['studio', 'obs'], a.type);
         if (a.type.startsWith('sound.')) assert.equal(a.capability, 'sound', a.type);
-        for (const f of a.fields || []) if (f.suggest) assert.ok(['scenes', 'sources', 'scenesAndSources', 'inputs', 'textSources', 'browserSources', 'filterSources', 'filters', 'sounds'].includes(f.suggest), `${a.type}.${f.name}`);
+        for (const f of a.fields || []) if (f.suggest) assert.ok(['scenes', 'sources', 'scenesAndSources', 'inputs', 'textSources', 'browserSources', 'filterSources', 'filters', 'sounds', 'media'].includes(f.suggest), `${a.type}.${f.name}`);
     }
     assert.equal(actionType('obs.source').fields.find((f) => f.name === 'source').suggest, 'sources');
 });

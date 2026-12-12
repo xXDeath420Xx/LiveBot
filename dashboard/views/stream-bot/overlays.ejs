@@ -111,11 +111,11 @@
         <% } %>
         <form id="sbo-media-form" novalidate>
             <div class="cf-row">
-                <div class="cf-row-text"><label class="cf-row-label" for="sbo-media-file">File</label><p class="cf-row-desc">PNG, JPEG, GIF, WebP, WebM or MP4, up to <%= mediaLimits.fileBytes / 1048576 %> MB. Animated GIF and WebP work. A WebM with transparency shows through to your scene.</p></div>
-                <div class="cf-row-control"><input type="file" id="sbo-media-file" accept="image/png,image/jpeg,image/gif,image/webp,video/webm,video/mp4,.png,.jpg,.jpeg,.gif,.webp,.webm,.mp4"></div>
+                <div class="cf-row-text"><label class="cf-row-label" for="sbo-media-file">Files</label><p class="cf-row-desc">PNG, JPEG, GIF, WebP, WebM or MP4, up to <%= mediaLimits.fileBytes / 1048576 %> MB each. Animated GIF and WebP work. A WebM with transparency shows through to your scene. You can pick several at once; each is named after its file (Gomamon.gif becomes Gomamon).</p></div>
+                <div class="cf-row-control"><input type="file" id="sbo-media-file" multiple accept="image/png,image/jpeg,image/gif,image/webp,video/webm,video/mp4,.png,.jpg,.jpeg,.gif,.webp,.webm,.mp4"></div>
             </div>
             <div class="cf-row">
-                <div class="cf-row-text"><label class="cf-row-label" for="sbo-media-name">Name</label><p class="cf-row-desc">What you pick in alerts and type in actions. The file name is used when this is empty.</p></div>
+                <div class="cf-row-text"><label class="cf-row-label" for="sbo-media-name">Name</label><p class="cf-row-desc">What you pick in alerts and type in actions. The file name is used when this is empty. Only used when you upload one file.</p></div>
                 <div class="cf-row-control"><input type="text" id="sbo-media-name" maxlength="80" autocomplete="off"></div>
             </div>
             <div class="cf-section-foot">

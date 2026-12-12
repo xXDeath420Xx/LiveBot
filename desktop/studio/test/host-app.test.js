@@ -66,3 +66,17 @@ test('(d) the state pushed to the renderer carries host', () => {
     assert.doesNotMatch(html, /id="step-(overlay|scenes)"[^>]*data-host-electron/);
     assert.match(src, /startedHidden/);
 });
+
+test('(e) R20b: main.js hands the app\'s launchers to pc-run and the program runner only in the app; Electron keeps spawn', () => {
+    const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'main', 'main.js'), 'utf8');
+    assert.match(src, /const appLaunch = isApp\(\) \? \{ launch: \(o\) => shell\.launch\(o\), runScript: \(o\) => shell\.runScript\(o\) \} : \{\};/);
+    assert.match(src, /createPcRun\(\{[\s\S]{0,200}launch: appLaunch\.launch,/);
+    assert.match(src, /createProgramRunner\(\{ getList: \(\) => config\.get\(\)\.programs \|\| \[\], logger: log, \.\.\.appLaunch \}\)/);
+});
+
+test('(f) R25: resolveVoiceInput falls back through fallbackMic with the host (app: the bridge\'s mic.sources order)', () => {
+    const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'main', 'main.js'), 'utf8');
+    const fn = src.slice(src.indexOf('async function resolveVoiceInput'), src.indexOf('function startPtt'));
+    assert.match(fn, /fallbackMic\(real, \{ isBus, app: isApp\(\) \}\)/);
+    assert.doesNotMatch(fn, /\/mic\/i/, 'the label rule lives in voice-input.js');
+});

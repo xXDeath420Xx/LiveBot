@@ -152,3 +152,4 @@ tests/redemption-counts-db.test.js
 tests/stream-bot-lineup-db.test.js
 tests/stream-bot-lineup-privacy.test.js
 tests/migration-531-smoke-grandfather-db.test.js
+tests/lfg-panel.test.js

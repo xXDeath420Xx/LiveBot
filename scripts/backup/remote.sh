@@ -168,7 +168,9 @@ PY
     date -u +%Y-%m-%dT%H:%M:%SZ > "$TMPD/_backup_meta/created-utc.txt"
     cd "$HOME_DIR"
     # FILESET: the whole CertiFriedUtility working tree (the code there is ahead of git, so it is backed up too),
-    # ~/certifried-data (stream bot sounds, media, imports) and the pm2 process list. Excluded, with reasons:
+    # ~/certifried-data (stream bot sounds, imports) and the pm2 process list. Excluded, with reasons:
+    #   uploaded overlay media (certifried-data/stream-bot-media: streamers' images and videos; owner 2026-12-11,
+    #   also left out of the R2 restic backup),
     #   node_modules (npm ci rebuilds), .git (3.5 GB, pre-purge history), logs, backups, temp_audio,
     #   scratchpad, .playwright-mcp, .claude/worktrees (agent scratch),
     #   piper_models except the custom en_GB/bear voice and previews (stock voices re-download from piper-voices),
@@ -195,6 +197,7 @@ PY
          -o -path CertiFriedUtility/.claude/worktrees \
          -o -path 'certifried-data/voice/*/samples' \
          -o -path certifried-data/voice/run \
+         -o -path certifried-data/stream-bot-media \
          -o \( -path 'CertiFriedUtility/piper_models/*' \
                ! -path CertiFriedUtility/piper_models/en_GB \
                ! -path 'CertiFriedUtility/piper_models/en_GB/bear*' \

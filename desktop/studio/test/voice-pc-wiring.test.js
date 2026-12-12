@@ -121,7 +121,11 @@ test('main.js: PC lines go to the server only as summaries, never teach a comman
 test('feedback: main sends pc-feedback to the hidden audio window with the sound output device', () => {
     const main = read('src', 'main', 'main.js');
     const fn = main.slice(main.indexOf('function pcFeedback'), main.indexOf('function pcFeedback') + 600);
-    assert.match(fn, /audioWindow\.webContents\.send\('audio:pc-feedback', \{ kind, sinkId: config\.get\(\)\.sound\.outputDeviceId \|\| 'default' \}\)/);
+    // Task 2.10: with the saved device's label (the app's bridge finds the device by name when the id is unknown)
+    assert.match(fn, /audioWindow\.webContents\.send\('audio:pc-feedback', \{ kind, \.\.\.soundSink\(\) \}\)/);
+    const sink = main.slice(main.indexOf('function soundSink'), main.indexOf('function soundSink') + 400);
+    assert.match(sink, /sinkId/);
+    assert.match(sink, /sinkLabel/);
     assert.match(fn, /PC_FEEDBACK\.has\(kind\)/);
     const pre = read('src', 'preload', 'audio-preload.js');
     assert.match(pre, /onPcFeedback: \(fn\) => ipcRenderer\.on\('audio:pc-feedback', \(_e, req\) => fn\(req\)\)/);
@@ -732,7 +736,7 @@ test('H3: a PC helper that fails to start leaves PC control out and never stops 
             createPcFiles: mk('files', {}),
             createPcRun: (o) => { runArgs.push(o); return mk('run', { run: async () => ({ ok: true }) })(); },
             createPcVoice: mk('voice', { consider: async () => null }),
-            app: { getPath: () => 'C:\\x' }, shell: {}, path: require('node:path'), process: { env: {} },
+            app: { getPath: () => 'C:\\x' }, shell: {}, appLaunch: {}, path: require('node:path'), process: { env: {} },
             config: { get: () => ({ voice: {} }) }, log: { error: (m, meta) => errors.push([m, meta]) },
             send() {}, parsePcCommand() {}, isStreamWhole() {}, whisperVoice: null, pcFeedback() {}, isLive: () => false, pcAppsWait: async () => {},
         };

@@ -12,7 +12,9 @@
  *   1. read the handshake
  *   2. environment: CF_STUDIO_HOST=app, CF_STUDIO_HOST_EXE, CF_STUDIO_OBS_DIR=<config root>,
  *      CF_STUDIO_OBS_CONFIG=<config root>\plugin_config\obs-websocket\config.json; process.resourcesPath
- *      (config root: %APPDATA%\certifried-studio-app). CF_STUDIO_USER_DATA is never set (ruling R8; an inherited one is
+ *      (config root: the folder holding the handshake's userData, <config root>\studio, ruling R19: the installed app's
+ *      %APPDATA%\certifried-studio-app, and a portable app's own <app>\config\certifried-studio-app, never the installed
+ *      one's). CF_STUDIO_USER_DATA is never set (ruling R8; an inherited one is
  *      removed): the shim's getPath('userData') is the handshake's folder, and that variable would also move main.js's
  *      Loupedeck key file and screenshots into it.
  *   3. require('electron') -> the shim (electron-shim.js)
@@ -29,7 +31,12 @@
  *      the handshake's token; the shim learns its port for the bridge's /sounds/ URLs. It starts before main.js so that no
  *      sound main.js plays can go out before the port is known. If it cannot listen, the engine says so and exits 2.
  *   7. app.whenReady() resolves; require('../main/main.js'); once its whenReady body has run: engine.ready {httpPort}
- *      (announceReady, with the page server's port). The app's dock then opens http://127.0.0.1:<port>/auth?t=<token>.
+ *      (announceReady, with the page server's port). The app's dock then opens http://127.0.0.1:<port>/auth and fetches
+ *      /auth?t=<token> from that page (the token is never in an address it visits).
+ *   7b. the built-in CertiFried docks (Task 2.7): first importAppDocks (the dock key of CertiFried docks the app's own
+ *      OBS settings already had), then createDockSync: Studio's chat, activity and controls dock addresses go to the
+ *      bridge as the request docks.set {docks:[{id, title, url}], notice}, at start and whenever they change. A new dock
+ *      key is only ever made when the person asks for it in the app (the bridge's event docks.reconnect)
  *   8. Recent activity: the attempt's summary (when it brought something over) and the marker's notices (for 7 days after
  *      the attempt that wrote them, readImportNotices; so at every start in that time): one 'activity' push each to any
  *      page already open, and from then on in every state:get and 'state' push (main.js's activity list is its own; the
@@ -93,7 +100,7 @@ function engineEnv(handshake, env = process.env) {
     env.CF_STUDIO_HOST = 'app';
     if (typeof handshake.hostExe === 'string' && handshake.hostExe) env.CF_STUDIO_HOST_EXE = handshake.hostExe;
     delete env.CF_STUDIO_USER_DATA;   // R8
-    const root = configRoot(env);
+    const root = path.dirname(handshake.userData);   // R19: the app's config root, installed or portable
     env.CF_STUDIO_OBS_DIR = root;
     env.CF_STUDIO_OBS_CONFIG = path.join(root, 'plugin_config', 'obs-websocket', 'config.json');
     return env;
@@ -166,6 +173,96 @@ function writeObsSettings(handshake, { safeStorage, createConfig = require('../m
 }
 
 function engineLog(link, level, message) { link.notify('engine.log', { level, message }); }
+
+/** A notice for the bridge: no control characters, at most 200 Unicode code points (the bridge's cap too). */
+function noticeText(text) {
+    return Array.from(String(text).replace(/[\x00-\x1f\x7f]/g, ' ')).slice(0, 200).join('');
+}
+
+/**
+ * Task 2.7: the app's built-in CertiFried docks. Studio never makes a new dock key on its own (a new key revokes the old
+ * one, with the chat and channel permissions the owner switched on for it on the Devices page).
+ *
+ *   send(payload)    the bridge's docks.set: {docks:[{id, title, url}], notice}; url '' = no dock key yet (the dock
+ *                    offers "Set up CertiFried docks"); notice: why the last reconnect did not work, or ''
+ *   start()          once main.js runs
+ *   onState()        every 'state' push. Both read main.js's docks:current (the key in use or saved; never a new one)
+ *                    and send when the payload differs from the last one sent (the bridge keeps its docks across
+ *                    engine restarts and leaves an unchanged address alone).
+ *   reconnect()      the person pressed "Set up CertiFried docks" or "Reconnect docks" in the app (event
+ *                    docks.reconnect): docks:prepare, regenerate when a key exists (the server said it was replaced),
+ *                    i.e. main.js's own "Show the addresses" / "Make new addresses". Always answered with a docks.set.
+ * The URLs hold the dock key: never logged here.
+ */
+function createDockSync({ registry, send, docks = require('../main/obs-docks').DOCKS }) {
+    // required here, not at the top: obs-docks loads host.js, which reads CF_STUDIO_HOST once, and engineEnv sets it
+    // only after this module has loaded
+    let sent = null;
+    let busy = false;
+    let again = false;
+    let notice = '';
+    const current = async () => {
+        let r = null;
+        try { r = await registry.invoke('docks:current', {}); } catch { r = null; }
+        return r && r.ok === true && r.urls && typeof r.urls === 'object' ? r.urls : null;
+    };
+    async function sync() {
+        if (busy) { again = true; return; }
+        busy = true;
+        try {
+            do {
+                again = false;
+                const urls = await current();
+                const payload = { docks: docks.map((d) => ({ id: d.key, title: d.title, url: typeof urls?.[d.key] === 'string' ? urls[d.key] : '' })), notice };
+                const key = JSON.stringify(payload);
+                if (key !== sent) {
+                    sent = key;
+                    // not delivered (refused, timed out, the link dropped): sent again next time. An app without
+                    // docks.set (unknown_method) is asked once.
+                    try { await send(payload); } catch (e) { if (e?.code !== 'unknown_method') sent = null; }
+                }
+            } while (again);
+        } finally {
+            busy = false;
+        }
+    }
+    return {
+        start: () => sync(),
+        onState: () => sync(),
+        async reconnect() {
+            const had = !!(await current());
+            let r = null;
+            try { r = await registry.invoke('docks:prepare', { regenerate: had }); } catch { r = null; }
+            notice = r && r.ok === true ? '' : noticeText(r?.error || 'CertiFried did not answer. Try again in a moment.');
+            sent = null;   // always answer: the bridge waits for it
+            return sync();
+        },
+    };
+}
+
+/**
+ * Task 2.7: CertiFried docks the app's own OBS settings already had (user.ini ExtraBrowserDocks, e.g. imported from
+ * OBS; the bridge reads them: docks.imported -> {docks:[{id, title, url}]}). main.js's docks:adopt keeps their dock key
+ * when Studio has none yet (one usable address is enough; obs-docks.js pickImportedDockKey). docks.importDone
+ * {docks:[{title, url}]} names exactly the entries with that key, which the bridge then takes out of the app's custom
+ * browser docks; it is sent only when Studio uses that key. Entries Studio did not take (another key, Studio's own
+ * different key, a failure to save) stay where they are. Never throws.
+ */
+async function importAppDocks({ link, registry }) {
+    let r;
+    try { r = await link.request('docks.imported', {}); } catch { return 'unsupported'; }
+    const list = Array.isArray(r?.docks) ? r.docks.filter((d) => d && typeof d.url === 'string').map((d) => ({ id: String(d.id ?? ''), title: typeof d.title === 'string' ? d.title : '', url: d.url })) : [];
+    if (!list.length) return 'none';
+    let adopted;
+    try { adopted = await registry.invoke('docks:adopt', { docks: list }); } catch { adopted = null; }
+    if (!adopted || adopted.ok !== true) return 'failed';
+    if (adopted.adopted !== true) return 'not-taken';
+    const taken = Array.isArray(adopted.taken) ? adopted.taken.filter((d) => d && typeof d.url === 'string') : [];
+    if (taken.length) {
+        try { await link.request('docks.importDone', { docks: taken.map((d) => ({ title: String(d.title ?? ''), url: d.url })) }); } catch { /* offered again next time */ }
+    }
+    return 'adopted';
+}
 
 /** engine.ready {httpPort}: the page server's port, once main.js has started. The only place engine.ready is sent. */
 function announceReady(link, httpPort) { link.notify('engine.ready', { httpPort }); }
@@ -247,6 +344,13 @@ async function main() {
     require('../main/main.js');
     await new Promise((r) => setImmediate(r));   // main.js's whenReady body has run
     announceReady(link, server.port);
+    const dockSync = createDockSync({ registry: shim.registry, send: (payload) => link.request('docks.set', payload) });
+    link.onEvent('docks.reconnect', () => { dockSync.reconnect(); });
+    importAppDocks({ link, registry: shim.registry }).then((how) => {
+        if (how === 'adopted') engineLog(link, 'info', 'kept the dock key of the CertiFried docks in the app\'s OBS settings');
+        shim.registry.onPush((channel) => { if (channel === 'state') dockSync.onState(); });
+        dockSync.start();
+    });
     for (const entry of feed.add(importActivity(imported, importNotices))) server.broadcast('activity', entry);
 }
 
@@ -257,4 +361,4 @@ if (require.main === module) {
     });
 }
 
-module.exports = { engineEnv, writeObsSettings, runImportIfNeeded, createActivityFeed, importActivity, announceReady, validateHandshake, configRoot, studioConfigRoot, redirectStdout };
+module.exports = { createDockSync, importAppDocks, noticeText, engineEnv, writeObsSettings, runImportIfNeeded, createActivityFeed, importActivity, announceReady, validateHandshake, configRoot, studioConfigRoot, redirectStdout };

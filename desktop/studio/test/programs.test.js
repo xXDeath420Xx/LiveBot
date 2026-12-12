@@ -92,3 +92,70 @@ test('a real program from the list starts on Windows', { skip: process.platform 
     assert.ok(Number.isInteger(out.pid));
     assert.ok(fs.existsSync(os.tmpdir()));
 });
+
+// ── Task 2.10b (R20b): in the CertiFried Studio app the app starts the program from its own process ──
+test('R20b: with launch/runScript (the app), an .exe goes to launch and a .bat/.cmd to runScript; spawn is never used', async () => {
+    const f = fakeSpawn();
+    const calls = [];
+    const launch = async (o) => { calls.push(['launch', o]); return { pid: 11 }; };
+    const runScript = async (o) => { calls.push(['runScript', o]); return { pid: 22 }; };
+    const CMD = BAT.replace('.bat', '.cmd');
+    const list = [{ id: 'aaaaaaaaaaaa', name: 'Clip editor', path: EXE, args: ['--open'] }, { id: 'bbbbbbbbbbbb', name: 'Scene', path: BAT, args: ['one', 'two words'] },
+        { id: 'cccccccccccc', name: 'Other', path: CMD, args: [] }];
+    const r = createProgramRunner({ getList: () => list, spawnImpl: f.spawnImpl, exists: () => true, launch, runScript });
+    assert.deepEqual(await r.run({ program: 'Clip editor' }), { program: 'Clip editor', pid: 11 });
+    assert.deepEqual(await r.run({ program: 'scene', args: ['--evil'] }), { program: 'Scene', pid: 22 });
+    assert.deepEqual(await r.run({ program: 'Other' }), { program: 'Other', pid: 22 });
+    assert.deepEqual(calls, [
+        ['launch', { file: EXE, args: ['--open'], cwd: path.dirname(EXE), hidden: false }],
+        ['runScript', { file: BAT, args: ['one', 'two words'], cwd: path.dirname(BAT) }],
+        ['runScript', { file: CMD, args: [], cwd: path.dirname(CMD) }],
+    ], 'the list decides file, arguments and folder; never cmd.exe from Studio');
+    assert.equal(f.calls.length, 0);
+});
+
+test('R20b: the app refusing (protected, bad_params) is not_allowed with its reason; other failures are failed; no runScript: scripts refused', async () => {
+    const list = [{ id: 'aaaaaaaaaaaa', name: 'Clip editor', path: EXE, args: [] }, { id: 'bbbbbbbbbbbb', name: 'Scene', path: BAT, args: ['50%'] }];
+    const err = (code, message) => Object.assign(new Error(message), { code });
+    const refusing = createProgramRunner({ getList: () => list, exists: () => true,
+        launch: async () => { throw err('failed', 'Windows could not start it (error 2)'); },
+        runScript: async () => { throw err('protected', 'A batch file argument must not hold %'); } });
+    await assert.rejects(() => refusing.run({ program: 'Scene' }), (e) => e.code === 'not_allowed' && e.message === 'A batch file argument must not hold %');
+    await assert.rejects(() => refusing.run({ program: 'Clip editor' }), (e) => e.code === 'failed' && e.message === 'Windows could not start it (error 2)');
+    for (const code of ['bad_params', 'protected']) {
+        const r = createProgramRunner({ getList: () => list, exists: () => true, launch: async () => { throw err(code, 'no'); }, runScript: async () => ({ pid: 1 }) });
+        await assert.rejects(() => r.run({ program: 'Clip editor' }), (e) => e.code === 'not_allowed', code);
+    }
+    const noScripts = createProgramRunner({ getList: () => list, exists: () => true, launch: async () => ({ pid: 5 }) });
+    await assert.rejects(() => noScripts.run({ program: 'Scene' }), (e) => e.code === 'not_allowed');
+    assert.deepEqual(await noScripts.run({ program: 'Clip editor' }), { program: 'Clip editor', pid: 5 });
+    const noPid = createProgramRunner({ getList: () => list, exists: () => true, launch: async () => ({}) });
+    assert.deepEqual(await noPid.run({ program: 'Clip editor' }), { program: 'Clip editor', pid: null });
+});
+
+test('fix round 1: in the app, saving refuses what the app\'s bridge would refuse at run time; Electron saves it as before', () => {
+    const exists = () => true;
+    const env = { ComSpec: 'C:\\Windows\\system32\\cmd.exe' };
+    const app = (p, args = '') => validateProgram({ name: 'x', path: p, args }, { exists, app: true, env });
+    const electron = (p, args = '') => validateProgram({ name: 'x', path: p, args }, { exists, env });
+    for (const shell of ['C:\\Windows\\System32\\cmd.exe', 'C:\\WINDOWS\\system32\\CMD.EXE', 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe',
+        'C:\\Program Files\\PowerShell\\7\\pwsh.exe']) {
+        assert.match(app(shell).error, /command shells/, shell);
+        assert.equal(electron(shell).ok, true, `${shell}: Electron unchanged`);
+    }
+    assert.match(validateProgram({ name: 'x', path: 'C:\\Tools\\tcc.exe' }, { exists, app: true, env: { ComSpec: 'c:\\tools\\TCC.EXE' } }).error, /command shells/, '%ComSpec%');
+    for (const arg of ['50%', '%PATH%', 'say "hi"']) {
+        assert.match(app('C:\\Tools\\scene.bat', [arg]).error, /must not hold % or quotes/, arg);
+        assert.equal(electron('C:\\Tools\\scene.bat', [arg]).ok, true);
+    }
+    assert.match(app('C:\\100%\\scene.cmd').error, /path must not hold/);
+    assert.match(app('\\\\nas\\tools\\scene.bat').error, /from a drive/, 'cmd cannot run in a network folder');
+    assert.match(app('C:\\x\\notes.txt:s.bat').error, /from a drive/, 'an alternate data stream');
+    assert.equal(app('C:\\Tools\\scene.bat', ['live', 'a b', 'x&y']).ok, true, 'cmd metacharacters are quoted, not refused');
+    // R29: a program on a network share runs, as in Electron
+    assert.equal(app('\\\\nas\\tools\\app.exe').ok, true);
+    assert.match(app('\\\\?\\C:\\app.exe').error, /drive or a network folder/);
+    assert.match(app('\\app.exe').error, /drive or a network folder/);
+    const main = fs.readFileSync(path.join(__dirname, '..', 'src', 'main', 'main.js'), 'utf8');
+    assert.match(main, /const v = validateProgram\(program \|\| \{\}, \{ app: isApp\(\) \}\);/);
+});

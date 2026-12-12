@@ -47,16 +47,16 @@ test('win-paths: only a plain drive %SystemRoot%; powershellPath is the Windows 
 
 test('F1: no quoted "powershell.exe" is left in src/main outside the name lists and win-paths itself', () => {
     const dir = path.join(__dirname, '..', 'src', 'main');
-    // the program-name lists (never started from): pc-lists HOST_EXES, pc-run RUNNERS, winapps PROTECTED; and the one
-    // place the full path is built (win-paths powershellPath)
-    const lists = /const (?:HOST_EXES|RUNNERS|PROTECTED) = (?:new Set|Object\.freeze)\(\[[^\]]*\]\);|const powershellPath = [^;]*;/g;
+    // the program-name lists (never started from): pc-lists HOST_EXES, pc-run RUNNERS, winapps PROTECTED, programs SHELLS
+    // (Task 2.10b: shells the app refuses to start); and the one place the full path is built (win-paths powershellPath)
+    const lists = /const (?:HOST_EXES|RUNNERS|PROTECTED|SHELLS) = (?:new Set|Object\.freeze)\(\[[^\]]*\]\);|const powershellPath = [^;]*;/g;
     let seen = 0;
     for (const f of fs.readdirSync(dir).filter((n) => n.endsWith('.js'))) {
         const src = fs.readFileSync(path.join(dir, f), 'utf8');
         seen += (src.match(lists) || []).length;
         assert.doesNotMatch(src.replace(lists, ''), /['"`]powershell\.exe['"`]/i, f);
     }
-    assert.equal(seen, 4, 'the four allowed places were found (the check would be empty otherwise)');
+    assert.equal(seen, 5, 'the five allowed places were found (the check would be empty otherwise)');
 });
 
 test('pc-audio: Windows PowerShell by its full path; an untrusted %SystemRoot% fails the call and starts nothing', async () => {

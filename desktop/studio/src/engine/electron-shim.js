@@ -5,14 +5,15 @@
  * (host-link.js). engine-main.js makes the shim and installs it with installResolver, so main.js's require('electron')
  * returns `electron` below.
  *
- *   createElectronShim({ link, handshake, native?, safeStorage?, spawnImpl?, exit?, env?, version? })
+ *   createElectronShim({ link, handshake, native?, safeStorage?, exit?, env?, version? })
  *     -> { electron, registry, markReady() }
  *
  *   electron      the members main.js uses (test/engine-shim.test.js reads main.js and checks every one is here):
  *     app            getPath (userData = handshake.userData; appData, documents, pictures, desktop, downloads, music,
  *                    videos = Windows known folders; home, temp, exe, logs), setPath, getVersion (Studio's
- *                    package.json), isPackaged = true, requestSingleInstanceLock() = true, set/isDefaultProtocolClient
- *                    = true (the app owns the protocol), setLoginItemSettings -> app.setLoginItem, whenReady (after
+ *                    package.json), isPackaged = true, requestSingleInstanceLock() = true, isDefaultProtocolClient
+ *                    = true (the app owns the protocol), setAsDefaultProtocolClient('certifried-studio') ->
+ *                    app.registerLinks (true; any other scheme: false), setLoginItemSettings -> app.setLoginItem, whenReady (after
  *                    markReady), quit (before-quit, will-quit, quit, then flush and exit 0), exit(code) (flush, exit)
  *                    bridge 'link' {url} -> 'second-instance' with argv [hostExe, url]; bridge 'host.quit' -> quit()
  *     BrowserWindow  a fake. The kind comes from the file it loads:
@@ -23,8 +24,8 @@
  *                                  <userData>\Sounds or <userData>\Dashboard sounds becomes
  *                                  http://127.0.0.1:<port>/sounds/<name>, plus ?from=dashboard for the second folder,
  *                                  served to a session cookie by renderer-server.js; https:// stays; any other file://
- *                                  stays and is logged once), audio:stop -> sound.stop,
- *                                  audio:pc-feedback -> sound.tone, voice:start -> mic.start, voice:stop -> mic.stop,
+ *                                  stays and is logged once; the rest, sinkId and sinkLabel included, passes through),
+ *                                  audio:stop -> sound.stop, audio:pc-feedback -> sound.tone {kind, sinkId, sinkLabel}, voice:start -> mic.start, voice:stop -> mic.stop,
  *                                  audio:devices -> sound.devices (audiooutput) | mic.sources (audioinput), answered as
  *                                  audio:reply [{id, groupId:'', label}]; bridge sound.started/ended/error -> audio:*,
  *                                  mic.state -> voice:mic, PCM frames -> voice:pcm (ArrayBuffer) + voice:level
@@ -38,11 +39,21 @@
  *     globalShortcut register(acc, cb) -> hotkey.register {id, accelerator}, true; bridge hotkey.pressed {id} -> cb.
  *                    A hotkey.register the bridge refuses: engine.log warning naming the accelerator, entry dropped
  *     safeStorage    dpapi.js
- *     shell          openExternal / openPath: ShellExecuteExW "open" (no error UI) on the shell thread (shell-worker.js),
- *                    never on the event loop (openPath resolves '' or an error text; openExternal rejects with it);
- *                    showItemInFolder: %SystemRoot%\explorer.exe /select,"<path>"; readShortcutLink: shell.readShortcut
- *                    over the link, as a Promise of {target, args, cwd, description, icon, iconIndex} (pc-lists.js
- *                    awaits it; Electron's is synchronous)
+ *     shell          Task 2.10b (ruling R20b): everything Studio opens or starts is opened or started by the app from its
+ *                    own process (bridge host-shell.cpp), never by the engine: the engine's job ends every process in
+ *                    it with the engine (an engine restart, the app closing), and a program the person opened must live on.
+ *                    openExternal / openPath -> shell.open {target} (up to 60 s: a sleeping share): openPath resolves ''
+ *                    or the app's text (Windows' failure; a target the app refuses, bad_params, or too many waiting,
+ *                    busy: the app's message; anything else: "Windows could not open it (<code>)"); openExternal
+ *                    rejects with that text. The engine never opens anything itself (fix round 1: the app it ships with
+ *                    always has shell.open). Paths: a full drive path or a plain network path (\\server\share\..., R29).
+ *                    showItemInFolder -> shell.launch {file: %SystemRoot%\explorer.exe, args: ['/select,', <path>]}
+ *                    (nothing for a path with a quote); readShortcutLink: shell.readShortcut over the link, as a Promise
+ *                    of {target, args, cwd, description, icon, iconIndex} (pc-lists.js awaits it; Electron's is
+ *                    synchronous).
+ *                    Not Electron's, for main.js in the app only (host.js isApp): launch({file, args, cwd?, hidden?})
+ *                    -> shell.launch, runScript({file, args, cwd?}) -> shell.runScript; both resolve {pid} (null when
+ *                    the app named none) and reject with the app's code (protected, bad_params, failed, ...)
  *     dialog         showOpenDialog -> dialog.open {canceled, filePaths}; showErrorBox -> the event dialog.error
  *                    {title, content} (no reply)
  *     clipboard      writeText -> clipboard.write
@@ -60,15 +71,19 @@
  *   soundDirs()   [<userData>\Sounds, <userData>\Dashboard sounds] (main.js's sound library folders, in /sounds/ lookup order)
  *   setSoundPort(port)  the page server's port, for the sound.play URLs above (engine-main sets it before main.js runs)
  *
+ *   CF_SMOKE=1 (the app's smoke test; R25): the engine counts the PCM frames it receives from the bridge, and every
+ *   registry state:get result carries state.smoke = {pcmFrames}. Without it nothing is counted or added.
+ *
  *   native (injectable for tests): { knownFolder(key) -> path | null, shellOpen(target) -> Promise<{ok, error?}>,
- *                    exitProcess(code) }   app.quit/app.exit end the process through native.exitProcess by default
+ *                    exitProcess(code) }   app.quit/app.exit end the process through native.exitProcess by default.
+ *                    shellOpen (the shell thread) no longer serves the shim (R20b); it stays for the test hook
+ *                    test.shellBlock and exitProcess's wait rule.
  */
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const Module = require('node:module');
 const { EventEmitter } = require('node:events');
-const { spawn } = require('node:child_process');
 const { fileURLToPath } = require('node:url');
 const { windowsPath } = require('../main/win-paths');
 const { createSafeStorage } = require('./dpapi');
@@ -248,11 +263,15 @@ const noop = () => {};
 const quietly = (p) => { Promise.resolve(p).catch(noop); };
 /** Failures the link itself makes (host-link.js), as opposed to codes the bridge answers with. */
 const LINK_CODES = new Set(['failed', 'timeout', 'link_closed', 'too_large', 'unencodable']);
+/** shell.open: a target can take a while to open (a sleeping network share); the bridge answers when Windows does. */
+const SHELL_OPEN_TIMEOUT_MS = 60000;
 
-function createElectronShim({ link, handshake, native = createNative(), safeStorage = createSafeStorage(), spawnImpl = spawn, exit = (code) => (native.exitProcess ? native.exitProcess(code) : process.exit(code)),
+function createElectronShim({ link, handshake, native = createNative(), safeStorage = createSafeStorage(), exit = (code) => (native.exitProcess ? native.exitProcess(code) : process.exit(code)),
     env = process.env, version = require('../../package.json').version }) {
     const paths = new Map([['userData', handshake.userData]]);
     const engineLog = (level, message) => link.notify('engine.log', { level, message });
+    const smoke = env.CF_SMOKE === '1';
+    let smokePcmFrames = 0;
     let markReady;
     const readyPromise = new Promise((r) => { markReady = r; });
     let ready = false;
@@ -292,7 +311,13 @@ function createElectronShim({ link, handshake, native = createNative(), safeStor
         setPath(name, p) { paths.set(name, p); },
         setAppUserModelId: noop,
         requestSingleInstanceLock: () => true,
-        setAsDefaultProtocolClient: () => true,
+        // main.js app:registerLinks (Studio's "register links" button): the app registers its own exe for the links
+        // (bridge app.registerLinks; while Electron Studio is installed this is how the app takes them over).
+        setAsDefaultProtocolClient(protocol) {
+            if (String(protocol) !== 'certifried-studio') return false;
+            quietly(link.request('app.registerLinks', {}));
+            return true;
+        },
         isDefaultProtocolClient: () => true,
         setLoginItemSettings(opts = {}) { quietly(link.request('app.setLoginItem', { openAtLogin: !!opts.openAtLogin })); },
         whenReady: () => readyPromise,
@@ -336,7 +361,9 @@ function createElectronShim({ link, handshake, native = createNative(), safeStor
         async invoke(channel, payload) {
             const fn = handlers.get(channel);
             if (!fn) throw Object.assign(new Error(`nothing handles ${channel}`), { code: 'unknown_channel' });
-            return fn(ipcEvent(dock && !dock.isDestroyed() ? dock.webContents : null), payload);
+            const r = await fn(ipcEvent(dock && !dock.isDestroyed() ? dock.webContents : null), payload);
+            if (smoke && channel === 'state:get' && r && r.state && typeof r.state === 'object') return { ...r, state: { ...r.state, smoke: { pcmFrames: smokePcmFrames } } };
+            return r;
         },
         onPush(fn) { pushFns.add(fn); return () => pushFns.delete(fn); },
         dockWebContents: () => (dock && !dock.isDestroyed() ? dock.webContents : null),
@@ -363,7 +390,11 @@ function createElectronShim({ link, handshake, native = createNative(), safeStor
     // ── windows ──
     const deviceList = (list) => (Array.isArray(list) ? list : Array.isArray(list?.devices) ? list.devices : [])
         .filter((d) => d && (d.id != null || d.name != null))
-        .map((d) => { const id = String(d.id ?? d.name); return { id, groupId: '', label: String(d.label ?? d.name ?? id) }; });
+        .map((d) => {
+            const id = String(d.id ?? d.name);
+            // mic.sources' group (mic | other | desktop, fix round 1): which sources Studio may pick as the microphone
+            return { id, groupId: '', label: String(d.label ?? d.name ?? id), ...(typeof d.group === 'string' ? { group: d.group } : {}) };
+        });
 
     function audioSend(wc, channel, data) {
         switch (channel) {
@@ -529,24 +560,37 @@ function createElectronShim({ link, handshake, native = createNative(), safeStor
     };
 
     // ── shell, dialog, clipboard, session, nativeImage ──
+    /** '' or why not (R20b: the app opens it). */
+    async function hostOpen(target) {
+        try {
+            const r = await link.request('shell.open', { target }, { timeoutMs: SHELL_OPEN_TIMEOUT_MS });
+            return typeof r === 'string' ? r : '';
+        } catch (e) {
+            // the app's own words: a target it refuses (bad_params), or too many opens waiting (busy)
+            if (e?.code === 'bad_params' || e?.code === 'busy') return String(e.message || 'Studio does not open that');
+            return `Windows could not open it (${e?.code || 'failed'})`;
+        }
+    }
+    const pidOf = (r) => ({ pid: Number.isInteger(r?.pid) ? r.pid : null });
     const shell = {
         async openExternal(url) {
-            const r = await native.shellOpen(String(url));
-            if (!r.ok) throw new Error(r.error);
+            const error = await hostOpen(String(url));
+            if (error) throw new Error(error);
         },
-        async openPath(p) {
-            const r = await native.shellOpen(String(p));
-            return r.ok ? '' : r.error;
-        },
+        openPath: (p) => hostOpen(String(p)),
         showItemInFolder(p) {
             const full = path.win32.normalize(String(p || ''));
             const explorer = windowsPath(env, 'explorer.exe');
-            if (!full || full.includes('"') || !explorer) return;
-            try {
-                const child = spawnImpl(explorer, [`/select,"${full}"`], { detached: true, stdio: 'ignore', windowsVerbatimArguments: true });
-                child.on?.('error', noop);
-                child.unref?.();
-            } catch { /* Explorer could not be started */ }
+            if (!p || full.includes('"') || !explorer) return;
+            quietly(shell.launch({ file: explorer, args: ['/select,', full] }));
+        },
+        async launch({ file, args = [], cwd, hidden = false } = {}) {
+            const params = { file: String(file), args: (Array.isArray(args) ? args : []).map(String), ...(cwd ? { cwd: String(cwd) } : {}), hidden: !!hidden };
+            return pidOf(await link.request('shell.launch', params));
+        },
+        async runScript({ file, args = [], cwd } = {}) {
+            const params = { file: String(file), args: (Array.isArray(args) ? args : []).map(String), ...(cwd ? { cwd: String(cwd) } : {}) };
+            return pidOf(await link.request('shell.runScript', params));
         },
         async readShortcutLink(p) {
             const r = (await link.request('shell.readShortcut', { path: String(p) })) || {};
@@ -583,6 +627,7 @@ function createElectronShim({ link, handshake, native = createNative(), safeStor
     link.onEvent('sound.error', (d) => toAudio('audio:error', String(d?.id), String(d?.reason || 'playback_error')));
     link.onEvent('mic.state', (d) => toAudio('voice:mic', String(d?.state || 'off'), d?.reason == null ? undefined : String(d.reason)));
     link.onPcm(({ level, samples }) => {
+        if (smoke) smokePcmFrames++;
         if (!audio || audio.isDestroyed()) return;
         toAudio('voice:pcm', samples.buffer.slice(samples.byteOffset, samples.byteOffset + samples.length));
         toAudio('voice:level', level);

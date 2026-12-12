@@ -114,6 +114,25 @@ router.get('/subscriptions', async (req, res) => {
 });
 
 /**
+ * POST /api/guilds/:guildId/streaming/subscriptions/:subscriptionId/username   { username }
+ * The streamer changed their name on the platform (the edit dialog's "Change" by the account name). Renamed in place
+ * only when the new name is the same platform account (same user id); see renameSubscriptionAccount.
+ */
+router.post('/subscriptions/:subscriptionId/username', async (req, res) => {
+    try {
+        const { guildId, subscriptionId } = req.params;
+        if (!/^\d{1,15}$/.test(String(subscriptionId))) return res.status(400).json({ success: false, error: 'Unknown announcement.' });
+        const { renameSubscriptionAccount } = await import('../../../../utils/platforms/resolve-identity.js');
+        const r = await renameSubscriptionAccount(pool, { guildId, subscriptionId: Number(subscriptionId), username: req.body?.username });
+        if (!r.ok) return res.status(r.status).json({ success: false, code: r.code, error: r.error });
+        res.json({ success: true, unchanged: !!r.unchanged, platform: r.platform, from: r.from, username: r.to });
+    } catch (error) {
+        logger.error('[API Streaming rename] Error:', { error: error.message });
+        res.status(500).json({ success: false, error: 'Could not change the username. Try again.' });
+    }
+});
+
+/**
  * POST /api/guilds/:guildId/streaming/subscriptions
  * Add a streamer subscription
  */

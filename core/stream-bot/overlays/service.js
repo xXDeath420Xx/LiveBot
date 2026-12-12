@@ -487,6 +487,8 @@ export function createOverlayService({
     /** Which open overlays carry out an action: the chosen one, else Text and media overlays, else the alert box. */
     function targetsFor(profileId, capability, params) {
         const types = new Set(typesFor(capability || 'show'));
+        // 2026-12-11: an alert (picture and text, queued) may also go to a Text and media overlay, but only when chosen.
+        if (capability === 'alert' && params?.overlay) types.add('canvas');
         const open = forProfile(profileId).filter((e) => types.has(e.overlay.type));
         const chosen = params?.overlay ? Number(params.overlay) : null;
         if (chosen) return open.filter((e) => e.overlay.id === chosen);
@@ -495,18 +497,31 @@ export function createOverlayService({
         return canvas.length ? canvas : open.filter((e) => e.overlay.type === 'alerts');
     }
 
+    /** A file in the profile's media by its id or its name (any case), or null. */
+    async function mediaNamed(profileId, name) {
+        const want = String(name || '').trim().toLowerCase();
+        if (!want || !media) return null;
+        const list = await media.list(profileId);
+        return list.find((x) => x.id === want) || list.find((x) => x.name.toLowerCase() === want) || null;
+    }
+
     async function frameFor(profileId, d) {
         const p = { ...(d.params || {}) };
         if (d.actionType === 'overlay.media') {
-            const want = String(p.media || '').trim().toLowerCase();
-            const list = media ? await media.list(profileId) : [];
-            const m = list.find((x) => x.id === want) || list.find((x) => x.name.toLowerCase() === want);
+            const m = await mediaNamed(profileId, p.media);
             if (!m) return { error: `no image or video called "${String(p.media).slice(0, 60)}" in your media` };
             p.media = { kind: m.kind, src: `media/${m.id}` };
         }
         if (d.actionType === 'overlay.alert') {
             p.title = String(p.title || '').slice(0, 300);
             p.message = String(p.message || '').slice(0, 500);
+            // The picture is optional: a name with no file still shows the text (a missing picture should not hide the alert).
+            if (p.media) {
+                const m = await mediaNamed(profileId, p.media);
+                if (m) p.media = { kind: m.kind, src: `media/${m.id}` };
+                else { log('info', 'alert picture not in media', { profileId }); delete p.media; }
+            }
+            if (p.highlight) p.highlight = String(p.highlight).slice(0, 120);
         }
         if (d.actionType === 'overlay.text') p.text = String(p.text || '').slice(0, 500);
         delete p.overlay;

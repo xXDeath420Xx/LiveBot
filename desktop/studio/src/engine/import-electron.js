@@ -60,7 +60,9 @@
  *   3. settings.json (from\settings.json, with two changes:
  *        sound   an output device other than 'default' is kept only with its outputDeviceLabel (the app matches the
  *                device by label); without one it becomes 'default', with the notice "Pick your sound output device again"
- *        voice   obsSource = '': voice commands listen to the default OBS mic)
+ *        voice   obsSource = '': voice commands listen to the default OBS mic; inputDeviceId = 'default' (R25: Electron's
+ *                microphone id is a Chromium device id, which names nothing among the app's OBS sources; with 'default'
+ *                main.js picks the microphone itself, the bridge's Mic/Aux first))
  *      unless an earlier attempt imported it (marker settingsImported), to\settings.json already has a pairing
  *      (device.id or device.pairedAt), or it holds more than the OBS step's keys: a retry never rewrites settings the
  *      user may have changed since, and never undoes a pairing. The marker gets settingsImported: true right after the
@@ -330,7 +332,7 @@ function readImportNotices(to, { now = Date.now() } = {}) {
     return m.notices.filter((n) => typeof n === 'string').slice(0, 50);
 }
 
-/** The settings to write, and their notices (sound device without a label; voice on OBS's default mic). */
+/** The settings to write, and their notices (sound device without a label; voice on OBS's default mic, R25). */
 function adaptSettings(settings, lasting) {
     const s = JSON.parse(JSON.stringify(settings));
     if (isObj(s.sound)) {
@@ -341,7 +343,7 @@ function adaptSettings(settings, lasting) {
             lasting.push(NOTICE.sound);
         }
     }
-    s.voice = { ...(isObj(s.voice) ? s.voice : {}), obsSource: '' };
+    s.voice = { ...(isObj(s.voice) ? s.voice : {}), obsSource: '', inputDeviceId: 'default' };
     return s;
 }
 
