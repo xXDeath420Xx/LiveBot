@@ -21,6 +21,11 @@
  *       The action's safety comes from pc-commands.json by its id (intent.safety is ignored): a confirm-class action
  *       (close, move, copy) runs only with { confirmed: true }, which pc-voice passes after "confirm" / "do it";
  *       without it: refused, nothing touched (defence in depth: the caller asks first, the runner checks again).
+ *     precheck(intent) -> null | { ok: false, code: 'protected', error }     never throws, touches nothing
+ *       Task 2.14: asked by pc-voice BEFORE it asks for "confirm": app.close / window.close of a program or window the
+ *       run would refuse as protected (Studio, the app that hosts it, OBS, Windows) is refused now, so no confirm is
+ *       asked for a command that can never run. Anything else, or a check that cannot tell (the app not running, the
+ *       window gone, ambiguous, an error), is null: the run after "confirm" decides as before.
  *
  * Nothing heard becomes a path, an argument or a command line: every target is an id from the lists (a window id, an app
  * id, a folder id, a monitor id, a program's process name the lists found running) or one of a few fixed words. Paths come
@@ -565,6 +570,22 @@ function createPcRun({ win32, audio, files, lists, shell, spawnImpl = spawn, onH
         },
     };
 
+    function precheck(intent) {
+        try {
+            const action = intent && typeof intent === 'object' ? intent.action : null;
+            const t = intent?.targets && typeof intent.targets === 'object' ? intent.targets : {};
+            const no = (error) => ({ ok: false, code: 'protected', error });
+            if (action === 'app.close') {
+                const { proc, wins } = appWindows(need(t.app, 'app'));
+                if (proc && !closeable(proc)) return no('Studio never closes that program');
+                if (wins.length && !wins.every((w) => closeable(w.process))) return no('Studio never closes that program');
+            } else if (action === 'window.close') {
+                if (!closeableWindow(findWindow(t))) return no('Studio never closes that window');
+            }
+        } catch { /* cannot tell now: the run after "confirm" decides */ }
+        return null;
+    }
+
     async function run(intent, opts) {
         const action = intent && typeof intent === 'object' && typeof intent.action === 'string' ? intent.action : null;
         if (!action) return { ok: false, code: 'bad_params', error: 'Not a command' };
@@ -593,7 +614,7 @@ function createPcRun({ win32, audio, files, lists, shell, spawnImpl = spawn, onH
         }
     }
 
-    return { run };
+    return { run, precheck };
 }
 
 module.exports = { createPcRun, splitArgs, opensFiles, isData, RATE_MAX, RATE_MS, SPAWN_OPTS, RUNNERS, RUNNER_RES, DATA_EXT };

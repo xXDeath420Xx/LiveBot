@@ -52,6 +52,11 @@
  *                            (gate) at the start and after every wait: a command that waited for the first scan never
  *                            runs after voice commands or the microphone were turned off. A throw counts as false.
  *                            Default () => true
+ *       precheck(intent)     Task 2.14: asked for a confirm-class intent BEFORE "confirm" is asked (main.js: pc-run
+ *                            precheck). An answer { ok: false, code, error } refuses it now (pc-refused, refused sound,
+ *                            nothing held for "confirm"): "Computer, quit CertiFried Studio" is refused as protected at
+ *                            once, never after a "confirm". null (or a throw, logged) asks for "confirm" as before.
+ *                            Default () => null
  *       onFeedback(kind)     'done' | 'confirm' | 'refused' (the sound); noise, a held start and a cancel make none
  *       foreground()         the id of the window in front now (main.js: win32.foreground()), or null. "this window"
  *                            is resolved to it when the command is understood, safe or confirm-class alike, and the
@@ -138,7 +143,8 @@ function closedToClose(rest) {
 
 function createPcVoice({ getSettings = () => ({}), getLists = () => ({}), parse, run, isStreamWhole = () => false,
     streamFires = () => false, isListening = () => true, peekLists = () => null,
-    onFeedback = () => {}, foreground = () => null, isLive = () => false, now = () => Date.now(), logger = null } = {}) {
+    onFeedback = () => {}, foreground = () => null, isLive = () => false, now = () => Date.now(), logger = null,
+    precheck = () => null } = {}) {
     let confirm = null;         // { intent, until }
     let held = null;            // { rest, endAt }
     let leadUntil = 0;
@@ -313,6 +319,15 @@ function createPcVoice({ getSettings = () => ({}), getLists = () => ({}), parse,
         }
         const intent = { action: r.action, safety: r.safety, targets };
         if (r.safety !== 'safe') {
+            // Task 2.14: a command the run would refuse anyway (protected) is refused now, without asking for "confirm"
+            let no = null;
+            try { no = precheck(intent); } catch (e) { log('warn', 'precheck failed', { action: r.action, error: e?.message }); no = null; }
+            if (no && no.ok === false) {
+                const code = (typeof no.code === 'string' && no.code) || 'refused';
+                sound('refused');
+                log('info', 'refused before confirm', { action: r.action, code });
+                return { outcome: 'pc-refused', heard, action: r.action, safety: r.safety, result: code, ...(no.error ? { error: String(no.error) } : {}) };
+            }
             confirm = { intent, until: t + PC_CONFIRM_MS };
             sound('confirm');
             return { outcome: 'pc-confirm', heard, action: r.action, safety: r.safety };

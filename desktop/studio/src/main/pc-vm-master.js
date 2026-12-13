@@ -81,11 +81,11 @@ function createVmMaster({ audio, voicemeeter = null, logger = null, sleep = (ms)
 
     /** The strip's state once it shows `want` (gain and/or muted), read again while Voicemeeter applies it. */
     async function settle(s, target, want) {
-        let now = s.read(target);
+        let now = await s.read(target);
         const ok = (r) => (want.gain === undefined || Math.abs(r.gain - want.gain) < 0.05) && (want.muted === undefined || r.muted === want.muted);
         for (let i = 0; i < SETTLE_TRIES && !ok(now); i++) {
             await sleep(SETTLE_MS);
-            now = s.read(target);
+            now = await s.read(target);
         }
         if (!ok(now)) throw err('failed', 'Voicemeeter did not take the change');
         return now;
@@ -95,7 +95,7 @@ function createVmMaster({ audio, voicemeeter = null, logger = null, sleep = (ms)
         const strip = s.strips.filter((x) => x.isVirtual)[k - 1];
         if (!strip) throw err('no_strip', 'this Voicemeeter has no such virtual input');
         const target = `strip:${strip.index}`;
-        const cur = s.read(target);
+        const cur = await s.read(target);
         let want = {};
         if (op === 'mute' || op === 'unmute') {
             const r = await s.run('voicemeeter.mute', { target, state: op });

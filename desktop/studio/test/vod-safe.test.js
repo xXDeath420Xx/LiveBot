@@ -139,6 +139,9 @@ test('re-applied: tracks changed by hand, a renamed source, a new scene, a scene
         h.mock.state.program = 'Gaming';
         h.mock.emit('CurrentSceneCollectionChanged', { sceneCollectionName: 'Second' });
         await until(() => musicOf(h.mock) && h.mock.state.scenes.Gaming.some((it) => it.source === musicOf(h.mock)[0]));
+        // Studio sets the tracks after it adds the scene item (CreateInput, CreateSceneItem, SetInputAudioTracks): wait
+        // for that last step instead of asserting right after the scene item (Task 2.14: flaked once on CI)
+        await until(() => musicOf(h.mock)?.[1].tracks[2] === false);
         assert.equal(musicOf(h.mock)[1].tracks[2], false);
         // stream start: checked again straight away
         const before = h.vod.status().checkedAt;

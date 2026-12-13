@@ -194,6 +194,127 @@ test('through the router: handlers() plug into extra, errors become reason codes
     assert.deepEqual(fakeRecord.map((r) => r.call), ['setFloat']);
 });
 
+// Task 2.14: the DLL answers reads from its own copy, current only once IsParametersDirty answers 0 (owner-PC acceptance:
+// "mic up" then "mic down" took Strip[0] 2 → 5 → -1 dB, because the "down" read the gain from before the "up").
+test('2.14: adjust reads the current gain: up 3 then down 3 goes back to where it was', async () => {
+    const { vm, binding } = make({ lagged: true });
+    binding.external('Strip[0].Gain', 2);
+    assert.deepEqual(await vm.run('voicemeeter.gain', { target: 'strip:0', mode: 'adjust', gain: 3 }), { target: 'strip:0', gain: 5 });
+    assert.deepEqual(await vm.run('voicemeeter.gain', { target: 'strip:0', mode: 'adjust', gain: -3 }), { target: 'strip:0', gain: 2 });
+    assert.equal(binding.state.params['Strip[0].Gain'], 2);
+    // a change made in the Voicemeeter window is seen too
+    binding.external('Strip[0].Gain', -10);
+    assert.deepEqual(await vm.run('voicemeeter.gain', { target: 'strip:0', mode: 'adjust', gain: 1 }), { target: 'strip:0', gain: -9 });
+});
+
+test('2.14: the fake reproduces the stale read: one dirty poll is not enough', () => {
+    const b = fakeVoicemeeterBinding(null, { lagged: true });
+    b.external('Strip[0].Gain', 2);
+    assert.equal(b.isParametersDirty(), 1);
+    assert.equal(b.getFloat('Strip[0].Gain').value, 0, 'still the old copy after the poll that answered 1');
+    assert.equal(b.isParametersDirty(), 0);
+    assert.equal(b.getFloat('Strip[0].Gain').value, 2, 'current once a poll answered 0');
+});
+
+test('2.14: toggles read the current state (mute twice is back to unmuted; macro toggle twice is back off)', async () => {
+    const { vm, binding } = make({ lagged: true });
+    assert.deepEqual(await vm.run('voicemeeter.mute', { target: 'strip:1', state: 'toggle' }), { target: 'strip:1', muted: true });
+    assert.deepEqual(await vm.run('voicemeeter.mute', { target: 'strip:1', state: 'toggle' }), { target: 'strip:1', muted: false });
+    assert.deepEqual(await vm.run('voicemeeter.macro', { button: 4, state: 'toggle' }), { button: 4, on: true });
+    assert.deepEqual(await vm.run('voicemeeter.macro', { button: 4, state: 'toggle' }), { button: 4, on: false });
+    binding.externalMacro(4, 1);
+    assert.deepEqual(await vm.run('voicemeeter.macro', { button: 4, state: 'toggle' }), { button: 4, on: false }, 'a click in Voicemeeter is seen');
+});
+
+test('2.14: a write that shows a cycle late is waited for; two adjusts said together are two steps', async () => {
+    const { vm, binding } = make({ lagged: true, pushOnPoll: true });
+    const [a, b] = await Promise.all([
+        vm.run('voicemeeter.gain', { target: 'strip:2', mode: 'adjust', gain: 3 }),
+        vm.run('voicemeeter.gain', { target: 'strip:2', mode: 'adjust', gain: 3 }),
+    ]);
+    assert.deepEqual([a.gain, b.gain], [3, 6]);
+    await vm.run('voicemeeter.gain', { target: 'strip:2', mode: 'adjust', gain: -6 });
+    assert.equal(binding.isParametersDirty() >= 0, true);
+    assert.equal(binding.state.params['Strip[2].Gain'], 0);
+});
+
+test('2.14: a write Voicemeeter never shows costs at most writeSettleMs once, then Voicemeeter\'s value is the answer', async () => {
+    let t = 0;
+    const binding = fakeVoicemeeterBinding(null, { lagged: true });
+    const vm = createVoicemeeter({ binding, documentsDir: docs, enabled: true, writeSettleMs: 400, now: () => t, sleep: async (ms) => { t += ms; } });
+    binding.setFloat = () => 0;        // accepted, never applied (someone holds the fader)
+    await vm.run('voicemeeter.gain', { target: 'strip:0', mode: 'set', gain: 6 });
+    const t0 = t;
+    assert.deepEqual(await vm.run('voicemeeter.gain', { target: 'strip:0', mode: 'adjust', gain: 1 }), { target: 'strip:0', gain: 1 });
+    assert.ok(t - t0 >= 400 && t - t0 < 500, `waited ${t - t0} ms`);
+    await vm.session(async (s) => {
+        assert.deepEqual(await s.read('strip:0'), { gain: 0, muted: false }, 'waits once for the adjust\'s own write');
+        const t1 = t;
+        assert.deepEqual(await s.read('strip:0'), { gain: 0, muted: false });
+        assert.ok(t - t1 < 100, 'a later read does not wait again');
+    });
+});
+
+test('2.14: a dirty flag that never clears is polled for a bounded time only', async () => {
+    let t = 0;
+    let polls = 0;
+    const binding = fakeVoicemeeterBinding(null, {});
+    binding.isParametersDirty = () => { polls++; return 1; };
+    const vm = createVoicemeeter({ binding, documentsDir: docs, enabled: true, now: () => t, sleep: async (ms) => { t += ms; } });
+    binding.state.params['Strip[0].Gain'] = 4;
+    assert.deepEqual(await vm.run('voicemeeter.gain', { target: 'strip:0', mode: 'adjust', gain: 1 }), { target: 'strip:0', gain: 5 });
+    assert.ok(t >= 250 && t < 300, `gave up after ${t} ms`);
+    assert.ok(polls > 1 && polls < 60, `${polls} polls`);
+});
+
+test('2.14: one deadline per read: a stuck dirty flag never stretches a read past max(start + 250, own write + 400)', async () => {
+    let t = 0;
+    const binding = fakeVoicemeeterBinding(null, {});
+    binding.isParametersDirty = () => 1;        // never clears
+    binding.setFloat = () => 0;                 // accepted, never applied
+    const vm = createVoicemeeter({ binding, documentsDir: docs, enabled: true, writeSettleMs: 400, now: () => t, sleep: async (ms) => { t += ms; } });
+    await vm.run('voicemeeter.gain', { target: 'strip:0', mode: 'set', gain: 6 });
+    const wroteAt = t;
+    t += 100;                                   // the next command comes 100 ms later
+    assert.deepEqual(await vm.run('voicemeeter.gain', { target: 'strip:0', mode: 'adjust', gain: 1 }), { target: 'strip:0', gain: 1 });
+    assert.equal(t - wroteAt, 400, `the read ended ${t - wroteAt} ms after the write (deadline: write + 400)`);
+    const t1 = t;
+    assert.deepEqual(await vm.run('voicemeeter.mute', { target: 'strip:1', state: 'toggle' }), { target: 'strip:1', muted: true });
+    assert.equal(t - t1, 250, `a read with no write of its own took ${t - t1} ms (deadline: start + 250)`);
+    t += 1000;                                  // own write long ago: only the start + 250 deadline
+    const t2 = t;
+    await vm.run('voicemeeter.gain', { target: 'strip:0', mode: 'adjust', gain: 1 });
+    assert.equal(t - t2, 250);
+});
+
+test('2.14: turned off during a waiting read: logged out after the action; closed (quit): no call into the DLL after', async () => {
+    let wake;
+    const binding = fakeVoicemeeterBinding(null, {});
+    let dirty = 1;
+    binding.isParametersDirty = () => dirty;
+    const vm = createVoicemeeter({ binding, documentsDir: docs, enabled: true, sleep: () => new Promise((r) => { wake = r; }) });
+    const p = vm.run('voicemeeter.gain', { target: 'strip:0', mode: 'adjust', gain: 1 });
+    while (!wake) await new Promise((r) => setImmediate(r));
+    vm.configure({ enabled: false });
+    assert.equal(binding.state.loggedIn, true, 'not logged out under the waiting read');
+    dirty = 0;
+    wake();
+    assert.deepEqual(await p, { target: 'strip:0', gain: 1 });
+    assert.equal(binding.state.loggedIn, false, 'logged out once the action ended');
+
+    wake = null;
+    dirty = 1;
+    vm.configure({ enabled: true });
+    const q = vm.run('voicemeeter.gain', { target: 'strip:0', mode: 'adjust', gain: 1 });
+    while (!wake) await new Promise((r) => setImmediate(r));
+    vm.close();
+    const calls = binding.state.calls.length;
+    binding.isParametersDirty = () => { throw new Error('called after close'); };
+    wake();
+    assert.equal(await code(q), 'voicemeeter_off');
+    assert.equal(binding.state.calls.length, calls, 'nothing written');
+});
+
 // cleanup L1 (R49): PC control's session, for the master volume through a Voicemeeter input strip.
 test('L1 session: logs in for the call while turned off, then out and unloaded again; the integration stays off', async () => {
     let loads = 0;
@@ -205,10 +326,10 @@ test('L1 session: logs in for the call while turned off, then out and unloaded a
         assert.equal(s.hwStrips, 5);
         assert.deepEqual(s.strips.map((x) => [x.index, x.isVirtual]), [[0, false], [1, false], [2, false], [3, false], [4, false], [5, true], [6, true], [7, true]]);
         assert.equal(s.strips[5].label, 'Desktop Audio');
-        assert.deepEqual(s.read('strip:5'), { gain: 0, muted: false });
+        assert.deepEqual(await s.read('strip:5'), { gain: 0, muted: false });
         assert.deepEqual(await s.run('voicemeeter.gain', { target: 'strip:5', mode: 'set', gain: -20.9 }), { target: 'strip:5', gain: -20.9 });
         assert.deepEqual(await s.run('voicemeeter.mute', { target: 'strip:5', state: 'mute' }), { target: 'strip:5', muted: true });
-        assert.deepEqual(s.read('strip:5'), { gain: -20.9, muted: true });
+        assert.deepEqual(await s.read('strip:5'), { gain: -20.9, muted: true });
         // PC control's session changes gain and mute only: never a profile or a macro button
         assert.equal(await code(s.run('voicemeeter.profile', { profile: 'Streaming.xml' })), 'unsupported_action');
         assert.equal(await code(s.run('voicemeeter.macro', { button: 0, state: 'press' })), 'unsupported_action');

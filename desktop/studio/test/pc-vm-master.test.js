@@ -34,12 +34,12 @@ function fakeAudio({ device = VM_INPUT, volume = 100 } = {}) {
 }
 
 /** Voicemeeter (turned off in Studio, as on the owner's PC) over a fake; loads counts the DLL loads. */
-function setup({ type = 'potato', running = true, enabled = false, device = VM_INPUT, gain = 0, binding = null, installed = true } = {}) {
+function setup({ type = 'potato', running = true, enabled = false, device = VM_INPUT, gain = 0, binding = null, installed = true, writeSettleMs } = {}) {
     const b = binding || fakeVoicemeeterBinding(null, { type, running, labels: { 'Strip[5]': 'Desktop Audio', 'Strip[6]': 'Discord', 'Strip[7]': 'Spotify' } });
     const virtual1 = { basic: 2, banana: 3, potato: 5 }[type];
     if (b.state) b.state.params[`Strip[${virtual1}].Gain`] = gain;
     const x = { loads: 0, binding: b };
-    x.vm = createVoicemeeter({ enabled, documentsDir: null, locate: async () => (installed ? 'C:\\VB\\VoicemeeterRemote64.dll' : null), loadBinding: () => { x.loads++; return b; } });
+    x.vm = createVoicemeeter({ enabled, documentsDir: null, writeSettleMs, locate: async () => (installed ? 'C:\\VB\\VoicemeeterRemote64.dll' : null), loadBinding: () => { x.loads++; return b; } });
     x.audio = fakeAudio({ device });
     x.master = createVmMaster({ audio: x.audio, voicemeeter: () => x.vm, sleep: async () => {} });
     return x;
@@ -184,14 +184,15 @@ test('the read-back is what is reported: a strip that takes the change late is w
         return getFloat(name);
     };
     let sleeps = 0;
-    const x = setup({ binding: slow });
+    // writeSettleMs 0: voicemeeter.js's own wait for a fresh write (Task 2.14) is off, so this checks pc-vm-master's read-back
+    const x = setup({ binding: slow, writeSettleMs: 0 });
     x.master = createVmMaster({ audio: x.audio, voicemeeter: () => x.vm, sleep: async () => { sleeps++; } });
     assert.deepEqual(await x.master.master('set', 30), { volume: 30, muted: false, via: 'voicemeeter', strip: 5, gain: -20.9 });
     assert.ok(sleeps >= 1, 'waited for the strip');
     // a strip that never takes it: failed (no Windows fallback: the Windows volume would be put back anyway)
     const deaf = fakeVoicemeeterBinding(null, { type: 'potato' });
     deaf.setFloat = () => 0;
-    const y = setup({ binding: deaf });
+    const y = setup({ binding: deaf, writeSettleMs: 0 });
     await assert.rejects(y.master.master('set', 30), (e) => e.code === 'failed' && /Voicemeeter/.test(e.message));
     assert.deepEqual(y.audio.calls, [['defaultPlayback']]);
     assert.equal(deaf.state.loggedIn, false, 'logged out after the failure too');
@@ -239,4 +240,13 @@ test('fix 1: calls are serialized: "up, up" said together is two steps, never tw
     const [bad, good] = await Promise.allSettled([y.master.master('set', 140), y.master.master('set', 50)]);
     assert.equal(bad.status, 'rejected');
     assert.equal(good.value.gain, -12);
+});
+
+test('2.14: with the DLL\'s lagging copy (current only once IsParametersDirty answers 0), up then down is back at the start', async () => {
+    const b = fakeVoicemeeterBinding(null, { type: 'potato', lagged: true, pushOnPoll: true });
+    const x = setup({ binding: b, gain: -20.9 });
+    b.external('Strip[5].Gain', -20.9);
+    assert.equal((await x.master.master('up')).gain, -15.9);
+    assert.equal((await x.master.master('down')).gain, -20.9);
+    assert.equal((await x.master.master('get')).volume, 30);
 });

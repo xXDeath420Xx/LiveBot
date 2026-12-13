@@ -266,6 +266,32 @@ test('OBS and Studio are never closed: app.close / window.close → protected, n
     assert.equal((await self.run({ action: 'app.close', targets: { app: 'a-google-chrome' } }, { confirmed: true })).code, 'protected', 'Studio\'s own program');
 });
 
+test('2.14: precheck refuses closing a protected program or window before "confirm" is asked; touches nothing', async () => {
+    const x = setup();
+    const pre = (action, targets) => x.runner.precheck({ action, targets });
+    const no = (e) => ({ ok: false, code: 'protected', error: e });
+    assert.deepEqual(pre('app.close', { app: 'a-obs-studio' }), no('Studio never closes that program'));
+    assert.deepEqual(pre('app.close', { app: 'a-certifried-studio' }), no('Studio never closes that program'));
+    assert.deepEqual(pre('window.close', { window: '104' }), no('Studio never closes that window'), 'the OBS window');
+    assert.deepEqual(pre('window.close', { window: '106' }), no('Studio never closes that window'), 'the Studio window');
+    // anything the run would not refuse as protected, or cannot tell now: null (the run after "confirm" decides)
+    assert.equal(pre('app.close', { app: 'a-google-chrome' }), null);
+    assert.equal(pre('window.close', { window: '101' }), null);
+    assert.equal(pre('window.close', { window: '999' }), null, 'a window that has gone');
+    assert.equal(pre('app.close', {}), null, 'no app');
+    assert.equal(pre('file.move', { to: 'f-clips' }), null);
+    assert.equal(x.runner.precheck(null), null);
+    assert.equal(x.win32.calls.filter((c) => c[0] !== 'windows').length, 0, 'nothing but the window list read');
+    // the all-in-one app that hosts Studio (Task 2.1): its exe is protected too
+    const app = createPcRun({ win32: fakeWin32(), audio: fakeAudio(), files: fakeFiles(), lists: fakeLists(), shell: { openPath: async () => '' },
+        spawnImpl: fakeSpawn(), env: { CF_STUDIO_HOST_EXE: 'C:\\Program Files\\X\\chrome.exe' } });
+    assert.equal(app.precheck({ action: 'app.close', targets: { app: 'a-google-chrome' } })?.code, 'protected');
+    // a win32 that throws: null, never a throw
+    const bad = createPcRun({ win32: fakeWin32({ windows: () => { throw new Error('dll'); } }), audio: fakeAudio(), files: fakeFiles(), lists: fakeLists(),
+        shell: { openPath: async () => '' }, spawnImpl: fakeSpawn() });
+    assert.equal(bad.precheck({ action: 'window.close', targets: { window: '104' } }), null);
+});
+
 test('app.close: WM_CLOSE to every window of the app; none accepted → refused', async () => {
     const x = setup({ win32: fakeWin32({ close: (id) => { x.win32.calls.push(['close', id]); return id === '102'; } }) });
     assert.deepEqual(await x.run('app.close', { app: 'a-google-chrome' }), { ok: true, closed: 1 });
