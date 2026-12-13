@@ -16,7 +16,7 @@
  *                              calls share one login, ended after the last). Throws voicemeeter_not_installed (with
  *                              loadFailed: true when the DLL is there but will not load) / voicemeeter_not_running /
  *                              voicemeeter_error before fn runs. Never starts Voicemeeter.
- *                              s = { type, hwStrips, strips: [as detect()], read(target) → { gain, muted },
+ *                              s = { type, hwStrips, strips: [as detect()], read(target) → Promise<{ gain, muted }>,
  *                                    run(action, params) for 'voicemeeter.gain' and 'voicemeeter.mute' only (recorded as run()) }
  *                              s works only while fn runs. Resolves with fn's result.
  *     handlers()               { 'voicemeeter.mute': fn(params), ... } for the router's `extra`
@@ -38,11 +38,21 @@
  *   login() → rc (0 ok, 1 installed but Voicemeeter not running, -2 already logged in, -1 error)   logout() → rc
  *   getType() → { rc, value }  (1 basic, 2 banana, 3 potato; rc -2 = Voicemeeter not running)
  *   getVersion() → { rc, value }  (packed v1.v2.v3.v4, one byte each, v1 highest)
- *   isParametersDirty() → rc (called before reads so the values are current)
+ *   isParametersDirty() → rc (polled before reads so the values are current, see "Current values" below)
  *   getFloat(name) → { rc, value }      getString(name) → { rc, value }      setFloat(name, value) → rc
  *   setParameters(script) → rc (>0 = the script line in error)
  *   hasMacro: bool; macroIsDirty() → rc; macroGetStatus(button, mode) → { rc, value }; macroSetStatus(button, value, mode) → rc
  *   unload()
+ *
+ * Current values (Task 2.14): the DLL answers reads from its own copy of Voicemeeter's parameters. That copy is brought up
+ * to date by VBVMR_IsParametersDirty: a call that answers 1 (something changed) is not enough, the copy is current only once
+ * a call answers 0. So every read first polls it until it answers 0 (DIRTY_POLL_MS apart). A value Studio itself wrote can
+ * take a moment to show (Voicemeeter applies it on a later cycle): a read of that parameter within WRITE_SETTLE_MS of the
+ * write keeps polling until the read shows the written value or the time is up, then answers what Voicemeeter says
+ * (someone may have moved the fader since). Each read has one deadline, max(start + DIRTY_MAX_MS, write + WRITE_SETTLE_MS),
+ * and no wait inside it runs past it. Without this, "mic up" then "mic down" read the gain from
+ * before the "up" (2 → 5 → -1 dB instead of back to 2). Reads and writes of the actions run one at a time, so two
+ * adjusts said together are two steps.
  *
  * The DLL is found from the uninstall key (read with `reg query`, no shell; never written) and then the default install
  * folder. Voicemeeter is never started from here: when it is not running, actions answer voicemeeter_not_running.
@@ -68,6 +78,9 @@ const GAIN_MIN = -60;
 const GAIN_MAX = 12;
 const TARGET_RE = /^(strip|bus):(\d{1,2})$/;
 const PROFILE_BAD = /[\\/:*?"<>|\x00-\x1f]/;
+const DIRTY_POLL_MS = 5;
+const DIRTY_MAX_MS = 250;
+const WRITE_SETTLE_MS = 400;
 
 function fail(code, message) { const e = new Error(message || code); e.code = code; return e; }
 const clamp = (n, lo, hi) => Math.max(lo, Math.min(hi, n));
@@ -172,6 +185,8 @@ function loadVoicemeeterDll(dllPath, { koffi = require('koffi') } = {}) {
 function createVoicemeeter({
     logger = null, binding = null, locate = locateVoicemeeterDll, loadBinding = loadVoicemeeterDll,
     record = null, documentsDir = null, enabled = false, readdir = (d) => fs.readdirSync(d, { withFileTypes: true }),
+    writeSettleMs = WRITE_SETTLE_MS, now = Date.now,
+    sleep = (ms) => new Promise((r) => { setTimeout(r, ms); }),        // bounded waits; not unref: a pending read must finish
 } = {}) {
     let on = !!enabled;
     let vm = binding;            // the binding in use (injected, or loaded from the DLL on demand)
@@ -179,6 +194,9 @@ function createVoicemeeter({
     let dllPath = null;
     let loggedIn = false;
     let holds = 0;               // detect() calls and PC sessions in progress: while off, unloaded when the last one ends
+    // Values Studio wrote and has not seen back yet: 'Strip[0].Gain' / 'macro:3' → { value, at }. At most one entry per
+    // parameter written (a few dozen); dropped once read back or WRITE_SETTLE_MS old, and all of them on unload.
+    const written = new Map();
     const log = (lvl, m, meta) => { try { logger?.[lvl]?.(`[voicemeeter] ${m}`, meta); } catch { /* ignore */ } };
     const note = (entry) => {
         try {
@@ -220,6 +238,7 @@ function createVoicemeeter({
     function unload() {
         if (vm && loggedIn) { try { vm.logout(); } catch { /* ignore */ } }
         loggedIn = false;
+        written.clear();
         if (vm && !injected) { try { vm.unload?.(); } catch { /* ignore */ } vm = null; }
     }
     /** Turned off and nothing in progress needs the login: log out and unload. */
@@ -235,8 +254,57 @@ function createVoicemeeter({
         return l;
     }
 
-    function refresh() {
-        if (vm.isParametersDirty() === -2) throw fail('voicemeeter_not_running', 'Voicemeeter is not running');
+    /** Closed (app quit) while a read waited: never call into an unloaded DLL. */
+    function gone() { if (!vm || !loggedIn) throw fail('voicemeeter_off', 'Voicemeeter was closed in Studio'); }
+
+    /** Wait DIRTY_POLL_MS, never past `deadline`. */
+    const pause = (deadline) => sleep(Math.max(0, Math.min(DIRTY_POLL_MS, deadline - now())));
+
+    /**
+     * Poll a dirty flag (isParametersDirty or macroIsDirty) until it answers 0: the DLL's copy is current then. Gives up at
+     * `deadline` (the caller's: a read never runs past its own deadline).
+     */
+    async function settleFlag(isDirty, deadline) {
+        for (;;) {
+            gone();
+            const rc = isDirty();
+            if (rc === -2) throw fail('voicemeeter_not_running', 'Voicemeeter is not running');
+            if (rc !== 1 || now() >= deadline) return;      // 0: current; -1 (no macro buttons, an error): nothing to wait for
+            await pause(deadline);
+        }
+    }
+    const refresh = () => settleFlag(() => vm.isParametersDirty(), now() + DIRTY_MAX_MS);
+
+    /**
+     * Read with `read()` → { rc, value } once the copy is current. When Studio wrote `key` less than writeSettleMs ago and
+     * the read does not show it yet, poll again until it does or the time is up (then what Voicemeeter says is the answer).
+     * One deadline per read: max(start + DIRTY_MAX_MS, own write + writeSettleMs); every wait inside stops at it.
+     */
+    async function readCurrent(key, isDirty, read) {
+        const start = now();
+        const w0 = written.get(key);
+        const w = w0 && start - w0.at < writeSettleMs ? w0 : null;      // an older write: nothing left to wait for
+        if (w0 && !w) written.delete(key);
+        const deadline = Math.max(start + DIRTY_MAX_MS, w ? w.at + writeSettleMs : 0);
+        await settleFlag(isDirty, deadline);
+        let r = read();
+        if (!w) return r;
+        const shows = (x) => x.rc === 0 && Math.abs(x.value - w.value) < 0.01;
+        while (r.rc === 0 && !shows(r) && now() < deadline) {
+            await pause(deadline);
+            await settleFlag(isDirty, deadline);
+            gone();
+            r = read();
+        }
+        if (written.get(key) === w) written.delete(key);
+        return r;
+    }
+    const readFloat = (name) => readCurrent(name, () => vm.isParametersDirty(), () => vm.getFloat(name));
+    function wrote(key, value) { written.set(key, { value: Math.fround(value), at: now() }); }
+    function setFloat(name, value) {
+        const rc = vm.setFloat(name, value);
+        if (rc === 0) wrote(name, value);
+        return rc;
     }
 
     function check(rc, what) {
@@ -283,12 +351,11 @@ function createVoicemeeter({
         if (!['mute', 'unmute', 'toggle'].includes(state)) throw fail('bad_params', 'state is mute, unmute or toggle');
         let muted;
         if (state === 'toggle') {
-            refresh();
-            const r = vm.getFloat(`${t.param}.Mute`);
+            const r = await readFloat(`${t.param}.Mute`);
             check(r.rc, `${t.id} mute`);
             muted = !(r.value >= 0.5);
         } else muted = state === 'mute';
-        check(vm.setFloat(`${t.param}.Mute`, muted ? 1 : 0), `${t.id} mute`);
+        check(setFloat(`${t.param}.Mute`, muted ? 1 : 0), `${t.id} mute`);
         return { target: t.id, muted };
     }
 
@@ -302,8 +369,7 @@ function createVoicemeeter({
         const fadeMs = clamp(Math.round(Number(p.fadeMs) || 0), 0, 5000);
         let target;
         if (mode === 'adjust') {
-            refresh();
-            const r = vm.getFloat(`${t.param}.Gain`);
+            const r = await readFloat(`${t.param}.Gain`);
             check(r.rc, `${t.id} gain`);
             target = clamp(r.value + clamp(g, -72, 72), GAIN_MIN, GAIN_MAX);
         } else target = clamp(g, GAIN_MIN, GAIN_MAX);
@@ -312,7 +378,8 @@ function createVoicemeeter({
             const rc = vm.setParameters(`${t.param}.FadeTo = (${target.toFixed(1)}, ${fadeMs});`);
             if (rc > 0) throw fail('voicemeeter_error', 'Voicemeeter refused the fade');
             check(rc, `${t.id} fade`);
-        } else check(vm.setFloat(`${t.param}.Gain`, target), `${t.id} gain`);
+            written.delete(`${t.param}.Gain`);      // the gain moves for fadeMs: nothing to wait for
+        } else check(setFloat(`${t.param}.Gain`, target), `${t.id} gain`);
         return { target: t.id, gain: target };
     }
 
@@ -342,17 +409,18 @@ function createVoicemeeter({
         const state = String(p.state ?? 'press');
         if (!['press', 'on', 'off', 'toggle'].includes(state)) throw fail('bad_params', 'state is press, on, off or toggle');
         if (!vm.hasMacro) throw fail('macro_unavailable', 'this Voicemeeter has no macro buttons');
+        const key = `macro:${button}`;
         const set = (v) => {
             const rc = vm.macroSetStatus(button, v, MACRO_MODE_DEFAULT);
             if (rc === -3) throw fail('bad_target', `button ${button} does not exist`);
             if (rc !== 0) throw fail('macro_unavailable', `macro button (${rc})`);
+            wrote(key, v);
         };
         let onNow;
         if (state === 'press') {
             set(1); set(0); onNow = false;
         } else if (state === 'toggle') {
-            vm.macroIsDirty();
-            const r = vm.macroGetStatus(button, MACRO_MODE_DEFAULT);
+            const r = await readCurrent(key, () => vm.macroIsDirty(), () => vm.macroGetStatus(button, MACRO_MODE_DEFAULT));
             if (r.rc !== 0) throw fail('macro_unavailable', `macro button (${r.rc})`);
             onNow = !(r.value >= 0.5);
             set(onNow ? 1 : 0);
@@ -365,13 +433,26 @@ function createVoicemeeter({
 
     const ACTIONS = { 'voicemeeter.mute': mute, 'voicemeeter.gain': gain, 'voicemeeter.profile': profile, 'voicemeeter.macro': macro };
 
-    async function runAction(action, params, allowOff) {
+    // One action at a time, in order: a read and its write never interleave with another action's (Task 2.14).
+    let chain = Promise.resolve();
+    function runAction(action, params, allowOff) {
         const fn = ACTIONS[action];
-        if (!fn) throw fail('unsupported_action');
+        if (!fn) return Promise.reject(fail('unsupported_action'));
         const p = params && typeof params === 'object' ? params : {};
-        const result = await fn(p, allowOff);
-        note({ action, params: p, result });
-        return result;
+        const run = chain.then(async () => {
+            // held like a session: turning it off during the action unloads after it, not under its waits
+            holds++;
+            try {
+                const result = await fn(p, allowOff);
+                note({ action, params: p, result });
+                return result;
+            } finally {
+                holds--;
+                release();
+            }
+        });
+        chain = run.catch(() => {});
+        return run;
     }
     const run = (action, params = {}) => runAction(action, params, false);
 
@@ -398,19 +479,18 @@ function createVoicemeeter({
             await load();
             login();
             const l = layout();
-            refresh();
+            await refresh();
             const alive = () => { if (!live) throw fail('voicemeeter_off', 'the Voicemeeter session has ended'); };
             const s = {
                 type: l.type,
                 hwStrips: l.hwStrips,
                 strips: stripList(l).out,
-                read(target) {
+                async read(target) {
                     alive();
                     const t = parseTarget(target, l);
-                    refresh();
-                    const g = vm.getFloat(`${t.param}.Gain`);
+                    const g = await readFloat(`${t.param}.Gain`);
                     check(g.rc, `${t.id} gain`);
-                    const m = vm.getFloat(`${t.param}.Mute`);
+                    const m = await readFloat(`${t.param}.Mute`);
                     check(m.rc, `${t.id} mute`);
                     return { gain: round1(g.value), muted: m.value >= 0.5 };
                 },
@@ -445,7 +525,7 @@ function createVoicemeeter({
             out.type = l.type;
             const v = vm.getVersion();
             out.version = v.rc === 0 ? versionString(v.value) : null;
-            refresh();
+            await refresh();
             const { out: strips, label } = stripList(l);
             out.strips = strips;
             l.buses.forEach((b, i) => { const lab = label(`Bus[${i}]`); out.buses.push({ index: i, label: lab, name: lab || b }); });
@@ -481,9 +561,13 @@ function createVoicemeeter({
 /**
  * An in-memory Voicemeeter with the binding interface above, for tests and the device sandbox.
  *   fakeVoicemeeterBinding(record?, { type: 'basic'|'banana'|'potato', running, version: 'a.b.c.d',
- *                                     labels: { 'Strip[0]': 'Mic' }, macro: bool })
+ *                                     labels: { 'Strip[0]': 'Mic' }, macro: bool, lagged: bool, pushOnPoll: bool })
  * `record` (a function or an array) receives { kind: 'voicemeeter-fake', call, ... } for every write.
  * The fake's state is on `.state` (params, loads, scripts, macro, macroCalls, calls); `.state.running` can be flipped.
+ * lagged (Task 2.14): reads come from a client copy, like the real DLL's. A change (Studio's own write, or
+ * `.external(name, value)` / `.externalMacro(button, value)` for someone else's) makes the next dirty poll answer 1; the
+ * copy is refreshed by the poll after that one. pushOnPoll (with lagged): Studio's own writes reach Voicemeeter only at
+ * the next dirty poll (they show a cycle late).
  */
 function fakeVoicemeeterBinding(record = null, opts = {}) {
     const typeNum = { basic: 1, banana: 2, potato: 3 }[opts.type || 'banana'] || 2;
@@ -513,20 +597,49 @@ function fakeVoicemeeterBinding(record = null, opts = {}) {
     const up = () => state.running;
     const known = (name) => Object.prototype.hasOwnProperty.call(state.params, name);
     const macroOn = opts.macro !== false;
+    const lagged = !!opts.lagged;
+    const pushOnPoll = lagged && !!opts.pushOnPoll;
+    // One dirty flag + client copy per kind ('params', 'macro'): { changed, refresh, copy, queue }.
+    const lag = {
+        params: { changed: false, refresh: false, copy: { ...state.params }, queue: [], truth: () => state.params },
+        macro: { changed: false, refresh: false, copy: state.macro.slice(), queue: [], truth: () => state.macro },
+    };
+    const snapshot = (k) => (Array.isArray(lag[k].truth()) ? lag[k].truth().slice() : { ...lag[k].truth() });
+    /** A write by Studio: applied now, or at the next poll with pushOnPoll; either way seen as a change. */
+    const write = (k, apply) => {
+        if (!lagged) return apply();
+        if (pushOnPoll) return lag[k].queue.push(apply);
+        apply();
+        lag[k].changed = true;
+    };
+    const poll = (k) => {
+        const g = lag[k];
+        if (!lagged) return 0;
+        if (g.refresh) { g.copy = snapshot(k); g.refresh = false; }
+        const answer = g.changed ? 1 : 0;
+        if (g.changed) { g.changed = false; g.refresh = true; }
+        if (g.queue.length) { for (const f of g.queue.splice(0)) f(); g.changed = true; }
+        return answer;
+    };
+    const readParams = () => (lagged ? lag.params.copy : state.params);
+    const readMacro = () => (lagged ? lag.macro.copy : state.macro);
     const LOAD_RE = /^Command\.Load = "(.+)";$/;
     const FADE_RE = /^((?:Strip|Bus)\[\d+\])\.FadeTo = \((-?\d+(?:\.\d+)?), (\d+)\);$/;
 
     return {
         state,
+        /** Someone else (the Voicemeeter window, another app) changes a parameter or a macro button. */
+        external(name, value) { state.params[name] = value; lag.params.changed = true; },
+        externalMacro(button, value) { state.macro[button] = value ? 1 : 0; lag.macro.changed = true; },
         login() { if (state.loggedIn) return -2; state.loggedIn = true; return up() ? 0 : 1; },
         logout() { state.loggedIn = false; return 0; },
         getType: () => (up() ? { rc: 0, value: typeNum } : { rc: -2, value: 0 }),
         getVersion: () => (up() ? { rc: 0, value: packed } : { rc: -2, value: 0 }),
-        isParametersDirty: () => (up() ? 0 : -2),
+        isParametersDirty: () => (up() ? poll('params') : -2),
         getFloat(name) {
             if (!up()) return { rc: -2, value: 0 };
             if (!known(name) || typeof state.params[name] !== 'number') return { rc: -3, value: 0 };
-            return { rc: 0, value: state.params[name] };
+            return { rc: 0, value: readParams()[name] };
         },
         getString(name) {
             if (!up()) return { rc: -2, value: '' };
@@ -536,7 +649,7 @@ function fakeVoicemeeterBinding(record = null, opts = {}) {
         setFloat(name, value) {
             if (!up()) return -2;
             if (!known(name) || typeof state.params[name] !== 'number') return -3;
-            state.params[name] = Math.fround(value);
+            write('params', () => { state.params[name] = Math.fround(value); });
             rec({ call: 'setFloat', name, value });
             return 0;
         },
@@ -548,23 +661,23 @@ function fakeVoicemeeterBinding(record = null, opts = {}) {
             const fade = script.match(FADE_RE);
             if (fade) {
                 if (!known(`${fade[1]}.Gain`)) return 1;
-                state.params[`${fade[1]}.Gain`] = Number(fade[2]);
+                write('params', () => { state.params[`${fade[1]}.Gain`] = Number(fade[2]); });
                 rec({ call: 'fade', name: `${fade[1]}.Gain`, value: Number(fade[2]), ms: Number(fade[3]) });
                 return 0;
             }
             return 1;
         },
         hasMacro: macroOn,
-        macroIsDirty: () => (macroOn ? (up() ? 0 : -2) : -1),
+        macroIsDirty: () => (macroOn ? (up() ? poll('macro') : -2) : -1),
         macroGetStatus(button) {
             if (!up()) return { rc: -2, value: 0 };
             if (button < 0 || button >= MACRO_BUTTONS) return { rc: -3, value: 0 };
-            return { rc: 0, value: state.macro[button] };
+            return { rc: 0, value: readMacro()[button] };
         },
         macroSetStatus(button, value, mode) {
             if (!up()) return -2;
             if (button < 0 || button >= MACRO_BUTTONS) return -3;
-            state.macro[button] = value ? 1 : 0;
+            write('macro', () => { state.macro[button] = value ? 1 : 0; });
             state.macroCalls.push({ button, value, mode });
             rec({ call: 'macro', button, value, mode });
             return 0;

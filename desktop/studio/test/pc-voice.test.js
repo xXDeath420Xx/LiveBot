@@ -45,7 +45,7 @@ const LISTS = {
  * runArgs: what run() got after the intent, per run ([] for a safe action, [{ confirmed: true }] after a confirm word).
  * startAt / endAt default to the fake clock; say() does not move the clock, tick() does.
  */
-function setupPc({ enabled = true, isStreamWhole = () => false, leadWord, lists = LISTS, run, foreground = () => 'w-chrome-top', isLive } = {}) {
+function setupPc({ enabled = true, isStreamWhole = () => false, leadWord, lists = LISTS, run, foreground = () => 'w-chrome-top', isLive, precheck } = {}) {
     let clock = 0;
     const runs = [];
     const runArgs = [];
@@ -62,6 +62,7 @@ function setupPc({ enabled = true, isStreamWhole = () => false, leadWord, lists 
         now: () => clock,
         logger: null,
         ...(isLive ? { isLive } : {}),
+        ...(precheck ? { precheck } : {}),
     });
     return {
         pc, runs, runArgs, sounds, settings,
@@ -1235,4 +1236,29 @@ test('K4 fix round 1: the lead-word window reads a first-word "closed" as "close
     const y = setupPc({ isStreamWhole: realStream(['Closed captions on']) });
     assert.equal((await y.say('Computer.')).outcome, 'pc-lead');
     assert.equal(await y.say('Closed captions on.'), null, 'in the window, the stream phrase still fires on the raw words');
+});
+
+test('2.14: a close the runner would refuse as protected is refused before "confirm" is asked; others are asked as before', async () => {
+    const asked = [];
+    const x = setupPc({ precheck: (intent) => { asked.push(intent); return intent.targets?.app === 'a-discord' ? { ok: false, code: 'protected', error: 'Studio never closes that program' } : null; } });
+    const r = await x.say('Computer, close Discord.');
+    assert.deepEqual(r, { outcome: 'pc-refused', heard: 'Computer, close Discord.', action: 'app.close', safety: 'confirm', result: 'protected', error: 'Studio never closes that program' });
+    assert.equal(x.pc.pending(), null, 'nothing held for "confirm"');
+    assert.deepEqual(x.sounds, ['refused'], 'the refused sound, never the confirm one');
+    assert.equal(await x.say('Confirm.'), null, '"confirm" then is ordinary speech');
+    assert.equal(x.runs.length, 0, 'nothing ran');
+    assert.equal(asked.length, 1);
+    // a close the precheck does not refuse is asked for as before, and runs after "confirm"
+    assert.equal((await x.say('Computer, close Spotify.')).outcome, 'pc-confirm');
+    assert.equal((await x.say('Confirm.')).outcome, 'pc-done');
+    assert.deepEqual(x.runArgs.at(-1), [{ confirmed: true }]);
+    // safe actions are never prechecked
+    await x.say('Computer, minimise Chrome.');
+    assert.equal(asked.length, 2);
+});
+
+test('2.14: a precheck that throws asks for "confirm" as before (the run decides)', async () => {
+    const x = setupPc({ precheck: () => { throw new Error('boom'); } });
+    assert.equal((await x.say('Computer, close Discord.')).outcome, 'pc-confirm');
+    assert.equal((await x.say('Confirm.')).outcome, 'pc-done');
 });

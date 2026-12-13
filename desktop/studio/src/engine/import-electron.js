@@ -51,7 +51,8 @@
  *   2. The app's config root is copied to backupRoot\<yyyy-mm-dd_hhnnss>-before-studio-import (-2, -3, ... on a same-second
  *      repeat), the installer's BackupSettings rule (certifried/installer/certifried-studio.iss): without backups\,
  *      updates\, logs\, crashes\, profiler_data\, plugin_config\certifried-bridge\pending and the obs-browser caches
- *      (BrowserExcludeDirs), without studio\voice\models and studio\voice\cuda-* (ruling R12: re-downloadable, ~1.4 GB),
+ *      (BrowserExcludeDirs), without studio\voice\models and studio\voice\cuda-* (ruling R12: re-downloadable, ~1.4 GB)
+ *      and studio\logs (the installer's StudioExcludeDirs, Task 2.14: only that exact folder),
  *      and without junctions or links. The copy goes on past single-file errors and counts them. Errors only inside
  *      plugin_config\obs-browser (the browser profile, which the app's browser docks hold open while it runs) still make a
  *      good backup (logged); any other error removes the copy and stops the attempt (retryable). A good backup prunes
@@ -262,8 +263,10 @@ const under = (rel, dir) => rel.toLowerCase() === dir.toLowerCase() || rel.toLow
 /** The backup's excludes; studioRel is userData relative to the config root ('studio'), for ruling R12. */
 function backupSkipFor(studioRel) {
     const voice = studioRel ? path.join(studioRel, 'voice') : null;
+    const studioLogs = studioRel ? path.join(studioRel, 'logs') : null;
     return (rel, e) => {
         if (BACKUP_SKIP.some((x) => sameName(rel, x))) return true;
+        if (studioLogs && e.isDirectory() && sameName(rel, studioLogs)) return true;
         if (voice && e.isDirectory() && path.dirname(rel).toLowerCase() === voice.toLowerCase() && (sameName(e.name, 'models') || /^cuda-/i.test(e.name))) return true;
         return under(rel, BROWSER_DIR) && rel.length > BROWSER_DIR.length && e.isDirectory() && BROWSER_SKIP.has(e.name.toLowerCase());
     };

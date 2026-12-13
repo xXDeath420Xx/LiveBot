@@ -894,6 +894,8 @@ function createPcHelpers({ automationOn }) {
             getLists: async () => { await pcAppsWait(); return pcLists.lists(); },
             parse: parsePcCommand,
             run: (intent, opts) => pcRun.run(intent, opts),
+            // Task 2.14: closing Studio, the app or OBS is refused before "confirm" is asked
+            precheck: (intent) => pcRun.precheck(intent),
             // the tie rule: a whole stream phrase after the lead word is the stream command's, not the PC's
             // (E2) only a stream command that would fire: its automation on, not cooling down
             // R43 (cleanup K1): pc-voice asks with { minScore } when the words after the lead word start a PC command

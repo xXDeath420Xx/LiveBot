@@ -620,8 +620,15 @@ test('the free disk space cannot be read: voice is copied anyway and it is logge
     assert.ok(warned.some((m) => /free disk space could not be read \(ENOSYS\)/.test(m)), JSON.stringify(warned));
 });
 
-test('backup: browser profile files in use do not fail it; any other file does; studio\\voice models and CUDA are left out (R12)', { skip: WIN_ONLY }, async () => {
+test('backup: browser profile files in use do not fail it; any other file does; studio\\voice models and CUDA and studio\\logs are left out (R12)', { skip: WIN_ONLY }, async () => {
     const w = makeWorld();
+    // Task 2.14 (R12 parity with the installer's StudioExcludeDirs): studio\logs exactly; a logs folder anywhere else stays
+    fs.mkdirSync(path.join(w.to, 'logs'), { recursive: true });
+    fs.writeFileSync(path.join(w.to, 'logs', 'studio.log'), 'log');
+    fs.mkdirSync(path.join(w.to, 'voice', 'logs'), { recursive: true });
+    fs.writeFileSync(path.join(w.to, 'voice', 'logs', 'keep.txt'), 'keep');
+    fs.mkdirSync(path.join(w.root, 'plugin_config', 'other', 'logs'), { recursive: true });
+    fs.writeFileSync(path.join(w.root, 'plugin_config', 'other', 'logs', 'keep.txt'), 'keep');
     fs.mkdirSync(path.join(w.to, 'voice', 'models'), { recursive: true });
     fs.mkdirSync(path.join(w.to, 'voice', 'cuda-12.9.1'), { recursive: true });
     fs.writeFileSync(path.join(w.to, 'voice', 'models', 'big.bin'), 'model');
@@ -640,6 +647,10 @@ test('backup: browser profile files in use do not fail it; any other file does; 
     assert.equal(fs.existsSync(path.join(b, 'studio', 'voice', 'voice-phrases.json')), true);
     assert.equal(fs.existsSync(path.join(b, 'studio', 'voice', 'models')), false);
     assert.equal(fs.existsSync(path.join(b, 'studio', 'voice', 'cuda-12.9.1')), false);
+    assert.equal(fs.existsSync(path.join(b, 'studio', 'logs')), false, 'studio\\logs left out');
+    assert.equal(fs.existsSync(path.join(b, 'studio', 'voice', 'logs', 'keep.txt')), true, 'only that exact folder');
+    assert.equal(fs.existsSync(path.join(b, 'plugin_config', 'other', 'logs', 'keep.txt')), true);
+    assert.equal(fs.readFileSync(path.join(w.to, 'logs', 'studio.log'), 'utf8'), 'log', 'the logs themselves are untouched');
 });
 
 // Fix round 4: the first-start decision is made only on a check that really answered. ENOENT (and, for the Electron
