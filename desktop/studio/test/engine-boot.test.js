@@ -15,7 +15,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { createFrameDecoder, encodeJson, TYPE_JSON } = require('../src/engine/host-link');
-const { writeObsSettings, engineEnv, runImportIfNeeded, redirectStdout, validateHandshake, studioConfigRoot, createActivityFeed, importActivity } = require('../src/engine/engine-main');
+const { writeObsSettings, engineEnv, runImportIfNeeded, redirectStdout, validateHandshake, studioConfigRoot, createActivityFeed, importActivity, importElectronReply } = require('../src/engine/engine-main');
 const { createConfig } = require('../src/main/config');
 const http = require('node:http');
 const WebSocket = require('ws');
@@ -121,6 +121,31 @@ test('importActivity: the summary built from what came over, then the notices to
     assert.equal(lines[0].title, 'Studio brought over your settings, 1 saved password or key and your voice files from the CertiFried Studio you used before');
     assert.equal(lines[1], 'x');
     assert.deepEqual(importActivity({ ran: true, imported: [], skipped: [], failed: ['io'], notices: ['threw'], error: 'EIO' }, ['old']), ['threw']);
+});
+
+test('importElectronReply (Task 4.1, the app\'s first-run wizard): this start\'s attempt and the marker, plain strings, capped', () => {
+    const ud = tmp('cfs-ie-');
+    // no marker, no attempt
+    assert.deepEqual(importElectronReply({ ran: false }, ud), { ran: false, state: null, reason: null, imported: [], skipped: [], failed: [], notices: [], summary: null });
+    // a marker from an earlier start says what was decided; this start did nothing
+    fs.writeFileSync(path.join(ud, '.electron-import.json'), JSON.stringify({ state: 'none', reason: 'no-electron', attempts: 0 }));
+    const none = importElectronReply({ ran: false }, ud);
+    assert.equal(none.state, 'none');
+    assert.equal(none.reason, 'no-electron');
+    // this start's attempt: its lists (strings only, at most 64 of at most 300 characters), the summary, the notices
+    fs.writeFileSync(path.join(ud, '.electron-import.json'), JSON.stringify({ state: 'done', attempts: 1, notices: ['Re-enter the OBS password once in Studio', 7], noticesAt: new Date().toISOString() }));
+    const r = importElectronReply({ ran: true, state: 'done', imported: ['settings.json', 'secret obsPassword', 'Sounds', 5, 'x'.repeat(400), ...Array(100).fill('y')], skipped: [], failed: [] }, ud);
+    assert.equal(r.ran, true);
+    assert.equal(r.state, 'done');
+    assert.equal(r.imported.length, 64);
+    assert.equal(r.imported[3].length, 300);
+    assert.ok(r.imported.every((x) => typeof x === 'string'));
+    assert.deepEqual(r.notices, ['Re-enter the OBS password once in Studio']);
+    assert.match(r.summary, /^Studio brought over your settings, 1 saved password or key and your sounds from/);
+    // an attempt that threw: its own error notice
+    const broken = importElectronReply({ ran: true, state: null, imported: [], skipped: [], failed: ['io'], notices: ['Studio could not bring over the settings of the CertiFried Studio you used before'], error: 'EIO' }, tmp('cfs-ie-'));
+    assert.deepEqual(broken.failed, ['io']);
+    assert.deepEqual(broken.notices, ['Studio could not bring over the settings of the CertiFried Studio you used before']);
 });
 
 test('redirectStdout: anything written to stdout goes to stderr; the returned writer reaches the real stdout', () => {
@@ -259,6 +284,11 @@ test('the engine boots main.js under a fake host: engine.ready, state:get says h
         assert.equal(reply.result.state.obs.settings.port, e.port);
         assert.equal(reply.result.state.obs.settings.host, '127.0.0.1');
         assert.equal(reply.result.state.obs.hasPassword, true);
+        // Task 4.1: the app's first-run wizard asks what the import did (no Electron Studio here)
+        const ie = await e.hostRequest('import.electron', {});
+        assert.equal(ie.error, undefined, JSON.stringify(ie.error));
+        assert.equal(ie.result.state, 'none');
+        assert.equal(ie.result.reason, 'no-electron');
         if (process.platform === 'win32') {
             const { createSafeStorage } = require('../src/engine/dpapi');
             assert.equal(createConfig({ dir: e.userData, safeStorage: createSafeStorage() }).getSecret('obsPassword'), e.PASSWORD);
@@ -311,6 +341,14 @@ test('first start with an Electron Studio folder: its settings are imported befo
         assert.equal(fs.readFileSync(path.join(e.userData, 'Dashboard sounds', '7-boot.mp3'), 'utf8'), 'DASH');
         assert.deepEqual(fs.readdirSync(electronDir).sort(), before, 'nothing was added to or removed from the Electron Studio folder');
         assert.equal(JSON.parse(fs.readFileSync(path.join(e.userData, '.electron-import.json'), 'utf8')).state, 'done');
+        // Task 4.1: import.electron answers with this start's attempt
+        const ie = await e.hostRequest('import.electron', {});
+        assert.equal(ie.error, undefined, JSON.stringify(ie.error));
+        assert.equal(ie.result.ran, true);
+        assert.equal(ie.result.state, 'done');
+        assert.ok(ie.result.imported.includes('settings.json'), JSON.stringify(ie.result.imported));
+        assert.ok(ie.result.notices.includes('Re-enter the CertiFried pairing once in Studio'), JSON.stringify(ie.result.notices));
+        assert.match(ie.result.summary, /^Studio brought over your settings and your dashboard sounds from/);
         e.send({ event: 'host.quit', data: {} });
         assert.equal((await e.exitWithin(5000))?.code, 0);
     } finally {

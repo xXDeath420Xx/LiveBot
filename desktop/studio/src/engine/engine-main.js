@@ -45,6 +45,11 @@
  * The engine quits (main.js's will-quit clean-up, then exit 0) on the bridge's host.quit event and when the link closes
  * (stdin ended: the app is gone; or a bad frame).
  *
+ * The bridge's request import.electron (Task 4.1, the app's first-run wizard "Bring over CertiFried Studio") is answered
+ * once step 4 has run, with importElectronReply: this start's attempt and the marker's decision and notices. It never
+ * runs the import again: main.js is loaded by then and keeps its own copy of the settings; a 'pending' import is retried
+ * at the next start, as before.
+ *
  * Tests only: CF_STUDIO_ENGINE_TEST=1 lets the bridge side call `test.invoke {channel, payload}`, which runs an ipcMain
  * handler through the registry as the dock window would, and `test.shellBlock {ms}`, which blocks the shell thread in
  * kernel32 Sleep (answered once it sleeps) to prove a pending shell call never holds up the engine's exit. Without it the
@@ -56,7 +61,8 @@
 const path = require('node:path');
 const { readHandshake, createHostLink } = require('./host-link');
 const { createRendererServer, TOKEN_RE } = require('./renderer-server');
-const { importElectronStudio, readImportNotices, importSummary } = require('./import-electron');
+const fs = require('node:fs');
+const { importElectronStudio, readImportNotices, importSummary, MARKER } = require('./import-electron');
 
 const CONFIG_DIR = 'certifried-studio-app';
 const ELECTRON_STUDIO_DIR = 'CertiFried Studio';
@@ -121,6 +127,35 @@ async function runImportIfNeeded(handshake, { env = process.env, importer = impo
     } catch (e) {
         return { ran: true, state: null, imported: [], skipped: [], failed: ['io'], notices: ['Studio could not bring over the settings of the CertiFried Studio you used before'], error: e?.code || 'error' };
     }
+}
+
+const REPLY_ITEMS = 64;
+const REPLY_ITEM_CHARS = 300;
+const replyList = (v) => (Array.isArray(v) ? v.filter((x) => typeof x === 'string').slice(0, REPLY_ITEMS).map((x) => x.slice(0, REPLY_ITEM_CHARS)) : []);
+const replyString = (v) => (typeof v === 'string' ? v.slice(0, REPLY_ITEM_CHARS) : null);
+
+/**
+ * import.electron's answer (Task 4.1): {ran, state, reason, imported, skipped, failed, notices, summary}. state and reason
+ * are this attempt's, else the marker's (none | pending | done | failed; reason no-electron | existing-settings |
+ * electron-gone); the lists are this attempt's; notices are the marker's for its 7 days (readImportNotices), or an attempt
+ * that threw its own; summary is the Recent activity line (importSummary) or null. Strings only, capped.
+ */
+function importElectronReply(result, userData) {
+    let marker = null;
+    try { marker = JSON.parse(fs.readFileSync(path.join(userData, MARKER), 'utf8')); } catch { marker = null; }
+    if (!marker || typeof marker !== 'object' || Array.isArray(marker)) marker = {};
+    const r = result && typeof result === 'object' ? result : {};
+    const shown = readImportNotices(userData);
+    return {
+        ran: r.ran === true,
+        state: replyString(r.state) ?? replyString(marker.state),
+        reason: replyString(marker.reason),
+        imported: replyList(r.imported),
+        skipped: replyList(r.skipped),
+        failed: replyList(r.failed),
+        notices: replyList(shown.length ? shown : (r.error ? r.notices : [])),
+        summary: replyString(r.ran === true ? importSummary({ ...r, imported: replyList(r.imported) }) : null),
+    };
 }
 
 /**
@@ -281,6 +316,9 @@ async function main() {
     }
 
     let registry = null;
+    // import.electron waits for step 4 (a request can come while the import still copies files).
+    let markImportDone = () => {};
+    const importDone = new Promise((resolve) => { markImportDone = resolve; });
     const testHooks = process.env.CF_STUDIO_ENGINE_TEST === '1';
     const { createElectronShim, installResolver, createNative } = require('./electron-shim');
     const native = createNative({ testHooks });
@@ -290,6 +328,7 @@ async function main() {
         initial: rest,
         logger: { warn: (m) => process.stderr.write(`studio-engine: ${m}\n`) },
         onRequest: async (method, params) => {
+            if (method === 'import.electron') return importElectronReply(await importDone, handshake.userData);
             if (testHooks && method === 'test.invoke' && registry) return registry.invoke(String(params?.channel), params?.payload);
             if (testHooks && method === 'test.shellBlock') { await native.testShellSleep(Number(params?.ms) || 30000).started; return { blocking: true }; }
             throw codeError('unknown_method', `unknown method ${method}`);
@@ -312,6 +351,7 @@ async function main() {
     if (link.closed) onClose('closed_early'); else link.on('close', onClose);
 
     const imported = await runImportIfNeeded(handshake, { safeStorage: shim.electron.safeStorage, logger: { warn: (m) => engineLog(link, 'warn', m) } });
+    markImportDone(imported);
     if (imported.ran) engineLog(link, imported.failed.length ? 'warn' : 'info', `Electron Studio import (${imported.state || 'error'}): ${imported.imported.length} brought over, ${imported.skipped.length} skipped, ${imported.failed.length} to retry${imported.error ? ` (${imported.error})` : ''}`);
     const importNotices = readImportNotices(handshake.userData);
     try {
@@ -361,4 +401,4 @@ if (require.main === module) {
     });
 }
 
-module.exports = { createDockSync, importAppDocks, noticeText, engineEnv, writeObsSettings, runImportIfNeeded, createActivityFeed, importActivity, announceReady, validateHandshake, configRoot, studioConfigRoot, redirectStdout };
+module.exports = { createDockSync, importAppDocks, noticeText, engineEnv, writeObsSettings, runImportIfNeeded, createActivityFeed, importActivity, importElectronReply, announceReady, validateHandshake, configRoot, studioConfigRoot, redirectStdout };
