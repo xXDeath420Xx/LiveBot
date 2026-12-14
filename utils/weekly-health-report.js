@@ -77,9 +77,9 @@ export function parseSlowEntry(text) {
 }
 
 /**
- * mysqldump's full-table reads (SELECT with the 40001 SQL_NO_CACHE hint, whole table): the nightly restic stage and the
- * weekly db-backup.sh dump. They are slow by design, so the report counts them apart instead of ranking them
- * above the app's own slow queries (on 2026-11-30 they were 43 of the 47 logged).
+ * mysqldump's full-table reads (SELECT with the 40001 SQL_NO_CACHE hint, whole table): root's daily off-site staging
+ * (offsite-stage.sh) and the weekly db-backup.sh dump. They are slow by design, so the report counts them apart
+ * instead of ranking them above the app's own slow queries (on 2026-11-30 they were 43 of the 47 logged).
  */
 export function isBackupDump(sql) {
     return /^\s*SELECT\s+\/\*!40001\s+SQL_NO_CACHE\s*\*\//i.test(String(sql ?? ''));

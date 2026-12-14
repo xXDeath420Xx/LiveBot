@@ -702,6 +702,7 @@ function start(botClient) {
             '/stream/bot/overlay/steam/',
             '/stream/bot/overlay/topwords/',
             '/stream/bot/overlay/socials/',
+            '/stream/bot/overlay/watch/',   // 2026-12-13 Game watcher: POSTs a picture of the game (core/stream-bot/watch)
             // OBS docks (no session, no cookie): the credential is the dock key in the X-Dock-Key header, scoped to read
             // the feed and run an automation, rate limited per key and IP (dashboard/routes/stream-bot-dock.js).
             '/stream/bot/dock/api/run',

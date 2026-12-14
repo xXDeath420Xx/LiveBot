@@ -20,6 +20,8 @@
  *   viewers/       viewer stats and loyalty points (H-747): records, watch time, points, ranks, the points commands
  *   youtube/       YouTube Live (H-741): live detection, chat through streamList, Super Chats, memberships, quota guard
  *   heart/         heart rate (Studio 0.2.14): the watch over Bluetooth through Studio, Pulsoid as a fallback; memory only
+ *   watch/         Game watcher (2026-12-14): pictures of the game from OBS, saved examples, the live moment detector
+ *   collab/        {collab.*}: who the streamer is playing with (Twitch Shared Chat and @names in the title)
  *   extras/        wave 3: more Twitch triggers, webhooks in, flow steps, combos, pronouns, emote changes, more games and currencies
  *   ai-chat/       Wave E: AI replies in chat (@mention, !ask) and the spoiler / backseat / harassment guard
  *   wave-h/ relay/ devapi/ mcp/   Wave H: activity log and editors glue, chat relay, developer event API, Studio's AI tools
@@ -176,6 +178,22 @@ async function build() {
         box.overlays = await attachOverlays(box, { onRequest });
     } catch (err) {
         logger.warn?.(`[StreamBot] overlays did not load: ${err?.message}`);
+    }
+    // Collab partners (2026-12-14; core/stream-bot/collab): {collab.text} {collab.names} {collab.links} {collab.count} from Twitch
+    // Shared Chat (the stored shared_chat events) and the @names in the stream title, without the profile's own channels.
+    try {
+        const { attachCollab } = await import('./collab/index.js');
+        box.collab = await attachCollab(box);
+    } catch (err) {
+        logger.warn?.(`[StreamBot] collab partners did not load: ${err?.message}`);
+    }
+    // Game watcher (2026-12-14; core/stream-bot/watch): the "Game watcher: a moment seen" trigger and the live detector (started in
+    // startStreamBot, so only the bot process runs it). After the overlays: it reads the Game watcher overlay's settings.
+    try {
+        const { attachWatch } = await import('./watch/index.js');
+        box.watch = await attachWatch(box);
+    } catch (err) {
+        logger.warn?.(`[StreamBot] game watcher did not load: ${err?.message}`);
     }
     // Community (Wave 2 group B; core/stream-bot/community, migration 475): text to speech, quotes, chat games on points, the
     // loyalty store and media share. Registers its actions and trigger; reads box.viewers (points) and box.music (VOD-safe audio).
@@ -345,6 +363,7 @@ export async function startStreamBot(server) {
     sb.waveH?.start();                                     // Wave H: scheduled giveaways, commands past their end date, prize key sweep
     sb.community?.panel?.start();                          // the line-up Discord panels: a check a minute, and edits a few seconds after each change
     sb.heart?.start().catch((err) => sb.logger.warn?.(`[StreamBot] Pulsoid did not start: ${err.message}`));   // only profiles with a Pulsoid token
+    sb.watch?.start();                                     // Game watcher: the live moment detector (does nothing without fresh pictures)
     sb.tipFeeds = createTipFeeds({ store: sb.store, ingest: sb.ingest, logger: sb.logger });
     sb.tipFeeds.start().catch((err) => sb.logger.warn?.(`[StreamBot] tip feeds did not start: ${err.message}`));
     sb.logger.info?.(`[StreamBot] realtime endpoint on ${WS_PATH}; tip feeds started`);

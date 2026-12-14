@@ -369,7 +369,8 @@
         <% } %>
         <%- include('_wave4b-overlay-settings', { t, c, _e, _opts, _on, form }) %>
         <%- include('_wave-d-overlay-settings', { t, c, _e, _opts, _on, form, waveD: locals.waveD || {}, automationChoices: locals.automationChoices || [] }) %>
-        <% if (t !== 'nowplaying' && t !== 'scene' && t !== 'emotewall' && t !== 'emoterain' && t !== 'widget' && t !== 'layout') { %>
+        <% if (t === 'watch') { %><%- include('_watch-overlay-settings', { c, _e, url: url || '', summary: locals.watchSummary || null }) %><% } %>
+        <% if (t !== 'nowplaying' && t !== 'scene' && t !== 'emotewall' && t !== 'emoterain' && t !== 'widget' && t !== 'layout' && t !== 'watch') { %>
         <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sbo-font">Font</label><p class="cf-row-desc">Fonts every Windows PC has, so OBS shows them without downloading anything.</p></div>
             <div class="cf-row-control"><select id="sbo-font" data-cfg="<%= gp %>font"><%- _opts(form.fonts, g.font) %></select></div></div>
         <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sbo-size"><%= t === 'canvas' ? 'Default text size (px)' : 'Text size (px at 1080p)' %></label></div>
@@ -708,5 +709,6 @@
 <script src="/js/stream-bot-extras.js" defer></script>
 <% if (t === 'layout') { %><script src="/js/stream-bot-layout-editor.js" defer></script><% } %>
 <% if (t === 'weather') { %><script src="/js/stream-bot-overlay-media-edit.js" defer></script><% } %>
+<% if (t === 'watch') { %><script src="/js/stream-bot-overlay-watch-edit.js" defer></script><% } %>
 <% if (_hub) { %><%- include('../partials/studio-web-shell-close') %><% } %>
 <%- include('_foot') %>

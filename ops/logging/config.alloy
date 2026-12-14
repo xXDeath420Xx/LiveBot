@@ -35,9 +35,8 @@ local.file_match "files" {
     // our own samplers (mail queue, size guard)
     {"__path__" = "/logs/state/mailq.log",      "job" = "mailq"},
     {"__path__" = "/logs/state/size-guard.log", "job" = "logging-guard"},
-    // dependency probe (ops/logging/bin/probe.sh) and the daily R2 usage check (scripts/backup/r2-usage.sh)
+    // dependency probe (ops/logging/bin/probe.sh)
     {"__path__" = "/logs/state/probe.log",      "job" = "probe"},
-    {"__path__" = "/logs/state/r2-usage.log",   "job" = "r2-usage"},
   ]
   sync_period = "30s"
 }

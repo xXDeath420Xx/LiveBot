@@ -33,6 +33,8 @@ import { createOverlayService } from './service.js';
 import { createMediaLibrary } from './media.js';
 import { createImageProxy } from './images.js';
 import { registerOverlayActions } from './actions.js';
+import { createWatchStore } from '../watch/frames.js';
+import { registerWatchActions } from '../watch/steps.js';
 import { twitchChat, kickChat, youtubeChat } from './chat.js';
 import { maskProfanity, ownVoiceViewerText } from '../community/speech.js';
 import { createThirdPartyEmotes } from './emotes.js';
@@ -110,6 +112,8 @@ export async function attachOverlays(box, { onRequest = null } = {}) {
     });
     const serviceRef = { current: service };
     registerOverlayActions(actionsMod, { serviceRef });
+    // 2026-12-13: the Game watcher's "save the last seconds as examples" step (core/stream-bot/watch).
+    registerWatchActions(actionsMod, { store: createWatchStore() });
     // A request added, approved, removed or cleared: Now playing overlays showing "Up next" read the list again.
     box.music?.service?.onQueueChanged?.((profileId) => service.onQueueChanged(profileId)
         .catch((err) => logger?.warn?.(`[StreamBotOverlay] up next failed: ${err?.message}`)));

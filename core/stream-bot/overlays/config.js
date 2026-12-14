@@ -33,6 +33,7 @@
 import { TIP_SOURCES } from '../events.js';
 import { LEADERBOARD_DEFAULTS, WIDGET_DEFAULTS, WIDGET_CODE_LIMITS, cleanLeaderboard, cleanWidget, widgetBytes } from './types-wave4b.js';
 import { WAVE_D_DEFAULTS, WAVE_D_TYPES, cleanWaveD, cleanGoalTiers } from './types-wave-d.js';
+import { WATCH_DEFAULTS, cleanWatch } from '../watch/settings.js';
 
 export const POSITIONS = Object.freeze(['top-left', 'top', 'top-right', 'left', 'center', 'right', 'bottom-left', 'bottom', 'bottom-right']);
 export const POSITION_LABEL = Object.freeze({
@@ -132,6 +133,9 @@ export const OVERLAY_TYPES = Object.freeze([
         description: 'A live ranking of the words or numbers chat types while a word vote is open.' },
     { type: 'socials', label: 'Social links', sourceName: 'CertiFried Socials', capabilities: [], audio: false,
         description: "Your handles with each platform's icon, in a row or one at a time, in your font and colours." },
+    // 2026-12-13 (Crispy's cart-hit counter): shows nothing; sends a small picture of the game to CertiFried (core/stream-bot/watch).
+    { type: 'watch', label: 'Game watcher', sourceName: 'CertiFried Game Watcher', capabilities: [], audio: false,
+        description: 'Sends a small picture of your game to CertiFried each second, through OBS on your PC, so automations can save examples of moments like getting hit by the cart. Shows nothing on stream.' },
 ]);
 const TYPE = new Map(OVERLAY_TYPES.map((t) => [t.type, t]));
 export const overlayType = (t) => TYPE.get(t) || null;
@@ -418,6 +422,7 @@ const DEFAULTS = {
     leaderboard: LEADERBOARD_DEFAULTS,
     widget: WIDGET_DEFAULTS,
     ...WAVE_D_DEFAULTS,
+    watch: WATCH_DEFAULTS,
     scene: () => ({
         font: 'georgia', title: 'Starting soon', subtitle: '', subtitleMode: 'marquee', marqueeSec: 18,
         titleSize: 110, subtitleSize: 28, titleColor: '#ffffff', titleStyle: 'glow', glowColor: '#b4e04f', subtitleColor: '#f4f4f5', titleY: 70, subtitleY: 79,
@@ -794,6 +799,8 @@ export function withDefaults(type, raw, ids = {}, errors = null) {
             return cleanLeaderboard(r, d, { clampInt, pick, bool, color, text, cleanBox, textStyle }, errors);
         case 'widget':
             return cleanWidget(r, d, { clampInt, pick, bool, color, text }, errors);
+        case 'watch':
+            return cleanWatch(r, d);
         default:
             if (WAVE_D_TYPES.includes(type)) return cleanWaveD(type, r, d, { clampInt, pick, bool, color, text, cleanBox, textStyle, listOf }, ids, errors);
             return {};

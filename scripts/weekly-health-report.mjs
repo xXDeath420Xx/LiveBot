@@ -39,8 +39,9 @@ const CFG = {
     dumpDir: '/home/death/CertiFriedUtility/backups',
     glitchtipContainer: process.env.GLITCHTIP_PG_CONTAINER || 'mon-gt-postgres',
     backupUnits: [
-        { unit: 'restic-backup', label: 'restic nightly (R2)', maxAgeH: 30 },
-        { unit: 'restic-restore-test', label: 'restic test restore', maxAgeH: 24 * 35 },
+        // root's daily staging for the PC pull: extras (YourMafia DBs, mail, Mongo) and the encrypted system set
+        // (the rest of the server; replaced the Cloudflare R2 restic copy on 2026-12-14)
+        { unit: 'offsite-stage', label: 'off-site staging (PC pull)', maxAgeH: 30 },
         { unit: 'mongo-backup', label: 'MongoDB dump', maxAgeH: 30 },
     ],
 };

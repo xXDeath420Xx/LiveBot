@@ -16,7 +16,7 @@ install -m 644 rules/fake/*.yaml "$DST/rules/fake/"
 install -m 755 bin/*.sh "$DST/bin/"
 node "$SRC/dashboards/generate.mjs" "$DST/grafana/dashboards"
 install -m 644 grafana/*.yaml "$DST/grafana/"
-touch "$DST/state/mailq.log" "$DST/state/size-guard.log" "$DST/state/probe.log" "$DST/state/r2-usage.log"
+touch "$DST/state/mailq.log" "$DST/state/size-guard.log" "$DST/state/probe.log"
 
 [ -s "$DST/secrets/discord-webhook.url" ] || echo "WARNING: $DST/secrets/discord-webhook.url missing; log alerts cannot be delivered" >&2
 
@@ -32,13 +32,13 @@ docker compose up -d --remove-orphans
 # Rule files need no restart: the ruler re-reads them every minute.
 docker compose restart >/dev/null
 
-# crontab entries (idempotent)
+# crontab entries (idempotent). The r2-usage / r2-offsite patterns only drop old lines: Cloudflare R2 was removed
+# from the backups on 2026-12-14 (docs/backups.md).
 crontab -l 2>/dev/null | grep -vE '/home/death/logging/bin/|scripts/weekly-health-report\.mjs|scripts/backup/r2-usage\.sh|scripts/backup/r2-offsite\.sh' > /home/death/logging/state/crontab.new || true
 cat >> /home/death/logging/state/crontab.new <<'CRON'
 * * * * * /home/death/logging/bin/mailq-sample.sh >/dev/null 2>&1
 17 * * * * /home/death/logging/bin/size-guard.sh >/dev/null 2>&1
 */2 * * * * /home/death/logging/bin/probe.sh >/dev/null 2>&1
-30 11 * * * /home/death/CertiFriedUtility/scripts/backup/r2-usage.sh >/dev/null 2>&1
 0 8 * * 1 /usr/local/bin/node /home/death/CertiFriedUtility/scripts/weekly-health-report.mjs >> /home/death/logging/state/weekly-report.log 2>&1
 CRON
 crontab /home/death/logging/state/crontab.new

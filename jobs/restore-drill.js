@@ -4,12 +4,11 @@
  * Source: the local weekly dump (all of cert_CertiFriedUtility, mysqldump --single-transaction, gzip, unencrypted,
  * never leaves the server):
  *   local  backups/db_backup_YYYY-MM-DD_HHMM.sql.gz   scripts/db-backup.sh, death's crontab Sundays 03:00 UTC, 4 kept
- * The off-site copies are encrypted with keys this process does not have, by design:
- *   - R2 holds only root's restic repository (restic/). It is verified by restic itself: `restic check
- *     --read-data-subset=5%` every Saturday and a monthly full test restore of every database dump
- *     (/usr/local/sbin/restic-restore-test, root, notifies the owner). The old R2 night folders (backups/, plain
- *     gzip, scripts/backup/r2-offsite.sh) were retired on 2026-11-22, so --source=r2 is refused.
- *   - The workstation pull stores age-encrypted copies; it decrypts and verifies them there, with the owner's key.
+ * The off-site copy is encrypted with a key this process does not have, by design: the workstation pull stores
+ * age-encrypted copies (db, files, extras, secrets, system) and decrypts and verifies them there, with the owner's key.
+ * Cloudflare R2 is no longer used: its plain night folders (scripts/backup/r2-offsite.sh) were retired on 2026-11-22
+ * and root's restic repository there was removed on 2026-12-14 (the workstation's `system` part replaced it), so
+ * --source=r2 is refused.
  * The drill takes the newest local dump and restores it into a separate scratch database, cert_restore_drill (never
  * production or staging: the name is fixed and checked), then compares it with production and drops it:
  *   1. free space on MariaDB's datadir >= 1.5 x production's size + 5 GB, else abort
@@ -146,7 +145,7 @@ function listLocal(dir = LOCAL_DIR) {
 }
 
 /** Sources the drill can restore. 'r2' was the plain R2 night copy, retired 2026-11-22 (see the header). */
-export const RETIRED_SOURCES = { r2: 'the R2 night copies (backups/) were retired on 2026-11-22: R2 now holds the encrypted restic repository, which root verifies (weekly restic check, monthly restic-restore-test)' };
+export const RETIRED_SOURCES = { r2: 'Cloudflare R2 is no longer used for backups (night copies retired 2026-11-22, restic repository removed 2026-12-14); the off-site copy is the workstation pull, verified there with the owner\'s key' };
 
 export async function findLatestBackup({ source = 'auto', localDir = LOCAL_DIR } = {}) {
     if (RETIRED_SOURCES[source]) return null;

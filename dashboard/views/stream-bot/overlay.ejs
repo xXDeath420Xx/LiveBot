@@ -32,6 +32,7 @@
 <script type="application/json" id="sbo-data"><%- pageData %></script>
 <% if (type === 'leaderboard' || type === 'widget' || type === 'alerts') { %><script src="/js/stream-bot-overlay-ext.js" defer></script><% } %>
 <% if (_waveD) { %><script src="/js/stream-bot-overlay-media.js" defer></script><% } %>
+<% if (type === 'watch') { %><script src="/js/stream-bot-overlay-watch.js" defer></script><% } %>
 <script src="/js/stream-bot-overlay.js?v=2026120201" defer></script>
 <script src="/js/stream-bot-overlay-fx.js" defer></script>
 <% } else { %>

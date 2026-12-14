@@ -169,33 +169,6 @@ groups:
           summary: "Dependency probe has not run for 15 min"
           description: "No [Probe] lines from /home/death/logging/state/probe.log. Check death's crontab (ops/logging/install.sh) and the alloy container."
 
-      - alert: R2UsageHigh
-        # scripts/backup/r2-usage.sh (daily 11:30 UTC) measures the R2 bucket. Owner rule: stay inside the 10 GB free
-        # tier and keep no server1 archives there. Its "bucket total" line carries breach=1 past 9 GB or when archives/
-        # reappears. The rule reads the latest run only, so it clears as soon as a re-run measures the bucket under the
-        # limit (a 1-day count of "over" lines kept firing, and re-notifying every 6 h, after the bucket was fixed).
-        # logfmt extracts breach alone: extracting every field makes each run its own series and max() picks old runs.
-        expr: |
-          max(last_over_time({job="r2-usage"} |= "[R2Usage] bucket total" | logfmt breach | unwrap breach | __error__="" [26h])) > 0
-        for: 0m
-        labels:
-          severity: warning
-        annotations:
-          summary: "Cloudflare R2 bucket over 9 GB (free tier is 10 GB)"
-          description: "R2 storage beyond 10 GB costs money. Grafana: search [R2Usage] for the per-prefix sizes. restic/ grows if its excludes were bypassed: /usr/local/sbin/restic-backup excludes, then restic forget/prune."
-
-      - alert: R2UsageCheckFailed
-        expr: |
-          sum(count_over_time({job="r2-usage"} |= "[R2Usage] check failed" [1d])) > 0
-          or
-          absent_over_time({job="r2-usage"}[26h])
-        for: 0m
-        labels:
-          severity: warning
-        annotations:
-          summary: "R2 usage check failed or did not run"
-          description: "scripts/backup/r2-usage.sh could not measure the bucket (or has not run for 26 h). Grafana: search [R2Usage]."
-
       - alert: NewErrorType
         # jobs/new-error-alert.js logs "[NewError] <signature> <message>" once per signature that is brand new at error
         # level, or new at all within 2 h of a deploy (newest prod-* tag). At most 3 lines per 10 min plus one

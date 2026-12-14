@@ -28,6 +28,7 @@
   "dependencies": {
     "@anthropic-ai/sdk": "^0.71.0",
     "@google/generative-ai": "^0.21.0",
+    "@huggingface/transformers": "3.8.1",
     "@sentry/node": "11.16.0",
     "@snazzah/davey": "^0.1.10",
     "@vitalets/google-translate-api": "^9.2.1",
