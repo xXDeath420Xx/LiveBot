@@ -22,7 +22,7 @@ test('the grant it asks for', () => {
     assert.equal(grantNeeded('cert_CertiFriedDB', '127.0.0.1'), 'GRANT ALL PRIVILEGES ON `cert_restore_drill`.* TO `cert_CertiFriedDB`@`127.0.0.1`;');
 });
 
-test('backup names and the newest of local and R2', () => {
+test('backup names and the newest of several sources', () => {
     assert.equal(localBackupTime('db_backup_2026-11-22_0300.sql.gz'), Date.UTC(2026, 10, 22, 3, 0));
     assert.equal(localBackupTime('db_backup_2026-11-22.sql.gz'), null);
     assert.equal(localBackupTime('notes.txt'), null);

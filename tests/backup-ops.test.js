@@ -1,5 +1,6 @@
-// Ops audit 2026-11-22: backup encryption and secrets split (scripts/backup/remote.sh), the R2 usage check
-// (scripts/backup/r2-usage.sh), the dependency probe (ops/logging/bin/probe.sh) and their Loki rules.
+// Ops audit 2026-11-22: backup encryption and secrets split (scripts/backup/remote.sh), the dependency probe
+// (ops/logging/bin/probe.sh) and its Loki rules. Cloudflare R2 (restic, r2-usage.sh, R2Usage* rules) was removed on
+// 2026-12-14: the PC pull's `age system` part holds what restic held.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -46,7 +47,13 @@ test('remote.sh: syntax, secrets never run unwrapped, age needs a known mode', (
     assert.match(plain.stderr, /only runs wrapped by age/);
     const bogus = spawnSync('bash', [REMOTE, 'age', 'bogus'], { env, encoding: 'utf8' });
     assert.equal(bogus.status, 2);
-    assert.match(bogus.stderr, /age needs db, files, extras or secrets/);
+    assert.match(bogus.stderr, /age needs db, files, extras, secrets or system/);
+    const sys = spawnSync('bash', [REMOTE, 'system'], { env, encoding: 'utf8' });
+    assert.equal(sys.status, 2);
+    assert.match(sys.stderr, /system only runs as `age system`/);
+    const missing = spawnSync('bash', [REMOTE, 'age', 'system'], { env, encoding: 'utf8' });
+    assert.equal(missing.status, 1);
+    assert.match(missing.stderr, /offsite-system is missing/);
     // the real recipient is a public age key; nothing that looks like a private identity is in the script
     const src = fs.readFileSync(REMOTE, 'utf8');
     assert.match(src, /^AGE_RECIPIENT=age1[02-9ac-hj-np-z]{58}$/m);
@@ -98,32 +105,49 @@ test('remote.sh age secrets: encrypted stream, ciphertext hash reported, decrypt
         fs.rmSync(h, { recursive: true, force: true });
     });
 
-const R2U = path.join(ROOT, 'scripts/backup/r2-usage.sh');
-function r2usage(sizes, limit) {
-    const d = tmp('cf-r2u-');
-    const log = path.join(d, 'r2.log');
-    const env = { ...process.env, R2_USAGE_LOG: log, R2_USAGE_TEST_JSON: JSON.stringify(sizes), ...(limit ? { R2_USAGE_LIMIT_GB: String(limit) } : {}) };
-    const r = spawnSync('bash', [R2U], { env, encoding: 'utf8' });
-    const text = fs.readFileSync(log, 'utf8');
-    fs.rmSync(d, { recursive: true, force: true });
-    return { status: r.status, text };
-}
-
-test('r2-usage.sh: under 9 GB is info only; over 9 GB or an archives/ prefix logs "[R2Usage] over"', () => {
-    const ok = r2usage({ 'restic/': { bytes: 5.5e9, count: 325 } });
-    assert.equal(ok.status, 0);
-    assert.match(ok.text, /\[R2Usage\] bucket total" bucket=test bytes=5500000000 gb=5.50 limit_gb=9 objects=325 breach=0\n/);
-    assert.doesNotMatch(ok.text, /\[R2Usage\] over/);
-    const big = r2usage({ 'restic/': { bytes: 5.5e9, count: 325 }, 'backups/': { bytes: 7.5e9, count: 8 } });
-    assert.equal(big.status, 1);
-    assert.match(big.text, /bucket total" .* breach=1\n/);
-    assert.match(big.text, /level=error msg="\[R2Usage\] over 9 GB: bucket test holds 13.00 GB \(free tier 10 GB\). Largest: backups 7.50 GB, restic 5.50 GB/);
-    const arch = r2usage({ 'restic/': { bytes: 1e9, count: 1 }, 'archives/': { bytes: 1e6, count: 1 } });
-    assert.equal(arch.status, 1);
-    assert.match(arch.text, /\[R2Usage\] over policy: an archives\/ prefix exists again/);
-    assert.match(arch.text, /bucket total" .* breach=1\n/);
-    assert.equal(r2usage({ 'restic/': { bytes: 2e9, count: 1 } }, 1).status, 1);
-});
+test('remote.sh age system: streams root\'s staged ciphertext unchanged, reports its hash and manifest; refuses stale or foreign sets',
+    { skip: !(has('age') && has('age-keygen')) && 'age/age-keygen missing' }, () => {
+        const h = tmp('cfbk-sys-');
+        const key = path.join(h, 'id.key');
+        execFileSync('age-keygen', ['-o', key], { stdio: 'ignore' });
+        const recipient = execFileSync('age-keygen', ['-y', key], { encoding: 'utf8' }).trim();
+        const stage = path.join(h, 'var/backups/offsite-system');
+        fs.mkdirSync(stage, { recursive: true });
+        const ct = path.join(stage, 'system.tar.gz.age');
+        execFileSync('age', ['-r', recipient, '-o', ct], { input: 'pretend tar.gz of the system set' });
+        const buf = fs.readFileSync(ct);
+        const sha = crypto.createHash('sha256').update(buf).digest('hex');
+        const man = path.join(stage, 'manifest.txt');
+        const writeManifest = (rcpt) => fs.writeFileSync(man, `created_utc 2026-12-14T09:20:00Z\nrecipient ${rcpt}\n` +
+            `file system.tar.gz.age ${buf.length} ${sha}\ndump havendock tables=12\ndump_files 2\ncreate_tables 12\n`);
+        writeManifest(recipient);
+        const out = path.join(h, 'got.age');
+        const env = { ...process.env, CFBK_TEST_HOME: h, CFBK_TEST_AGE_RECIPIENT: recipient };
+        const run = () => spawnSync('bash', ['-c', `bash "$0" age system > "$1"`, REMOTE, out], { env, encoding: 'utf8' });
+        let r = run();
+        assert.equal(r.status, 0, r.stderr);
+        assert.ok(fs.readFileSync(out).equals(buf), 'the staged ciphertext leaves byte for byte');
+        assert.match(r.stderr, new RegExp(`CFBK_SHA256 ${buf.length} ${sha}`));
+        assert.match(r.stderr, /CFBK_AGE mode=system inner=0 age=0 hash=0/);
+        assert.match(r.stderr, new RegExp(`CFBK_SYSMAN file system.tar.gz.age ${buf.length} ${sha}`));
+        assert.match(r.stderr, /CFBK_SYSMAN dump havendock tables=12/);
+        assert.equal(execFileSync('age', ['-d', '-i', key, out], { encoding: 'utf8' }), 'pretend tar.gz of the system set');
+        // staged for another key: refused
+        const other = path.join(h, 'other.key');
+        execFileSync('age-keygen', ['-o', other], { stdio: 'ignore' });
+        writeManifest(execFileSync('age-keygen', ['-y', other], { encoding: 'utf8' }).trim());
+        r = run();
+        assert.equal(r.status, 1);
+        assert.match(r.stderr, /not encrypted to this script's recipient/);
+        // older than 30 h: refused
+        writeManifest(recipient);
+        const old = new Date(Date.now() - 31 * 3600e3);
+        fs.utimesSync(man, old, old);
+        r = run();
+        assert.equal(r.status, 1);
+        assert.match(r.stderr, /older than 30 h/);
+        fs.rmSync(h, { recursive: true, force: true });
+    });
 
 test('probe.sh: ok / down lines per target against local stand-ins', async () => {
     const tags = http.createServer((req, res) => {
@@ -154,21 +178,20 @@ test('probe.sh: ok / down lines per target against local stand-ins', async () =>
     assert.equal(text.trim().split('\n').length, 4);
 });
 
-test('Loki rules: ProbeDown, ProbeSilent, R2UsageHigh, R2UsageCheckFailed exist and match the scripts\' lines', () => {
+test('Loki rules: ProbeDown and ProbeSilent match probe.sh; the R2 usage check and its rules are gone', () => {
     const rules = fs.readFileSync(path.join(ROOT, 'ops/logging/rules/fake/log-alerts.yaml'), 'utf8');
     const block = (name) => rules.slice(rules.indexOf(`- alert: ${name}`)).split('\n      - alert:')[0];
-    for (const n of ['ProbeDown', 'ProbeSilent', 'R2UsageHigh', 'R2UsageCheckFailed']) assert.ok(rules.includes(`- alert: ${n}\n`), n);
+    for (const n of ['ProbeDown', 'ProbeSilent']) assert.ok(rules.includes(`- alert: ${n}\n`), n);
+    for (const n of ['R2UsageHigh', 'R2UsageCheckFailed']) assert.ok(!rules.includes(`- alert: ${n}`), `${n} was removed with R2`);
     const probeRe = new RegExp(block('ProbeDown').match(/regexp `([^`]+)`/)[1].replace('(?P<', '(?<'));
     assert.equal('ts=x level=error msg="[Probe] down: systemd:soak-checks.service" detail="y"'.match(probeRe).groups.probe, 'systemd:soak-checks.service');
     assert.match(block('ProbeDown'), /\{job="probe"\} \|= "\[Probe\] down:"/);
-    assert.match(block('R2UsageHigh'), /max\(last_over_time\(\{job="r2-usage"\} \|= "\[R2Usage\] bucket total" \| logfmt breach \| unwrap breach/,
-        'R2UsageHigh reads the latest verdict, so it clears once a re-run is under the limit');
-    assert.doesNotMatch(block('R2UsageHigh'), /count_over_time/);
     const alloy = fs.readFileSync(path.join(ROOT, 'ops/logging/config.alloy'), 'utf8');
     assert.match(alloy, /"\/logs\/state\/probe\.log",\s+"job" = "probe"/);
-    assert.match(alloy, /"\/logs\/state\/r2-usage\.log",\s+"job" = "r2-usage"/);
+    assert.doesNotMatch(alloy, /r2-usage/);
     const install = fs.readFileSync(path.join(ROOT, 'ops/logging/install.sh'), 'utf8');
     assert.match(install, /\*\/2 \* \* \* \* \/home\/death\/logging\/bin\/probe\.sh/);
-    assert.match(install, /30 11 \* \* \* \/home\/death\/CertiFriedUtility\/scripts\/backup\/r2-usage\.sh/);
-    assert.match(install, /scripts\/backup\/r2-offsite\\\.sh/, 'install.sh drops the retired r2-offsite cron line');
+    assert.doesNotMatch(install, /^30 11 .*r2-usage/m, 'no R2 usage cron line any more');
+    assert.match(install, /scripts\/backup\/r2-usage\\\.sh\|scripts\/backup\/r2-offsite\\\.sh/, 'install.sh drops old R2 cron lines');
+    assert.ok(!fs.existsSync(path.join(ROOT, 'scripts/backup/r2-usage.sh')) && !fs.existsSync(path.join(ROOT, 'scripts/backup/r2-offsite.sh')));
 });

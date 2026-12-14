@@ -23,7 +23,7 @@ const source = arg('source', 'auto');
 const rate = Number(arg('rate', '8'));
 if (!['auto', 'local'].includes(source) || !(rate > 0 && rate <= 200)) {
     console.error('usage: restore-drill.mjs [--source=auto|local] [--rate=MB/s (1-200)] [--json] [--no-loki]');
-    if (source === 'r2') console.error('--source=r2 is retired (2026-11-22): R2 holds the encrypted restic repository, verified by root (restic check, restic-restore-test).');
+    if (source === 'r2') console.error('--source=r2 is retired: Cloudflare R2 is no longer used for backups (2026-12-14); the off-site copy is the workstation pull, verified there with the owner\'s key.');
     process.exit(2);
 }
 

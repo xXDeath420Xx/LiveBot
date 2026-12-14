@@ -29,6 +29,7 @@
  *          GET  /stream/bot/overlay/:type/:key/events        SSE: hello, config, alert, action, chat, chat_remove, event,
  *                                                            goal, counter, nowplaying, gone
  *          POST /stream/bot/overlay/:type/:key/report        { dispatchId, ok, error } acknowledges an overlay action
+ *          POST /stream/bot/overlay/watch/:key/frame         2026-12-13: a Game watcher's picture of the game (JPEG, 300 KB at most)
  *          GET  /stream/bot/overlay/:type/:key/sound/:id     a sound from the stream bot sound library
  *          GET  /stream/bot/overlay/:type/:key/media/:id     an image or video from the overlay media
  *          GET  /stream/bot/overlay/:type/:key/tts/:id       a message read aloud (WAV)
@@ -58,6 +59,7 @@ import { eventType } from '../../core/stream-bot/events.js';
 import { youtubeBotConfig } from '../../core/stream-bot/youtube/config.js';
 import { frameToken, framePath, frameOrigin, mediaPath, widgetRow, codePreviewDocument, codedAlertView } from '../../core/stream-bot/wave4b/widgets.js';
 import pool from '../../utils/db.js';
+import { createWatchStore, WATCH_STORE_LIMITS } from '../../core/stream-bot/watch/frames.js';
 import { LB_METRIC_LABEL, LB_PERIOD_LABEL, LB_ALL_TIME_ONLY } from '../../core/stream-bot/overlays/types-wave4b.js';
 import {
     SOCIAL_PLATFORMS, SOCIAL_KEYS, CLIP_SOURCE_LABEL, VOD_SOURCE_LABEL, VOD_ORDER_LABEL, RAIN_MODE_LABEL, BURST_EVENT_LABEL, SOCIAL_MODE_LABEL, WAVE_D_LIMITS,
@@ -85,6 +87,12 @@ export const IMG_KINDS = Object.freeze({
     gif: ['giphy'], steam: ['steam-ach'],
 });
 /** Let this page frame same-origin pages (and the widget frame host when it has its own): helmet's frame-src lists only video hosts. */
+/** 2026-12-13: a Game watcher page talks to OBS WebSocket on the streamer's own PC (127.0.0.1 / localhost, any port). */
+export function allowObsSocket(res) {
+    const csp = res.getHeader('Content-Security-Policy');
+    if (typeof csp === 'string' && /(^|;)\s*connect-src /.test(csp)) res.setHeader('Content-Security-Policy', csp.replace(/(^|;)(\s*)connect-src /, '$1$2connect-src ws://127.0.0.1:* ws://localhost:* '));
+}
+
 export function allowSelfFrames(res, extra = '') {
     const csp = res.getHeader('Content-Security-Policy');
     if (typeof csp === 'string' && /(^|;)\s*frame-src /.test(csp)) res.setHeader('Content-Security-Policy', csp.replace(/(^|;)(\s*)frame-src /, `$1$2frame-src 'self' ${extra ? `${extra} ` : ''}`));
@@ -164,6 +172,7 @@ function summaryOf(o) {
         case 'steam': return c.steamId ? (c.appId ? `Steam game ${c.appId}` : 'The Steam game you are playing') : 'No Steam ID yet';
         case 'topwords': return `Top ${c.count} words of a word vote`;
         case 'socials': return (c.items || []).length ? andList((c.items || []).map((i) => SOCIAL_PLATFORMS[i.platform]?.label || i.platform)) : 'No handles yet';
+        case 'watch': return c.source ? `Watches ${c.source}, a picture every ${Math.round(c.everyMs / 100) / 10} s` : 'No OBS source picked yet';
         default: return 'Text and images from automations';
     }
 }
@@ -258,6 +267,8 @@ router.get(['/stream/bot/overlays/:id', '/studio/web/alerts/:id', '/studio/web/l
         editData: JSON.stringify({ id: o.id, type: o.type, config: o.config, ...(o.type === 'layout' ? { choices: layoutChoices(await ov.ostore.list(profile.id), o.id) } : {}) }).replace(/</g, '\\u003c'),
         looks: looksFor(o.type),   // wave 3: ready-made looks (core/stream-bot/overlays/gallery.js; applied by stream-bot-extras.js)
         hub, codeExample: ALERT_CODE_EXAMPLE,
+        // 2026-12-13 Game watcher: when its last picture came and how many examples each moment has (no pictures)
+        watchSummary: o.type === 'watch' ? await watchStore.summary(profile.id).catch(() => null) : null,
         // Stream labels: the Goal overlays its "Goal" label may follow (Studio Web, 2026-11-22)
         goalChoices: o.type === 'labels' ? (await ov.ostore.list(profile.id)).filter((x) => x.type === 'goal').map((x) => ({ value: x.id, label: x.name })) : [],
         // Wave D: a goal's tiers each run one of the streamer's automations
@@ -454,6 +465,7 @@ const pageLimiter = limiter(30);
 const eventsLimiter = limiter(30);
 const reportLimiter = limiter(240);
 const fileLimiter = limiter(300);
+const frameLimiter = limiter(150);   // a Game watcher sends 1 or 2 pictures a second
 const ttsLimiter = limiter(60);
 const imgLimiter = limiter(1200);
 
@@ -516,6 +528,7 @@ router.get('/stream/bot/overlay/:type/:key', skipOther, pageLimiter, async (req,
         const children = t === 'layout' ? await layoutChildren(hit, req.query) : null;
         if (frame || children) allowSelfFrames(res, frameOrigin());
         else if (t === 'clips' || t === 'vods') allowSelfFrames(res, TWITCH_PLAYERS);
+        if (t === 'watch') allowObsSocket(res);
         const fit = req.query.fit === '1';
         res.status(hit ? 200 : 404).render('stream-bot/overlay', {
             ok: !!hit, type: req.params.type,
@@ -552,6 +565,24 @@ router.post('/stream/bot/overlay/:type/:key/report', skipOther, reportLimiter, a
         res.json({ ok: true, result: r });
     } catch (err) {
         logger.warn(`${LOG} overlay report failed`, { error: err?.message });
+        res.status(500).json({ ok: false });
+    }
+});
+
+// 2026-12-13: a Game watcher page (type 'watch') sends a small JPEG of the game. core/stream-bot/watch/frames.js keeps the last
+// 30 s on disk (every worker and process sees them) for the "save the last seconds as examples" step. Only the overlay key.
+const watchStore = createWatchStore();
+const frameBody = express.raw({ type: () => true, limit: WATCH_STORE_LIMITS.frameBytes + 1024 });
+router.post('/stream/bot/overlay/:type/:key/frame', skipOther, frameLimiter, (req, res, next) => frameBody(req, res, (err) => (err ? res.status(413).json({ ok: false, error: 'Too big.' }) : next())), async (req, res) => {
+    try {
+        if (req.params.type !== 'watch') return res.status(404).json({ ok: false });
+        const hit = await overlayFor(req);
+        if (!hit) return res.status(404).json({ ok: false });
+        const r = await watchStore.addFrame(hit.overlay.profileId, Buffer.isBuffer(req.body) ? req.body : null);
+        if (!r.ok) return res.status(400).json({ ok: false, error: 'Send a JPEG picture of 300 KB at most.' });
+        res.status(204).end();
+    } catch (err) {
+        logger.warn(`${LOG} game watcher frame failed`, { error: err?.message });
         res.status(500).json({ ok: false });
     }
 });

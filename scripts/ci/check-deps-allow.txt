@@ -12,7 +12,6 @@
 @discordjs/rest              scripts/refresh-forsaken-warriors-stats.mjs   # transitive, undeclared
 @discordjs/rest              scripts/setup-forsaken-warriors-features.js   # transitive, undeclared
 @discordjs/rest              scripts/setup-forsaken-warriors-panels.js   # transitive, undeclared
-@huggingface/transformers    utils/kokoro-worker.js   # transitive, undeclared
 acorn                        scripts/apply-guild-theme.mjs   # transitive, undeclared
 discord-api-types            scripts/grant-existing-members-verified.js   # transitive, undeclared
 discord-api-types            scripts/kick-third-party-bots.js   # transitive, undeclared

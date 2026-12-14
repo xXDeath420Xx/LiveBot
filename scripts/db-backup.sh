@@ -1,7 +1,7 @@
 #!/bin/bash
 # Weekly local database dump (death's crontab, Sundays 03:00 UTC). Keeps the newest 4 in backups/.
 #
-# This copy never leaves the server (the files archive and restic both skip backups/), so it is not encrypted;
+# This copy never leaves the server (the workstation pull's files and system archives skip backups/), so it is not encrypted;
 # it is what the monthly restore drill restores (jobs/restore-drill.js, which runs as the bot user: the file is
 # mode 0640, group certifried through the folder's setgid bit).
 # Credentials: DB_USER / DB_PASSWORD / DB_NAME are read from .env by a small parser (never sourced) into a 0600

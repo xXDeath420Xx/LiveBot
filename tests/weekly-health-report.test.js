@@ -103,7 +103,7 @@ function sampleReport(over = {}) {
         slow: { entries: 40, top: topSlowQueries([entry('0.5', 'SELECT 1 FROM t WHERE a = 1')].map(parseSlowEntry)) },
         disk: { root: { used: 200 * 1024 ** 3, size: 878 * 1024 ** 3 }, rootDelta: 3 * 1024 ** 3, dirs: [{ key: '/home/death/logging/data', bytes: 2 * 1024 ** 3, delta: 2 * 1024 ** 3 }] },
         db: { rows: [{ key: 'cert_CertiFriedUtility', bytes: 9 * 1024 ** 3, delta: 120 * 1024 ** 2 }] },
-        backups: { units: [{ label: 'restic nightly (R2)', result: 'success', status: 0, ageH: 5, maxAgeH: 30 }], dbDump: '2 d old (4 kept)' },
+        backups: { units: [{ label: 'off-site staging (PC pull)', result: 'success', status: 0, ageH: 5, maxAgeH: 30 }], dbDump: '2 d old (4 kept)' },
         security: { aide: 'AIDE: skipped', crowdsec: 'CrowdSec: skipped' },
         logErrors: { apps: [{ name: 'CertiFriedUtility', count: 120, prev: 90 }], nginx5xx: [{ name: 'certifried', count: 4 }] },
         glitchtip: { projects: [{ name: 'certifried-bot', count: 3 }] },
@@ -129,7 +129,7 @@ test('buildEmbed: one compact embed, within Discord limits, green when healthy',
 });
 
 test('buildEmbed turns red on a failed backup or an expiring cert, and survives broken sections', () => {
-    const failed = buildEmbed(sampleReport({ backups: { units: [{ label: 'restic nightly (R2)', result: 'exit-code', status: 1, ageH: 3, maxAgeH: 30 }] } }));
+    const failed = buildEmbed(sampleReport({ backups: { units: [{ label: 'off-site staging (PC pull)', result: 'exit-code', status: 1, ageH: 3, maxAgeH: 30 }] } }));
     assert.equal(failed.color, 0xc62828);
     assert.match(failed.fields.find((f) => f.name === 'Backups').value, /❌/);
     const cert = buildEmbed(sampleReport({ certs: { list: [{ name: 'x', days: 5 }] } }));
@@ -149,20 +149,20 @@ test('backup dumps (mysqldump SQL_NO_CACHE reads) are told apart from app querie
 
 test('a timer job with no result since the reboot is not reported as a failure', () => {
     const now = new Date('2026-11-30T08:00:00Z');
-    const unit = (over) => ({ backups: { units: [{ label: 'restic test restore', result: null, status: 0, ageH: null, maxAgeH: 24 * 35, ...over }] } });
+    const unit = (over) => ({ backups: { units: [{ label: 'monthly test job', result: null, status: 0, ageH: null, maxAgeH: 24 * 35, ...over }] } });
     // ran on 21 Nov (timer stamp), result lost at the reboot: informational, embed stays green
     const ran = buildEmbed(sampleReport(unit({ lastTriggerH: 219, nextRunMs: Date.parse('2026-12-02T13:00:00Z') })), { now });
     assert.equal(ran.color, 0x2e7d32);
-    assert.match(ran.fields.find((f) => f.name === 'Backups').value, /ℹ️ restic test restore: last started 9 d ago \(result not kept across the reboot\), next 2026-12-02 13:00 UTC/);
+    assert.match(ran.fields.find((f) => f.name === 'Backups').value, /ℹ️ monthly test job: last started 9 d ago \(result not kept across the reboot\), next 2026-12-02 13:00 UTC/);
     // never fired, first run due within maxAgeH: pending, green
     const due = buildEmbed(sampleReport(unit({ lastTriggerH: null, nextRunMs: Date.parse('2026-12-02T13:00:00Z') })), { now });
     assert.equal(due.color, 0x2e7d32);
-    assert.match(due.fields.find((f) => f.name === 'Backups').value, /⏳ restic test restore: first run due 2026-12-02 13:00 UTC/);
+    assert.match(due.fields.find((f) => f.name === 'Backups').value, /⏳ monthly test job: first run due 2026-12-02 13:00 UTC/);
     // last trigger older than maxAgeH, or never fired and nothing scheduled: still red
     for (const over of [{ lastTriggerH: 24 * 40, nextRunMs: null }, { lastTriggerH: null, nextRunMs: null }]) {
         const bad = buildEmbed(sampleReport(unit(over)), { now });
         assert.equal(bad.color, 0xc62828);
-        assert.match(bad.fields.find((f) => f.name === 'Backups').value, /❌ restic test restore: never ran/);
+        assert.match(bad.fields.find((f) => f.name === 'Backups').value, /❌ monthly test job: never ran/);
     }
 });
 

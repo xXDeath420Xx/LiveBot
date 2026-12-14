@@ -153,11 +153,12 @@ Staging: `sudo -n systemctl restart cf-staging.target` (allowed for death), logs
   (brand-new errors, or anything new within 2 h of a `prod-*` tag); rule NewErrorType.
 - Feeds: a source that goes down first runs its own recovery (`core/feeds/self-heal.js`); `[FeedHealth] Self-heal
   ok/failed`, and only a failed heal alerts (FeedSourceDown).
-- Backups (docs/backups.md): R2 holds ONLY root's restic repository (nightly, whole server, encrypted; R2 must stay
-  under the 10 GB free tier: `scripts/backup/r2-usage.sh` daily, rule R2UsageHigh). The workstation pulls
-  age-encrypted copies (`scripts/backup/remote.sh age MODE`; secrets only in the `secrets` archive; the age private key
-  never goes on a server). `scripts/backup/r2-offsite.sh` is retired. Weekly `scripts/db-backup.sh` is the local,
-  unencrypted dump the drill uses. Dependency probe: `ops/logging/bin/probe.sh` (rule ProbeDown). The monthly drill
+- Backups (docs/backups.md): the only off-site copy is the owner's PC, which pulls age-encrypted copies nightly
+  (`scripts/backup/remote.sh age db|files|extras|secrets|system`; secrets only in `secrets` and the root-built,
+  root-encrypted `system` set from `offsite-stage.sh`; the age private key never goes on a server). Cloudflare R2 is
+  no longer used (restic removed 2026-12-14): do not add R2 or another paid/limited store back without the owner.
+  Weekly `scripts/db-backup.sh` is the local, unencrypted dump the drill uses. Dependency probe:
+  `ops/logging/bin/probe.sh` (rule ProbeDown). The monthly drill
   `jobs/restore-drill.js` (by hand: `node scripts/backup/restore-drill.mjs`) restores the newest local dump into the scratch
   database `cert_restore_drill` only, compares it with production and drops it; rule RestoreDrillFailed. It needs
   ``GRANT ALL PRIVILEGES ON `cert_restore_drill`.* TO `cert_CertiFriedDB`@`127.0.0.1`;`` (root); without it the drill

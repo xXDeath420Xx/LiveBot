@@ -1,0 +1,35 @@
+<%#
+  Game watcher settings rows (core/stream-bot/watch/settings.js), included by overlay-edit.ejs inside its Settings section.
+  Locals: c (the config), _e, url (this overlay's address), summary (watch/frames.js summary(): last picture, examples per moment).
+  Every saved control carries data-cfg like the rest of the page. The OBS WebSocket password field has NO data-cfg: it only
+  builds the address for OBS in this browser (/js/stream-bot-overlay-watch-edit.js) and is never saved or sent.
+%>
+<%
+  const _num = (id, path, v, lo, hi, step) => `<input type="number" id="${id}" data-cfg="${path}" min="${lo}" max="${hi}" step="${step || 1}" value="${_e(v)}">`;
+  const _row = (id, label, control, desc) => `<div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="${id}">${_e(label)}</label>${desc ? `<p class="cf-row-desc">${desc}</p>` : ''}</div><div class="cf-row-control">${control}</div></div>`;
+  const _labels = summary && summary.labels ? Object.entries(summary.labels) : [];
+  const _ago = (ms) => { const s = Math.round((Date.now() - ms) / 1000); return s < 60 ? `${s} s ago` : s < 3600 ? `${Math.round(s / 60)} min ago` : `${Math.round(s / 3600)} h ago`; };
+%>
+<%- _row('sbw-source', 'OBS source that shows your game', `<input type="text" id="sbw-source" data-cfg="source" maxlength="256" spellcheck="false" value="${_e(c.source)}" placeholder="Game Capture">`, 'Its name exactly as it is in OBS. The picture is taken from this source only, never your whole screen.') %>
+<div class="cf-row"><div class="cf-row-text"><span class="cf-row-label" id="sbw-area-label">Area to send</span><p class="cf-row-desc">In percent of the source: left and top from 0, width and height. 0, 0, 100, 100 is all of it. A smaller area around where the moment shows is sent faster.</p></div>
+    <div class="cf-row-control" role="group" aria-labelledby="sbw-area-label">
+        <label>Left <%- _num('sbw-x', 'x', c.x, 0, 99) %></label> <label>Top <%- _num('sbw-y', 'y', c.y, 0, 99) %></label>
+        <label>Width <%- _num('sbw-w', 'w', c.w, 1, 100) %></label> <label>Height <%- _num('sbw-h', 'h', c.h, 1, 100) %></label></div></div>
+<%- _row('sbw-every', 'A picture every (ms)', _num('sbw-every', 'everyMs', c.everyMs, 500, 5000, 100), '1000 is one a second. Pictures are sent only while OBS streams or records.') %>
+<%- _row('sbw-width', 'Picture width (px)', _num('sbw-width', 'width', c.width, 160, 640, 16), 'Small is enough to recognise a moment: 384 is about 15 to 30 KB a picture.') %>
+<%- _row('sbw-port', 'OBS WebSocket port', _num('sbw-port', 'obsPort', c.obsPort, 1, 65535), 'In OBS: Tools, WebSocket Server Settings. Usually 4455.') %>
+<div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sbw-pw">OBS WebSocket password</label>
+        <p class="cf-row-desc">Typed here only to make the address below. It is never saved and never sent to CertiFried: it goes after # in the address, a part browsers keep to themselves. Leave it empty if OBS asks for no password.</p></div>
+    <div class="cf-row-control"><input type="password" id="sbw-pw" autocomplete="off" spellcheck="false" maxlength="200"></div></div>
+<div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sbw-url">Address for OBS</label><p class="cf-row-desc">Add a Browser source with this address (any size: it shows nothing) to the scene you play in.</p></div>
+    <div class="cf-row-control"><input type="text" id="sbw-url" readonly value="<%= url %>" data-base="<%= url %>"> <button type="button" class="btn btn-secondary btn-sm" id="sbw-copy">Copy</button>
+        <span class="cf-status-line" id="sbw-copy-status" role="status" aria-live="polite"></span></div></div>
+<div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="sbw-detect">Count moments by itself</label>
+        <p class="cf-row-desc">Off: what it spots is only a guess. A "Game watcher: a moment seen" automation set to its guesses can say them in chat, and a mod answers a wrong one with !nothit, which saves it as a look-alike (a fall, a monster, a wall) so it learns the difference. On: what it spots runs the automations set to moments it counts. It needs at least 8 saved examples of a moment and 10 pictures of ordinary play.</p></div>
+    <div class="cf-row-control"><input type="checkbox" id="sbw-detect" data-cfg="detect"<%= c.detect ? ' checked' : '' %>></div></div>
+<%- _row('sbw-threshold', 'How sure it must be', _num('sbw-threshold', 'threshold', c.threshold, 0.01, 0.3, 0.01), 'How much more a picture must look like the moment than like ordinary play. Higher: fewer mistakes, more misses. Start at 0.05.') %>
+<%- _row('sbw-cooldown', 'One moment per (seconds)', _num('sbw-cooldown', 'cooldownSec', c.cooldownSec, 2, 120), 'A moment stays on screen for a while: this stops it being counted twice.') %>
+<div class="cf-row"><div class="cf-row-text"><span class="cf-row-label">What it has seen</span></div>
+    <div class="cf-row-control"><p class="cf-row-desc" id="sbw-status"><%= summary && summary.lastFrameAt ? `Last picture ${_ago(summary.lastFrameAt)}.` : 'No pictures yet: open it in OBS and stream or record.' %>
+        <%= _labels.length ? ' Examples: ' + _labels.map(([k, n]) => `${k === '_normal' ? 'ordinary play' : k.startsWith('not_') ? `look-alikes, not ${k.slice(4)}` : k} ${n}`).join(', ') + '.' : ' No examples saved yet.' %>
+        <% const _seen = summary && summary.seen ? Object.entries(summary.seen) : []; %><%= _seen.length ? ' Spotted in the last 24 hours: ' + _seen.map(([k, x]) => `${k} ${x.day} ${x.day === 1 ? 'time' : 'times'}${x.counted ? ` (${x.counted} counted)` : ' (not counted)'}`).join(', ') + '.' : '' %></p></div></div>

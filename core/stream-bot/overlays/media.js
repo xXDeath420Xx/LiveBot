@@ -10,8 +10,8 @@
  *   removeProfileMedia(profileId, dir) privacy delete: the profile's folder
  *   MEDIA_LIMITS                       10 MB each, 100 per profile, 150 MB per profile (count was 30 until 2026-12-11: a
  *                                      set of alert pictures, such as one GIF per Digimon, needs more files)
- *   Not backed up (owner 2026-12-11): this folder is left out of the R2 restic backup and the workstation pull
- *   (scripts/backup/remote.sh), so a lost server loses the uploads; streamers keep their own copies.
+ *   Not backed up (owner 2026-12-11): this folder is left out of the workstation pull (scripts/backup/remote.sh
+ *   `files` and root's `system` set), so a lost server loses the uploads; streamers keep their own copies.
  *
  * PNG, JPEG, GIF, WebP (animated too), WebM and MP4, recognised by their first bytes (the extension is not trusted);
  * SVG is refused (it can carry script). Files: <dir>/<profileId>/<16 hex>.<ext>, dir = STREAM_BOT_MEDIA_DIR or

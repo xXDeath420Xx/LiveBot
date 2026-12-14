@@ -24,9 +24,19 @@
 #   secrets           gzip stream of a tar of the secret files that `files` and `extras` leave out (.secrets/, every
 #                     .env / .env.* except examples, data/showcase/*/enc.key, the music-resolver secrets, cookies.txt,
 #                     the Windrose .env). Refuses to run unless it is wrapped by `age` (never leaves unencrypted).
-#   age MODE          MODE (db | files | extras | secrets) encrypted with age to AGE_RECIPIENT. stderr gets
+#   age MODE          MODE (db | files | extras | secrets | system) encrypted with age to AGE_RECIPIENT. stderr gets
 #                     "CFBK_AGE mode=.. inner=<rc> age=<rc> hash=<rc>" and "CFBK_SHA256 <bytes> <sha256 of the ciphertext>",
 #                     so the receiver can check that what it stored is exactly what left the server.
+#   age system        (2026-12-14, replaces the R2 restic copy) the rest of the server, which only root can read: every
+#                     other MariaDB database, users and grants, Redis, Forgejo (DB + repos), /etc, /root,
+#                     /var/spool/cron, /srv, /var/www and the parts of /home/death that `files` does not cover.
+#                     root's offsite-stage.sh (offsite-stage.timer, daily 09:20 UTC) builds that tar.gz and encrypts it
+#                     with age to the same recipient AS ROOT, so the plain set never exists in this account's reach;
+#                     this mode only streams the staged ciphertext ($SYSTEM_STAGE/system.tar.gz.age) through the hasher
+#                     (refused if the set is missing, older than 30 h or staged for another recipient). stderr also
+#                     gets the staged manifest as "CFBK_SYSMAN <line>" (database names, counts, sizes, SHA-256; no
+#                     secrets) so the receiver can check the file is the one root staged and that every dump is in it.
+#                     Plain `system` (not wrapped by `age`) is refused.
 #   notify <b64msg>   Discord DM to the owner through scripts/publish/notify-owner.mjs
 #   restoretest <table> <b64 of nothing>   load SQL from stdin into _restore_test_<table>, compare, drop
 #
@@ -42,7 +52,8 @@ AGE_RECIPIENT=age1tga5zpa6ygak7ett5cddfgree4ln2feg5z2qjjqrm3usp87wncaqxxclrt
 HOME_DIR=/home/death
 # tests only (tests/backup-remote-sh.test.js): a fake home tree and a throwaway recipient
 WINDROSE_DIR=/srv/windrose
-if [ -n "${CFBK_TEST_HOME:-}" ]; then HOME_DIR=$CFBK_TEST_HOME; WINDROSE_DIR=$CFBK_TEST_HOME/srv/windrose; AGE_RECIPIENT=${CFBK_TEST_AGE_RECIPIENT:-$AGE_RECIPIENT}; fi
+SYSTEM_STAGE=/var/backups/offsite-system
+if [ -n "${CFBK_TEST_HOME:-}" ]; then HOME_DIR=$CFBK_TEST_HOME; WINDROSE_DIR=$CFBK_TEST_HOME/srv/windrose; SYSTEM_STAGE=$CFBK_TEST_HOME/var/backups/offsite-system; AGE_RECIPIENT=${CFBK_TEST_AGE_RECIPIENT:-$AGE_RECIPIENT}; fi
 REPO="$HOME_DIR/CertiFriedUtility"
 DB_EXPECTED=cert_CertiFriedUtility
 CNF=""
@@ -170,7 +181,7 @@ PY
     # FILESET: the whole CertiFriedUtility working tree (the code there is ahead of git, so it is backed up too),
     # ~/certifried-data (stream bot sounds, imports) and the pm2 process list. Excluded, with reasons:
     #   uploaded overlay media (certifried-data/stream-bot-media: streamers' images and videos; owner 2026-12-11,
-    #   also left out of the R2 restic backup),
+    #   also left out of the `system` set),
     #   node_modules (npm ci rebuilds), .git (3.5 GB, pre-purge history), logs, backups, temp_audio,
     #   scratchpad, .playwright-mcp, .claude/worktrees (agent scratch),
     #   piper_models except the custom en_GB/bear voice and previews (stock voices re-download from piper-voices),
@@ -277,6 +288,9 @@ PY
     if [ "${st[1]}" -ge 2 ] || [ "${st[2]}" -ne 0 ]; then exit 1; fi
     ;;
 
+  system)
+    echo "cfbackup: system only runs as \`age system\` (root stages it already encrypted)" >&2; exit 2 ;;
+
   *)
     echo "cfbackup: unknown mode" >&2; exit 2 ;;
 esac
@@ -298,7 +312,23 @@ PY
 
 if [ "$MODE" = age ]; then
   INNER="${2:-}"
-  case "$INNER" in db|files|extras|secrets) ;; *) echo "cfbackup: age needs db, files, extras or secrets" >&2; exit 2 ;; esac
+  case "$INNER" in db|files|extras|secrets|system) ;; *) echo "cfbackup: age needs db, files, extras, secrets or system" >&2; exit 2 ;; esac
+  if [ "$INNER" = system ]; then
+    # Already encrypted by root (offsite-stage.sh); stream the ciphertext unchanged and hash it like the other modes.
+    SM="$SYSTEM_STAGE/manifest.txt"; SF="$SYSTEM_STAGE/system.tar.gz.age"
+    { [ -r "$SM" ] && [ -r "$SF" ]; } || { echo "cfbackup: $SYSTEM_STAGE is missing (offsite-stage.timer has not staged the system set)" >&2; exit 1; }
+    [ -n "$(find "$SM" -mmin -1800)" ] || { echo "cfbackup: the staged system set is older than 30 h (offsite-stage.timer failing?)" >&2; exit 1; }
+    grep -qx "recipient $AGE_RECIPIENT" "$SM" || { echo "cfbackup: the staged system set is not encrypted to this script's recipient" >&2; exit 1; }
+    [ "$(head -c 21 "$SF")" = "age-encryption.org/v1" ] || { echo "cfbackup: the staged system set is not an age file" >&2; exit 1; }
+    sed 's/^/CFBK_SYSMAN /' "$SM" >&2
+    set +e
+    python3 -I -c "$PY_HASH" < "$SF"
+    h=$?
+    set -e
+    echo "CFBK_AGE mode=system inner=0 age=0 hash=$h" >&2
+    [ "$h" = 0 ] || exit 1
+    exit 0
+  fi
   AGE_BIN=$(command -v age 2>/dev/null || true)
   [ -n "$AGE_BIN" ] || AGE_BIN=$HOME_DIR/.local/bin/age
   [ -x "$AGE_BIN" ] || { echo "cfbackup: age is not installed (apt install age, or ~/.local/bin/age)" >&2; exit 1; }
