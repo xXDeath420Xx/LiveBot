@@ -447,7 +447,7 @@
                             <% decks.forEach(d => { %>
                                 <div class="deck-row" data-name="<%= (d.name || '').toLowerCase() %>" data-code="<%= (d.cast_id || '').toLowerCase() %>" data-nsfw="<%= d.nsfw ? 1 : 0 %>">
                                     <label>
-                                        <input type="checkbox" name="deckCheck" value="<%= d.id %>" id="deck-<%= d.id %>" <%= d.source === 'builtin' ? 'checked' : '' %>>
+                                        <input type="checkbox" name="deckCheck" value="<%= d.id %>" id="deck-<%= d.id %>" <%= d.source === 'builtin' && !d.nsfw ? 'checked' : '' %>>
                                         <span class="deck-name"><%= d.name %></span>
                                     </label>
                                     <% if (d.cast_id) { %><span class="deck-code"><%= d.cast_id %></span><% } %>
@@ -467,6 +467,7 @@
                         <button type="button" class="btn btn-outline btn-sm" onclick="selectAllDecks('sfw')">SFW only</button>
                     </div>
                     <input type="hidden" name="deckIds" id="deck-ids">
+                    <input type="hidden" name="deckCodes" id="deck-codes">
                 </div>
             </div>
             <div class="modal-footer">
@@ -565,7 +566,7 @@
         try {
             const r = await cfetch('/cah/guest/identity', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username }) });
             const d = await r.json();
-            if (!d.ok) { err.textContent = d.message || d.reason; err.style.display = 'block'; return; }
+            if (!d.ok) { err.textContent = d.message || 'Could not save your name. Try again.'; err.style.display = 'block'; return; }
             CURRENT_IDENTITY = d.identity;
             document.getElementById('guest-modal').classList.remove('open');
             document.body.style.overflow = '';
@@ -612,6 +613,10 @@
     function collectCheckedDeckIds() {
         const ids = Array.from(document.querySelectorAll('input[name="deckCheck"]:checked')).map(c => c.value);
         document.getElementById('deck-ids').value = ids.join(',');
+        // Private decks added by share code: the server needs the code to let this game use them
+        const codes = Array.from(document.querySelectorAll('input[name="deckCheck"]:checked'))
+            .map(c => c.closest('.deck-row')?.dataset.share).filter(Boolean);
+        document.getElementById('deck-codes').value = codes.join(',');
         return ids;
     }
     function selectAllDecks(mode) {
@@ -660,9 +665,8 @@
             const res = await cfetch('/cah/create', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
             const data = await res.json().catch(() => ({ ok: false, reason: 'http_' + res.status }));
             if (data.ok) { location.href = '/cah/' + data.gameId; return false; }
-            let msg = CREATE_ERRORS[data.reason] || ('Could not create the game (' + (data.reason || 'unknown error') + ').');
-            if (data.nsfwDeckNames && data.nsfwDeckNames.length) msg = 'These packs are NSFW. Turn on "Allow NSFW packs" under Advanced settings or untick them: ' + data.nsfwDeckNames.join(', ');
-            errEl.textContent = msg;
+            // The server sends player text with every failure (core/cah-text.js); the local list covers an older server.
+            errEl.textContent = data.message || CREATE_ERRORS[data.reason] || 'Could not create the game. Please try again.';
         } catch (_) {
             errEl.textContent = 'Could not reach the server. Try again.';
         } finally {
@@ -702,6 +706,7 @@
             }
             cb.checked = true;
             cb.closest('.deck-row').style.display = '';
+            cb.closest('.deck-row').dataset.share = String(d.share_code || code).toUpperCase();
             input.value = '';
             msg.textContent = 'Added "' + d.name + '".';
             updateDeckCount();
@@ -761,8 +766,8 @@
         replaceOptions(csel, [{ value: '', label: 'Loading…' }]);
         try {
             const res = await cfetch('/cah/guild-channels/' + encodeURIComponent(gid));
-            const { channels, ok, reason } = await res.json();
-            if (!ok) { replaceOptions(csel, [{ value: '', label: 'Could not load channels (' + (reason || 'error') + ')' }]); return; }
+            const { channels, ok, message } = await res.json();
+            if (!ok) { replaceOptions(csel, [{ value: '', label: 'Could not load channels' + (message ? ': ' + message : '') }]); return; }
             if (!channels?.length) { replaceOptions(csel, [{ value: '', label: 'No channels the bot can post in' }]); return; }
             replaceOptions(csel, [
                 { value: '', label: 'Pick a channel' },

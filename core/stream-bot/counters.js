@@ -56,9 +56,10 @@ export function observeVariables(inner, { onChange, maxDepth = COUNTER_MAX_DEPTH
             if (!r?.full && String(old ?? '') !== String(value ?? '')) emit(profileId, owner, key, String(value ?? ''), old);
             return r;
         },
-        async incr(profileId, owner, key, by = 1, maxKeys) {
-            const r = await inner.incr(profileId, owner, key, by, maxKeys);
-            if (r && !r.full && r.value != null && Number(by) !== 0) emit(profileId, owner, key, String(r.value), String(r.value - Number(by)));
+        async incr(profileId, owner, key, by = 1, maxKeys, opts) {
+            const r = await inner.incr(profileId, owner, key, by, maxKeys, opts);
+            const old = r?.previous != null ? Number(r.previous) : (r?.value ?? 0) - Number(by);
+            if (r && !r.full && r.value != null && Number(r.value) !== old) emit(profileId, owner, key, String(r.value), String(old));
             return r;
         },
         async del(profileId, owner, key) {

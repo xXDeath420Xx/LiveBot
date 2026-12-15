@@ -18,7 +18,7 @@ import { themeColor } from '../../core/guild-theme.js';
 import { getConfig, setConfig } from '../../core/feature-config.js';
 import {
     STAGES, HEARTS_MAX, applyDecay, careLeaning, evolveBlockers, chooseEvolution, nextStage, addXp,
-    nameMatches, stageReset, marketPayout, cannotMove, stableHash,
+    nameMatches, findOwnDigimon, stageReset, marketPayout, cannotMove, stableHash,
     RARITY, rollRarity, rarityOfStage, STARTERS, starterForm,
     TEAM_SIZE, DAY_MS, DEFAULT_LIFESPAN_DAYS, lifespanMs, lifeOver, rebirthIvs, formsOf, previousForm, wornOutRevert,
     formsBelow, dnaBlockers, CARD_KEYWORDS, CARD_LEVEL, SECURITY_SIZE, levelLabel, canBattle, dpOf, wildDp, battleLoser, runMatch,
@@ -262,9 +262,9 @@ async function loadTeam(guildId, userId) {
 }
 
 /**
- * The team partner a command acts on: the `partner` option (a Digimon number; autocomplete offers the team),
- * else the team leader. Replies and returns null when there is none, or when a life ended just now (the
- * rebirth is the reply, and the member runs the command again).
+ * The team partner a command acts on: the `partner` option (a Digimon number from autocomplete, or its name or
+ * nickname typed by hand, see findOwnDigimon), else the team leader. Replies and returns null when there is
+ * none, or when a life ended just now (the rebirth is the reply, and the member runs the command again).
  */
 async function pickPartner(interaction, option = 'partner') {
     const { guildId, user } = interaction;
@@ -279,13 +279,25 @@ async function pickPartner(interaction, option = 'partner') {
     }
     const raw = interaction.options.getString(option);
     if (!raw) return team[0];
-    const id = parseNumber(raw);
-    const p = team.find(t => t.id === id);
-    if (!p) await interaction.reply({ content: 'That Digimon isn\'t on your team. See your team with `/digimon team`.', ...ephemeral });
+    const p = findOwnDigimon(team, raw);
+    if (!p) await interaction.reply({ content: await notOnTeam(guildId, user.id, raw), ...ephemeral });
     return p ?? null;
 }
 
-const parseNumber = raw => Number(String(raw ?? '').replace(/[^0-9]/g, '')) || null;
+/**
+ * Why a "which partner" pick found nothing on the team: it is in the DigiBank (say how to bring it over), or
+ * the member has no Digimon by that name or number at all.
+ */
+async function notOnTeam(guildId, userId, raw) {
+    const [bank] = await pool.execute(`${MEMBER_SQL} WHERE u.guild_id = ? AND u.user_id = ? AND u.team_slot IS NULL ORDER BY u.level DESC, u.id`, [guildId, userId]);
+    const banked = findOwnDigimon(bank, raw);
+    if (banked) {
+        return `${displayName(banked)} (#${banked.id}) is in your DigiBank, not on your team. `
+            + (banked.locked ? (banked.locked === 'dna' ? 'It is DNA-fused with another partner right now.' : 'It is listed on the market; cancel the listing first with `/digimon market cancel`.')
+                : 'Bring it over with `/digimon team` and pick it in **add**.');
+    }
+    return `You don't have a Digimon called "${String(raw).slice(0, 60)}" on your team. See your team with \`/digimon team\`.`;
+}
 
 /** The lowest free team slot, or null when the team is full. */
 async function freeSlot(guildId, userId, conn = pool) {
@@ -672,8 +684,8 @@ const HANDLERS = {
         const single = interaction.options.getString('partner');
         let a, b;
         if (single) {
-            const p = own.team.find(t => t.id === parseNumber(single));
-            if (!p) return interaction.reply({ content: 'That Digimon isn\'t on your team. See your team with `/digimon team`.', ...ephemeral });
+            const p = findOwnDigimon(own.team, single);
+            if (!p) return interaction.reply({ content: await notOnTeam(guildId, user.id, single), ...ephemeral });
             if (!canBattle(p)) return interaction.reply({ content: `${displayName(p)} is still a baby (${levelLabel(p)}). In the card game babies stay in the breeding area until they reach Lv.3 Rookie.`, ...ephemeral });
             if (p.hunger === 0) return interaction.reply({ content: `${displayName(p)} is too hungry to fight. Feed it first.`, ...ephemeral });
             a = [p];
@@ -831,7 +843,18 @@ const HANDLERS = {
         const o = interaction.options;
         const { team, reborn } = await loadTeam(guildId, user.id);
         if (reborn.length) return interaction.reply({ embeds: reborn.map(r => rebirthEmbed(guildId, r.p, r.egg)) });
-        const addId = parseNumber(o.getString('add')), removeId = parseNumber(o.getString('remove')), leadId = parseNumber(o.getString('lead'));
+        // Each option is a Digimon number from autocomplete, or a name/nickname typed by hand (findOwnDigimon).
+        const rawAdd = o.getString('add'), rawRemove = o.getString('remove'), rawLead = o.getString('lead');
+        // DigiBank first (free ones, strongest first) so a typed name picks one that can join; then the rest, so a
+        // name that is already on the team or locked still gets its own message below.
+        const [own] = rawAdd || rawLead ? await pool.execute(
+            `${MEMBER_SQL} WHERE u.guild_id = ? AND u.user_id = ? ORDER BY u.team_slot IS NOT NULL, u.locked IS NOT NULL, u.level DESC, u.id`, [guildId, user.id]) : [[]];
+        const removeId = rawRemove ? findOwnDigimon(team, rawRemove)?.id : null;
+        if (rawRemove && !removeId) return interaction.reply({ content: await notOnTeam(guildId, user.id, rawRemove), ...ephemeral });
+        const addId = rawAdd ? findOwnDigimon(own, rawAdd)?.id : null;
+        if (rawAdd && !addId) return interaction.reply({ content: `You don't have a Digimon called "${String(rawAdd).slice(0, 60)}". Check \`/digimon list\`.`, ...ephemeral });
+        const leadId = rawLead ? (findOwnDigimon(team, rawLead) ?? findOwnDigimon(own, rawLead))?.id : null;
+        if (rawLead && !leadId) return interaction.reply({ content: await notOnTeam(guildId, user.id, rawLead), ...ephemeral });
         const done = [];
         if (removeId) {
             const p = team.find(t => t.id === removeId);
@@ -1045,8 +1068,8 @@ async function dnaForms(aDigimonId, bDigimonId, stage) {
 async function dnaChoices(interaction, typed) {
     const o = interaction.options;
     const [team] = await pool.execute(`${MEMBER_SQL} WHERE u.guild_id = ? AND u.user_id = ? AND u.team_slot IS NOT NULL ORDER BY u.team_slot`, [interaction.guildId, interaction.user.id]);
-    const a = o.getString('partner') ? team.find(t => t.id === parseNumber(o.getString('partner'))) : team[0];
-    const b = team.find(t => t.id === parseNumber(o.getString('with')));
+    const a = o.getString('partner') ? findOwnDigimon(team, o.getString('partner')) : team[0];
+    const b = a && findOwnDigimon(team.filter(t => t.id !== a.id), o.getString('with'));
     if (!a || !b || a.stage !== b.stage || !nextStage(a.stage)) return [];
     const q = typed.toLowerCase().trim();
     return (await dnaForms(a.digimon_id, b.digimon_id, nextStage(a.stage)))
@@ -1066,15 +1089,16 @@ async function dnaDigivolve(interaction, p) {
     const otherRaw = interaction.options.getString('with');
     if (!otherRaw) return interaction.reply({ content: 'Pick the other team partner in `with`.', ...ephemeral });
     const { team } = await loadTeam(guildId, user.id);
-    const other = team.find(t => t.id === parseNumber(otherRaw));
-    if (!other) return interaction.reply({ content: 'The partner in `with` isn\'t on your team.', ...ephemeral });
+    // Not the partner itself, so two of the same species can be told apart by name.
+    const other = findOwnDigimon(team.filter(t => t.id !== p.id), otherRaw);
+    if (!other) return interaction.reply({ content: await notOnTeam(guildId, user.id, otherRaw), ...ephemeral });
     const a = { ...p, name: displayName(p) }, b = { ...other, name: displayName(other) };
     const blockers = dnaBlockers(a, b);
     if (blockers.length) return interaction.reply({ content: `They can't DNA Digivolve yet:\n${blockers.join('\n')}`, ...ephemeral });
     const stage = nextStage(p.stage);
     // Only the DNA Digivolutions the data names for this pair (digimon_dna, from digi-api's evolution conditions).
     const shared = await dnaForms(p.digimon_id, other.digimon_id, stage);
-    const into = parseNumber(interaction.options.getString('into'));
+    const into = findOwnDigimon(shared, interaction.options.getString('into'))?.id ?? null;
     if (shared.length > 1 && !shared.some(f => f.id === into)) {
         return interaction.reply({
             content: `${p.name} and ${other.name} can DNA Digivolve into ${shared.map(f => `**${f.name}**`).join(', ')}. `

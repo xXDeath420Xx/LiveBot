@@ -19,6 +19,7 @@ import {
     StringSelectMenuBuilder
 } from 'discord.js';
 import logger from '../utils/logger.js';
+import { endReasonLabel, phaseLabel } from './cah-text.js';
 
 const adapterState = new Map();   // gameId -> { clientId, channelId, mainMessageId, lastSubmissions, lastBlack }
 
@@ -34,18 +35,33 @@ function scoreboardLines(players) {
         .join('\n');
 }
 
+/**
+ * @param {object} game    a CAHGame
+ * @param {object|Function} client  the Discord client that posts this game's messages, or a function returning it
+ *   (a game reloaded after a restart resolves its bot when it posts, since that bot may not be connected yet: H-852)
+ */
 export function attachDiscordAdapter(game, client) {
+    const discord = () => (typeof client === 'function' ? client() : client) || null;
     const state = {
-        clientId: client.user?.id,
+        get clientId() { return discord()?.user?.id; },
         channelId: game.channelId,
-        mainMessageId: game._mainMessageId || null,
+        // The lobby message is often known only after the adapter is attached (`/cah start` replies after the game
+        // exists, and from a custom bot's worker the id arrives over the bot bridge: core/cah-actions.js set_message),
+        // so it is read from the game every time instead of being copied once here. Setting it saves it with the
+        // game (CAHGame.setMainMessage) so a restart keeps editing the same message (H-852).
+        get mainMessageId() { return game._mainMessageId || null; },
+        set mainMessageId(id) {
+            if (typeof game.setMainMessage === 'function') game.setMainMessage(id || null);
+            else game._mainMessageId = id || null;
+        },
         lastBlack: null
     };
     adapterState.set(game.id, state);
 
     const getChannel = async () => {
-        const ch = await client.channels.fetch(game.channelId).catch(() => null);
-        return ch;
+        const c = discord();
+        if (!c?.channels) return null;
+        return c.channels.fetch(game.channelId).catch(() => null);
     };
 
     const editMain = async (payload) => {
@@ -56,10 +72,16 @@ export function attachDiscordAdapter(game, client) {
             const msg = await ch.messages.fetch(state.mainMessageId);
             return await msg.edit(payload);
         } catch (err) {
+            // The message was deleted (or can no longer be edited): post a fresh one and edit that from now on
             logger.warn(`[cah-discord ${game.id}] couldn't edit main message: ${err.message}`);
-            const newMsg = await ch.send(payload);
-            state.mainMessageId = newMsg.id;
-            return newMsg;
+            try {
+                const newMsg = await ch.send(payload);
+                state.mainMessageId = newMsg.id;
+                return newMsg;
+            } catch (sendErr) {
+                logger.warn(`[cah-discord ${game.id}] couldn't post a new main message either: ${sendErr.message}`);
+                return null;
+            }
         }
     };
 
@@ -110,7 +132,7 @@ export function attachDiscordAdapter(game, client) {
             const player = game.players.get(p.userId);
             if (!player) continue;
             try {
-                const user = await client.users.fetch(p.userId).catch(() => null);
+                const user = await discord()?.users?.fetch(p.userId).catch(() => null);
                 if (!user) continue;
                 const dm = await user.createDM().catch(() => null);
                 if (!dm) continue;
@@ -200,11 +222,11 @@ export function attachDiscordAdapter(game, client) {
             ? new EmbedBuilder()
                 .setColor(0x95A5A6)
                 .setTitle('🛑 Lobby Cancelled')
-                .setDescription(`The host cancelled this lobby before it started.\n**Reason:** \`${reason}\``)
+                .setDescription(`This lobby was closed before the game started.\n**Why:** ${endReasonLabel(reason)}`)
             : new EmbedBuilder()
                 .setColor(0x9B59B6)
                 .setTitle('🎉 Game Over')
-                .setDescription(`**Winner${winnerUserIds.length > 1 ? 's' : ''}:** ${winnerUserIds.map(id => `<@${id}>`).join(', ')}\n**Reason:** \`${reason}\``)
+                .setDescription(`**Winner${winnerUserIds.length > 1 ? 's' : ''}:** ${winnerUserIds.map(id => `<@${id}>`).join(', ')}\n**Why it ended:** ${endReasonLabel(reason)}`)
                 .addFields({ name: 'Final Scores', value: scoreboardLines(finalScores) });
         const ch = await getChannel();
         if (ch) {
@@ -221,7 +243,7 @@ export function attachDiscordAdapter(game, client) {
 
     game.on('playerTimeout', async ({ userId, phase }) => {
         const ch = await getChannel();
-        if (ch) await ch.send({ content: `⏱️ <@${userId}> timed out (${phase}).`, allowedMentions: { users: [userId] } });
+        if (ch) await ch.send({ content: `⏱️ <@${userId}> ran out of time ${phaseLabel(phase)}.`, allowedMentions: { users: [userId] } });
     });
 }
 

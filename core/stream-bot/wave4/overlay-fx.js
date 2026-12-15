@@ -254,6 +254,13 @@ export function createFx({ hub, helix, raise, persist = null, logger = null, rng
                             left: secs, paused: false, overlay: step.overlay || '', position: step.position, size: step.size, rules: RULE_KEYS.some((k) => rules[k]) ? rules : null, added: 0, timer: null };
                         countdowns.set(key, c);
                     } else {
+                        // A countdown with text at zero stays on the page after the server has forgotten it (at zero, or after a
+                        // restart or deploy), so "Take it off the screen" always tells every overlay to remove that name.
+                        if (!c && step.mode === 'clear') {
+                            if (ctx.dryRun) return { status: 'dry', detail: `would take ${step.name} off the screen` };
+                            const r = await send(pid, ctx.runId, 'overlay.countdown', { name: step.name, state: 'cleared' });
+                            return sentDetail(r, `${step.name} was not running; any of it still on screen was taken off`);
+                        }
                         if (!c) return { status: 'skipped', detail: `no countdown called ${step.name} is running` };
                         if (ctx.dryRun) return { status: 'dry', detail: `would ${step.mode} ${step.name}` };
                         if (step.mode === 'add') {

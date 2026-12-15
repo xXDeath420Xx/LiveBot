@@ -982,8 +982,8 @@ export const FEATURE_SPECS = {
         category: 'Economy & Games',
         icon: 'fa-users-rectangle',
         colour: 'yellow',
-        blurb: 'Looking-for-group posts and the music quiz',
-        commands: ['/arcade lfg', '/arcade musicquiz'],
+        blurb: 'Looking-for-group posts, the music quiz and trivia hints',
+        commands: ['/arcade lfg', '/arcade musicquiz', '/arcade trivia start'],
         storage: { kind: 'managed', feature: 'arcade' },
         fields: [
             { key: 'lfg_enabled', label: 'LFG enabled', type: 'toggle', default: true },
@@ -993,6 +993,8 @@ export const FEATURE_SPECS = {
             { key: 'musicquiz_enabled', label: 'Music quiz enabled', type: 'toggle', default: true },
             { key: 'musicquiz_channel_id', label: 'Music quiz channel', type: 'channel', channelKind: 'text', hint: 'Quizzes run here wherever they are started. Empty = the channel the command is used in.' },
             { key: 'musicquiz_rounds', label: 'Default rounds', type: 'number', min: 1, max: 10, default: 5, hint: 'Used when /arcade musicquiz start is given no number. Up to 10, one song each.' },
+            { key: 'trivia_show_blanks', label: 'Trivia: show the answer as blanks', type: 'toggle', default: false,
+              hint: 'Adds a hint under each /arcade trivia question: the right answer as underscores, one per letter, with spaces and punctuation left visible (for example _ _ _ _ _   _ _ _). Off by default.' },
         ],
     },
 

@@ -71,6 +71,7 @@ export default {
                         .addBooleanOption(opt => opt.setName('react-on-valid').setDescription('React ✅ on every valid count'))
                         .addBooleanOption(opt => opt.setName('announce-milestones').setDescription('Announce milestones and pay economy coins'))
                         .addBooleanOption(opt => opt.setName('delete-chatter').setDescription('Delete non-numeric messages (delete mode only)'))
+                        .addBooleanOption(opt => opt.setName('math-expressions').setDescription('Count sums like 1+1 or 2*2 as the number they equal'))
                         .addChannelOption(opt => opt.setName('channel').setDescription('Channel (defaults to current channel)'))
                 )
         )

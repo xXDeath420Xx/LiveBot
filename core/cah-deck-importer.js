@@ -20,6 +20,7 @@
  * cards.
  */
 
+import { readFileSync } from 'node:fs';
 import logger from '../utils/logger.js';
 import pool from '../utils/db.js';
 
@@ -183,13 +184,15 @@ export async function importCastDeck(castCode, { importedBy = null, markNsfw = f
     try {
         await conn.beginTransaction();
 
-        // Upsert deck row
-        const [existing] = await conn.execute('SELECT id FROM cah_decks WHERE cast_id = ?', [code]);
+        // Upsert deck row. Only a CAST deck: cast_id also holds Many Decks codes and the share codes of user-made
+        // decks (the unique key is (source, cast_id)), and a refresh wipes the deck's cards. A refresh never clears
+        // an NSFW flag (an admin or an earlier import set it).
+        const [existing] = await conn.execute(`SELECT id FROM cah_decks WHERE source = 'cast' AND cast_id = ?`, [code]);
         let deckId;
         if (existing.length > 0) {
             deckId = existing[0].id;
             await conn.execute(
-                `UPDATE cah_decks SET name=?, description=?, author_username=?, nsfw=?, refreshed_at=NOW() WHERE id=?`,
+                `UPDATE cah_decks SET name=?, description=?, author_username=?, nsfw=GREATEST(nsfw, ?), refreshed_at=NOW() WHERE id=?`,
                 [name, description, authorUsername, markNsfw ? 1 : 0, deckId]
             );
             // Wipe old cards so refresh is atomic
@@ -230,23 +233,28 @@ export async function importCastDeck(castCode, { importedBy = null, markNsfw = f
     }
 }
 
+export const BASE_SET_NAME = 'CertiFried Base Set';
+
 /**
  * Bootstrap minimal built-in deck so games are playable before any CAST import.
  * Idempotent — safe to call on every boot.
+ *
+ * Its cards are adult (H-854), so it is added as NSFW. A deck already there is left exactly as it is: a boot never
+ * changes its NSFW mark (migration 539 marked the existing one NSFW).
  */
-export async function seedBuiltinDeck() {
-    const [existing] = await pool.execute(
+export async function seedBuiltinDeck({ db = pool } = {}) {
+    const [existing] = await db.execute(
         `SELECT id FROM cah_decks WHERE source = 'builtin' AND name = ? LIMIT 1`,
-        ['CertiFried Base Set']
+        [BASE_SET_NAME]
     );
     if (existing.length > 0) return { ok: true, deckId: existing[0].id, seeded: false };
 
-    const conn = await pool.getConnection();
+    const conn = await db.getConnection();
     try {
         await conn.beginTransaction();
         const [ins] = await conn.execute(
-            `INSERT INTO cah_decks (cast_id, name, description, source, nsfw) VALUES (NULL, ?, ?, 'builtin', 0)`,
-            ['CertiFried Base Set', 'Built-in minimal CAH deck for first-run play. Import more from cast.clrtd.com.']
+            `INSERT INTO cah_decks (cast_id, name, description, source, nsfw) VALUES (NULL, ?, ?, 'builtin', 1)`,
+            [BASE_SET_NAME, 'Built-in minimal CAH deck for first-run play. Import more from cast.clrtd.com.']
         );
         const deckId = ins.insertId;
 
@@ -287,6 +295,72 @@ export async function seedBuiltinDeck() {
         logger.error(`[cast-import] built-in seed failed: ${err.message}`);
         return { ok: false, reason: 'seed_error', error: err.message };
     } finally {
+        conn.release();
+    }
+}
+
+// ─── The safe built-in default deck (H-843) ────────────────────────────────────
+// Original family-friendly cards written for CertiFried (gaming, streaming, the internet, everyday life; no NSFW),
+// kept in data/cah/certifried-family-pack.json and checked by tests/cah-family-deck.test.js. A game whose host picked
+// no deck gets it unless the game's NSFW option is on (core/cah-manager.js defaultDeckIds).
+
+export const FAMILY_PACK_FILE = new URL('../data/cah/certifried-family-pack.json', import.meta.url);
+
+/** The Family Pack from its data file: { name, description, language, white: string[], black: { text, pick, draw }[] }. */
+export function loadFamilyPack(file = FAMILY_PACK_FILE) {
+    const raw = JSON.parse(readFileSync(file, 'utf8'));
+    return {
+        name: String(raw.name),
+        description: String(raw.description || ''),
+        language: raw.language || 'en',
+        white: raw.white.map(t => String(t).trim()),
+        black: raw.black.map(b => ({ text: String(b.text).trim(), pick: Number(b.pick) || 1, draw: inferDraw(Number(b.pick) || 1) })),
+    };
+}
+
+/**
+ * Seed the Family Pack once. Safe to run on every boot and in several processes at the same time: a named MySQL lock
+ * serialises the check and the insert, and a deck already there (by source 'builtin' and name) is left exactly as it
+ * is. It never changes or deletes any other deck.
+ */
+export async function seedFamilyPack({ db = pool, pack = null } = {}) {
+    const deck = pack || loadFamilyPack();
+    const conn = await db.getConnection();
+    let locked = false;
+    try {
+        const [[lock]] = await conn.query(`SELECT GET_LOCK('cf_cah_seed_family_pack', 30) AS got`);
+        locked = Number(lock?.got) === 1;
+        if (!locked) return { ok: false, reason: 'seed_error', error: 'seed lock busy' };
+        const [existing] = await conn.execute(`SELECT id FROM cah_decks WHERE source = 'builtin' AND name = ? LIMIT 1`, [deck.name]);
+        if (existing.length > 0) return { ok: true, deckId: existing[0].id, seeded: false };
+
+        await conn.beginTransaction();
+        try {
+            const [ins] = await conn.execute(
+                `INSERT INTO cah_decks (cast_id, name, description, source, nsfw, language) VALUES (NULL, ?, ?, 'builtin', 0, ?)`,
+                [deck.name, deck.description, deck.language]
+            );
+            const deckId = ins.insertId;
+            await conn.execute(
+                `INSERT INTO cah_white_cards (deck_id, text) VALUES ${deck.white.map(() => '(?, ?)').join(', ')}`,
+                deck.white.flatMap(t => [deckId, t])
+            );
+            await conn.execute(
+                `INSERT INTO cah_black_cards (deck_id, text, pick, draw) VALUES ${deck.black.map(() => '(?, ?, ?, ?)').join(', ')}`,
+                deck.black.flatMap(b => [deckId, b.text, b.pick, b.draw])
+            );
+            await conn.commit();
+            logger.info(`[cast-import] seeded built-in deck #${deckId} "${deck.name}" (${deck.white.length} white, ${deck.black.length} black)`);
+            return { ok: true, deckId, seeded: true };
+        } catch (err) {
+            await conn.rollback();
+            throw err;
+        }
+    } catch (err) {
+        logger.error(`[cast-import] Family Pack seed failed: ${err.message}`);
+        return { ok: false, reason: 'seed_error', error: err.message };
+    } finally {
+        if (locked) await conn.query(`SELECT RELEASE_LOCK('cf_cah_seed_family_pack')`).catch(() => {});
         conn.release();
     }
 }
@@ -401,10 +475,11 @@ export async function persistDiscoveredMetadata(discovered, { importedBy = null 
         const name = (d.name || code).slice(0, 255);
         const description = (d.description || '').slice(0, 1000);
         const nsfw = d.nsfw ? 1 : 0;
-        const [existing] = await pool.execute('SELECT id FROM cah_decks WHERE cast_id = ?', [code]);
+        // CAST decks only (see importCastDeck), and the NSFW flag only ever goes up
+        const [existing] = await pool.execute(`SELECT id FROM cah_decks WHERE source = 'cast' AND cast_id = ?`, [code]);
         if (existing.length > 0) {
             await pool.execute(
-                `UPDATE cah_decks SET name=?, description=?, nsfw=? WHERE id=?`,
+                `UPDATE cah_decks SET name=?, description=?, nsfw=GREATEST(nsfw, ?) WHERE id=?`,
                 [name, description, nsfw, existing[0].id]
             );
             updated++;
@@ -596,7 +671,7 @@ export async function importManyDecksDeck(code, { importedBy = null, markNsfw = 
         if (existing.length > 0) {
             deckId = existing[0].id;
             await conn.execute(
-                `UPDATE cah_decks SET name=?, description=?, author_username=?, nsfw=?, refreshed_at=NOW() WHERE id=?`,
+                `UPDATE cah_decks SET name=?, description=?, author_username=?, nsfw=GREATEST(nsfw, ?), refreshed_at=NOW() WHERE id=?`,
                 [name, description, authorUsername, markNsfw ? 1 : 0, deckId]
             );
             await conn.execute(`DELETE FROM cah_white_cards WHERE deck_id = ?`, [deckId]);

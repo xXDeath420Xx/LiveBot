@@ -3,9 +3,19 @@
  * Clients join the public game room + their personal user room, then receive
  * the same event stream the Discord adapter consumes. Client → server actions
  * call into core/cah-manager.js directly.
+ *
+ * Every event goes through on(): the payload is whatever a client sent (null, a string, anything), so it is checked
+ * before use, and a throw is logged instead of escaping the listener (socket.io runs listeners without a catch; in the
+ * bot process that serves /socket.io an escaped throw is an uncaught exception).
  */
 import logger from '../../../utils/logger.js';
-import { getGame, getGuildConfig, rehydrateOneGame } from '../../../core/cah-manager.js';
+import { getGame, rehydrateOneGame } from '../../../core/cah-manager.js';
+import { cahErrorText } from '../../../core/cah-text.js';
+
+/** cah:error with the player text next to the code (core/cah-text.js). */
+function emitError(socket, reason, extra = {}) {
+    socket.emit('cah:error', { reason, ...extra, message: cahErrorText(reason, extra, { web: true }) });
+}
 
 function webUserId(socket) {
     // Dashboard auth populates socket.user with the Discord OAuth user — same
@@ -14,18 +24,51 @@ function webUserId(socket) {
     return socket.user?.id || null;
 }
 
+const GAME_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/** The payload's fields, checked. Anything malformed comes back null / undefined. Exported for tests. */
+export function cleanPayload(payload) {
+    const p = payload && typeof payload === 'object' && !Array.isArray(payload) ? payload : {};
+    const str = (v, max) => (typeof v === 'string' ? v.slice(0, max) : undefined);
+    const int = (v) => (Number.isInteger(v) ? v : (typeof v === 'string' && /^-?\d{1,9}$/.test(v) ? Number(v) : undefined));
+    const picks = Array.isArray(p.picks) && p.picks.length <= 3
+        ? p.picks.map(pk => (Number.isInteger(pk) ? pk
+            : (pk && typeof pk === 'object' && Number.isInteger(pk.id)
+                ? (typeof pk.text === 'string' ? { id: pk.id, text: pk.text.slice(0, 500) } : pk.id)
+                : null)))
+        : null;
+    return {
+        gameId: typeof p.gameId === 'string' && GAME_ID.test(p.gameId) ? p.gameId : null,
+        displayName: str(p.displayName, 64),
+        password: str(p.password, 64),
+        submissionId: int(p.submissionId),
+        emoji: str(p.emoji, 16),
+        targetUserId: str(p.targetUserId, 64),
+        text: str(p.text, 2000),
+        picks: picks && picks.every(x => x !== null) ? picks : null,
+    };
+}
+
 export function cahHandler(io, socket) {
     const userId = webUserId(socket);
     if (userId) socket.join(`cah:user:${userId}`);
 
-    socket.on('cah:joinGame', async ({ gameId }) => {
+    const on = (event, fn) => socket.on(event, async (payload) => {
+        try {
+            await fn(cleanPayload(payload));
+        } catch (err) {
+            logger.error(`[cah-web] ${event} from ${userId || 'anonymous'} failed: ${err.message}\n${err.stack}`);
+        }
+    });
+
+    on('cah:joinGame', async ({ gameId }) => {
         if (!gameId) return;
         let game = getGame(gameId);
         if (!game) {
             try { game = await rehydrateOneGame(gameId); }
             catch (err) { logger.warn(`[cah-web] rehydrate ${gameId} failed: ${err.message}`); }
         }
-        if (!game) return socket.emit('cah:error', { reason: 'no_such_game' });
+        if (!game) return emitError(socket, 'no_such_game');
         socket.join(`cah:game:${gameId}`);
         socket.emit('cah:state', game.serialize());
         // Late-joining clients (page reload, socket reconnect, post-restart
@@ -36,7 +79,7 @@ export function cahHandler(io, socket) {
             socket.emit('cah:hand', { gameId, hand: game._handPayload(player) });
             // If we're mid-judging, push the current submissions so the czar
             // sees them immediately instead of waiting for the next round.
-            if (game.state === 'JUDGING' && game._judgingOrder?.length) {
+            if (game.state === 'JUDGING' && game._judgingOrder?.length && game.currentBlack) {
                 socket.emit('cah:judgingStarted', {
                     gameId,
                     czarUserId: game.czarUserId,
@@ -56,103 +99,107 @@ export function cahHandler(io, socket) {
         }
     });
 
-    socket.on('cah:leaveRoom', ({ gameId }) => {
+    on('cah:leaveRoom', ({ gameId }) => {
         if (gameId) socket.leave(`cah:game:${gameId}`);
     });
 
-    socket.on('cah:joinPlayer', ({ gameId, displayName, password }) => {
-        if (!userId) return socket.emit('cah:error', { reason: 'auth_required' });
-        const game = getGame(gameId);
-        if (!game) return socket.emit('cah:error', { reason: 'no_such_game' });
+    on('cah:joinPlayer', ({ gameId, displayName, password }) => {
+        if (!userId) return emitError(socket, 'auth_required');
+        const game = gameId ? getGame(gameId) : null;
+        if (!game) return emitError(socket, 'no_such_game');
         const name = (displayName || socket.user?.username || 'Player').slice(0, 64);
-        const r = game.addPlayer({ userId, platform: 'web', displayName: name, password });
-        if (!r.ok) return socket.emit('cah:error', { reason: r.reason, needsPassword: r.needsPassword });
+        const r = game.addPlayer({ userId, platform: 'web', displayName: name, password: password ?? null });
+        if (!r.ok) return emitError(socket, r.reason, { needsPassword: r.needsPassword });
         socket.emit('cah:joined', { gameId });
     });
 
-    socket.on('cah:leavePlayer', ({ gameId }) => {
+    on('cah:leavePlayer', async ({ gameId }) => {
         if (!userId) return;
-        const game = getGame(gameId);
+        const game = gameId ? getGame(gameId) : null;
         if (!game) return;
-        game.removePlayer(userId);
+        await game.removePlayer(userId);
     });
 
-    socket.on('cah:start', async ({ gameId }) => {
-        if (!userId) return socket.emit('cah:error', { reason: 'auth_required' });
-        const game = getGame(gameId);
-        if (!game) return socket.emit('cah:error', { reason: 'no_such_game' });
-        if (game.hostUserId !== userId) return socket.emit('cah:error', { reason: 'not_host' });
+    on('cah:start', async ({ gameId }) => {
+        if (!userId) return emitError(socket, 'auth_required');
+        const game = gameId ? getGame(gameId) : null;
+        if (!game) return emitError(socket, 'no_such_game');
+        if (game.hostUserId !== userId) return emitError(socket, 'not_host');
         try {
             const r = await game.startGame();
             if (!r.ok) {
                 // Propagate to client so user sees WHY start failed instead of "nothing happened"
-                socket.emit('cah:error', { reason: r.reason, neededMore: r.neededMore, current: r.current, randos: r.randos });
+                emitError(socket, r.reason, { neededMore: r.neededMore, current: r.current, randos: r.randos });
             }
         } catch (err) {
             logger.error(`[cah-web] startGame threw: ${err.message}`);
-            socket.emit('cah:error', { reason: 'start_threw', message: err.message });
+            emitError(socket, 'start_threw');
         }
     });
 
-    socket.on('cah:submit', ({ gameId, picks }) => {
+    on('cah:submit', ({ gameId, picks }) => {
         if (!userId) return;
-        const game = getGame(gameId);
+        const game = gameId ? getGame(gameId) : null;
         if (!game) return;
+        if (!picks) return emitError(socket, 'wrong_pick_count');
         const r = game.submitCards(userId, picks);
-        if (!r.ok) socket.emit('cah:error', { reason: r.reason });
+        if (!r.ok) emitError(socket, r.reason);
         else socket.emit('cah:submitAck');
     });
 
-    socket.on('cah:burn', ({ gameId }) => {
+    on('cah:burn', ({ gameId }) => {
         if (!userId) return;
-        const game = getGame(gameId);
+        const game = gameId ? getGame(gameId) : null;
         if (!game) return;
         const r = game.burnHand(userId);
-        if (!r.ok) socket.emit('cah:error', { reason: r.reason });
+        if (!r.ok) emitError(socket, r.reason);
     });
 
-    socket.on('cah:react', ({ gameId, submissionId, emoji }) => {
+    on('cah:react', ({ gameId, submissionId, emoji }) => {
         if (!userId) return;
-        const game = getGame(gameId);
+        const game = gameId ? getGame(gameId) : null;
         if (!game) return;
+        if (submissionId === undefined || !emoji) return emitError(socket, 'bad_reaction');
         const r = game.addReaction(userId, submissionId, emoji);
-        if (!r.ok) socket.emit('cah:error', { reason: r.reason });
+        if (!r.ok) emitError(socket, r.reason);
     });
 
-    socket.on('cah:judge', async ({ gameId, submissionId }) => {
+    on('cah:judge', async ({ gameId, submissionId }) => {
         if (!userId) return;
-        const game = getGame(gameId);
+        const game = gameId ? getGame(gameId) : null;
         if (!game) return;
+        if (submissionId === undefined) return emitError(socket, 'bad_submission');
         const r = await game.pickWinner(userId, submissionId);
-        if (!r.ok) socket.emit('cah:error', { reason: r.reason });
+        if (!r.ok) emitError(socket, r.reason);
     });
 
     // Host-only: end the game early
-    socket.on('cah:hostEnd', ({ gameId }) => {
+    on('cah:hostEnd', ({ gameId }) => {
         if (!userId) return;
-        const game = getGame(gameId);
+        const game = gameId ? getGame(gameId) : null;
         if (!game) return;
-        if (game.hostUserId !== userId) return socket.emit('cah:error', { reason: 'not_host' });
+        if (game.hostUserId !== userId) return emitError(socket, 'not_host');
         game.endGame('ended_by_host');
     });
 
     // Host-only: kick a player. Same path as removePlayer so all the host-
     // transfer / round-restart logic kicks in correctly.
-    socket.on('cah:hostKick', ({ gameId, targetUserId }) => {
+    on('cah:hostKick', async ({ gameId, targetUserId }) => {
         if (!userId) return;
-        const game = getGame(gameId);
+        const game = gameId ? getGame(gameId) : null;
         if (!game) return;
-        if (game.hostUserId !== userId) return socket.emit('cah:error', { reason: 'not_host' });
-        if (targetUserId === userId) return socket.emit('cah:error', { reason: 'cant_kick_self' });
-        const r = game.removePlayer(targetUserId);
-        if (!r.ok) socket.emit('cah:error', { reason: r.reason });
+        if (game.hostUserId !== userId) return emitError(socket, 'not_host');
+        if (!targetUserId) return emitError(socket, 'not_in_game');
+        if (targetUserId === userId) return emitError(socket, 'cant_kick_self');
+        const r = await game.removePlayer(targetUserId);
+        if (!r.ok) emitError(socket, r.reason);
     });
 
     // In-game chat — ephemeral, broadcast to the room. No persistence; if a
     // spectator joins late they don't see history. Matches PYX's chat shape.
-    socket.on('cah:chat:send', ({ gameId, text }) => {
+    on('cah:chat:send', ({ gameId, text }) => {
         if (!userId) return;
-        const game = getGame(gameId);
+        const game = gameId ? getGame(gameId) : null;
         if (!game) return;
         const clean = String(text || '').trim().slice(0, 500);
         if (!clean) return;

@@ -5,6 +5,8 @@ import * as opentdb from '../utils/opentdb.js';
 import { displayNameFor } from '../utils/display-name.js';
 import { themeColor } from './guild-theme.js';
 import { updateChallengeProgress } from './daily-challenges-manager.js';
+import { getConfig as getFeatureConfig } from './feature-config.js';
+import { blankAnswer, blanksEnabled } from './trivia-hint.js';
 
 // Store active trivia sessions
 const activeTriviaGames = new Map();
@@ -13,6 +15,16 @@ const activeTriviaGames = new Map();
 function trackChallenge(guildId, userId, challengeType) {
     updateChallengeProgress(guildId, userId, challengeType, 1).catch(err =>
         logger.warn('[Trivia] Daily challenge progress failed', { error: err.message, guildId, userId, challengeType }));
+}
+
+// The Arcade page's "Show the answer as blanks" switch. Off when it was never saved or cannot be read.
+async function showBlanksFor(guildId) {
+    try {
+        return blanksEnabled(await getFeatureConfig('arcade', guildId));
+    } catch (err) {
+        logger.warn('[Trivia] Could not read the Arcade page settings', { error: err.message, guildId });
+        return false;
+    }
 }
 
 export async function handleStart(interaction) {
@@ -104,7 +116,8 @@ export async function handleStart(interaction) {
         correctAnswers: 0,
         startTime: Date.now(),
         category,
-        difficulty: difficulty || 'mixed'
+        difficulty: difficulty || 'mixed',
+        showBlanks: await showBlanksFor(interaction.guild.id)
     };
 
     activeTriviaGames.set(gameId, gameSession);
@@ -148,6 +161,12 @@ export async function sendQuestion(interaction, gameId) {
         )
         .setFooter({ text: `Score: ${game.score} | Correct: ${game.correctAnswers}/${game.currentQuestion}` })
         .setTimestamp();
+
+    // Optional hint (Arcade page): the answer as underscores, one per letter.
+    if (game.showBlanks) {
+        const hint = blankAnswer(question.correct_answer);
+        if (hint) embed.addFields({ name: '💡 Hint', value: hint, inline: false });
+    }
 
     // Create buttons for answers
     const buttons = new ActionRowBuilder();

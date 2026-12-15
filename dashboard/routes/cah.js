@@ -31,8 +31,14 @@ import {
 import { buildCertiFriedMegaPack, seed420PackIfMissing } from '../../core/cah-certifried-builder.js';
 import { isSuperAdmin } from '../../utils/constants.js';
 import logger from '../../utils/logger.js';
+import { cahErrorText, czarModeLabel } from '../../core/cah-text.js';
 
 const router = express.Router();
+
+/** A failed answer with the player text next to the code (core/cah-text.js), so the page never shows a raw code. */
+export function failJson(res, status, reason, extra = {}) {
+    return res.status(status).json({ ok: false, reason, ...extra, message: cahErrorText(reason, extra, { web: true }) });
+}
 
 /**
  * The member, fetched live from the bot (not the login snapshot), and the text channels they can both see and
@@ -76,14 +82,14 @@ router.post('/cah/guest/identity', optionalAuth, (req, res) => {
         return res.json({ ok: true, identity: { id: req.user.id, displayName: req.user.username, kind: 'discord' }, alreadyAuthed: true });
     }
     const raw = String(req.body.username || '').trim();
-    if (raw.length < 2 || raw.length > 24) return res.status(400).json({ ok: false, reason: 'username_length', message: 'Pick a name between 2 and 24 characters.' });
-    if (!/^[\w\-. ]+$/i.test(raw)) return res.status(400).json({ ok: false, reason: 'username_chars', message: 'Letters, numbers, spaces, dashes, dots, underscores only.' });
+    if (raw.length < 2 || raw.length > 24) return failJson(res, 400, 'username_length');
+    if (!/^[\w\-. ]+$/i.test(raw)) return failJson(res, 400, 'username_chars');
     // Reuse existing guest id if they already had one this session — name change just updates displayName
     let id = req.session?.cahGuest?.id;
     if (!id) id = 'guest:' + randomBytes(9).toString('base64url');
     req.session.cahGuest = { id, displayName: raw };
     req.session.save?.(err => {
-        if (err) return res.status(500).json({ ok: false, reason: 'session_save_failed' });
+        if (err) return failJson(res, 500, 'session_save_failed');
         res.json({ ok: true, identity: { id, displayName: raw, kind: 'guest' } });
     });
 });
@@ -101,7 +107,7 @@ router.post('/cah/create', authOrGuest, async (req, res) => {
     const visibility = ['private', 'guild_only', 'public'].includes(req.body.visibility) ? req.body.visibility : 'public';
     // Guests can only host public/private games — guild_only requires a Discord identity
     if (req.identity.kind === 'guest' && visibility === 'guild_only') {
-        return res.status(403).json({ ok: false, reason: 'guests_cant_host_guild_games' });
+        return failJson(res, 403, 'guests_cant_host_guild_games');
     }
     const settings = {
         ...DEFAULT_SETTINGS,
@@ -118,33 +124,36 @@ router.post('/cah/create', authOrGuest, async (req, res) => {
         joinPassword: req.body.joinPassword ? String(req.body.joinPassword).slice(0, 64) : null,
         deckIds: (req.body.deckIds || '').split(',').map(s => parseInt(s.trim(), 10)).filter(n => Number.isInteger(n) && n > 0)
     };
-    if (settings.deckIds.length === 0) {
-        const builtin = await listDecks({ source: 'builtin', limit: 1 });
-        if (builtin.length > 0) settings.deckIds = [builtin[0].id];
-    }
+    // No deck picked: createGame uses the built-in default (the safe Family Pack unless NSFW is on and allowed, H-843)
 
     // Guild-tied games: validate guildId belongs to user + bot has access + optional channelId
     let guildId = null, channelId = null;
     if (visibility === 'guild_only') {
         guildId = String(req.body.guildId || '').trim();
         channelId = req.body.channelId ? String(req.body.channelId).trim() : null;
-        if (!guildId) return res.status(400).json({ ok: false, reason: 'guild_required_for_guild_only' });
+        if (!guildId) return failJson(res, 400, 'guild_required_for_guild_only');
         const client = global.botManager?.getClientForGuild(guildId);
         if (!client || !client.guilds.cache.has(guildId)) {
-            return res.status(400).json({ ok: false, reason: 'bot_not_in_guild' });
+            return failJson(res, 400, 'bot_not_in_guild');
         }
         const guild = client.guilds.cache.get(guildId);
         const member = await liveMember(guild, req.user.id);
-        if (!member) return res.status(403).json({ ok: false, reason: 'not_in_guild' });
+        if (!member) return failJson(res, 403, 'not_in_guild');
         if (channelId) {
             const ch = postableChannels(guild, member).get(channelId);
-            if (!ch) return res.status(400).json({ ok: false, reason: 'invalid_channel' });
-            if (!allowGuildGame(req.user.id)) return res.status(429).json({ ok: false, reason: 'rate_limited' });
+            if (!ch) return failJson(res, 400, 'invalid_channel');
+            if (!allowGuildGame(req.user.id)) return failJson(res, 429, 'rate_limited');
         }
     }
 
-    const r = await createGame({ guildId, channelId, hostUserId: req.identity.id, settings });
-    if (!r.ok) return res.status(400).json({ ok: false, reason: r.reason, nsfwDeckNames: r.nsfwDeckNames });
+    // Private decks added with their share code ("add by code"): allowed for this game even though not the host's.
+    const sharedDeckIds = [];
+    for (const code of String(req.body.deckCodes || '').split(',').map(c => c.trim()).filter(Boolean).slice(0, 50)) {
+        const deck = await findByShareCode(code);
+        if (deck) sharedDeckIds.push(deck.id);
+    }
+    const r = await createGame({ guildId, channelId, hostUserId: req.identity.id, settings, sharedDeckIds });
+    if (!r.ok) return failJson(res, 400, r.reason, { nsfwDeckNames: r.nsfwDeckNames, deckNames: r.deckNames, maxBlankCards: r.maxBlankCards, guildId: guildId || undefined });
     r.game.addPlayer({ userId: req.identity.id, platform: 'web', displayName: req.identity.displayName });
 
     // For guild-tied games, attach the Discord adapter and post the lobby embed
@@ -163,7 +172,7 @@ router.post('/cah/create', authOrGuest, async (req, res) => {
                     .setDescription(`**Host:** <@${req.identity.id}>\n[Open on certifriedmultitool.com](https://certifriedmultitool.com/cah/${r.game.id})\n\nClick **Join** to play, host clicks **Start** when ready.`)
                     .addFields(
                         { name: 'Win at', value: `${settings.pointsToWin} pts / ${settings.maxRounds} rounds`, inline: true },
-                        { name: 'Czar', value: settings.czarRotation, inline: true },
+                        { name: 'Czar', value: czarModeLabel(settings.czarRotation), inline: true },
                         { name: 'Blanks', value: String(settings.blankCardCount), inline: true }
                     );
                 const row = new ActionRowBuilder().addComponents(
@@ -172,7 +181,9 @@ router.post('/cah/create', authOrGuest, async (req, res) => {
                     new ButtonBuilder().setCustomId(`cah_startgame:${r.game.id}`).setLabel('Start').setStyle(ButtonStyle.Primary).setEmoji('▶️')
                 );
                 const msg = await ch.send({ embeds: [embed], components: [row] });
-                r.game._mainMessageId = msg.id;
+                // Saved with the game, with the bot that posted it, so a restart keeps editing this message (H-852)
+                r.game.setDiscordBot({ botId: client.isDefaultBot ? null : (client.botId || null), isDefaultBot: !!client.isDefaultBot });
+                r.game.setMainMessage(msg.id);
                 attachDiscordAdapter(r.game, client);
             }
         } catch (err) {
@@ -311,10 +322,10 @@ router.get('/cah/my-guilds/debug', checkAuth, async (req, res) => {
 router.get('/cah/guild-channels/:guildId', checkAuth, async (req, res) => {
     const guildId = req.params.guildId;
     const client = global.botManager?.getClientForGuild(guildId);
-    if (!client || !client.guilds.cache.has(guildId)) return res.status(400).json({ ok: false, reason: 'bot_not_in_guild' });
+    if (!client || !client.guilds.cache.has(guildId)) return failJson(res, 400, 'bot_not_in_guild');
     const guild = client.guilds.cache.get(guildId);
     const member = await liveMember(guild, req.user.id);
-    if (!member) return res.status(403).json({ ok: false, reason: 'not_in_guild' });
+    if (!member) return failJson(res, 403, 'not_in_guild');
     // Only channels this member can see and post in (hidden staff channels are not listed).
     const channels = postableChannels(guild, member)
         .map(ch => ({ id: ch.id, name: ch.name, type: ch.type, parentName: ch.parent?.name || null }))
@@ -337,14 +348,14 @@ router.get(`/cah/:gameId(${GAME_ID_RE})`, optionalAuth, async (req, res) => {
 
 router.post(`/cah/:gameId(${GAME_ID_RE})/join`, authOrGuest, async (req, res) => {
     const game = getGame(req.params.gameId);
-    if (!game) return res.status(404).json({ ok: false, reason: 'no_such_game' });
+    if (!game) return failJson(res, 404, 'no_such_game');
     const r = game.addPlayer({
         userId: req.identity.id,
         platform: 'web',
         displayName: req.identity.displayName.slice(0, 64),
         password: req.body.password
     });
-    return res.json(r);
+    return res.json(r.ok ? r : { ...r, message: cahErrorText(r.reason, r, { web: true }) });
 });
 
 // Your last N games (private — only you see)
@@ -669,7 +680,9 @@ router.post('/cah/decks/import', checkAuth, async (req, res) => {
     return res.json(r);
 });
 
+// Super-admin only, like rebuild_mega: discovery pulls the whole upstream catalogue for 10-40 minutes.
 router.post('/cah/decks/discover_all', checkAuth, async (req, res) => {
+    if (!isSuperAdmin(req.user.id)) return failJson(res, 403, 'admin_only');
     const source = req.body.source === 'manydecks' ? 'manydecks' : 'cast';
     let r;
     if (source === 'manydecks') {
@@ -783,7 +796,9 @@ router.get('/cah/decks/discover_status', checkAuth, (req, res) => {
     return res.json({ ok: true, status: getDiscoveryStatus() });
 });
 
+// Super-admin only: a bulk import skips the per-user import rate limit (the Discord command is admin-only too).
 router.post('/cah/decks/bulk_import', checkAuth, async (req, res) => {
+    if (!isSuperAdmin(req.user.id)) return failJson(res, 403, 'admin_only');
     const raw = String(req.body.codes || '').trim();
     if (!raw) return res.status(400).json({ ok: false, reason: 'missing_codes' });
     const codes = raw.split(/[\s,;]+/).map(s => s.trim()).filter(Boolean);

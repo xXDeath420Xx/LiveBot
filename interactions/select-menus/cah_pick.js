@@ -11,23 +11,22 @@
 import {
     ModalBuilder, TextInputBuilder, TextInputStyle, ActionRowBuilder
 } from 'discord.js';
-import { getGame } from '../../core/cah-manager.js';
-import logger from '../../utils/logger.js';
+import { cahAction } from '../../core/cah-actions.js';
+import { cahErrorText } from '../../core/cah-text.js';
 
-// Stash pending picks while we collect blank-card text via modal
+// Stash pending picks while we collect blank-card text via modal (the select menu and its modal reach the same process)
 const pendingPicks = new Map();   // `${userId}:${gameId}` -> { ids: number[], blankIndexes: number[] }
 
 export async function handleCahPick(interaction) {
     const [, gameId] = interaction.customId.split(':');
-    const game = getGame(gameId);
-    if (!game) return interaction.reply({ content: '❌ Game no longer exists.', ephemeral: true });
 
     const ids = interaction.values.map(v => parseInt(v, 10));
     const blankIdx = ids.map((id, i) => id < 0 ? i : -1).filter(i => i >= 0);
 
     if (blankIdx.length === 0) {
-        const r = game.submitCards(interaction.user.id, ids);
-        if (!r.ok) return interaction.reply({ content: `❌ \`${r.reason}\``, ephemeral: true });
+        // Here or in the bot process, wherever the game is held (core/cah-actions.js)
+        const r = await cahAction('submit', { gameId, userId: interaction.user.id, picks: ids });
+        if (!r.ok) return interaction.reply({ content: `❌ ${cahErrorText(r.reason, { ...r, guildId: interaction.guildId })}`, ephemeral: true });
         return interaction.update({ content: '✅ Submitted. Waiting on others.', embeds: [], components: [] });
     }
 

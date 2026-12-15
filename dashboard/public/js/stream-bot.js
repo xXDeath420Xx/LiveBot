@@ -897,7 +897,7 @@
                         break;
                     }
                     case 'number':
-                        out.push(field(f.label, numberInput(step[f.name] != null ? step[f.name] : f.default, set, { min: f.min, max: f.max })));
+                        out.push(field(f.label, numberInput(step[f.name] != null ? step[f.name] : f.default, set, { min: f.min, max: f.max }), f.hint ? { hint: f.hint } : undefined));
                         break;
                     case 'key':
                         out.push(field(f.label, textInput(step[f.name], set, { maxlength: f.dynamic ? 120 : 64, spellcheck: 'false' }), { hint: f.hint || (f.dynamic

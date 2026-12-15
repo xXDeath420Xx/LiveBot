@@ -26,16 +26,27 @@ async function handleCreate(interaction, characterManager) {
     const className = interaction.options.getString('class', true);
     const species = interaction.options.getString('species') || 'human';
     const background = interaction.options.getString('background');
+    const backstory = interaction.options.getString('backstory');
 
     await interaction.deferReply();
 
-    const result = await characterManager.createCharacter(
-        interaction.user.id,
-        interaction.guild.id,
-        name,
-        className,
-        { species, background }
-    );
+    let result;
+    try {
+        result = await characterManager.createCharacter(
+            interaction.user.id,
+            interaction.guild.id,
+            name,
+            className,
+            { species, background, backstory }
+        );
+    } catch (error) {
+        // Say what is wrong in plain words instead of a blanket error.
+        if (/already have a character|Invalid class/i.test(error.message)) {
+            await interaction.editReply({ content: error.message });
+            return;
+        }
+        throw error;
+    }
 
     const classDisplay = className.charAt(0).toUpperCase() + className.slice(1);
     const speciesDisplay = species.charAt(0).toUpperCase() + species.slice(1).replace('-', ' ');
@@ -44,6 +55,11 @@ async function handleCreate(interaction, characterManager) {
         const bgDisplay = background.replace(/[_-]+/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
         description += `\n**Background:** ${bgDisplay}`;
     }
+
+    if (!characterManager.racialBonuses?.[species.toLowerCase()]) {
+        description += '\n*Custom race: it has no racial bonuses, only your class stats.*';
+    }
+    if (backstory) description += '\n**Backstory saved.**';
 
     const embed = new EmbedBuilder()
         .setColor(themeColor(interaction.guildId, 'success'))

@@ -3,6 +3,11 @@ import pool from '../../utils/db.js';
 import { displayNameFor } from '../../utils/display-name.js';
 import { themeColor } from '../../core/guild-theme.js';
 import { awardAchievement } from '../../core/achievement-hooks.js';
+import {
+    resolveStarter, starterNamesText, starterSuggestions, statsOf, moveDamage, effectivenessText,
+    isDamaging, normalizeCategory, defaultMoveset, movesLearnedBetween, learnMoves, parseMoves, resolveMove,
+    evolutionMoves,
+} from '../../core/pokemon-logic.js';
 
 const POKEMON_PER_PAGE = 15;
 const SHINY_CHANCE = 4096; // 1 in 4096
@@ -37,40 +42,7 @@ const NATURES = [
     'Calm', 'Gentle', 'Sassy', 'Careful', 'Quirky'
 ];
 
-// Starter Pokemon IDs by generation
-const STARTERS = {
-    gen1: { bulbasaur: 1, charmander: 4, squirtle: 7 },
-    gen2: { chikorita: 152, cyndaquil: 155, totodile: 158 },
-    gen3: { treecko: 252, torchic: 255, mudkip: 258 },
-    gen4: { turtwig: 387, chimchar: 390, piplup: 393 },
-    gen5: { snivy: 495, tepig: 498, oshawott: 501 },
-    gen6: { chespin: 650, fennekin: 653, froakie: 656 },
-    gen7: { rowlet: 722, litten: 725, popplio: 728 },
-    gen8: { grookey: 810, scorbunny: 813, sobble: 816 },
-    gen9: { sprigatito: 906, fuecoco: 909, quaxly: 912 }
-};
-
-// Type effectiveness chart
-const TYPE_CHART = {
-    Normal: { Rock: 0.5, Ghost: 0, Steel: 0.5 },
-    Fire: { Fire: 0.5, Water: 0.5, Grass: 2, Ice: 2, Bug: 2, Rock: 0.5, Dragon: 0.5, Steel: 2 },
-    Water: { Fire: 2, Water: 0.5, Grass: 0.5, Ground: 2, Rock: 2, Dragon: 0.5 },
-    Electric: { Water: 2, Electric: 0.5, Grass: 0.5, Ground: 0, Flying: 2, Dragon: 0.5 },
-    Grass: { Fire: 0.5, Water: 2, Grass: 0.5, Poison: 0.5, Ground: 2, Flying: 0.5, Bug: 0.5, Rock: 2, Dragon: 0.5, Steel: 0.5 },
-    Ice: { Fire: 0.5, Water: 0.5, Grass: 2, Ice: 0.5, Ground: 2, Flying: 2, Dragon: 2, Steel: 0.5 },
-    Fighting: { Normal: 2, Ice: 2, Poison: 0.5, Flying: 0.5, Psychic: 0.5, Bug: 0.5, Rock: 2, Ghost: 0, Dark: 2, Steel: 2, Fairy: 0.5 },
-    Poison: { Grass: 2, Poison: 0.5, Ground: 0.5, Rock: 0.5, Ghost: 0.5, Steel: 0, Fairy: 2 },
-    Ground: { Fire: 2, Electric: 2, Grass: 0.5, Poison: 2, Flying: 0, Bug: 0.5, Rock: 2, Steel: 2 },
-    Flying: { Electric: 0.5, Grass: 2, Fighting: 2, Bug: 2, Rock: 0.5, Steel: 0.5 },
-    Psychic: { Fighting: 2, Poison: 2, Psychic: 0.5, Dark: 0, Steel: 0.5 },
-    Bug: { Fire: 0.5, Grass: 2, Fighting: 0.5, Poison: 0.5, Flying: 0.5, Psychic: 2, Ghost: 0.5, Dark: 2, Steel: 0.5, Fairy: 0.5 },
-    Rock: { Fire: 2, Ice: 2, Fighting: 0.5, Ground: 0.5, Flying: 2, Bug: 2, Steel: 0.5 },
-    Ghost: { Normal: 0, Psychic: 2, Ghost: 2, Dark: 0.5 },
-    Dragon: { Dragon: 2, Steel: 0.5, Fairy: 0 },
-    Dark: { Fighting: 0.5, Psychic: 2, Ghost: 2, Dark: 0.5, Fairy: 0.5 },
-    Steel: { Fire: 0.5, Water: 0.5, Electric: 0.5, Ice: 2, Rock: 2, Steel: 0.5, Fairy: 2 },
-    Fairy: { Fire: 0.5, Fighting: 2, Poison: 0.5, Dragon: 2, Dark: 2, Steel: 0.5 }
-};
+// Starters, the type chart, stats, damage and movesets live in core/pokemon-logic.js.
 
 export default {
     category: 'games',
@@ -83,35 +55,9 @@ export default {
                 .setDescription('Start your Pokemon journey')
                 .addStringOption(option =>
                     option.setName('starter')
-                        .setDescription('Choose your starter Pokemon')
+                        .setDescription('Choose your starter Pokemon (type a name, e.g. Charmander)')
                         .setRequired(true)
-                        .addChoices(
-                            { name: '🌱 Bulbasaur (Gen 1)', value: 'gen1_bulbasaur' },
-                            { name: '🔥 Charmander (Gen 1)', value: 'gen1_charmander' },
-                            { name: '💧 Squirtle (Gen 1)', value: 'gen1_squirtle' },
-                            { name: '🌱 Chikorita (Gen 2)', value: 'gen2_chikorita' },
-                            { name: '🔥 Cyndaquil (Gen 2)', value: 'gen2_cyndaquil' },
-                            { name: '💧 Totodile (Gen 2)', value: 'gen2_totodile' },
-                            { name: '🌱 Treecko (Gen 3)', value: 'gen3_treecko' },
-                            { name: '🔥 Torchic (Gen 3)', value: 'gen3_torchic' },
-                            { name: '💧 Mudkip (Gen 3)', value: 'gen3_mudkip' },
-                            { name: '🌱 Turtwig (Gen 4)', value: 'gen4_turtwig' },
-                            { name: '🔥 Chimchar (Gen 4)', value: 'gen4_chimchar' },
-                            { name: '💧 Piplup (Gen 4)', value: 'gen4_piplup' },
-                            { name: '🌱 Snivy (Gen 5)', value: 'gen5_snivy' },
-                            { name: '🔥 Tepig (Gen 5)', value: 'gen5_tepig' },
-                            { name: '💧 Oshawott (Gen 5)', value: 'gen5_oshawott' },
-                            { name: '🌱 Chespin (Gen 6)', value: 'gen6_chespin' },
-                            { name: '🔥 Fennekin (Gen 6)', value: 'gen6_fennekin' },
-                            { name: '💧 Froakie (Gen 6)', value: 'gen6_froakie' },
-                            { name: '🌱 Rowlet (Gen 7)', value: 'gen7_rowlet' },
-                            { name: '🔥 Litten (Gen 7)', value: 'gen7_litten' },
-                            { name: '💧 Popplio (Gen 7)', value: 'gen7_popplio' },
-                            { name: '🌱 Grookey (Gen 8)', value: 'gen8_grookey' },
-                            { name: '🔥 Scorbunny (Gen 8)', value: 'gen8_scorbunny' },
-                            { name: '💧 Sobble (Gen 8)', value: 'gen8_sobble' },
-                            { name: '🌱 Sprigatito (Gen 9)', value: 'gen9_sprigatito' }
-                        )))
+                        .setAutocomplete(true)))
         .addSubcommand(subcommand =>
             subcommand
                 .setName('setchannel')
@@ -301,6 +247,12 @@ export default {
                     option.setName('activity_tracking')
                         .setDescription('Enable/disable activity-based spawn rates')
                         .setRequired(false))),
+
+    async autocomplete(interaction) {
+        const focused = interaction.options.getFocused(true);
+        if (focused?.name !== 'starter') return interaction.respond([]).catch(() => {});
+        await interaction.respond(starterSuggestions(focused.value)).catch(() => {});
+    },
 
     async execute(interaction) {
         const subcommand = interaction.options.getSubcommand();
@@ -581,15 +533,24 @@ export async function spawnPokemon(message) {
     }
 }
 
-// Helper function to calculate stats
-function calculateStat(base, iv, level, stat) {
-    if (stat === 'hp') {
-        return Math.floor(((2 * base + iv) * level / 100) + level + 10);
+// Store the level-based moveset of a newly obtained Pokémon (core/pokemon-logic.js defaultMoveset). Pokémon
+// obtained before this have moves = NULL and keep drawing random moves of their type in battle; they are never
+// given a moveset. A species without learnset data also stays NULL. If the moves column does not exist yet
+// (migration 536 not run), nothing is stored and the Pokémon behaves like an older one.
+async function giveStartingMoves(userPokemonId, speciesId, level) {
+    const moves = defaultMoveset(speciesId, level);
+    if (!moves) return null;
+    try {
+        await pool.execute(`UPDATE user_pokemon SET moves = ? WHERE id = ?`, [JSON.stringify(moves), userPokemonId]);
+        return moves;
+    } catch (error) {
+        if (error?.code !== 'ER_BAD_FIELD_ERROR') console.error('Pokemon moves save error:', error);
+        return null;
     }
-    return Math.floor(((2 * base + iv) * level / 100) + 5);
 }
 
-// Helper function to check and award XP
+// Helper function to check and award XP. A Pokémon with a stored moveset learns its species' level-up moves
+// for every level it gains (the oldest move is forgotten once it knows four).
 async function awardXP(userPokemonId, xpAmount) {
     const [pokemonRows] = await pool.execute(
         `SELECT * FROM user_pokemon WHERE id = ?`,
@@ -612,22 +573,30 @@ async function awardXP(userPokemonId, xpAmount) {
         [newXP, newLevel, userPokemonId]
     );
 
-    return { leveled: newLevel > pokemon.level, newLevel, oldLevel: pokemon.level };
+    let learned = [];
+    let forgotten = [];
+    const known = parseMoves(pokemon.moves);
+    if (known && newLevel > pokemon.level) {
+        const result = learnMoves(known, movesLearnedBetween(pokemon.pokemon_id, pokemon.level, newLevel));
+        if (result.learned.length) {
+            try {
+                await pool.execute(`UPDATE user_pokemon SET moves = ? WHERE id = ?`, [JSON.stringify(result.moves), userPokemonId]);
+                ({ learned, forgotten } = result);
+            } catch (error) {
+                console.error('Pokemon move learning error:', error);
+            }
+        }
+    }
+
+    return { leveled: newLevel > pokemon.level, newLevel, oldLevel: pokemon.level, learned, forgotten };
 }
 
-// Helper function for type effectiveness
-function getTypeEffectiveness(attackType, defenderType1, defenderType2) {
-    let effectiveness = 1;
-
-    if (TYPE_CHART[attackType] && TYPE_CHART[attackType][defenderType1] !== undefined) {
-        effectiveness *= TYPE_CHART[attackType][defenderType1];
-    }
-
-    if (defenderType2 && TYPE_CHART[attackType] && TYPE_CHART[attackType][defenderType2] !== undefined) {
-        effectiveness *= TYPE_CHART[attackType][defenderType2];
-    }
-
-    return effectiveness;
+// "Charmander learned Ember!" lines after a level-up (empty when nothing was learned).
+function learnedText(name, xpResult) {
+    if (!xpResult?.learned?.length) return '';
+    const lines = xpResult.learned.map(m => `${name} learned **${m}**!`);
+    if (xpResult.forgotten?.length) lines.unshift(`${name} forgot ${xpResult.forgotten.join(', ')} to make room.`);
+    return lines.join('\n');
 }
 
 // START HANDLER
@@ -649,9 +618,15 @@ async function handleStart(interaction) {
         });
     }
 
-    // Parse starter format: gen1_bulbasaur -> gen1, bulbasaur
-    const [gen, starterName] = starter.split('_');
-    const pokemonId = STARTERS[gen][starterName];
+    // "Charmander", "charmander" and the picker's "gen1_charmander" all work (core/pokemon-logic.js).
+    const choice = resolveStarter(starter);
+    if (!choice) {
+        return await interaction.reply({
+            content: `That isn't one of the starter Pokemon. Pick one of: ${starterNamesText()}.\nFor example: \`pokemon start Charmander\``,
+            ephemeral: true
+        });
+    }
+    const pokemonId = choice.pokemonId;
 
     // Initialize user inventory
     await pool.execute(
@@ -672,11 +647,13 @@ async function handleStart(interaction) {
     const nature = NATURES[Math.floor(Math.random() * NATURES.length)];
 
     // Give starter Pokemon
-    await pool.execute(
+    const STARTER_LEVEL = 5;
+    const [starterResult] = await pool.execute(
         `INSERT INTO user_pokemon (user_id, guild_id, pokemon_id, level, iv_hp, iv_attack, iv_defense, iv_sp_attack, iv_sp_defense, iv_speed, nature, is_selected)
-         VALUES (?, ?, ?, 5, ?, ?, ?, ?, ?, ?, ?, TRUE)`,
-        [userId, guildId, pokemonId, ivs.hp, ivs.attack, ivs.defense, ivs.sp_attack, ivs.sp_defense, ivs.speed, nature]
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, TRUE)`,
+        [userId, guildId, pokemonId, STARTER_LEVEL, ivs.hp, ivs.attack, ivs.defense, ivs.sp_attack, ivs.sp_defense, ivs.speed, nature]
     );
+    const starterMoves = await giveStartingMoves(starterResult.insertId, pokemonId, STARTER_LEVEL);
 
     // Update Pokedex
     await pool.execute(
@@ -694,7 +671,7 @@ async function handleStart(interaction) {
     const embed = new EmbedBuilder()
         .setColor(themeColor(interaction.guildId, 'success'))
         .setTitle('Your Pokemon Journey Begins!')
-        .setDescription(`Congratulations! You received a **${pokemonData[0].name}** as your starter!\n\nYou also received 10 Pokeballs to start your adventure. Good luck, Trainer!`)
+        .setDescription(`Congratulations! You received a **${pokemonData[0].name}** as your starter!${starterMoves ? `\nIt knows ${starterMoves.join(', ')}.` : ''}\n\nYou also received 10 Pokeballs to start your adventure. Good luck, Trainer!`)
         .setTimestamp();
 
     await interaction.reply({ embeds: [embed] });
@@ -788,6 +765,7 @@ async function handleCatch(interaction) {
     );
 
     const userPokemonId = result.insertId;
+    await giveStartingMoves(userPokemonId, spawn.pokemon_id, 1); // caught at the column's default level, 1
 
     // Award XP and check for level up
     const xpResult = await awardXP(userPokemonId, XP_PER_CATCH);
@@ -812,7 +790,8 @@ async function handleCatch(interaction) {
 
     const shinyText = spawn.is_shiny ? ' ✨ **SHINY**' : '';
     const typeText = spawn.type2 ? `${spawn.type1}/${spawn.type2}` : spawn.type1;
-    const levelUpText = xpResult && xpResult.leveled ? `\n\nYour ${spawn.name} grew to level ${xpResult.newLevel}!` : '';
+    const learnedLine = learnedText(spawn.name, xpResult);
+    const levelUpText = xpResult && xpResult.leveled ? `\n\nYour ${spawn.name} grew to level ${xpResult.newLevel}!${learnedLine ? `\n${learnedLine}` : ''}` : '';
 
     const embed = new EmbedBuilder()
         .setColor(spawn.is_shiny ? 0xFFD700 : 0x2ecc71)
@@ -947,14 +926,8 @@ async function handleInfo(interaction) {
     const p = pokemonRows[0];
 
     // Calculate stats
-    const stats = {
-        hp: calculateStat(p.base_hp, p.iv_hp, p.level, 'hp'),
-        attack: calculateStat(p.base_attack, p.iv_attack, p.level),
-        defense: calculateStat(p.base_defense, p.iv_defense, p.level),
-        sp_attack: calculateStat(p.base_sp_attack, p.iv_sp_attack, p.level),
-        sp_defense: calculateStat(p.base_sp_defense, p.iv_sp_defense, p.level),
-        speed: calculateStat(p.base_speed, p.iv_speed, p.level)
-    };
+    const stats = statsOf(p);
+    const knownMoves = parseMoves(p.moves);
 
     const totalIV = p.iv_hp + p.iv_attack + p.iv_defense + p.iv_sp_attack + p.iv_sp_defense + p.iv_speed;
     const ivPercentage = ((totalIV / 186) * 100).toFixed(2);
@@ -973,6 +946,7 @@ async function handleInfo(interaction) {
             { name: '📈 Total IV', value: `${ivPercentage}%\n${p.is_favorite ? '⭐ Favorite' : ''}\n${p.is_selected ? '👉 Selected' : ''}`, inline: true }
         )
         .setFooter({ text: `Caught on ${new Date(p.caught_at).toLocaleDateString()}` });
+    if (knownMoves?.length) embed.addFields({ name: '🎯 Moves', value: knownMoves.join('\n'), inline: false });
 
     await interaction.reply({ embeds: [embed] });
 }
@@ -1133,10 +1107,25 @@ async function handleEvolve(interaction) {
         [pokemon.evolution_to, pokemonNumber]
     );
 
+    // A Pokémon with a stored moveset learns the moves its new form learns on evolving (older ones have none).
+    let evoLearned = '';
+    const known = parseMoves(pokemon.moves);
+    if (known) {
+        const result = learnMoves(known, evolutionMoves(pokemon.evolution_to));
+        if (result.learned.length) {
+            try {
+                await pool.execute(`UPDATE user_pokemon SET moves = ? WHERE id = ?`, [JSON.stringify(result.moves), pokemonNumber]);
+                evoLearned = learnedText(pokemon.evo_name, result);
+            } catch (error) {
+                console.error('Pokemon evolution move error:', error);
+            }
+        }
+    }
+
     const embed = new EmbedBuilder()
         .setColor(themeColor(interaction.guildId, 'accent'))
         .setTitle('Congratulations!')
-        .setDescription(`Your ${pokemon.name} evolved into ${pokemon.evo_name}!`)
+        .setDescription(`Your ${pokemon.name} evolved into ${pokemon.evo_name}!${evoLearned ? `\n${evoLearned}` : ''}`)
         .setTimestamp();
 
     await interaction.reply({ embeds: [embed] });
@@ -1190,37 +1179,14 @@ async function handleBattle(interaction) {
     const p2 = opponentPokemon[0];
 
     // Calculate stats for both Pokemon
-    const p1Stats = {
-        hp: calculateStat(p1.base_hp, p1.iv_hp, p1.level, 'hp'),
-        attack: calculateStat(p1.base_attack, p1.iv_attack, p1.level),
-        defense: calculateStat(p1.base_defense, p1.iv_defense, p1.level),
-        sp_attack: calculateStat(p1.base_sp_attack, p1.iv_sp_attack, p1.level),
-        sp_defense: calculateStat(p1.base_sp_defense, p1.iv_sp_defense, p1.level),
-        speed: calculateStat(p1.base_speed, p1.iv_speed, p1.level)
-    };
-
-    const p2Stats = {
-        hp: calculateStat(p2.base_hp, p2.iv_hp, p2.level, 'hp'),
-        attack: calculateStat(p2.base_attack, p2.iv_attack, p2.level),
-        defense: calculateStat(p2.base_defense, p2.iv_defense, p2.level),
-        sp_attack: calculateStat(p2.base_sp_attack, p2.iv_sp_attack, p2.level),
-        sp_defense: calculateStat(p2.base_sp_defense, p2.iv_sp_defense, p2.level),
-        speed: calculateStat(p2.base_speed, p2.iv_speed, p2.level)
-    };
+    const p1Stats = statsOf(p1);
+    const p2Stats = statsOf(p2);
 
     let p1HP = p1Stats.hp;
     let p2HP = p2Stats.hp;
 
-    // Get moves for both Pokemon
-    const [p1Moves] = await pool.execute(
-        `SELECT * FROM pokemon_moves WHERE type = ? OR type = ? ORDER BY RAND() LIMIT 4`,
-        [p1.type1, p1.type2 || p1.type1]
-    );
-
-    const [p2Moves] = await pool.execute(
-        `SELECT * FROM pokemon_moves WHERE type = ? OR type = ? ORDER BY RAND() LIMIT 4`,
-        [p2.type1, p2.type2 || p2.type1]
-    );
+    // Get moves for both Pokemon: its own moveset when it has one, else random moves of its type as before.
+    const [p1Moves, p2Moves] = await Promise.all([battleMoves(p1), battleMoves(p2)]);
 
     if (p1Moves.length === 0 || p2Moves.length === 0) {
         return await interaction.editReply({ content: 'Error: No moves available for battle!' });
@@ -1239,47 +1205,19 @@ async function handleBattle(interaction) {
         turn++;
         const currentAttacker = (turn % 2 === 1) ? firstAttacker : (firstAttacker === 'p1' ? 'p2' : 'p1');
 
-        if (currentAttacker === 'p1') {
-            // P1 attacks
-            const move = p1Moves[Math.floor(Math.random() * p1Moves.length)];
-            const effectiveness = getTypeEffectiveness(move.type, p2.type1, p2.type2);
+        const [atk, def, atkStats, defStats, moves] = currentAttacker === 'p1'
+            ? [p1, p2, p1Stats, p2Stats, p1Moves]
+            : [p2, p1, p2Stats, p1Stats, p2Moves];
+        const move = moves[Math.floor(Math.random() * moves.length)];
+        // Type matchups and same-type bonus (STAB) are in core/pokemon-logic.js moveDamage.
+        const { damage, effectiveness } = moveDamage(
+            { level: atk.level, type1: atk.type1, type2: atk.type2, stats: atkStats },
+            { level: def.level, type1: def.type1, type2: def.type2, stats: defStats },
+            move
+        );
+        if (currentAttacker === 'p1') p2HP -= damage; else p1HP -= damage;
 
-            let damage = 0;
-            if (move.category === 'Physical') {
-                damage = Math.floor(((2 * p1.level / 5 + 2) * move.power * p1Stats.attack / p2Stats.defense / 50 + 2) * effectiveness);
-            } else if (move.category === 'Special') {
-                damage = Math.floor(((2 * p1.level / 5 + 2) * move.power * p1Stats.sp_attack / p2Stats.sp_defense / 50 + 2) * effectiveness);
-            }
-
-            damage = Math.max(1, damage);
-            p2HP -= damage;
-
-            let effectText = '';
-            if (effectiveness > 1) effectText = ' It\'s super effective!';
-            if (effectiveness < 1) effectText = ' It\'s not very effective...';
-
-            battleLog.push(`${p1.name} used **${move.name}**! (${damage} damage)${effectText}`);
-        } else {
-            // P2 attacks
-            const move = p2Moves[Math.floor(Math.random() * p2Moves.length)];
-            const effectiveness = getTypeEffectiveness(move.type, p1.type1, p1.type2);
-
-            let damage = 0;
-            if (move.category === 'Physical') {
-                damage = Math.floor(((2 * p2.level / 5 + 2) * move.power * p2Stats.attack / p1Stats.defense / 50 + 2) * effectiveness);
-            } else if (move.category === 'Special') {
-                damage = Math.floor(((2 * p2.level / 5 + 2) * move.power * p2Stats.sp_attack / p1Stats.sp_defense / 50 + 2) * effectiveness);
-            }
-
-            damage = Math.max(1, damage);
-            p1HP -= damage;
-
-            let effectText = '';
-            if (effectiveness > 1) effectText = ' It\'s super effective!';
-            if (effectiveness < 1) effectText = ' It\'s not very effective...';
-
-            battleLog.push(`${p2.name} used **${move.name}**! (${damage} damage)${effectText}`);
-        }
+        battleLog.push(`${atk.name} used **${move.name}**! (${damage} damage)${effectivenessText(effectiveness)}`);
     }
 
     // Determine winner
@@ -1308,6 +1246,10 @@ async function handleBattle(interaction) {
     if (winnerXP && winnerXP.leveled) {
         battleLog.push(`${winnerName}'s Pokemon grew to level ${winnerXP.newLevel}!`);
     }
+    const winnerSpecies = winnerId === challenger.id ? p1.name : p2.name;
+    const loserSpecies = loserId === challenger.id ? p1.name : p2.name;
+    // Kept out of the (truncated) battle log so a newly learned move is always shown.
+    const newMoveLines = [learnedText(winnerSpecies, winnerXP), learnedText(loserSpecies, loserXP)].filter(Boolean);
 
     // Save battle to database
     await pool.execute(
@@ -1326,8 +1268,38 @@ async function handleBattle(interaction) {
             { name: 'Loser', value: `${loserName} (+${XP_BATTLE_LOSE} XP)`, inline: true }
         )
         .setTimestamp();
+    if (newMoveLines.length) embed.addFields({ name: 'New moves', value: newMoveLines.join('\n').slice(0, 1024), inline: false });
 
     await interaction.editReply({ embeds: [embed] });
+}
+
+// The moves a Pokémon uses in a battle. One with a stored moveset uses its damaging moves (status moves have
+// no effect in this simple battle, so they are skipped); move details come from pokemon_moves by name, else
+// data/pokemon-learnsets.js. Older Pokémon (no stored moveset) draw 4 random moves of their types, as before;
+// so does one whose stored moves deal no damage, and if its types have no moves either it uses Struggle.
+// The random draw has no level or category filter, so pokemon_moves holds damaging moves only, for every type
+// (Steel, Dark and Fairy were missing until migrations/538_pokemon_moves_steel_dark_fairy.js, H-847).
+async function battleMoves(p) {
+    const known = parseMoves(p.moves);
+    if (known?.length) {
+        const [rows] = await pool.execute(
+            `SELECT * FROM pokemon_moves WHERE name IN (${known.map(() => '?').join(', ')})`,
+            known
+        );
+        const moves = known.map(name => resolveMove(name, rows)).filter(isDamaging);
+        if (moves.length) return moves;
+    }
+    const [rows] = await pool.execute(
+        `SELECT * FROM pokemon_moves WHERE type = ? OR type = ? ORDER BY RAND() LIMIT 4`,
+        [p.type1, p.type2 || p.type1]
+    );
+    const legacy = rows.map(r => ({ ...r, category: normalizeCategory(r.category) }));
+    if (legacy.length || !known) return legacy; // older Pokémon: exactly as before
+    // A Pokémon with its own moves, none of which deal damage (e.g. a level 20 Clefairy), of a type pokemon_moves
+    // has no moves for (Steel, Dark, Fairy before migration 538): it struggles, like a main-series Pokémon with
+    // nothing usable left.
+    const struggle = resolveMove('Struggle');
+    return struggle ? [struggle] : [];
 }
 
 // MARKET LIST HANDLER
@@ -1867,6 +1839,7 @@ async function handleAdventure(interaction) {
             [userId, guildId, pokemon.id]
         );
 
+        await giveStartingMoves(result.insertId, pokemon.id, level);
         await awardXP(result.insertId, Math.floor(Math.random() * 50) + 25);
 
         embed.setDescription(`You encountered a wild ${isShiny ? '✨ **SHINY** ' : ''}**${pokemon.name}** (Lv.${level}) and caught it!`);

@@ -771,9 +771,9 @@ class RPGCharacterManager {
                     health, max_health, mana, max_mana, strength, dexterity, constitution,
                     intelligence, wisdom, charisma, gold, current_zone,
                     armor_class, speed, initiative, proficiency_bonus, hit_dice,
-                    species, background, saving_throws, skill_proficiencies, racial_traits
+                    species, background, saving_throws, skill_proficiencies, racial_traits, backstory
                 )
-                 VALUES (?, ?, ?, ?, 1, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 100, 'town', ?, ?, ?, 2, ?, ?, ?, ?, ?, ?)`,
+                 VALUES (?, ?, ?, ?, 1, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 100, 'town', ?, ?, ?, 2, ?, ?, ?, ?, ?, ?, ?)`,
                 [
                     userId, guildId, characterName, classLower,
                     startingHP, startingHP, classInfo.mana, classInfo.mana,
@@ -783,7 +783,8 @@ class RPGCharacterManager {
                     options.species || 'Human', options.background || null,
                     JSON.stringify(classInfo.saveProficiencies),
                     JSON.stringify(allSkillProfs),
-                    JSON.stringify(racialInfo.traits || [])
+                    JSON.stringify(racialInfo.traits || []),
+                    options.backstory || null
                 ]
             );
 

@@ -154,10 +154,13 @@ export function createEngine({
                 const by = step.by ?? 1;
                 if (ctx.dryRun) {
                     // A test run stores nothing, but later steps still see the number this step would make.
-                    if (step.saveAs) ctx.vars[`args.${step.saveAs}`] = String((Number(await store.variableStore.get(ctx.profile.id, owner, key)) || 0) + by);
+                    if (step.saveAs) {
+                        const next = (Number(await store.variableStore.get(ctx.profile.id, owner, key)) || 0) + by;
+                        ctx.vars[`args.${step.saveAs}`] = String(Number.isInteger(step.min) ? Math.max(step.min, next) : next);
+                    }
                     return { status: 'dry', detail: `would add ${by} to ${key}` };
                 }
-                const r = await store.variableStore.incr(ctx.profile.id, owner, key, by, step.scope === 'user' ? 100 : 1000);
+                const r = await store.variableStore.incr(ctx.profile.id, owner, key, by, step.scope === 'user' ? 100 : 1000, Number.isInteger(step.min) ? { min: step.min } : undefined);
                 if (r.full) return { status: 'failed', detail: 'storage full' };
                 if (step.saveAs) ctx.vars[`args.${step.saveAs}`] = String(r.value);
                 return { status: 'ok', detail: `${key} is now ${r.value}` };

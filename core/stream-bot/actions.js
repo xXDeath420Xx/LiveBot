@@ -36,6 +36,7 @@ export const ACTION_TYPES = [   // not frozen: registerActionType() adds feature
         fields: [f('scope', 'select', 'For', { options: ['channel', 'user'], default: 'channel' }), f('key', 'key', 'Name', { dynamic: true }), f('value', 'template', 'Value')], templates: ['value'] },
     { type: 'variable.increment', label: 'Add to a counter', target: 'server', group: 'Variables',
         fields: [f('scope', 'select', 'For', { options: ['channel', 'user'], default: 'channel' }), f('key', 'key', 'Name', { dynamic: true }), f('by', 'number', 'Add', { min: -1000, max: 1000, default: 1 }),
+            f('min', 'number', 'Never go below (optional)', { optional: true, hint: 'Leave empty for no limit. 0 stops the counter going negative.' }),
             f('saveAs', 'key', 'Save the new number as (optional)', { optional: true, hint: 'An argument name, such as total. Later steps show the number as {args.total}.' })] },
     { type: 'webhook.post', label: 'Send a webhook', target: 'server', group: 'Web',
         fields: [f('url', 'url', 'URL (https, on your allow-list)'), f('body', 'template', 'Body (empty sends the event as JSON)', { optional: true })], templates: ['body'] },
@@ -281,6 +282,12 @@ export function validateActions(list, ctx = {}, depth = 0, inLoop = false) {
                     const by = num(s.by ?? 1);
                     if (!Number.isInteger(by) || Math.abs(by) > 1000) err('add a whole number from -1000 to 1000.');
                     out.by = Number.isInteger(by) ? by : 1;
+                    // Optional floor (2026-12-14): a counter that should never go negative, such as a hit counter with a take-back command.
+                    if (s.min != null && String(s.min).trim() !== '') {
+                        const min = num(s.min);
+                        if (!Number.isInteger(min) || Math.abs(min) > 1e12) err('"never go below" must be a whole number.');
+                        else out.min = min;
+                    }
                     const saveAs = String(s.saveAs ?? '').trim().toLowerCase();
                     if (saveAs) {
                         if (!ARG.test(saveAs)) err('the "save as" name may use 1 to 32 letters, numbers or _.');

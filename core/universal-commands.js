@@ -333,6 +333,13 @@ export function parseOptions(optionDefs, tokens, message = null) {
     if (def.type === STRING && isLast) { args[def.name] = positional.join(' '); positional.length = 0; continue; }
     // The last option is a voice channel named in words (no #mention was typed): the name is all of them.
     if (isLast && isVoiceNameOption(def)) { args[def.name] = positional.join(' '); positional.length = 0; continue; }
+    // An option with fixed choices (`class`) takes ONE value: it must not swallow the words meant for the options
+    // after it (`!rpg character create Patch cleric Bear <story>` put the whole story in `class` and then failed the
+    // choice check). A multi-word choice name ("Far Traveler") still matches when all the words together are one.
+    if (def.type === STRING && def.choices?.length && positional.length > 1 && !fitsOption(def, positional.join(' '))) {
+      args[def.name] = positional.shift();
+      continue;
+    }
     // The last REQUIRED text option takes the rest of the words too (H-809): `/notes remind me 2h Stretch
     // your legs` used to put "Stretch" in message, "your" in dm and "legs" in repeat. Trailing words that
     // clearly fit a later optional option (a yes/no, a number, a mention, one of its choices) still go there.
@@ -418,6 +425,23 @@ function validateOptions(optionDefs, args) {
     }
   }
   return null;
+}
+
+/**
+ * The text typed after the command path, exactly as written (newlines and quotes kept), for commands that read
+ * their own arguments. `tokens` are the words the chat parser found, `consumed` how many of them were the command
+ * path. Falls back to the words joined by a space when the path cannot be found in the message (a server alias).
+ */
+export function rawAfter(content, tokens, consumed) {
+  const text = String(content ?? '');
+  const lower = text.toLowerCase();
+  let pos = 0;
+  for (let i = 0; i < consumed; i++) {
+    const at = lower.indexOf(String(tokens[i]).toLowerCase(), pos);
+    if (at === -1) return tokens.slice(consumed).join(' ');
+    pos = at + String(tokens[i]).length;
+  }
+  return text.slice(pos).replace(/^[ \t]+/, '').replace(/^\r?\n/, '');
 }
 
 function usageFor(path, optionDefs) {
@@ -668,13 +692,24 @@ export async function runUniversalCommand(message, tokens, prefixUsed = '!', opt
     return true;
   }
 
-  const args = parseOptions(entry.options, rest, message);
+  // A command can read its own arguments from the raw text (parseTextArgs) when words alone are not enough:
+  // `/rpg character create` has a quoted race and a multi-line backstory. It answers { args } or { error }.
+  const own = typeof entry.command.parseTextArgs === 'function'
+    ? entry.command.parseTextArgs(path, rawAfter(message.content, tokens, tokens.length - rest.length))
+    : null;
+  if (own?.error) {
+    await message.reply({ content: own.error, allowedMentions: { repliedUser: false } }).catch(() => {});
+    return true;
+  }
+  const usageText = () => (typeof entry.command.textUsage === 'function' && entry.command.textUsage(path))
+    || `Usage: \`${prefixUsed}${usageFor(path, entry.options)}\``;
+  const args = own?.args ?? parseOptions(entry.options, rest, message);
 
   const missing = missingRequired(entry.options, args);
   if (missing) {
     if (await tryAiFallback(message)) return true;
     await message.reply({
-      content: `Missing **${missing.name}**.\nUsage: \`${prefixUsed}${usageFor(path, entry.options)}\``,
+      content: `Missing **${missing.name}**.\n${usageText()}`,
       allowedMentions: { repliedUser: false },
     }).catch(() => {});
     return true;
@@ -685,7 +720,7 @@ export async function runUniversalCommand(message, tokens, prefixUsed = '!', opt
   if (invalid) {
     if (await tryAiFallback(message)) return true;
     await message.reply({
-      content: `${invalid}\nUsage: \`${prefixUsed}${usageFor(path, entry.options)}\``,
+      content: `${invalid}\n${usageText()}`,
       allowedMentions: { repliedUser: false },
     }).catch(() => {});
     return true;

@@ -279,7 +279,7 @@
         if (username.length < 2 || username.length > 24) { err.textContent = 'Name must be 2–24 characters.'; err.style.display = 'block'; return; }
         const r = await cfetch('/cah/guest/identity', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username }) });
         const d = await r.json();
-        if (!d.ok) { err.textContent = d.message || d.reason; err.style.display = 'block'; return; }
+        if (!d.ok) { err.textContent = d.message || 'Could not save your name. Try again.'; err.style.display = 'block'; return; }
         // Reload so socket.io picks up the new session identity. Cleaner than
         // trying to hot-swap ME mid-connection.
         location.reload();
@@ -602,14 +602,15 @@
             not_czar: 'Only the czar picks the winner.',
             blank_needs_text: 'Write something on the blank card first.',
             duplicate_cards: 'You picked the same card twice.',
-            start_threw: `Start failed: ${e.message || 'unknown error'}`,
+            start_threw: 'The game could not start because of an error. Please try again.',
             czar_cannot_submit: "You're the Card Czar this round — you'll pick the winner after others submit.",
             not_submitting: 'Not in submission phase right now.',
             already_submitted: "You've already submitted this round.",
             wrong_pick_count: 'Wrong number of cards selected.',
             card_not_in_hand: 'Card not in your hand.'
         };
-        setStatus(reasons[e.reason] || ('Something went wrong (' + e.reason + ')'), 'warn');
+        // The server sends player text with every error (core/cah-text.js); the list above covers an older server.
+        setStatus(e.message || reasons[e.reason] || 'Something went wrong. Please try again.', 'warn');
     });
     socket.on('cah:hostTransferred', (p) => { isHost = p.newHostUserId === ME; setStatus(p.newHostUserId === ME ? 'You are now the host.' : `${nameOf(p.newHostUserId)} is now the host.`, 'live'); });
 

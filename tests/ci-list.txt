@@ -141,6 +141,7 @@ tests/name-filters.test.js
 tests/nav-polish.test.js
 tests/nsfw-protection.test.js
 tests/one-word-story.test.js
+tests/pokemon-logic.test.js
 tests/poll-bets.test.js
 tests/prefix-cleanup-delay.test.js
 tests/privacy-tables.test.js
@@ -181,6 +182,7 @@ tests/stream-bot-import-public.test.js
 tests/stream-bot-import-readymade.test.js
 tests/stream-bot-import.test.js
 tests/stream-bot-target-counter.test.js
+tests/stream-bot-counter-floor.test.js
 tests/stream-bot-reward-count.test.js
 tests/stream-bot-lineup.test.js
 tests/stream-bot-lineup-panel.test.js

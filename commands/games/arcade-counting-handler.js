@@ -68,6 +68,7 @@ export async function handleMode(interaction) {
         ['react-on-valid', 'react_on_valid'],
         ['announce-milestones', 'announce_milestones'],
         ['delete-chatter', 'delete_chatter'],
+        ['math-expressions', 'allow_math'],
     ]) {
         const v = interaction.options.getBoolean(opt);
         if (v !== null) fields[col] = v ? 1 : 0;

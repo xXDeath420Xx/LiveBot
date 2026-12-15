@@ -14,18 +14,16 @@ import {
     SlashCommandBuilder, EmbedBuilder, ActionRowBuilder,
     ButtonBuilder, ButtonStyle, PermissionFlagsBits
 } from 'discord.js';
-import {
-    createGame, getGame, getGameByChannel, listActiveGames,
-    getGuildConfig, updateGuildConfig, DEFAULT_SETTINGS, STATES
-} from '../../core/cah-manager.js';
+import { getGuildConfig, DEFAULT_SETTINGS } from '../../core/cah-manager.js';
 import {
     importCastDeck, bulkImportCastDecks, listDecks,
     startDiscoveryAndImport, getDiscoveryStatus
 } from '../../core/cah-deck-importer.js';
-import { attachDiscordAdapter } from '../../core/cah-discord-adapter.js';
+import { cahAction, cleanDeckIds } from '../../core/cah-actions.js';
 import { displayNameFor } from '../../utils/display-name.js';
 import logger from '../../utils/logger.js';
 import { themeColor } from '../../core/guild-theme.js';
+import { cahErrorText, czarModeLabel, timeoutPolicyLabel, visibilityLabel } from '../../core/cah-text.js';
 
 const data = new SlashCommandBuilder()
     .setName('cah')
@@ -106,11 +104,18 @@ async function execute(interaction) {
     if (sub === 'end') return handleEnd(interaction);
 }
 
+/** Who posts this game's messages: the bot the command came in on (core/cah-actions.js discordClientFor). */
+function botOf(interaction) {
+    const c = interaction.client;
+    return { botId: c?.isDefaultBot ? null : (c?.botId || null), isDefaultBot: !!c?.isDefaultBot };
+}
+
+const isAdminHere = (interaction) => !!interaction.memberPermissions?.has(PermissionFlagsBits.ManageGuild);
+
+// Every subcommand that makes or changes a game goes through core/cah-actions.js: in the bot process, which holds all
+// CAH games, also when the command came in on a custom bot's worker (H-842). The replies here are sent by the bot the
+// command came in on.
 async function handleStart(interaction) {
-    const existing = getGameByChannel(interaction.channelId);
-    if (existing) {
-        return interaction.reply({ content: '⚠️ A CAH game is already running in this channel.', ephemeral: true });
-    }
     await interaction.deferReply();
     const cfg = await getGuildConfig(interaction.guildId);
     const settings = {
@@ -125,77 +130,78 @@ async function handleStart(interaction) {
         nsfw: interaction.options.getBoolean('nsfw') ?? false,
         randoCount: interaction.options.getInteger('randos') ?? 0,
         joinPassword: interaction.options.getString('password') || null,
-        deckIds: [] // host selects via /cah decks select before /cah start (or auto-pick builtin)
+        // No deck here: the host picks with /cah decks select, else createGame picks the built-in default
+        // (the safe Family Pack unless the game's NSFW option is on, core/cah-manager.js defaultDeckIds)
+        deckIds: []
     };
 
-    // If no decks selected yet, auto-pick the built-in
-    const all = await listDecks({ source: 'builtin', limit: 1 });
-    if (all.length > 0) settings.deckIds = [all[0].id];
-
-    const result = await createGame({
+    const result = await cahAction('create', {
         guildId: interaction.guildId,
         channelId: interaction.channelId,
-        hostUserId: interaction.user.id,
-        settings
-    });
+        userId: interaction.user.id,
+        displayName: displayNameFor(interaction.user, interaction.guild),
+        settings,
+        ...botOf(interaction)
+    }, { client: interaction.client });
     if (!result.ok) {
-        const extra = result.nsfwDeckNames ? ` (${result.nsfwDeckNames.join(', ')})` : '';
-        return interaction.editReply({ content: `❌ Couldn't create game: \`${result.reason}\`${extra}` });
+        return interaction.editReply({ content: `❌ Couldn't create the game. ${cahErrorText(result.reason, { ...result, guildId: interaction.guildId })}` });
     }
-    const game = result.game;
-    game.addPlayer({ userId: interaction.user.id, platform: 'discord', displayName: displayNameFor(interaction.user, interaction.guild) });
-    attachDiscordAdapter(game, interaction.client);
+    const gameId = result.gameId;
+    const s = result.settings || settings;
 
     const embed = new EmbedBuilder()
         .setColor(0xE94B3C)
         .setTitle('🃏 Cards Against Humanity — Lobby Open')
-        .setDescription(`**Host:** <@${interaction.user.id}>\nClick **Join** to play. Host clicks **Start** when ready (min 3 players).`)
+        .setDescription(`**Host:** <@${interaction.user.id}>\n[Open on certifriedmultitool.com](https://certifriedmultitool.com/cah/${gameId})\nClick **Join** to play. Host clicks **Start** when ready (min 3 players).`)
         .addFields(
-            { name: 'Win at', value: `${settings.pointsToWin} pts or ${settings.maxRounds} rounds`, inline: true },
-            { name: 'Czar', value: settings.czarRotation, inline: true },
-            { name: 'Blanks', value: String(settings.blankCardCount), inline: true },
-            { name: 'Timeout', value: settings.timeoutEnabled ? `${settings.timeoutSeconds}s (${settings.timeoutPolicy})` : 'off', inline: true },
-            { name: 'Visibility', value: settings.visibility, inline: true },
-            { name: 'NSFW', value: settings.nsfw ? 'on' : 'off', inline: true },
-            { name: 'Randos', value: String(settings.randoCount || 0), inline: true }
+            { name: 'Win at', value: `${s.pointsToWin} pts or ${s.maxRounds} rounds`, inline: true },
+            { name: 'Czar', value: czarModeLabel(s.czarRotation), inline: true },
+            { name: 'Blanks', value: String(s.blankCardCount), inline: true },
+            { name: 'Timeout', value: s.timeoutEnabled ? `${s.timeoutSeconds}s (${timeoutPolicyLabel(s.timeoutPolicy)})` : 'off', inline: true },
+            { name: 'Visibility', value: visibilityLabel(s.visibility), inline: true },
+            { name: 'NSFW', value: s.nsfw ? 'on' : 'off', inline: true },
+            { name: 'Randos', value: String(s.randoCount || 0), inline: true }
         )
-        .setFooter({ text: `Game id: ${game.id.slice(0, 8)}` });
+        .setFooter({ text: `Game id: ${gameId.slice(0, 8)}` });
 
     const row = new ActionRowBuilder().addComponents(
-        new ButtonBuilder().setCustomId(`cah_join:${game.id}`).setLabel('Join').setStyle(ButtonStyle.Success).setEmoji('🎴'),
-        new ButtonBuilder().setCustomId(`cah_leave:${game.id}`).setLabel('Leave').setStyle(ButtonStyle.Secondary),
-        new ButtonBuilder().setCustomId(`cah_startgame:${game.id}`).setLabel('Start Game').setStyle(ButtonStyle.Primary).setEmoji('▶️')
+        new ButtonBuilder().setCustomId(`cah_join:${gameId}`).setLabel('Join').setStyle(ButtonStyle.Success).setEmoji('🎴'),
+        new ButtonBuilder().setCustomId(`cah_leave:${gameId}`).setLabel('Leave').setStyle(ButtonStyle.Secondary),
+        new ButtonBuilder().setCustomId(`cah_startgame:${gameId}`).setLabel('Start Game').setStyle(ButtonStyle.Primary).setEmoji('▶️')
     );
     const msg = await interaction.editReply({ embeds: [embed], components: [row] });
-    game._mainMessageId = msg.id;     // adapter uses this to edit the lobby/round embed in place
-    logger.info(`[cah] lobby opened in #${interaction.channelId} (game ${game.id})`);
+    // The game's adapter edits this message into the lobby list, the rounds and the judging (where the game is held)
+    if (msg?.id) {
+        const r = await cahAction('set_message', { gameId, userId: interaction.user.id, messageId: msg.id });
+        if (!r.ok) logger.warn(`[cah ${gameId}] lobby message ${msg.id} not linked: ${r.reason}`);
+    }
 }
 
 async function handleJoin(interaction) {
-    const game = getGameByChannel(interaction.channelId);
-    if (!game) return interaction.reply({ content: '❌ No CAH game in this channel. Start one with `/cah start`.', ephemeral: true });
-    if (game.state !== STATES.LOBBY) return interaction.reply({ content: '⚠️ Game already in progress.', ephemeral: true });
-    const result = game.addPlayer({ userId: interaction.user.id, platform: 'discord', displayName: displayNameFor(interaction.user, interaction.guild) });
-    if (!result.ok) return interaction.reply({ content: `❌ \`${result.reason}\``, ephemeral: true });
-    return interaction.reply({ content: `✅ Joined! ${game.players.size} players in lobby.`, ephemeral: true });
+    const r = await cahAction('join', {
+        channelId: interaction.channelId,
+        userId: interaction.user.id,
+        displayName: displayNameFor(interaction.user, interaction.guild)
+    });
+    if (r.reason === 'no_such_game') return interaction.reply({ content: '❌ No CAH game in this channel. Start one with `/cah start`.', ephemeral: true });
+    // Typed commands cannot open the password box: the lobby's Join button can
+    if (r.needsPassword) return interaction.reply({ content: '🔒 This lobby has a password. Click **Join** on the lobby message to type it.', ephemeral: true });
+    if (!r.ok) return interaction.reply({ content: `❌ ${cahErrorText(r.reason, { ...r, guildId: interaction.guildId })}`, ephemeral: true });
+    return interaction.reply({ content: `✅ Joined! ${r.playerCount} players in lobby.`, ephemeral: true });
 }
 
 async function handleLeave(interaction) {
-    const game = getGameByChannel(interaction.channelId);
-    if (!game) return interaction.reply({ content: '❌ No CAH game here.', ephemeral: true });
-    const result = game.removePlayer(interaction.user.id);
-    if (!result.ok) return interaction.reply({ content: `❌ \`${result.reason}\``, ephemeral: true });
+    const r = await cahAction('leave', { channelId: interaction.channelId, userId: interaction.user.id });
+    if (r.reason === 'no_such_game') return interaction.reply({ content: '❌ No CAH game here.', ephemeral: true });
+    if (!r.ok) return interaction.reply({ content: `❌ ${cahErrorText(r.reason, { ...r, guildId: interaction.guildId })}`, ephemeral: true });
     return interaction.reply({ content: '👋 Left the game.', ephemeral: true });
 }
 
 async function handleEnd(interaction) {
-    const game = getGameByChannel(interaction.channelId);
-    if (!game) return interaction.reply({ content: '❌ No CAH game here.', ephemeral: true });
-    const isAdmin = interaction.memberPermissions?.has(PermissionFlagsBits.ManageGuild);
-    if (game.hostUserId !== interaction.user.id && !isAdmin) {
-        return interaction.reply({ content: '❌ Only the host or a guild admin can end the game.', ephemeral: true });
-    }
-    game.endGame('ended_by_host');
+    const r = await cahAction('end', { channelId: interaction.channelId, userId: interaction.user.id, isAdmin: isAdminHere(interaction) });
+    if (r.reason === 'no_such_game') return interaction.reply({ content: '❌ No CAH game here.', ephemeral: true });
+    if (r.reason === 'not_host') return interaction.reply({ content: '❌ Only the host or a guild admin can end the game.', ephemeral: true });
+    if (!r.ok) return interaction.reply({ content: `❌ ${cahErrorText(r.reason, { ...r, guildId: interaction.guildId })}`, ephemeral: true });
     return interaction.reply({ content: '🛑 Game ended.' });
 }
 
@@ -212,7 +218,10 @@ async function handleDeckAdd(interaction) {
     }
     await interaction.deferReply();
     const r = await importCastDeck(code, { importedBy: interaction.user.id, markNsfw: nsfw });
-    if (!r.ok) return interaction.editReply(`❌ Import failed: \`${r.reason}\`${r.error ? ` — ${r.error.slice(0, 200)}` : ''}`);
+    if (!r.ok) {
+        if (r.error) logger.warn(`[cah] deck import ${code} failed: ${r.reason}: ${r.error}`);
+        return interaction.editReply(`❌ Import failed: ${cahErrorText(r.reason, r)}`);
+    }
     return interaction.editReply(`✅ Imported deck #${r.deckId} — ${r.white} white, ${r.black} black cards.`);
 }
 
@@ -225,7 +234,7 @@ async function handleDeckBulkAdd(interaction) {
     if (codes.length > 50) return interaction.reply({ content: `❌ Too many at once (${codes.length}). Cap is 50 per call.`, ephemeral: true });
     await interaction.deferReply();
     const { results, summary } = await bulkImportCastDecks(codes, { importedBy: interaction.user.id });
-    const failures = results.filter(r => !r.ok).map(r => `\`${r.code}\` (${r.reason})`);
+    const failures = results.filter(r => !r.ok).map(r => `\`${r.code}\` (${cahErrorText(r.reason, r)})`);
     const lines = [
         `**Imported ${summary.ok}/${codes.length}** decks — +${summary.totalWhite} white / +${summary.totalBlack} black`,
         ''
@@ -277,15 +286,14 @@ async function handleDeckList(interaction) {
 }
 
 async function handleDeckSelect(interaction) {
-    const game = getGameByChannel(interaction.channelId);
-    if (!game) return interaction.reply({ content: '❌ No lobby here.', ephemeral: true });
-    if (game.hostUserId !== interaction.user.id) return interaction.reply({ content: '❌ Only the host can pick decks.', ephemeral: true });
-    if (game.state !== STATES.LOBBY) return interaction.reply({ content: '⚠️ Game already started.', ephemeral: true });
-    const raw = interaction.options.getString('deck_ids', true);
-    const ids = raw.split(',').map(s => parseInt(s.trim(), 10)).filter(n => Number.isInteger(n) && n > 0);
+    const ids = cleanDeckIds(interaction.options.getString('deck_ids', true));
     if (!ids.length) return interaction.reply({ content: '❌ Provide comma-separated deck ids.', ephemeral: true });
-    game.settings.deckIds = ids;
-    return interaction.reply({ content: `✅ Lobby will use decks: ${ids.join(', ')}`, ephemeral: true });
+    const r = await cahAction('decks', { channelId: interaction.channelId, userId: interaction.user.id, deckIds: ids });
+    if (r.reason === 'no_such_game') return interaction.reply({ content: '❌ No lobby here.', ephemeral: true });
+    if (r.reason === 'not_host') return interaction.reply({ content: '❌ Only the host can pick decks.', ephemeral: true });
+    if (r.reason === 'not_in_lobby') return interaction.reply({ content: '⚠️ Game already started.', ephemeral: true });
+    if (!r.ok) return interaction.reply({ content: `❌ ${cahErrorText(r.reason, { ...r, guildId: interaction.guildId })}`, ephemeral: true });
+    return interaction.reply({ content: `✅ Lobby will use decks: ${r.deckIds.join(', ')}`, ephemeral: true });
 }
 
 async function handleConfigView(interaction) {
@@ -322,7 +330,9 @@ async function handleConfigSet(interaction) {
         }
     }
     if (!Object.keys(patch).length) return interaction.reply({ content: '⚠️ No changes provided.', ephemeral: true });
-    await updateGuildConfig(interaction.guildId, patch);
+    // Saved by the bot process (it opens the games, and its copy of these rules must change now, not in 5 minutes)
+    const r = await cahAction('config', { guildId: interaction.guildId, isAdmin, patch });
+    if (!r.ok) return interaction.reply({ content: `❌ ${cahErrorText(r.reason, { ...r, guildId: interaction.guildId })}`, ephemeral: true });
     return interaction.reply({ content: `✅ Updated: ${Object.keys(patch).join(', ')}`, ephemeral: true });
 }
 

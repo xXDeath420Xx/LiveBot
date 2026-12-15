@@ -19,6 +19,7 @@ const BOOL_COLUMNS = {
     react_on_valid: 'react-on-valid',
     announce_milestones: 'announce-milestones',
     delete_chatter: 'delete-chatter',
+    allow_math: 'math-expressions',
 };
 
 router.get('/', async (req, res) => {
@@ -33,6 +34,7 @@ router.get('/', async (req, res) => {
             react_on_valid: !!r.react_on_valid,
             announce_milestones: !!r.announce_milestones,
             delete_chatter: !!r.delete_chatter,
+            allow_math: !!r.allow_math,
             channel_name: guild?.channels?.cache?.get(r.channel_id)?.name ?? null,
             next_number: Number(r.current_count) + 1,
         }));
