@@ -463,12 +463,22 @@ async function attachManagers(client) {
 
   // CAH (Cards Against Humanity) — seed built-in deck, rehydrate in-flight games, start cleanup cron
   try {
-    const { seedBuiltinDeck } = await import('./core/cah-deck-importer.js');
+    const { seedBuiltinDeck, seedFamilyPack } = await import('./core/cah-deck-importer.js');
     await seedBuiltinDeck();
-    const { rehydrateActiveGames } = await import('./core/cah-manager.js');
-    await rehydrateActiveGames(client);
-    const { startCahCleanup } = await import('./jobs/cah-cleanup.js');
-    startCahCleanup();
+    // The safe default deck (H-843): added once, never changed afterwards; a named DB lock keeps parallel boots to one
+    await seedFamilyPack();
+    // The bot process owns CAH games: website games live here (cf-edge sends /cah and socket.io here) and a custom-bot
+    // worker relays clicks for games it does not hold (core/cah-actions.js). A worker that rehydrated every active game
+    // too would run a second copy of each, with its own turn timers, writing over the real one.
+    if (processRole() === 'bot') {
+      const { rehydrateActiveGames } = await import('./core/cah-manager.js');
+      // Reloaded games keep editing their saved Discord message, as the bot that posted it (H-852)
+      const { installDiscordReattach } = await import('./core/cah-actions.js');
+      installDiscordReattach();
+      await rehydrateActiveGames(client);
+      const { startCahCleanup } = await import('./jobs/cah-cleanup.js');
+      startCahCleanup();
+    }
     logger.info('[Core] CAH engine ready');
   } catch (err) {
     logger.error(`[Core] CAH init failed: ${err.message}`);

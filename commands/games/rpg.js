@@ -5,6 +5,7 @@
 import { SlashCommandBuilder } from 'discord.js';
 import logger from '../../utils/logger.js';
 import RPGLeaderboardManager from '../../core/rpg-leaderboard-manager.js';
+import { parseCreateText, CREATE_USAGE, MAX_NAME, MAX_RACE, MAX_BACKGROUND, MAX_BACKSTORY } from './rpg/create-args.js';
 
 // Import handlers
 import {
@@ -47,7 +48,7 @@ const rpgCommand = {
                 .addSubcommand(sub =>
                     sub.setName('create')
                         .setDescription('Create a new character')
-                        .addStringOption(opt => opt.setName('name').setDescription('Character name').setRequired(true))
+                        .addStringOption(opt => opt.setName('name').setDescription('Character name').setRequired(true).setMaxLength(MAX_NAME))
                         .addStringOption(opt => opt.setName('class').setDescription('Character class').setRequired(true)
                             .addChoices(
                                 { name: 'Barbarian', value: 'barbarian' }, { name: 'Bard', value: 'bard' },
@@ -57,8 +58,9 @@ const rpgCommand = {
                                 { name: 'Rogue', value: 'rogue' }, { name: 'Sorcerer', value: 'sorcerer' },
                                 { name: 'Warlock', value: 'warlock' }, { name: 'Wizard', value: 'wizard' }
                             ))
-                        .addStringOption(opt => opt.setName('species').setDescription('Race (e.g. elf, dwarf)').setRequired(false))
-                        .addStringOption(opt => opt.setName('background').setDescription('Background (e.g. soldier)').setRequired(false))
+                        .addStringOption(opt => opt.setName('species').setDescription('Race (e.g. elf, dwarf, or your own)').setRequired(false).setMaxLength(MAX_RACE))
+                        .addStringOption(opt => opt.setName('background').setDescription('Background (e.g. soldier)').setRequired(false).setMaxLength(MAX_BACKGROUND))
+                        .addStringOption(opt => opt.setName('backstory').setDescription('Your character\'s story (optional)').setRequired(false).setMaxLength(MAX_BACKSTORY))
                 )
                 .addSubcommand(sub => sub.setName('view').setDescription('View character information')
                     .addUserOption(opt => opt.setName('user').setDescription('User to view').setRequired(false)))
@@ -396,6 +398,14 @@ const rpgCommand = {
                 .addSubcommand(sub => sub.setName('quests').setDescription('Your campaign\'s quest log'))
                 .addSubcommand(sub => sub.setName('npcs').setDescription('NPCs your party has met'))
         ),
+
+    /** Typed in chat (`!rpg character create ...`): read the raw text, see core/universal-commands.js. */
+    parseTextArgs(path, raw) {
+        return path === 'rpg character create' ? parseCreateText(raw) : null;
+    },
+    textUsage(path) {
+        return path === 'rpg character create' ? `Usage: ${CREATE_USAGE}` : null;
+    },
 
     async execute(interaction) {
         const characterManager = interaction.client.rpgCharacterManager;

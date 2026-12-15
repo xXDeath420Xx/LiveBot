@@ -120,7 +120,18 @@ export class MessageContextAdapter {
         await this.channel.sendTyping().catch(() => {});
     }
 
+    /**
+     * A slash command that needs its reply message asks with `withResponse: true` and reads
+     * `response.resource.message` (discord.js's InteractionCallbackResponse). Chat answers with the same
+     * shape; returning the bare message gave those commands `undefined`, so they never attached their
+     * menu/button collector and every click "did not respond" (`!digimon start`, 2026-12-14).
+     */
     async reply(options) {
+        const message = await this._reply(options);
+        return options?.withResponse ? { resource: { message: message ?? null } } : message;
+    }
+
+    async _reply(options) {
         const priv = await this._sendPrivate(options);
         if (priv !== undefined) return priv;
         if (this._replied) return this.followUp(options);
@@ -131,6 +142,9 @@ export class MessageContextAdapter {
         // Strip ephemeral flag — prefix commands can't do ephemeral
         delete payload.ephemeral;
         delete payload.flags;
+        // Interaction-only reply options; a chat message has no use for them.
+        delete payload.withResponse;
+        delete payload.fetchReply;
 
         try {
             this._replyMessage = await this.message.reply(payload);
@@ -185,6 +199,8 @@ export class MessageContextAdapter {
         const payload = typeof options === 'string' ? { content: options } : { ...options };
         delete payload.ephemeral;
         delete payload.flags;
+        delete payload.withResponse;
+        delete payload.fetchReply;
         return this.channel.send(payload);
     }
 

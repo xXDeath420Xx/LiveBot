@@ -220,7 +220,7 @@ export const PAGE_HELP = Object.freeze({
     fishing: { help: 'A fishing game with gear to buy, an aquarium to fill and tournaments.' },
     sprites: { help: 'Links a Fortnite Sprite Tracker collection to Discord so members can show and compare theirs.' },
     fun: { help: 'Jokes, memes, trivia, tarot, icebreakers and random generators, and the channels they may be used in.' },
-    arcade: { help: 'Looking-for-group posts that expire on their own, and a music quiz members can play together.' },
+    arcade: { help: 'Looking-for-group posts that expire on their own, a music quiz members can play together, and an optional blanks hint on trivia questions.' },
     pokemon: { help: 'Pokemon that appear in chat as people talk, to catch, battle and trade.' },
     digimon: { help: 'A partner Digimon members raise from an egg, wild Digimon to tame in chat, battles, and a daily quiz. Off until you turn it on.' },
     greenhouse: { help: 'Greenhouse Tycoon, the plant-breeding game on the website, the Twitch panel and Discord: which members of this server play, the running 30-day season and its weekly challenge, and the link to share. One world for everyone, so standings are not per server.' },

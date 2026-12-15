@@ -47,6 +47,122 @@ const DEFAULT_SETTINGS = Object.freeze({
     aceRuleEnabled: true            // Players can "burn hand" for -1 pt to get a fresh 10 cards
 });
 
+/** The reactions the website offers on answers (dashboard/views/cah-game.ejs REACTIONS). */
+export const REACTION_EMOJI = Object.freeze(['👍', '😂', '🤢', '🔥', '💀']);
+
+/** The ranges the website and /cah start offer; anything outside is clamped, unknown choices fall back to the default. */
+export const SETTING_LIMITS = Object.freeze({
+    pointsToWin: [3, 30], maxRounds: [3, 50], timeoutSeconds: [30, 600], blankCardCount: [0, 20], randoCount: [0, 3],
+});
+const CHOICES = Object.freeze({
+    czarRotation: ['rotate', 'random', 'previous_winner'],
+    timeoutPolicy: ['skip', 'auto_random', 'strike_kick'],
+    visibility: ['private', 'guild_only', 'public'],
+});
+const MAX_DECKS = 10000;
+
+function clampInt(v, [min, max], dflt) {
+    const n = typeof v === 'number' ? Math.trunc(v) : parseInt(v, 10);
+    return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : dflt;
+}
+
+/** Settings for a new game from whatever a caller sent: numbers clamped, choices checked, deck ids cleaned. Pure. */
+export function sanitizeSettings(raw = {}) {
+    const s = { ...DEFAULT_SETTINGS, ...(raw && typeof raw === 'object' ? raw : {}) };
+    const out = { ...s };
+    for (const [k, range] of Object.entries(SETTING_LIMITS)) out[k] = clampInt(s[k], range, DEFAULT_SETTINGS[k]);
+    for (const [k, list] of Object.entries(CHOICES)) out[k] = list.includes(s[k]) ? s[k] : DEFAULT_SETTINGS[k];
+    out.handSize = HAND_SIZE;
+    out.timeoutEnabled = s.timeoutEnabled !== false;
+    out.nsfw = s.nsfw === true;
+    out.aceRuleEnabled = s.aceRuleEnabled !== false;
+    out.joinPassword = typeof s.joinPassword === 'string' && s.joinPassword ? s.joinPassword.slice(0, 64) : null;
+    const ids = Array.isArray(s.deckIds) ? s.deckIds : [];
+    out.deckIds = [...new Set(ids.map(Number).filter(n => Number.isInteger(n) && n > 0))].slice(0, MAX_DECKS);
+    return out;
+}
+
+/**
+ * Deck ids this user may NOT put in a game: someone else's private custom deck, unless the user added it with its
+ * share code (sharedDeckIds, resolved by the caller). Public, imported and built-in decks are open to everyone.
+ */
+export async function findBlockedDecks(deckIds, userId, sharedDeckIds = [], exec = (sql, p) => pool.execute(sql, p)) {
+    if (!Array.isArray(deckIds) || deckIds.length === 0) return [];
+    const ph = deckIds.map(() => '?').join(',');
+    const [rows] = await exec(
+        `SELECT id, name FROM cah_decks WHERE id IN (${ph}) AND source = 'custom' AND is_public = 0 AND (owner_user_id IS NULL OR owner_user_id <> ?)`,
+        [...deckIds, String(userId ?? '')]
+    );
+    const shared = new Set((sharedDeckIds || []).map(Number));
+    return rows.filter(r => !shared.has(Number(r.id)));
+}
+
+/** The decks among these that are marked NSFW ({ id, name }): a game needs its NSFW option on to use them. */
+export async function findNsfwDecks(deckIds, exec = (sql, p) => pool.execute(sql, p)) {
+    if (!Array.isArray(deckIds) || deckIds.length === 0) return [];
+    const ph = deckIds.map(() => '?').join(',');
+    const [rows] = await exec(`SELECT id, name FROM cah_decks WHERE id IN (${ph}) AND nsfw = 1`, deckIds);
+    return rows;
+}
+
+// ─── The deck a game gets when the host picked none (H-843) ────────────────────
+// Before: the newest built-in deck, which is the NSFW Mega Pack, so `/cah start` failed on every server that had not
+// allowed NSFW, and the only safe built-in deck (26 white cards) cannot deal a 3-player game.
+// Now: the biggest built-in deck the game may use (NSFW only when the game's NSFW option is on, which createGame
+// allows only where the server permits it) that has enough cards for a full game; the safe "CertiFried Family Pack"
+// (data/cah/certifried-family-pack.json) when NSFW is off.
+
+/** Enough for a full default game: 3 players' hands plus 20 rounds of draws, and a prompt per round with room to spare. */
+export const DEFAULT_DECK_MIN = Object.freeze({ white: 200, black: 25 });
+
+/**
+ * Pure. The default deck from the built-in decks ({ id, nsfw, white_count, black_count, language }): English, NSFW
+ * only when nsfwOk, the biggest with at least DEFAULT_DECK_MIN cards; else the biggest allowed one; else null.
+ */
+export function chooseDefaultDeck(decks, { nsfwOk = false, min = DEFAULT_DECK_MIN } = {}) {
+    const allowed = (Array.isArray(decks) ? decks : [])
+        .filter(d => d && (nsfwOk || !Number(d.nsfw)) && (!d.language || d.language === 'en'));
+    const bySize = (a, b) => (Number(b.white_count) - Number(a.white_count)) || (Number(a.id) - Number(b.id));
+    const full = allowed.filter(d => Number(d.white_count) >= min.white && Number(d.black_count) >= min.black).sort(bySize);
+    return full[0] || allowed.sort(bySize)[0] || null;
+}
+
+let builtinDeckCache = null;           // { at, rows }
+const BUILTIN_DECK_TTL = 10 * 60 * 1000;
+
+/** The built-in decks with their card counts (cached 10 minutes; only a few rows). */
+async function builtinDecks() {
+    if (builtinDeckCache && Date.now() - builtinDeckCache.at < BUILTIN_DECK_TTL) return builtinDeckCache.rows;
+    const [rows] = await pool.execute(
+        `SELECT d.id, d.name, d.nsfw, d.language,
+                (SELECT COUNT(*) FROM cah_white_cards w WHERE w.deck_id = d.id) AS white_count,
+                (SELECT COUNT(*) FROM cah_black_cards b WHERE b.deck_id = d.id) AS black_count
+           FROM cah_decks d WHERE d.source = 'builtin'`
+    );
+    builtinDeckCache = { at: Date.now(), rows };
+    return rows;
+}
+
+/** The deck id list for a game whose host picked no deck: [] when there is no built-in deck at all. */
+export async function defaultDeckIds({ nsfwOk = false } = {}) {
+    try {
+        const deck = chooseDefaultDeck(await builtinDecks(), { nsfwOk });
+        return deck ? [deck.id] : [];
+    } catch (err) {
+        logger.warn(`[cah] default deck lookup failed: ${err.message}`);
+        return [];
+    }
+}
+
+/**
+ * Pure (H-854). The decks a game without its NSFW option may still deal: deckIds minus the NSFW ones, in order.
+ * Empty means none is left (the caller then uses the safe default deck).
+ */
+export function withoutNsfwDecks(deckIds, nsfwDeckIds) {
+    const nsfw = new Set((nsfwDeckIds || []).map(Number));
+    return (Array.isArray(deckIds) ? deckIds : []).filter(id => !nsfw.has(Number(id)));
+}
+
 const STATES = Object.freeze({
     LOBBY: 'LOBBY',
     DEALING: 'DEALING',
@@ -157,6 +273,27 @@ async function loadDeckCards(deckIds, sampleHint = null) {
     return { white: whiteRows, black: blackRows };
 }
 
+// Belt-and-suspenders text-level language filter used by loadDecks() — beefed up
+// after foreign cards kept slipping through. Three layers of rejection:
+//   1. Non-Latin characters (Cyrillic, Greek, Arabic, CJK, etc.)
+//   2. Latin accented characters that strongly suggest a non-EN language
+//      (more than 2 of them in a card)
+//   3. Non-EN stopwords with no English signal
+const NON_LATIN = /[Ѐ-ӿͰ-Ͽ؀-ۿ一-鿿぀-ヿ가-힯]/;
+const ACCENTED = /[àáâãäåèéêëìíîïòóôõöùúûüñçßẞœæğşıİťłżźńĳ]/gi;
+const NON_EN = /\b(che|della|degli|gli|nella|sulla|però|sono|questo|questa|questi|queste|niente|wszystko|już|jeszcze|kiedy|sind|nicht|alles|nichts|que|esta|estos|estas|todo|nada|siempre|une|deux|trois|quelque|quoi|comme|dans|avec|pour|sur|onko|kun|jossa|ihminen|menino|menina|gente|coisa|fazer|tudo|nada|nunca|sempre|porque|kein|keine|aber|noch|schon|sehr|nur|viel|gut|gjør|skal|fortelle|hvor|hvordan|hvorfor|når|hvem|hva|tylko|jeszcze|tak|nie|jest|być|kiedy|jak|dlaczego|gdzie|kto|co|maar|niet|wel|wat|wie|hoe|waarom|wanneer|waar|och|inte|var|hur|när|varför|vem|vad|és|nem|igen|hogy|mikor|hol|miért|hogyan|aki|ami|amely|olyan|csak|sehol|sosem)\b/i;
+const EN_HINT = /\b(the|and|of|to|in|that|is|was|with|for|on|you|are|this|have|but|not|or|by|from|as|at|be|been|has|had|will|would|do|did|so|if|out|up|all|any|just|like|what|who|how|why|when|where)\b/i;
+/** True when a card's text should be dropped as (probably) not English. Pure; exported for the deck tests. */
+export function looksNonEnglish(text) {
+    const t = String(text || '');
+    if (!t.trim()) return true;
+    if (NON_LATIN.test(t)) return true;                           // any Cyrillic/CJK/etc → reject
+    const accents = (t.match(ACCENTED) || []).length;
+    if (accents > 2) return true;                                 // lots of accents → likely non-EN
+    if (NON_EN.test(t) && !EN_HINT.test(t)) return true;          // non-EN word with no EN signal
+    return false;
+}
+
 class CAHGame extends EventEmitter {
     constructor({ id, guildId, channelId, hostUserId, settings }) {
         super();
@@ -188,6 +325,56 @@ class CAHGame extends EventEmitter {
         this.currentBlack = null;
         this.submissions = new Map();    // userId -> [cardId, ...]
         this.timeoutHandle = null;
+        this._reactions = new Map();     // `${userId}:${submissionId}` -> emoji, this round only
+        // The Discord message the adapter edits (lobby, rounds, judging) and the bot that posted it. Saved in
+        // state_json so a restarted bot process keeps editing the same message as the same bot (H-852).
+        this._mainMessageId = null;
+        this._discordBot = null;         // { botId, isDefaultBot } | null (null: whichever bot serves the server)
+    }
+
+    /** Link the Discord message the adapter edits (or null), and save it with the game (H-852). */
+    setMainMessage(messageId) {
+        this._mainMessageId = messageId ? String(messageId) : null;
+        this._persist().catch(err => logger.error(`[cah ${this.id}] setMainMessage persist failed: ${err.message}`));
+    }
+
+    /** Which bot posts this game's Discord messages; saved with the game by the next persist (H-852). */
+    setDiscordBot({ botId = null, isDefaultBot = false } = {}) {
+        this._discordBot = { botId: botId ? String(botId) : null, isDefaultBot: !!isDefaultBot };
+    }
+
+    /** The host's deck pick (`/cah decks select`), saved with the game so a restart keeps it (H-853). */
+    async setDecks(deckIds, { exec = (sql, p) => pool.execute(sql, p) } = {}) {
+        this.settings.deckIds = deckIds.slice();
+        await this._persist();
+        try {
+            await exec(`DELETE FROM cah_game_decks WHERE game_id = ?`, [this.id]);
+            for (const deckId of this.settings.deckIds) {
+                await exec(`INSERT IGNORE INTO cah_game_decks (game_id, deck_id) VALUES (?, ?)`, [this.id, deckId]);
+            }
+        } catch (err) {
+            logger.warn(`[cah ${this.id}] deck list rows not updated: ${err.message}`);
+        }
+    }
+
+    /** settings_json as stored: the password never, only a '***' marker that the game has one. Pure. */
+    _settingsSnapshot() {
+        return { ...this.settings, joinPassword: this.passwordHash ? '***' : null };
+    }
+
+    /** state_json as stored: card piles, players, submissions, czar rotation and the Discord message link. Pure. */
+    _stateSnapshot() {
+        return {
+            whiteDraw: this.whiteDraw, whiteDiscard: this.whiteDiscard,
+            blackDraw: this.blackDraw, blackDiscard: this.blackDiscard,
+            submissions: Array.from(this.submissions.entries()),
+            players: Array.from(this.players.values()),
+            czarRotationIndex: this.czarRotationIndex,
+            lastRoundWinnerId: this.lastRoundWinnerId,
+            discord: this._mainMessageId || this._discordBot
+                ? { messageId: this._mainMessageId, ...(this._discordBot || {}) }
+                : null
+        };
     }
 
     async loadDecks() {
@@ -206,25 +393,6 @@ class CAHGame extends EventEmitter {
         // returns everything (no harm done). For huge decks like the Mega Pack
         // (600k+) we save ~99% of the memory + persistence cost.
         const { white, black } = await loadDeckCards(this.settings.deckIds, { whiteNeeded, blackNeeded });
-        // Belt-and-suspenders text-level language filter — beefed up after
-        // foreign cards kept slipping through. Three layers of rejection:
-        //   1. Non-Latin characters (Cyrillic, Greek, Arabic, CJK, etc.)
-        //   2. Latin accented characters that strongly suggest a non-EN language
-        //      (more than 2 of them in a card)
-        //   3. Non-EN stopwords with no English signal
-        const NON_LATIN = /[Ѐ-ӿͰ-Ͽ؀-ۿ一-鿿぀-ヿ가-힯]/;
-        const ACCENTED = /[àáâãäåèéêëìíîïòóôõöùúûüñçßẞœæğşıİťłżźńĳ]/gi;
-        const NON_EN = /\b(che|della|degli|gli|nella|sulla|però|sono|questo|questa|questi|queste|niente|wszystko|już|jeszcze|kiedy|sind|nicht|alles|nichts|que|esta|estos|estas|todo|nada|siempre|une|deux|trois|quelque|quoi|comme|dans|avec|pour|sur|onko|kun|jossa|ihminen|menino|menina|gente|coisa|fazer|tudo|nada|nunca|sempre|porque|kein|keine|aber|noch|schon|sehr|nur|viel|gut|gjør|skal|fortelle|hvor|hvordan|hvorfor|når|hvem|hva|tylko|jeszcze|tak|nie|jest|być|kiedy|jak|dlaczego|gdzie|kto|co|maar|niet|wel|wat|wie|hoe|waarom|wanneer|waar|och|inte|var|hur|när|varför|vem|vad|és|nem|igen|hogy|mikor|hol|miért|hogyan|aki|ami|amely|olyan|csak|sehol|sosem)\b/i;
-        const EN_HINT = /\b(the|and|of|to|in|that|is|was|with|for|on|you|are|this|have|but|not|or|by|from|as|at|be|been|has|had|will|would|do|did|so|if|out|up|all|any|just|like|what|who|how|why|when|where)\b/i;
-        function looksNonEnglish(text) {
-            const t = String(text || '');
-            if (!t.trim()) return true;
-            if (NON_LATIN.test(t)) return true;                           // any Cyrillic/CJK/etc → reject
-            const accents = (t.match(ACCENTED) || []).length;
-            if (accents > 2) return true;                                 // lots of accents → likely non-EN
-            if (NON_EN.test(t) && !EN_HINT.test(t)) return true;          // non-EN word with no EN signal
-            return false;
-        }
         const whiteFiltered = white.filter(c => !looksNonEnglish(c.text));
         const blackFiltered = black.filter(c => !looksNonEnglish(c.text));
         // Deduplicate by normalized text — when multiple decks are selected the
@@ -329,7 +497,7 @@ class CAHGame extends EventEmitter {
         // Solo-with-randos is a valid play pattern; rando-only is not.
         if (humanCount < 1) return { ok: false, reason: 'need_host' };
         if (total < 3) return { ok: false, reason: 'need_3_players', current: humanCount, randos, neededMore: 3 - total };
-        try { await this.loadDecks(); }
+        try { await this._dropNsfwDecksIfSafe(); await this.loadDecks(); }
         catch (err) { return { ok: false, reason: 'load_failed', message: err.message }; }
         // Add Rando Cardrissian(s) — AI players that auto-play random cards.
         for (let i = 1; i <= Math.min(3, this.settings.randoCount || 0); i++) {
@@ -348,6 +516,21 @@ class CAHGame extends EventEmitter {
         this._setState(STATES.DEALING);
         this._emit('gameStarted', { players: this._playerSummaries() });
         return this._startRound();
+    }
+
+    /**
+     * H-854: a deck can be marked NSFW after a lobby picked it (the CertiFried Base Set was). A game without its NSFW
+     * option never deals one: such decks are dropped from the game, and if none is left it gets the safe default.
+     */
+    async _dropNsfwDecksIfSafe({ findNsfw = findNsfwDecks, fallback = () => defaultDeckIds({ nsfwOk: false }) } = {}) {
+        if (this.settings.nsfw || !this.settings.deckIds.length) return false;
+        const nsfw = await findNsfw(this.settings.deckIds);
+        if (!nsfw.length) return false;
+        let next = withoutNsfwDecks(this.settings.deckIds, nsfw.map(d => d.id));
+        if (!next.length) next = await fallback();
+        logger.info(`[cah ${this.id}] NSFW off: dropped NSFW deck(s) ${nsfw.map(d => d.id).join(',')} from the game; decks now ${next.join(',') || 'none'}`);
+        await this.setDecks(next);
+        return true;
     }
 
     _dealInitialHands() {
@@ -639,6 +822,64 @@ class CAHGame extends EventEmitter {
         }
     }
 
+    /**
+     * Ace rule: a player swaps their whole hand for a fresh one, once per round, for 1 point (the website's
+     * "New hand (costs 1 point)" button). Only while cards are being played, never by the czar or after submitting,
+     * and never into negative points.
+     */
+    burnHand(userId) {
+        if (!this.settings.aceRuleEnabled) return { ok: false, reason: 'burn_disabled' };
+        if (this.state !== STATES.SUBMITTING) return { ok: false, reason: 'not_submitting' };
+        const p = this.players.get(userId);
+        if (!p) return { ok: false, reason: 'not_in_game' };
+        if (userId === this.czarUserId) return { ok: false, reason: 'czar_cannot_submit' };
+        if (this.submissions.has(userId)) return { ok: false, reason: 'already_submitted' };
+        if (p._burnedThisRound) return { ok: false, reason: 'already_burned' };
+        if ((p.points || 0) < 1) return { ok: false, reason: 'not_enough_points' };
+        const size = p.hand.length || this.settings.handSize;
+        const old = p.hand;
+        p.hand = [];
+        for (let i = 0; i < size; i++) {
+            const id = this._drawWhite();
+            if (id == null) break;
+            p.hand.push(id);
+        }
+        this.whiteDiscard.push(...old);
+        p.points -= 1;
+        p._burnedThisRound = true;
+        this._emit('playerBurned', { userId, points: p.points, players: this._playerSummaries() });
+        this._emit('handDealt', { userId, hand: this._handPayload(p) });
+        this._persist().catch(err => logger.error(`[cah ${this.id}] burnHand persist failed: ${err.message}`));
+        return { ok: true };
+    }
+
+    /**
+     * Emoji reactions on the answers while the czar judges (website). One reaction per person per answer: the same
+     * emoji again takes it back, another emoji replaces it. Emits the per-answer tallies.
+     */
+    addReaction(userId, submissionId, emoji) {
+        if (this.state !== STATES.JUDGING || !Array.isArray(this._judgingOrder)) return { ok: false, reason: 'not_judging' };
+        if (!REACTION_EMOJI.includes(emoji)) return { ok: false, reason: 'bad_reaction' };
+        if (!this._judgingOrder.some(s => s.submissionId === submissionId)) return { ok: false, reason: 'bad_submission' };
+        if (!(this._reactions instanceof Map)) this._reactions = new Map();
+        const key = `${userId}:${submissionId}`;
+        if (this._reactions.get(key) === emoji) this._reactions.delete(key);
+        else this._reactions.set(key, emoji);
+        this._emit('reactionUpdated', { tallies: this.reactionTallies() });
+        return { ok: true };
+    }
+
+    /** { submissionId: { emoji: count } } for the current round. */
+    reactionTallies() {
+        const out = {};
+        for (const [key, emoji] of this._reactions || []) {
+            const sid = key.slice(key.lastIndexOf(':') + 1);
+            out[sid] ??= {};
+            out[sid][emoji] = (out[sid][emoji] || 0) + 1;
+        }
+        return out;
+    }
+
     endGame(reason, winnerUserIds = null) {
         this._clearTimeout();
         // Cancelling an unstarted lobby is conceptually different from a
@@ -708,18 +949,17 @@ class CAHGame extends EventEmitter {
 
     async _persist() {
         try {
+            // settings_json too: the host's deck pick changes it after the game was made (H-853), and the host can
+            // change when the old one leaves.
             await pool.execute(
-                `UPDATE cah_games SET state=?, current_round=?, current_black_card_id=?, current_czar_user_id=?, state_json=? WHERE id=?`,
+                `UPDATE cah_games SET state=?, current_round=?, current_black_card_id=?, current_czar_user_id=?, host_user_id=?, settings_json=?, state_json=? WHERE id=?`,
                 [
                     this.state, this.round,
                     this.currentBlack?.id || null,
                     this.czarUserId,
-                    JSON.stringify({
-                        whiteDraw: this.whiteDraw, whiteDiscard: this.whiteDiscard,
-                        blackDraw: this.blackDraw, blackDiscard: this.blackDiscard,
-                        submissions: Array.from(this.submissions.entries()),
-                        players: Array.from(this.players.values())
-                    }),
+                    this.hostUserId,
+                    JSON.stringify(this._settingsSnapshot()),
+                    JSON.stringify(this._stateSnapshot()),
                     this.id
                 ]
             );
@@ -801,26 +1041,29 @@ function checkWinCondition(game) {
 
 // ─── Public manager API ────────────────────────────────────────────────────────
 
-export async function createGame({ guildId, channelId, hostUserId, settings = {} }) {
+export async function createGame({ guildId, channelId, hostUserId, settings = {}, sharedDeckIds = [] }) {
     if (channelId && channelGameIndex.has(channelId)) {
         return { ok: false, reason: 'channel_has_game' };
     }
+    settings = sanitizeSettings(settings);
+    // Someone else's private deck: only with its share code (the website's "add by code"), never by guessing its id.
+    const blocked = await findBlockedDecks(settings.deckIds, hostUserId, sharedDeckIds);
+    if (blocked.length > 0) return { ok: false, reason: 'deck_not_allowed', deckNames: blocked.map(r => r.name) };
     // Enforce per-guild policy
     if (guildId) {
         const cfg = await getGuildConfig(guildId);
         if (settings.nsfw && !cfg.nsfw_allowed) return { ok: false, reason: 'nsfw_not_allowed_in_guild' };
         if (settings.blankCardCount > 0 && !cfg.blank_cards_allowed) return { ok: false, reason: 'blanks_not_allowed_in_guild' };
-        if (settings.blankCardCount > cfg.max_blank_cards) return { ok: false, reason: 'too_many_blanks' };
+        if (settings.blankCardCount > cfg.max_blank_cards) return { ok: false, reason: 'too_many_blanks', maxBlankCards: cfg.max_blank_cards };
     }
+    // No deck picked: the built-in default (H-843). NSFW is on here only if the host asked and the server allows it
+    // (checked just above), so a server without NSFW gets the safe Family Pack.
+    if (settings.deckIds.length === 0) settings.deckIds = await defaultDeckIds({ nsfwOk: settings.nsfw === true });
     // NSFW deck gate: even if guild allows it, host must opt in via settings.nsfw.
     // Without the opt-in we reject any selected deck flagged nsfw=1, so a careless
     // host doesn't accidentally drop adult cards in a "kid-friendly" lobby.
     if (!settings.nsfw && settings.deckIds && settings.deckIds.length > 0) {
-        const placeholders = settings.deckIds.map(() => '?').join(',');
-        const [nsfwRows] = await pool.execute(
-            `SELECT id, name FROM cah_decks WHERE id IN (${placeholders}) AND nsfw = 1`,
-            settings.deckIds
-        );
+        const nsfwRows = await findNsfwDecks(settings.deckIds);
         if (nsfwRows.length > 0) {
             return { ok: false, reason: 'nsfw_deck_requires_opt_in', nsfwDeckNames: nsfwRows.map(r => r.name) };
         }
@@ -850,7 +1093,7 @@ export async function createGame({ guildId, channelId, hostUserId, settings = {}
                 game.settings.visibility,
                 // Don't write the plaintext password into settings_json — only the hash on the row.
                 // The '***' sentinel signals "had a password" so rehydrate can re-populate from password_hash.
-                JSON.stringify({ ...game.settings, joinPassword: game.passwordHash ? '***' : null }),
+                JSON.stringify(game._settingsSnapshot()),
                 game.passwordHash
             ]
         );
@@ -883,6 +1126,12 @@ export function getGame(gameId) {
 export function getGameByChannel(channelId) {
     const id = channelGameIndex.get(channelId);
     return id ? activeGames.get(id) : null;
+}
+
+/** The id of the live game in a channel per the DB (active_channel_id, migration 111), or null. */
+export async function activeGameIdForChannel(channelId) {
+    const [rows] = await pool.execute(`SELECT id FROM cah_games WHERE active_channel_id = ? LIMIT 1`, [String(channelId)]);
+    return rows[0]?.id || null;
 }
 
 export function listActiveGames({ guildId } = {}) {
@@ -974,18 +1223,29 @@ async function _hydrateGameRow(row) {
     }
 }
 
-async function _doHydrateRow(row) {
-    const settings = typeof row.settings_json === 'string' ? JSON.parse(row.settings_json) : row.settings_json;
-    const state = row.state_json ? (typeof row.state_json === 'string' ? JSON.parse(row.state_json) : row.state_json) : null;
+const parseJsonCol = (v) => (v == null ? null : (typeof v === 'string' ? JSON.parse(v) : v));
+
+/**
+ * Pure. A CAHGame from its cah_games row: its settings (with the host's deck pick, H-853) and password hash. Card piles
+ * and players come after the decks are loaded (applySavedState).
+ */
+export function gameFromRow(row) {
     const game = new CAHGame({
         id: row.id, guildId: row.guild_id, channelId: row.channel_id,
-        hostUserId: row.host_user_id, settings
+        hostUserId: row.host_user_id, settings: parseJsonCol(row.settings_json) || {}
     });
     // settings_json holds '***' as a sentinel — the real hash lives in the
     // password_hash column. Restore it here so password joins still validate
     // after a PM2 restart.
     if (row.password_hash) game.passwordHash = row.password_hash;
-    await game.loadDecks();
+    return game;
+}
+
+/**
+ * Pure. Put a game's saved state (state_json and the row's round columns) back: the card piles dealt from (so a game
+ * in progress keeps the same cards), players, submissions, czar rotation, and the Discord message link (H-852).
+ */
+export function applySavedState(game, row, state = parseJsonCol(row.state_json)) {
     if (state) {
         game.whiteDraw    = state.whiteDraw || [];
         game.whiteDiscard = state.whiteDiscard || [];
@@ -993,7 +1253,25 @@ async function _doHydrateRow(row) {
         game.blackDiscard = state.blackDiscard || [];
         if (state.players) for (const p of state.players) game.players.set(p.userId, p);
         if (state.submissions) for (const [uid, picks] of state.submissions) game.submissions.set(uid, picks);
+        if (Number.isInteger(state.czarRotationIndex)) game.czarRotationIndex = state.czarRotationIndex;
+        if (state.lastRoundWinnerId) game.lastRoundWinnerId = state.lastRoundWinnerId;
+        const d = state.discord;
+        if (d && typeof d === 'object') {
+            game._mainMessageId = d.messageId ? String(d.messageId) : null;
+            if (d.botId || d.isDefaultBot) game._discordBot = { botId: d.botId ? String(d.botId) : null, isDefaultBot: !!d.isDefaultBot };
+        }
     }
+    game.state = row.state;
+    game.round = row.current_round;
+    game.czarUserId = row.current_czar_user_id;
+    return game;
+}
+
+async function _doHydrateRow(row) {
+    const state = parseJsonCol(row.state_json);
+    const game = gameFromRow(row);
+    await game.loadDecks();
+    applySavedState(game, row, state);
     // loadDecks() samples a random subset of cards per call. So the sample on
     // rehydrate is NOT the same one used when the game was created — any card
     // that ended up in someone's hand, in the draw/discard pile, in an existing
@@ -1004,12 +1282,12 @@ async function _doHydrateRow(row) {
     // Fix: explicitly fetch every card referenced by the saved state and merge
     // it into the maps before wiring state up.
     await _backfillCardsFromState(game, row, state);
-    game.state = row.state;
-    game.round = row.current_round;
-    game.czarUserId = row.current_czar_user_id;
     if (row.current_black_card_id) game.currentBlack = game.blackCards.get(row.current_black_card_id) || null;
     activeGames.set(game.id, game);
     if (game.channelId) channelGameIndex.set(game.channelId, game.id);
+    // Before any timer or judging restarts: the bot process re-attaches the Discord adapter to the saved message
+    // (core/cah-actions.js installDiscordReattach, H-852), so the next update edits that message.
+    managerEvents.emit('gameRehydrated', game);
     if (game.state === STATES.SUBMITTING) game._armTimeout();
     else if (game.state === STATES.JUDGING && game.submissions.size > 0) game._beginJudging();
     managerEvents.emit('gameCreated', game);
@@ -1206,4 +1484,4 @@ export async function updateGuildConfig(guildId, patch) {
     return { ok: true };
 }
 
-export { STATES, DEFAULT_SETTINGS, BLANK_CARD_PREFIX };
+export { STATES, DEFAULT_SETTINGS, BLANK_CARD_PREFIX, CAHGame };

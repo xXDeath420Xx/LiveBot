@@ -666,6 +666,9 @@ function start(botClient) {
             // app holds; rate limited per IP (dashboard/routes/stream-bot-link.js). Approve itself is NOT exempt.
             '/stream/bot/api/link/request',
             '/stream/bot/api/link/poll',
+            // CertiFried Studio app's Twitch "Connect Account" (no session, no cookie): the app posts a Twitch sign-in code or
+            // refresh token and the server adds CertiFried's Twitch secret; rate limited by the /auth limiter (routes/auth-studio-app.js).
+            '/auth/studio-app/v1/twitch/token',
             // Song requests' OBS browser source (no session): the per-profile music key in the path is the credential,
             // reports only move the player it is already playing; audio links are signed and short-lived
             // (dashboard/routes/stream-bot-music.js, core/stream-bot/music/audio.js).
@@ -14387,6 +14390,13 @@ function start(botClient) {
         app.use('/', streamBotGrantRouter);
     }).catch(err => {
         logger.error('Failed to load stream bot grant routes:', err);
+    });
+    // CertiFried Studio app (the OBS fork): the sign-in server behind its Twitch "Connect Account" button
+    // (routes/auth-studio-app.js). No session, no cookie, nothing stored.
+    import('./routes/auth-studio-app.js').then(({ default: studioAppAuthRouter }) => {
+        app.use('/', studioAppAuthRouter);
+    }).catch(err => {
+        logger.error('Failed to load Studio app auth routes:', err);
     });
     import('./routes/stream-bot.js').then(({ default: streamBotRouter }) => {
         app.use('/', streamBotRouter);

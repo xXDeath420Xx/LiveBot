@@ -3,6 +3,7 @@ import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
 import { displayNameFor } from '../utils/display-name.js';
 import { themeColor } from './guild-theme.js';
+import { evaluateCountExpression } from './counting-math.js';
 
 export async function handleSetup(interaction) {
     const channel = interaction.options.getChannel('channel');
@@ -63,6 +64,7 @@ export function describeMode(cfg) {
         '• No counting twice in a row',
     ];
     if (cfg.fail_mode === 'delete' && cfg.delete_chatter) lines.push('• Non-numeric chatter is deleted');
+    if (cfg.allow_math) lines.push('• Math counts: **1+1**, **2*2** and **(1+2)*3** work out to 2, 4 and 9');
     if (cfg.react_on_valid) lines.push('• Reacts ✅ on a valid count');
     if (cfg.announce_milestones) lines.push('• Announces milestones');
     return lines.join('\n');
@@ -77,7 +79,7 @@ export async function getChannelConfig(guildId, channelId) {
 
 /** Change the ruleset. `fields` keys are validated against a fixed allow-list. */
 export async function setMode(guildId, channelId, fields) {
-    const ALLOWED = new Set(['fail_mode', 'react_on_valid', 'announce_milestones', 'delete_chatter']);
+    const ALLOWED = new Set(['fail_mode', 'react_on_valid', 'announce_milestones', 'delete_chatter', 'allow_math']);
     const keys = Object.keys(fields).filter(k => ALLOWED.has(k));
     if (!keys.length) return false;
     const sql = keys.map(k => `${k} = ?`).join(', ');
@@ -295,8 +297,12 @@ export async function handleMessage(message) {
     const deleteMode = channel.fail_mode === 'delete';
     const content = message.content.trim();
     const numberMatch = content.match(/^(\d+)$/);
+    // A plain number is always a count. With math on, a whole message that is an expression ("2*2")
+    // counts as what it equals. Anything that is not exactly a whole number >= 0 is chatter, so a date
+    // such as 12-25 or "1/2" is never mistaken for a wrong count.
+    const mathNumber = !numberMatch && channel.allow_math ? evaluateCountExpression(content) : null;
 
-    if (!numberMatch) {
+    if (!numberMatch && mathNumber === null) {
         // Chatter. Legacy mode ignores it; delete mode may sweep it if configured.
         if (deleteMode && channel.delete_chatter) {
             await message.delete().catch(() => {});
@@ -305,7 +311,7 @@ export async function handleMessage(message) {
         return false;
     }
 
-    const number = parseInt(numberMatch[1], 10);
+    const number = numberMatch ? parseInt(numberMatch[1], 10) : mathNumber;
     const expectedNumber = Number(channel.current_count) + 1;
     const sameUser = channel.last_user_id === message.author.id;
     const wrong = number !== expectedNumber;

@@ -539,7 +539,7 @@ export function createStore({ db, prefix = 'stream_bot_', encryption = null } = 
                     [profileId, owner, key, String(value)]);
                 return { ok: true };
             },
-            async incr(profileId, owner, key, by = 1, maxKeys = 1000) {
+            async incr(profileId, owner, key, by = 1, maxKeys = 1000, { min } = {}) {
                 const conn = await db.getConnection();
                 try {
                     await conn.beginTransaction();
@@ -548,11 +548,13 @@ export function createStore({ db, prefix = 'stream_bot_', encryption = null } = 
                         const [[cnt]] = await conn.query(`SELECT COUNT(*) AS n FROM ${T('variables')} WHERE profile_id = ? AND owner = ?`, [profileId, owner]);
                         if (Number(cnt.n) >= maxKeys) { await conn.rollback(); return { full: true }; }
                     }
-                    const value = clamp(storedNumber(cur?.value_text) + Number(by));
+                    const previous = storedNumber(cur?.value_text);
+                    let value = clamp(previous + Number(by));
+                    if (Number.isFinite(min) && value < min) value = clamp(min);
                     await conn.query(`INSERT INTO ${T('variables')} (profile_id, owner, key_name, value_text) VALUES (?, ?, ?, ?) ON DUPLICATE KEY UPDATE value_text = VALUES(value_text), updated_at = CURRENT_TIMESTAMP`,
                         [profileId, owner, key, String(value)]);
                     await conn.commit();
-                    return { value };
+                    return { value, previous };
                 } catch (err) {
                     try { await conn.rollback(); } catch { /* already gone */ }
                     throw err;

@@ -187,6 +187,24 @@ test('variables: set, increment, per-viewer {db:} and per-channel {sdb:} through
     await store.deleteAutomation(profile.id, a.id);
 });
 
+test('a counter with "never go below 0" stops at 0 (cart hits !hit-)', async () => {
+    const { engine, io } = makeEngine();
+    const a = await automation({ name: 'Take back', trigger_type: 'chat', trigger_config: { match: { mode: 'command', text: '!hitback' } }, actions: [
+        { type: 'variable.increment', scope: 'channel', key: 'floor_hits', by: -1, min: 0, saveAs: 'total' },
+        { type: 'chat.send', platform: 'event', text: 'Hits: {args.total}' },
+    ] });
+    await store.variableStore.set(profile.id, 'server', 'floor_hits', '1');
+    await engine.handleEvent(profile, chat('!hitback', [], 'v1'));
+    await engine.handleEvent(profile, chat('!hitback', [], 'v1'));
+    await engine.handleEvent(profile, chat('!hitback', [], 'v1'));
+    assert.equal(await store.variableStore.get(profile.id, 'server', 'floor_hits'), '0');
+    assert.equal(io.said.at(-1).text, 'Hits: 0');
+    const dry = await engine.runAutomation(profile, a, chat('!hitback', [], 'v1'), { skipTrigger: true, dryRun: true });
+    assert.ok(dry);
+    assert.equal(await store.variableStore.get(profile.id, 'server', 'floor_hits'), '0', 'a test run stores nothing');
+    await store.deleteAutomation(profile.id, a.id);
+});
+
 test('counter names built from earlier steps: one count per value, per channel and per viewer, saved for later steps', async () => {
     // Save-time rules: {args.name} is the only token a name may hold; "save as" is an argument name.
     const ok = validateActions([{ type: 'variable.increment', scope: 'channel', key: 'Digimon_{args.Digimon}', by: 1, saveAs: 'Total' }]);

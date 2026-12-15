@@ -32,7 +32,7 @@ export default {
             text: [
                 'Under **When someone posts the wrong number**, **Reset to 0** is the classic game: the bot reacts with a cross, posts what went wrong, and the count starts again from 1. A second number in a row from the same member counts as wrong as well.',
                 '**Delete it** removes the wrong number and keeps the count, so anyone can post the right one next. The bot needs Manage Messages in the channel for this. Then **Delete messages that are not numbers** keeps the channel to numbers only.',
-                '**Announce milestones** posts at 25, 50, 100, 200, 500, 1,000 and so on. **Set count** moves the count to a number you choose without touching the stats or the record. Changes on this page save as soon as you make them.',
+                '**Count sums** lets members post a sum instead of a number: `1+1` counts as 2, `2*2` as 4, and `(1+2)*3` as 9, with brackets, `+ - * /` and `^` worked out in the usual order. Only a whole number of 0 or more counts, and a message that is not a sum (or works out to a fraction or a negative) is treated as ordinary chat. It is off until you turn it on, and `/arcade counting mode math-expressions:True` does the same. **Announce milestones** posts at 25, 50, 100, 200, 500, 1,000 and so on. **Set count** moves the count to a number you choose without touching the stats or the record. Changes on this page save as soon as you make them.',
             ],
         },
         {
@@ -49,6 +49,7 @@ export default {
             text: [
                 '`/arcade trivia start` asks 5 questions (up to 10 with `questions:`), answered with buttons. `/arcade hangman start` picks a word to guess with `/arcade hangman guess guess:e`: 6 lives, and a wrong guess at the whole word costs 2. Each game belongs to the member who started it; others start their own.',
                 'On **Trivia and hangman**, **Add question** and **Add word** add your own. Your questions are asked alongside the built-in ones.',
+                'To give a little help, turn on **Trivia: show the answer as blanks** on the **LFG & Music Quiz** page. Each question then has a hint line with the right answer as underscores, one per letter, with spaces and punctuation left in place. It is off by default.',
             ],
             command: '/arcade trivia start category:geography',
         },

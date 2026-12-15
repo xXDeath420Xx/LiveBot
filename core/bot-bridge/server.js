@@ -10,7 +10,8 @@
  *   GET  /v1/guild?bot=ID&guild=ID[&members=1]   one guild; members=1 adds every cached member + online presences
  *   POST /v1/rpc {method, args}         whitelisted actions (RPC below): add/remove/re-login a bot, guild mapping,
  *                                       command deploy, named manager methods (Fourthwall, global bans, polls,
- *                                       giveaways, reaction-role panels), and a permission-drift re-check
+ *                                       giveaways, reaction-role panels), a permission-drift re-check, and CAH clicks
+ *                                       from a worker for a game this process holds (cah.action)
  *
  * Deltas: while at least one consumer has its heartbeat key in Redis (cf:bridge:consumer:*), gateway events that
  * change what a consumer caches (channels, threads, roles, emojis, members, the guild itself, joins and leaves) are
@@ -93,6 +94,12 @@ export function rpcHandlers(botManager) {
             const m = c?.[manager] || (manager === 'pollsManager' ? global.pollsManager : null);
             if (!m || typeof m[method] !== 'function') return { ok: false, error: `${manager} not on this bot` };
             return { ok: true, result: toWire(await m[method](...args)) };
+        },
+        // Cards Against Humanity: a click on a game's Discord buttons that reached a custom-bot worker, run here where the
+        // game is held (website-made games live in the bot process). core/cah-actions.js; plain JSON in and out.
+        'cah.action': async ({ action, params } = {}) => {
+            const { runCahAction, ownsCahGames } = await import('../cah-actions.js');
+            return { ok: true, result: await runCahAction(action, params || {}, { rehydrate: ownsCahGames() }) };
         },
         // Re-run the permission-drift check for one server with notify: false (core/perm-drift-recheck.js): it stores
         // the new state for the overview banner and never posts or DMs. Runs only where the server's bot has its session.

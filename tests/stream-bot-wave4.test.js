@@ -352,3 +352,39 @@ test('migration 484 and the page script wiring', async () => {
     const ejs = fs.readFileSync(new URL('../dashboard/views/stream-bot/overlay.ejs', import.meta.url), 'utf8');
     assert.match(ejs, /stream-bot-overlay-fx\.js/);
 });
+
+test('overlay effects: "Take it off the screen" removes a countdown that already reached zero and shows its text at zero', async () => {
+    // Owner report 2026-12-14: "Back in five" ends on "Back any second!", and "Let's Get Into The Game" (clear, name break) left it
+    // on screen: at zero the server forgets the countdown, so clear found nothing and skipped. The page still shows the end text
+    // (and after a restart or deploy the server has forgotten it too), so clear always tells the overlays to remove that name.
+    let t = 0;
+    const timers = [];
+    const sent = [];
+    const hub = { async dispatch(d) { sent.push(d); return { id: `d_${sent.length}`, status: 'sent' }; } };
+    const fx = createFx({ hub, helix: null, raise: () => {}, rng: () => 0.5, now: () => t,
+        setTimer: (fn, ms) => { const h = { fn, at: t + ms }; timers.push(h); return h; }, clearTimer: (h) => { const i = timers.indexOf(h); if (i >= 0) timers.splice(i, 1); } });
+    const defs = Object.fromEntries(fx.actions().map((d) => [d.type, d]));
+    const ctx = stepCtx({ render: async (x) => String(x ?? '') });
+    await defs['overlay.countdown'].execute({ mode: 'start', name: 'break', seconds: '300', label: 'Back in', endText: 'Back any second!', position: 'top', size: 'medium' }, ctx);
+    t = timers[0].at; timers.shift().fn();   // reached zero: the page now shows "Back any second!"
+    const before = sent.length;
+    const r = await defs['overlay.countdown'].execute({ mode: 'clear', name: 'break', overlay: '7' }, ctx);
+    assert.equal(r.status, 'ok');
+    assert.equal(sent.length, before + 1);
+    assert.equal(sent.at(-1).actionType, 'overlay.countdown');
+    assert.equal(sent.at(-1).params.name, 'break');
+    assert.equal(sent.at(-1).params.state, 'cleared');
+    assert.equal(sent.at(-1).params.overlay, undefined, 'sent to every overlay: the start may have had no overlay chosen');
+    // a clear of a name the server never started (a restart forgot it) is sent too, and says so
+    const r2 = await defs['overlay.countdown'].execute({ mode: 'clear', name: 'other' }, ctx);
+    assert.equal(r2.status, 'ok');
+    assert.match(r2.detail, /was not running/);
+    assert.equal(sent.at(-1).params.name, 'other');
+    assert.equal(sent.at(-1).params.state, 'cleared');
+    // a dry run sends nothing
+    const n = sent.length;
+    assert.equal((await defs['overlay.countdown'].execute({ mode: 'clear', name: 'break' }, { ...ctx, dryRun: true })).status, 'dry');
+    assert.equal(sent.length, n);
+    // add, pause and resume still skip a countdown that is not running (there is nothing to change)
+    assert.equal((await defs['overlay.countdown'].execute({ mode: 'pause', name: 'break' }, ctx)).status, 'skipped');
+});

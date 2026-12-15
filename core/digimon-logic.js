@@ -511,3 +511,27 @@ export function nameMatches(guess, name) {
     if (!g) return false;
     return g === normaliseName(name) || g === normaliseName(String(name).replace(/\(.*?\)/g, ''));
 }
+
+/**
+ * One of a member's Digimon from what was typed in a "which Digimon" option. Autocomplete sends the number
+ * ("152"), but typed by hand or in a chat command (`!digimon partner Jazamon`) it can be "#152", the whole
+ * autocomplete label ("#152 Jazamon · Child · Lv 6"), a nickname or the species name in any case or spacing,
+ * or the name with a stray plural s ("jazamons"). `rows` are { id, nickname, name } in the caller's order and
+ * the first match wins, so the team order prefers the leader. Null when nothing matches.
+ */
+export function findOwnDigimon(rows, raw) {
+    const text = String(raw ?? '').trim();
+    if (!text) return null;
+    const num = text.match(/^#?\s*(\d+)\b/);
+    if (num) {
+        const hit = rows.find(r => Number(r.id) === Number(num[1]));
+        if (hit || /^#?\s*\d+$/.test(text)) return hit ?? null;
+    }
+    const name = text.replace(/^#?\s*\d+\s+/, '').replace(/\s*·.*$/, '');
+    const guesses = /s$/i.test(name) ? [name, name.slice(0, -1)] : [name];
+    for (const guess of guesses) {
+        const hit = rows.find(r => r.nickname && nameMatches(guess, r.nickname)) ?? rows.find(r => r.name && nameMatches(guess, r.name));
+        if (hit) return hit;
+    }
+    return null;
+}
