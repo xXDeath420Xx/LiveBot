@@ -18,7 +18,8 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'mpl-'));
 process.env.LOG_DIR = tmp;
 process.env.MUSIC_RESOLVERS = 'server2=http://127.0.0.1:49998|http://127.0.0.1:49999;workstation=http://127.0.0.1:49997';
 const log = await import('../core/music-play-log.js');
-test.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+// Removed at exit, not in test.after: the logger's file transport can still write here after the last test.
+process.on('exit', () => fs.rmSync(tmp, { recursive: true, force: true }));
 
 function harness() {
     const player = { events: new EventEmitter() };

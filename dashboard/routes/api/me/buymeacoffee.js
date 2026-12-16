@@ -28,6 +28,7 @@ router.get('/', async (req, res) => {
         res.json({
             linked: status.linked,
             accountId: status.accountId,
+            keyRejectedAt: status.keyRejectedAt || null,
             targets: status.targets || [],
         });
     } catch (error) {

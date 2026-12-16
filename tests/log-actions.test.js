@@ -17,7 +17,8 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'lat-'));
 process.env.LOG_DIR ||= tmp;
 const la = await import('../core/log-actions.js');
 const { THEME_SLOTS } = await import('../core/guild-theme.js');
-test.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+// Removed at exit, not in test.after: the logger's file transport can still write here after the last test.
+process.on('exit', () => fs.rmSync(tmp, { recursive: true, force: true }));
 
 const ROOT = path.join(import.meta.dirname, '..');
 const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');

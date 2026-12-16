@@ -46,7 +46,6 @@ tests/defender/integration-hook.test.js
 tests/defender/managers.test.js
 tests/defender/twitch-kbd.test.js
 tests/docs-search.test.js
-tests/e2e/certifried-game.test.js
 tests/economy-defaults.test.js
 tests/economy-pages-accuracy.test.js
 tests/env-file.test.js

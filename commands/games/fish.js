@@ -197,22 +197,22 @@ export default {
       if (sub === 'view') return shopView(interaction);
       // No item named (`/fish shop rod`, `!fish shop rods`): show that part of the shop.
       if (['rod', 'bait', 'location', 'pet'].includes(sub) && !interaction.options.getString(sub)) return shopCategory(interaction, sub);
-      if (sub === 'rod') { const r = await buyRod(uid, interaction.options.getString('rod')); return interaction.reply({ content: r.ok ? `✅ Bought & equipped ${r.rod.emoji} **${r.rod.name}**! Balance: **${n(r.balance)}** ${COIN}` : `❌ ${r.reason}`, ephemeral: !r.ok }); }
-      if (sub === 'bait') { const r = await buyBait(uid, interaction.options.getString('bait')); return interaction.reply({ content: r.ok ? `✅ Bought ${r.bait.emoji} **${r.bait.name}** — ${r.uses} casts ready. Balance: **${n(r.balance)}** ${COIN}` : `❌ ${r.reason}`, ephemeral: !r.ok }); }
-      if (sub === 'location') { const r = await buyLocation(uid, interaction.options.getString('location')); return interaction.reply({ content: r.ok ? `🗺️ Unlocked & travelled to ${r.location.emoji} **${r.location.name}**! Balance: **${n(r.balance)}** ${COIN}` : `❌ ${r.reason}`, ephemeral: !r.ok }); }
-      if (sub === 'pet') { const r = await buyPet(uid, interaction.options.getString('pet')); return interaction.reply({ content: r.ok ? `🐾 Adopted & equipped ${r.pet.emoji} **${r.pet.name}**! Balance: **${n(r.balance)}** ${COIN}` : `❌ ${r.reason}`, ephemeral: !r.ok }); }
+      if (sub === 'rod') { const r = await buyRod(uid, interaction.options.getString('rod')); return interaction.reply({ content: r.ok ? `✅ Bought & equipped ${r.rod.emoji} **${r.rod.name}** for **${n(r.rod.price)}** ${COIN}. Balance: **${n(r.balance)}** ${COIN}` : `❌ ${r.reason}`, ephemeral: !r.ok }); }
+      if (sub === 'bait') { const r = await buyBait(uid, interaction.options.getString('bait')); return interaction.reply({ content: r.ok ? `✅ Bought ${r.bait.emoji} **${r.bait.name}** for **${n(r.bait.price)}** ${COIN} — ${r.uses} casts ready. Balance: **${n(r.balance)}** ${COIN}` : `❌ ${r.reason}`, ephemeral: !r.ok }); }
+      if (sub === 'location') { const r = await buyLocation(uid, interaction.options.getString('location')); return interaction.reply({ content: r.ok ? `🗺️ Unlocked & travelled to ${r.location.emoji} **${r.location.name}** for **${n(r.location.price)}** ${COIN}. Balance: **${n(r.balance)}** ${COIN}` : `❌ ${r.reason}`, ephemeral: !r.ok }); }
+      if (sub === 'pet') { const r = await buyPet(uid, interaction.options.getString('pet')); return interaction.reply({ content: r.ok ? `🐾 Adopted & equipped ${r.pet.emoji} **${r.pet.name}** for **${n(r.pet.price)}** ${COIN}. Balance: **${n(r.balance)}** ${COIN}` : `❌ ${r.reason}`, ephemeral: !r.ok }); }
       if (sub === 'autofisher') {
         const r = await buyAutofisher(uid);
-        return interaction.reply({ content: r.ok ? `🤖 Auto-fisher upgraded to **Lv ${r.tier.level}** — ${n(r.tier.perHour)} ${COIN}/hr (banks up to ${r.tier.capHours}h)${r.collected ? `\nCollected **${n(r.collected)}** ${COIN} pending.` : ''}\nBalance: **${n(r.balance)}** ${COIN}` : `❌ ${r.reason}`, ephemeral: !r.ok });
+        return interaction.reply({ content: r.ok ? `🤖 Auto-fisher upgraded to **Lv ${r.tier.level}** for **${n(r.tier.price)}** ${COIN} — ${n(r.tier.perHour)} ${COIN}/hr (banks up to ${r.tier.capHours}h)${r.collected ? `\nCollected **${n(r.collected)}** ${COIN} pending.` : ''}\nBalance: **${n(r.balance)}** ${COIN}` : `❌ ${r.reason}`, ephemeral: !r.ok });
       }
       if (sub === 'aquarium') {
         const r = await buyAquarium(uid);
-        return interaction.reply({ content: r.ok ? `🐠 Aquarium upgraded to **Lv ${r.tier.level}** — shows ${aquariumSlots(r.tier.level)} trophies, +${Math.round(r.tier.bonus * 100)}% on everything you sell.\nBalance: **${n(r.balance)}** ${COIN}` : `❌ ${r.reason}`, ephemeral: !r.ok });
+        return interaction.reply({ content: r.ok ? `🐠 Aquarium upgraded to **Lv ${r.tier.level}** for **${n(r.tier.price)}** ${COIN} — shows ${aquariumSlots(r.tier.level)} trophies, +${Math.round(r.tier.bonus * 100)}% on everything you sell.\nBalance: **${n(r.balance)}** ${COIN}` : `❌ ${r.reason}`, ephemeral: !r.ok });
       }
     }
     if (group === 'title') {
       if (sub === 'list') return titleList(interaction);
-      if (sub === 'buy') { const r = await buyTitle(uid, interaction.options.getString('title')); return interaction.reply({ content: r.ok ? `🏷️ You're now **${r.title.name}**! Balance: **${n(r.balance)}** ${COIN}` : `❌ ${r.reason}`, ephemeral: !r.ok }); }
+      if (sub === 'buy') { const r = await buyTitle(uid, interaction.options.getString('title')); return interaction.reply({ content: r.ok ? `🏷️ You're now **${r.title.name}** (paid **${n(r.title.price)}** ${COIN}). Balance: **${n(r.balance)}** ${COIN}` : `❌ ${r.reason}`, ephemeral: !r.ok }); }
       if (sub === 'equip') {
         const raw = interaction.options.getString('title');
         const r = await equipTitle(uid, (!raw || raw === 'none') ? null : raw);

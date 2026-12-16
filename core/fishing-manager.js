@@ -367,8 +367,10 @@ export async function buyRod(userId, rodId) {
   if (p.ownedRods.includes(rodId)) return { ok: false, reason: 'You already own that rod.' };
   if (p.coins < rod.price) return { ok: false, reason: `Not enough fishcoins (need ${rod.price.toLocaleString()}).` };
   const owned = [...p.ownedRods, rodId];
-  await pool.execute('UPDATE fishing_players SET coins = coins - ?, owned_rods = ?, current_rod = ? WHERE user_id = ?',
-    [rod.price, JSON.stringify(owned), rodId, userId]);
+  // The balance is checked again in the write: two purchases at once can never take it below zero.
+  const [res] = await pool.execute('UPDATE fishing_players SET coins = coins - ?, owned_rods = ?, current_rod = ? WHERE user_id = ? AND coins >= ?',
+    [rod.price, JSON.stringify(owned), rodId, userId, rod.price]);
+  if (!res.affectedRows) return { ok: false, reason: `Not enough fishcoins (need ${rod.price.toLocaleString()}).` };
   return { ok: true, rod, balance: p.coins - rod.price };
 }
 export async function equipRod(userId, rodId) {
@@ -383,8 +385,10 @@ export async function buyBait(userId, baitId) {
   if (!bait) return { ok: false, reason: 'No such bait.' };
   if (p.coins < bait.price) return { ok: false, reason: `Not enough fishcoins (need ${bait.price.toLocaleString()}).` };
   const newUses = (p.bait === baitId ? p.baitUses : 0) + bait.uses;
-  await pool.execute('UPDATE fishing_players SET coins = coins - ?, current_bait = ?, bait_uses = ? WHERE user_id = ?',
-    [bait.price, baitId, newUses, userId]);
+  // The balance is checked again in the write: two purchases at once can never take it below zero.
+  const [res] = await pool.execute('UPDATE fishing_players SET coins = coins - ?, current_bait = ?, bait_uses = ? WHERE user_id = ? AND coins >= ?',
+    [bait.price, baitId, newUses, userId, bait.price]);
+  if (!res.affectedRows) return { ok: false, reason: `Not enough fishcoins (need ${bait.price.toLocaleString()}).` };
   return { ok: true, bait, uses: newUses, balance: p.coins - bait.price };
 }
 export async function buyLocation(userId, locationId) {
@@ -394,8 +398,10 @@ export async function buyLocation(userId, locationId) {
   if (p.ownedLocations.includes(locationId)) return { ok: false, reason: 'You already unlocked that spot.' };
   if (p.coins < loc.price) return { ok: false, reason: `Not enough fishcoins (need ${loc.price.toLocaleString()}).` };
   const owned = [...p.ownedLocations, locationId];
-  await pool.execute('UPDATE fishing_players SET coins = coins - ?, owned_locations = ?, current_location = ? WHERE user_id = ?',
-    [loc.price, JSON.stringify(owned), locationId, userId]);
+  // The balance is checked again in the write: two purchases at once can never take it below zero.
+  const [res] = await pool.execute('UPDATE fishing_players SET coins = coins - ?, owned_locations = ?, current_location = ? WHERE user_id = ? AND coins >= ?',
+    [loc.price, JSON.stringify(owned), locationId, userId, loc.price]);
+  if (!res.affectedRows) return { ok: false, reason: `Not enough fishcoins (need ${loc.price.toLocaleString()}).` };
   return { ok: true, location: loc, balance: p.coins - loc.price };
 }
 export async function travel(userId, locationId) {
@@ -411,8 +417,10 @@ export async function buyPet(userId, petId) {
   if (p.ownedPets.includes(petId)) return { ok: false, reason: 'You already own that pet.' };
   if (p.coins < pet.price) return { ok: false, reason: `Not enough fishcoins (need ${pet.price.toLocaleString()}).` };
   const owned = [...p.ownedPets, petId];
-  await pool.execute('UPDATE fishing_players SET coins = coins - ?, owned_pets = ?, current_pet = ? WHERE user_id = ?',
-    [pet.price, JSON.stringify(owned), petId, userId]);
+  // The balance is checked again in the write: two purchases at once can never take it below zero.
+  const [res] = await pool.execute('UPDATE fishing_players SET coins = coins - ?, owned_pets = ?, current_pet = ? WHERE user_id = ? AND coins >= ?',
+    [pet.price, JSON.stringify(owned), petId, userId, pet.price]);
+  if (!res.affectedRows) return { ok: false, reason: `Not enough fishcoins (need ${pet.price.toLocaleString()}).` };
   return { ok: true, pet, balance: p.coins - pet.price };
 }
 export async function equipPet(userId, petId) {
@@ -440,10 +448,13 @@ export async function buyAutofisher(userId) {
   if (p.coins < next.price) return { ok: false, reason: `Not enough fishcoins (need ${next.price.toLocaleString()}).` };
   // collect any pending before upgrading so the timer resets cleanly
   const pend = autofisherPending(p);
-  await pool.execute(
-    'UPDATE fishing_players SET coins = coins - ? + ?, lifetime_earned = lifetime_earned + ?, autofisher_level = ?, autofisher_claimed_at = ? WHERE user_id = ?',
-    [next.price, pend.coins, pend.coins, next.level, Date.now(), userId]
+  // Guarded like the other purchases: the balance (with what it collects) must still cover it, and only one
+  // upgrade from this level can land.
+  const [res] = await pool.execute(
+    'UPDATE fishing_players SET coins = coins - ? + ?, lifetime_earned = lifetime_earned + ?, autofisher_level = ?, autofisher_claimed_at = ? WHERE user_id = ? AND autofisher_level = ? AND coins + ? >= ?',
+    [next.price, pend.coins, pend.coins, next.level, Date.now(), userId, p.autofisherLevel, pend.coins, next.price]
   );
+  if (!res.affectedRows) return { ok: false, reason: `Not enough fishcoins (need ${next.price.toLocaleString()}).` };
   return { ok: true, tier: next, collected: pend.coins, balance: p.coins - next.price + pend.coins };
 }
 export async function collectAutofisher(userId) {

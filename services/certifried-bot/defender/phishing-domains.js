@@ -18,6 +18,8 @@ const REFRESH_MS = 4 * 60 * 60 * 1000; // 4h, matching the Discord sync cadence
 let domainSet = new Set();
 let loaded = false;
 let refreshTimer = null;
+/** Rows handled between pauses while the list is rebuilt. */
+export const LOAD_SLICE = 10000;
 
 function normalize(domain) {
     let d = String(domain).toLowerCase().trim();
@@ -29,7 +31,10 @@ export async function loadDomains() {
     try {
         const set = new Set();
         const [phish] = await pool.execute('SELECT domain FROM phishing_domains');
+        let handled = 0;
         for (const r of phish) {
+            // ~431k rows: pause every LOAD_SLICE so the rebuild does not hold the event loop for most of a second.
+            if (++handled % LOAD_SLICE === 0) await new Promise((resolve) => setImmediate(resolve));
             const d = normalize(r.domain);
             if (d && !isSafeDomain(d)) set.add(d);
         }

@@ -53,3 +53,21 @@ test('a choice can be typed by its plain name: "carbon rod" for "Carbon Rod — 
     }
     assert.match(validateOptions(defs, { rod: 'golden rod' }), /must be one of/);
 });
+
+test('a choice can be typed by the start of its name when only one fits: "Voidforged" for "Voidforged Rod"', () => {
+    const defs = [{ name: 'rod', type: 3, choices: [
+        { name: 'Voidforged Rod — 7,000,000 🪙', value: 'void' }, { name: 'Eternity Rod — 32,000,000 🪙', value: 'eternity' },
+        { name: 'Steel Rod — 22,000 🪙', value: 'steel' }, { name: 'Stellar Rod — 9 🪙', value: 'stellar' }] }];
+    for (const [typed, want] of [['Voidforged', 'void'], ['voidforged', 'void'], ['etern', 'eternity'], ['steel', 'steel']]) {
+        const a = { rod: typed };
+        assert.equal(validateOptions(defs, a), null, typed);
+        assert.equal(a.rod, want, typed);
+    }
+    // Two choices start the same way, or too little was typed: refused, never a guess.
+    assert.match(validateOptions(defs, { rod: 'ste' }), /must be one of/);
+    assert.match(validateOptions(defs, { rod: 'vo' }), /must be one of/);
+    // The refusal lists the names people see, without prices.
+    const err = validateOptions(defs, { rod: 'golden' });
+    assert.match(err, /`Voidforged Rod`/);
+    assert.doesNotMatch(err, /7,000,000|`void`/);
+});

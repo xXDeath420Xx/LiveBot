@@ -46,6 +46,7 @@ const PC_LABELS = Object.freeze({
     'file.copy': 'copy files',
     'pc.undo': 'undo the last move',
     'pc.help': 'show what you can say',
+    'studio.show': 'show CertiFried Studio',
 });
 
 const CODE = /^[a-z][a-z_-]{0,29}$/;

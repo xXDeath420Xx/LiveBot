@@ -12,7 +12,8 @@ import path from 'node:path';
  */
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'nsfw-'));
 process.env.LOG_DIR ||= tmp;
-test.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+// Removed at exit, not in test.after: the logger's file transport can still write here after the last test.
+process.on('exit', () => fs.rmSync(tmp, { recursive: true, force: true }));
 
 const L = await import('../core/nsfw-logic.js');
 const { createJobQueue } = await import('../core/nsfw-queue.js');

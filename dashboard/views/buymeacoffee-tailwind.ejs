@@ -97,6 +97,12 @@
                 box.querySelector('.cfs-dot').className = 'cfs-dot cfs-dot--ok';
                 txt.textContent = 'Linked';
                 if (data.accountId) { const a = el('span', 'acct'); a.textContent = ' (account ' + String(data.accountId) + ')'; txt.appendChild(a); }
+                if (data.keyRejectedAt) {
+                    box.querySelector('.cfs-dot').className = 'cfs-dot cfs-dot--warn';
+                    const w = el('span', 'acct');
+                    w.textContent = ' · Buy Me a Coffee stopped accepting this key on ' + new Date(Number(data.keyRejectedAt)).toLocaleString() + '. Announcements are paused until a working key replaces it.';
+                    txt.appendChild(w);
+                }
                 linkBtn.textContent = 'Replace key';
                 unlinkBtn.hidden = false;
             } else {

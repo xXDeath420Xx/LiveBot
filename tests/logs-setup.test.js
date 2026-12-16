@@ -18,7 +18,8 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'lsp-'));
 process.env.LOG_DIR ||= tmp;
 const { LOG_ACTIONS } = await import('../core/log-actions.js');
 const { logsSetupPlan, planLoggingConfig, isNeverLogged, FALLBACK_CHANNEL } = await import('../core/logs-setup-plan.js');
-test.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+// Removed at exit, not in test.after: the logger's file transport can still write here after the last test.
+process.on('exit', () => fs.rmSync(tmp, { recursive: true, force: true }));
 
 const ROOT = path.join(import.meta.dirname, '..');
 

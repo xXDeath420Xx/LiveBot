@@ -15,6 +15,10 @@ async function streamBotWantsUser(userId) {
     }
 }
 const BMC_API_BASE = 'https://developers.buymeacoffee.com/api/v1';
+/** After Buy Me a Coffee rejects a saved key, check it again this often instead of every poll. */
+const REJECTED_KEY_RETRY_MS = 6 * 60 * 60 * 1000;
+/** userId -> when this process last tried a key Buy Me a Coffee had rejected. */
+const rejectedKeyTriedAt = new Map();
 
 /**
  * Buy Me a Coffee integration manager — per-USER multi-tenant model.
@@ -99,7 +103,9 @@ export default class BuyMeACoffeeManager {
 
             if (!res.ok) {
                 const msg = (body && (body.message || body.error)) || res.statusText || `HTTP ${res.status}`;
-                throw new Error(`BMC API ${type} request failed (${res.status}): ${msg}`);
+                const err = new Error(`BMC API ${type} request failed (${res.status}): ${msg}`);
+                err.status = res.status;
+                throw err;
             }
 
             // Empty shape: { "error": "No supporters" } (string error) → treat as empty list
@@ -242,7 +248,8 @@ export default class BuyMeACoffeeManager {
                 account_id = VALUES(account_id),
                 last_support_id = VALUES(last_support_id),
                 last_subscription_id = VALUES(last_subscription_id),
-                last_extra_id = VALUES(last_extra_id)`,
+                last_extra_id = VALUES(last_extra_id),
+                key_rejected_at = NULL`,
             [userId, encrypted, accountId, lastSupport, lastSubscription, lastExtra]
         );
 
@@ -318,6 +325,7 @@ export default class BuyMeACoffeeManager {
         return {
             linked: !!link,
             accountId: link?.account_id || null,
+            keyRejectedAt: link?.key_rejected_at ? Number(link.key_rejected_at) : null,
             targets,
         };
     }
@@ -331,9 +339,16 @@ export default class BuyMeACoffeeManager {
      * @returns {Promise<number>} total announcements posted
      */
     async pollUser(userId) {
+        let link = null;
         try {
-            const link = await this.getLink(userId);
+            link = await this.getLink(userId);
             if (!link) return 0;
+            // A key Buy Me a Coffee rejected is checked again every few hours, not every poll.
+            if (link.key_rejected_at) {
+                const tried = rejectedKeyTriedAt.get(String(userId)) || 0;
+                if (Date.now() - tried < REJECTED_KEY_RETRY_MS) return 0;
+                rejectedKeyTriedAt.set(String(userId), Date.now());
+            }
 
             const apiKey = await this.getApiKeyForUser(userId);
             if (!apiKey) {
@@ -346,6 +361,11 @@ export default class BuyMeACoffeeManager {
             if (targets.length === 0 && !(await streamBotWantsUser(userId))) return 0;
 
             const { supporters, subscriptions, extras } = await this.fetchAll(apiKey);
+            if (link.key_rejected_at) {
+                await pool.execute('UPDATE bmc_user_links SET key_rejected_at = NULL WHERE user_id = ?', [userId]);
+                rejectedKeyTriedAt.delete(String(userId));
+                logger.info(`${LOG_TAG} Buy Me a Coffee accepts the key for user ${userId} again; alerts resumed`);
+            }
 
             let announced = 0;
             announced += await this._announceType(userId, targets, supporters, BigInt(link.last_support_id || 0), 'last_support_id');
@@ -354,9 +374,35 @@ export default class BuyMeACoffeeManager {
 
             return announced;
         } catch (error) {
+            if (link && (error.status === 401 || error.status === 403)) {
+                await this._markKeyRejected(userId, link);
+                return 0;
+            }
             logger.error(`${LOG_TAG} pollUser failed for user ${userId}`, { error: error.message });
             return 0;
         }
+    }
+
+    /**
+     * Buy Me a Coffee refused the saved key (401/403). That is the account's key, not a fault here: note the time
+     * once (shown in /creator buymeacoffee status and on the dashboard), warn once, and let pollUser check again
+     * every few hours. Replacing the key (linkUser) or the key working again clears the mark.
+     */
+    async _markKeyRejected(userId, link) {
+        rejectedKeyTriedAt.set(String(userId), Date.now());
+        if (link.key_rejected_at) {
+            logger.debug(`${LOG_TAG} Buy Me a Coffee still rejects the key for user ${userId}`);
+            return;
+        }
+        try {
+            await pool.execute(
+                'UPDATE bmc_user_links SET key_rejected_at = ? WHERE user_id = ? AND key_rejected_at IS NULL',
+                [Date.now(), userId]
+            );
+        } catch (error) {
+            logger.debug(`${LOG_TAG} key_rejected_at not saved for user ${userId}: ${error.message}`);
+        }
+        logger.warn(`${LOG_TAG} Buy Me a Coffee rejects the saved key for user ${userId}; alerts paused, checked again every ${REJECTED_KEY_RETRY_MS / 3600000}h`);
     }
 
     /**

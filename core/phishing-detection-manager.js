@@ -56,6 +56,10 @@ import { isSafeDomain, normalizeHost, setOverrideSafeDomains } from './safe-doma
  * query rather than 41 racing ones.
  */
 let sharedDomainSet = new Set();
+/** Rows handled between pauses while the list is rebuilt (see breathe). */
+export const LOAD_SLICE = 10000;
+/** Let other callbacks run: building the 431k-domain list in one loop held the event loop for ~1 s. */
+const breathe = () => new Promise((resolve) => setImmediate(resolve));
 let domainLoadPromise = null;
 let domainsLoadedAt = 0;
 
@@ -149,7 +153,9 @@ class PhishingDetectionManager {
             // it empty and would have waved phishing links straight through.
             const next = new Set();
             let skipped = 0;
+            let handled = 0;
             for (const row of rows) {
+                if (++handled % LOAD_SLICE === 0) await breathe();
                 const domain = normalizeHost(row.domain);
                 if (!domain) continue;
                 if (isSafeDomain(domain)) { skipped++; continue; }

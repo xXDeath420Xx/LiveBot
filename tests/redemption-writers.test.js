@@ -1,8 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { redemptionParams } from '../core/twitch-analytics-ingest.js';
-import { automaticRedemptionParams } from '../core/twitch-extra-capture.js';
+
+// utils/encryption.js (loaded through the capture modules) refuses to load without a key, and the DB-free CI job
+// sets none: a throwaway key, set before those modules are imported.
+process.env.BOT_ENCRYPTION_KEY ||= '11'.repeat(32);
+const { redemptionParams } = await import('../core/twitch-analytics-ingest.js');
+const { automaticRedemptionParams } = await import('../core/twitch-extra-capture.js');
 
 const ROOT = new URL('..', import.meta.url);
 const src = (f) => fs.readFileSync(new URL(f, ROOT), 'utf8');

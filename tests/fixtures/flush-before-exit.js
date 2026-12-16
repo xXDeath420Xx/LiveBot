@@ -22,4 +22,11 @@ if (process.env.NODE_TEST_CONTEXT === 'child-v8') {
         setTimeout(() => realExit(process.exitCode), 5000);
         process.stdout.write('', () => realExit(process.exitCode));
     };
+    // utils/logger.js gives uncaught exceptions to winston with exitOnError: false, so in a test file that imports it
+    // (directly or through the code under test) a throw while loading ended the child with exit code 0 and no tests,
+    // and the runner counted the file as passed. Restore Node's own behaviour in test children: print it and fail.
+    process.on('uncaughtException', (error) => {
+        process.stderr.write(`Uncaught exception in a test file: ${error?.stack || error}\n`);
+        process.exit(1);
+    });
 }

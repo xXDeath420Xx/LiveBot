@@ -885,6 +885,7 @@ function createPcHelpers({ automationOn }) {
         const pcRun = createPcRun({
             win32: pcWin32, audio: pcRunAudio, files: pcFiles, lists: pcLists, shell, launch: appLaunch.launch,
             onHelp: () => send('voice-pc-help', {}),
+            onShowStudio: () => showWindow(),
             getOpenWith: () => config.get().voice.pc?.openWith || [],
             logger: log,
         });

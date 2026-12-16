@@ -458,4 +458,36 @@ tests/team-apply-page.test.js
 tests/ticket-step-flow.test.js
 tests/scheduled-message-polls.test.js
 tests/text-plural-subcommands.test.js
+tests/fishing-shop-charges.test.js
+tests/bmc-rejected-key.test.js
 tests/cross-network-cards.test.js
+# 2026-12-16: these 24 were in no CI list, so CI never ran them; each passes with no database
+# (tests/ci-lists-complete.test.js now fails when a test file is in no list).
+tests/auth-studio-app.test.js
+tests/birthday-text.test.js
+tests/cah-actions.test.js
+tests/cah-family-deck.test.js
+tests/cah-persist.test.js
+tests/cah-security.test.js
+tests/cah-text.test.js
+tests/counting-math.test.js
+tests/digimon-egg-partner.test.js
+tests/emojihunt-commands.test.js
+tests/fishing-endgame.test.js
+tests/memoryMonitor.test.js
+tests/poll-end-time.test.js
+tests/reader-skips-commands.test.js
+tests/redemption-retention-527.test.js
+tests/role-manager-order-route.test.js
+tests/rpg-create-parse.test.js
+tests/self-promo-join-config.test.js
+tests/storage-watch.test.js
+tests/stream-golive-once.test.js
+tests/team-channel-guard.test.js
+tests/translate-all-surfaces.test.js
+tests/translate-langs.test.js
+tests/trivia-hint.test.js
+tests/ci-lists-complete.test.js
+tests/weather-alert-fetch.test.js
+tests/phishing-load-yields.test.js
+tests/kbd-phishing-load-yields.test.js

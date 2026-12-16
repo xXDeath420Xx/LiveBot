@@ -17,7 +17,8 @@ import path from 'node:path';
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'esc-'));
 process.env.LOG_DIR ||= tmp;
 const { countTowardEscalation, ESCALATION_COUNTED_TYPES } = await import('../core/escalation-manager.js');
-test.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+// Removed at exit, not in test.after: the logger's file transport can still write here after the last test.
+process.on('exit', () => fs.rmSync(tmp, { recursive: true, force: true }));
 
 const NOW = Date.UTC(2026, 10, 19, 12, 0, 0);
 const HOUR = 3600_000;
