@@ -554,8 +554,8 @@ test('aborts: the receiver dropping the body fetch ends the PUT 503; the dashboa
         const job2 = await t.rx.next(2);
         src.destroy(new Error('sender went away'));
         assert.deepEqual(await put2, { status: 503, reason: 'offline' });
-        await sleep(50);
-        assert.equal(t.relay.state().jobs, 0);
+        // Freed once the relay sees the dropped request; on a busy runner that takes longer than a fixed sleep.
+        await until(() => t.relay.state().jobs === 0);
         const late = await t.rx.ack(job2.jobId, { ok: true, partLength: 2048 });
         assert.equal(late.status, 410);
         assert.equal(t.store.rows.get(U1).received_bytes, 0);

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
     applyDecay, careAttribute, chooseEvolution, evolveBlockers, addXp,
-    nameMatches, nextStage, HUNGER_MS, STRENGTH_MS, MISTAKES_PER_ABSENCE,
+    nameMatches, japaneseName, englishName, DUB_NAMES, cardKeyFor, cardFitsStage, nextStage, HUNGER_MS, STRENGTH_MS, MISTAKES_PER_ABSENCE,
     stageReset, marketPayout, cannotMove, normaliseName, RARITY, rollRarity, rarityOfStage, STAGES, STARTERS, starterForm,
     TEAM_SIZE, DAY_MS, AGE_TICK_MS, lifespanMs, lifeOver, rebirthIvs, formsOf, previousForm, wornOutRevert, formsBelow,
     dnaBlockers, parseDnaPartners, cardKeywords, cardLevel, levelLabel, canBattle, dpOf, wildDp, battleLoser,
@@ -183,6 +183,35 @@ test('name guesses ignore case, punctuation and the bracketed variant', () => {
     assert.ok(nameMatches('wargreymon', 'WarGreymon'));
     assert.ok(!nameMatches('greymon', 'WarGreymon'));
     assert.ok(!nameMatches('', 'Agumon'));
+    // Dub spellings (the data is Japanese): H-858.
+    assert.ok(nameMatches('Tyrannomon', 'Tyranomon'));
+    assert.ok(nameMatches('Tyranomon', 'Tyranomon'));
+    assert.ok(nameMatches('tyrannomon', 'Tyranomon (X-Antibody)'));
+    assert.ok(nameMatches('Metal Tyrannomon', 'Metal Tyranomon'));
+    assert.ok(nameMatches('Gatomon', 'Tailmon'));
+    assert.ok(!nameMatches('Tyrannomon', 'Metal Tyranomon'));
+    assert.equal(japaneseName('Tyrannomon'), 'tyranomon');
+    assert.equal(japaneseName('Agumon'), null);
+    // digimon.net's official English names (core/digimon-dub-names.js), both ways.
+    assert.ok(nameMatches('Crabmon', 'Ganimon'));
+    assert.ok(nameMatches('Ganimon', 'Ganimon'));
+    assert.ok(nameMatches('crabmon', 'Ganimon (X-Antibody)'));
+    assert.ok(nameMatches('Crabmon (X Antibody)', 'Ganimon (X-Antibody)'));
+    assert.ok(nameMatches('Kimeramon', 'Chimairamon'));
+    assert.ok(nameMatches('Omnimon Zwart', 'Omegamon Zwart'));
+    assert.equal(japaneseName('Crabmon'), 'ganimon');
+    assert.equal(englishName('Ganimon'), 'Crabmon');
+    assert.equal(englishName('Agumon'), null);
+    // Longer names get the English base name swapped in, whole words only.
+    assert.ok(nameMatches('Death Tyrannomon', 'Death Tyranomon'));
+    assert.ok(!nameMatches('Rapiddomon Armor', 'Rapidmon Armor'));
+    // Shakomon is Syakomon in English; Shakkoumon is a different Digimon.
+    assert.ok(nameMatches('Syakomon', 'Shakomon'));
+    assert.ok(!nameMatches('Shakkoumon', 'Shakomon'));
+    // Where the dub swapped names, the English one still tames and our own name still means ours.
+    assert.ok(nameMatches('Gargomon', 'Galgomon'));
+    assert.ok(nameMatches('Gargomon', 'Gargomon'));
+    assert.equal(japaneseName('Merukimon'), 'mercurymon');
 });
 
 test('quiz: same five questions for everyone on a day, different days differ', () => {
@@ -504,4 +533,46 @@ test('summariseCards: common DP (higher on a tie), and keywords only when half t
     assert.deepEqual(s.dps, [1000, 2000, 4000]);
     assert.equal(summariseCards([{ dp: 5000 }, { dp: 6000 }]).dp, 6000, 'tie goes to the higher DP');
     assert.deepEqual(summariseCards([{ dp: 5000, main_effect: '＜Blocker＞ (x)' }, { dp: 5000 }]).keywords, ['Blocker'], 'half is enough');
+});
+
+test('DUB_NAMES: normalised pairs, never a name onto itself', () => {
+    const keys = Object.keys(DUB_NAMES);
+    assert.ok(keys.length > 300);
+    for (const [jp, en] of Object.entries(DUB_NAMES)) {
+        assert.match(jp, /^[a-z0-9]+$/, jp);
+        assert.match(en, /^[a-z0-9]+$/, `${jp}: ${en}`);
+        assert.notEqual(jp, en);
+    }
+});
+
+test('cardKeyFor: English name first, never another Digimon\'s cards', () => {
+    const cards = new Set(['crabmon', 'agumon', 'gargomon', 'gargoylemon', 'mercurymon', 'merukimon', 'shakkoumon', 'syakomon', 'gatomonxantibody', 'gatomon']);
+    const has = k => cards.has(k);
+    assert.deepEqual(cardKeyFor('Ganimon', has), { key: 'crabmon', how: 'alias' });
+    assert.deepEqual(cardKeyFor('Agumon', has), { key: 'agumon', how: 'exact' });
+    assert.deepEqual(cardKeyFor('Agumon (Black)', has), { key: 'agumon', how: 'base' });
+    assert.deepEqual(cardKeyFor('Tailmon (X-Antibody)', has), { key: 'gatomonxantibody', how: 'alias' });
+    // The dub swapped these: the "Gargomon" and "Mercurymon" cards belong to our Galgomon and Mercuremon.
+    assert.deepEqual(cardKeyFor('Galgomon', has), { key: 'gargomon', how: 'alias' });
+    assert.deepEqual(cardKeyFor('Gargomon', has), { key: 'gargoylemon', how: 'alias' });
+    assert.deepEqual(cardKeyFor('Mercurymon', has), { key: 'merukimon', how: 'alias' });
+    assert.equal(cardKeyFor('Gargomon', k => k === 'gargomon'), null);
+    // Shakomon is Syakomon, not Shakkoumon.
+    assert.deepEqual(cardKeyFor('Shakomon', has), { key: 'syakomon', how: 'alias' });
+    assert.equal(cardKeyFor('Shakomon', k => k === 'shakkoumon'), null);
+    assert.equal(cardKeyFor('Nonexistmon', has), null);
+    // A name that is already English keeps its own cards, even when it is also another spelling's English name.
+    assert.deepEqual(cardKeyFor('Regulusmon', k => k === 'regulusmon'), { key: 'regulusmon', how: 'exact' });
+    // A base-name match must pass the level check; an exact one needn't.
+    assert.equal(cardKeyFor('Algomon (Baby I)', k => k === 'argomon', () => false), null);
+    assert.deepEqual(cardKeyFor('Duskmon', k => k === 'duskmon', () => false), { key: 'duskmon', how: 'exact' });
+});
+
+test('cardFitsStage: same card level, Lv.7 for an Ultimate, anything for stages without one', () => {
+    assert.ok(cardFitsStage(4, 'Adult'));
+    assert.ok(!cardFitsStage(6, 'Baby I'));
+    assert.ok(!cardFitsStage(5, 'Child'));
+    assert.ok(cardFitsStage(7, 'Ultimate'));
+    assert.ok(cardFitsStage(5, 'Armor'));
+    assert.ok(cardFitsStage(null, 'Child'));
 });

@@ -1,7 +1,7 @@
 // Button handlers for the fishing minigame: "Catch again", "Sell all", "Inventory".
 import { EmbedBuilder } from 'discord.js';
-import { renderCast, castButtons } from '../../commands/games/fish.js';
-import { cast, getInventory, sell, RARITIES } from '../../core/fishing-manager.js';
+import { renderCast, castButtons, prestigeEmbed, prestigeButtons } from '../../commands/games/fish.js';
+import { cast, getInventory, sell, prestige, prestigeStatus, getPlayer, RARITIES, PRESTIGE_EMOJI } from '../../core/fishing-manager.js';
 
 const COIN = '🪙';
 const n = (x) => Number(x).toLocaleString();
@@ -22,6 +22,25 @@ export async function handleFishSellAll(interaction) {
   let msg = `💰 Sold **${n(r.sold)}** fish for **${n(r.coins)}** ${COIN} — balance **${n(r.balance)}** ${COIN}`;
   if (r.quest?.justRewarded) msg += `\n🎯 Quest complete: **+${n(r.quest.justRewarded)}** ${COIN}`;
   return interaction.reply({ content: msg, ephemeral: true });
+}
+
+// fish_prestige:<confirm|cancel>:<userId> — the buttons under /fish prestige. Only the
+// player who asked can press them.
+export async function handleFishPrestige(interaction) {
+  const [, action, ownerId] = interaction.customId.split(':');
+  if (interaction.user.id !== ownerId) {
+    return interaction.reply({ content: 'Only the angler who asked can press this — use `/fish prestige` yourself.', ephemeral: true });
+  }
+  if (action !== 'confirm') {
+    const st = prestigeStatus(await getPlayer(ownerId));
+    return interaction.update({ embeds: [prestigeEmbed(st)], components: [prestigeButtons(ownerId, true)] });
+  }
+  const r = await prestige(ownerId);
+  if (!r.ok) return interaction.reply({ content: `❌ ${r.reason}`, ephemeral: true });
+  const embed = new EmbedBuilder().setColor(0xec4899).setTitle(`${PRESTIGE_EMOJI} Prestige ${r.rank}!`)
+    .setDescription(`<@${ownerId}> started over at the 🪴 Tranquil Pond with a 🪵 Wooden Rod.\n`
+      + `For good: **+${Math.round((r.coinMult - 1) * 100)}%** on everything you sell and collect and **+${Math.round((r.luckMult - 1) * 100)}%** catch luck.`);
+  return interaction.update({ embeds: [embed], components: [] });
 }
 
 export async function handleFishInv(interaction) {

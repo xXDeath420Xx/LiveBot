@@ -131,9 +131,9 @@ if (HOST === 'electron') {
     if (appRunning) {
         try { mine?.release(); } catch { /* ignore */ }
         if (startedHidden) {
-            try { createLogger({ dir: path.join(app.getPath('userData'), 'logs') }).info('[host] the CertiFried Studio app is running; this Studio exits (started hidden)'); } catch { /* ignore */ }
+            try { createLogger({ dir: path.join(app.getPath('userData'), 'logs') }).info('[host] the CertiFried Studio App is running; this Studio exits (started hidden)'); } catch { /* ignore */ }
         } else {
-            dialog.showErrorBox('CertiFried Studio', 'The new CertiFried Studio app is running. Close it first, then open this one.');
+            dialog.showErrorBox('CertiFried Studio', 'The CertiFried Studio App (OBS built in) is running. Only one of the two apps runs at a time: close it, then open this one.');
         }
         app.exit(0);
     }

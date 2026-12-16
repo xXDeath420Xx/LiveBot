@@ -30,6 +30,8 @@
  *   battle      the Digimon Card Game's rules: DP, security stacks and card keywords ("Battles" below).
  */
 
+import { OFFICIAL_DUB_NAMES, DERIVED_DUB_NAMES } from './digimon-dub-names.js';
+
 export const STAGES = ['Baby I', 'Baby II', 'Child', 'Adult', 'Perfect', 'Ultimate'];
 
 // Partner level needed to evolve out of each stage, and what else the stage asks for.
@@ -505,11 +507,102 @@ export function parseDnaPartners(condition) {
         .filter(n => n.length > 1))];
 }
 
-/** A guess is right on the full name or the name without its bracketed variant: "Agumon" for "Agumon (Black)". */
+/**
+ * Japanese name (the data, from digi-api) -> English dub name, both normalised, checked by hand: our spellings that
+ * digimon.net spells differently ("Aero V-dramon", "Piccolomon"), so the generated table can't pair them itself.
+ * Fuzzy matching is no substitute: it paired Tailmon with Trailmon.
+ */
+export const HAND_CHECKED_DUB_NAMES = Object.freeze({
+    tailmon: 'gatomon', blacktailmon: 'blackgatomon', piyomon: 'biyomon', plotmon: 'salamon', vmon: 'veemon',
+    xvmon: 'exveemon', vdramon: 'veedramon', aerovdramon: 'aeroveedramon', goldvdramon: 'goldveedramon',
+    ulforcevdramon: 'ulforceveedramon', tyranomon: 'tyrannomon', darktyranomon: 'darktyrannomon',
+    extyranomon: 'extyrannomon', metaltyranomon: 'metaltyrannomon', mastertyranomon: 'mastertyrannomon', rusttyranomon: 'rusttyrannomon',
+    vegimon: 'vegiemon', redvegimon: 'redvegiemon', marinangemon: 'marineangemon', marindevimon: 'marinedevimon',
+    mechanorimon: 'mekanorimon', octmon: 'octomon', tortamon: 'tortomon',
+    gottsumon: 'gotsumon', heraklekabuterimon: 'herculeskabuterimon', holydramon: 'magnadramon',
+    jyagamon: 'jagamon', brachimon: 'brachiomon', candmon: 'candlemon', darklizamon: 'darklizardmon',
+    flarelizamon: 'flarerizamon', millenniumon: 'millenniummon', moonmillenniumon: 'moonmillenniummon',
+    zeedmillenniumon: 'zeedmillenniummon', omegamon: 'omnimon', goburimon: 'goblimon', snowgoburimon: 'snowgoblimon',
+    tukaimon: 'tsukaimon', vamdemon: 'myotismon', venomvamdemon: 'venommyotismon', belialvamdemon: 'malomyotismon',
+    wizarmon: 'wizardmon', flawizarmon: 'flamewizardmon', piemon: 'piedmon', shamamon: 'shamanmon',
+    goddramon: 'goldramon', hyougamon: 'hyogamon', fladramon: 'flamedramon', galgomon: 'gargomon',
+    blackgalgomon: 'blackgargomon', pegasmon: 'pegasusmon', anubimon: 'anubismon', beelzebumon: 'beelzemon',
+    beelzebumonblastmode: 'beelzemonblastmode', cerberumon: 'cerberusmon', mephismon: 'mephistomon',
+    growmon: 'growlmon', blackgrowmon: 'blackgrowlmon', agnimon: 'agunimon', mercuremon: 'mercurymon',
+    thunderbirmon: 'thunderbirdmon', regulumon: 'regulusmon', sorcerimon: 'sorcermon', wendimon: 'wendigomon',
+    calamaramon: 'calmaramon', dinohumon: 'dinohyumon', holyangemon: 'magnaangemon', mugendramon: 'machinedramon',
+    armadimon: 'armadillomon', pumpmon: 'pumpkinmon', pinochimon: 'puppetmon', piccolomon: 'piximon',
+    hououmon: 'phoenixmon', tonosamagekomon: 'shogungekomon', deathmeramon: 'skullmeramon', mammon: 'mammothmon',
+    skullmammon: 'skullmammothmon', archnemon: 'arukenimon', orgemon: 'ogremon', bakumon: 'tapirmon',
+    minotaurmon: 'minotarumon', yukiagumon: 'snowagumon', picodevimon: 'demidevimon', xuanwumon: 'ebonwumon',
+    qinglongmon: 'azulongmon', rukamon: 'dolphmon',
+    // The dub swapped these: Anomalocarimon is English Scorpiomon, Galgomon Gargomon, Mercuremon Mercurymon, and our
+    // Scorpiomon, Gargomon and Mercurymon are another Digimon each. Typing the English name still tames these.
+    anomalocarimon: 'scorpiomon',
+});
+
+/**
+ * Every Japanese -> English pair, normalised: hand-checked over digimon.net's official names over derived ones
+ * (core/digimon-dub-names.js, from scripts/build-digimon-dub-names.mjs). Lets a player type either name ("Crabmon"
+ * or "Ganimon") when taming or looking one up, and matches card names (scripts/import-digimon-cards.mjs).
+ */
+export const DUB_NAMES = Object.freeze({
+    ...DERIVED_DUB_NAMES,
+    ...Object.fromEntries(Object.entries(OFFICIAL_DUB_NAMES).map(([jp, en]) => [jp, normaliseName(en)])),
+    ...HAND_CHECKED_DUB_NAMES,
+});
+
+const JAPANESE_NAMES = Object.fromEntries(Object.entries(DUB_NAMES).map(([jp, en]) => [en, jp]));
+
+/** The official English name of one of ours, as printed ("Crabmon" for Ganimon), or null when it's the same name. */
+export function englishName(name) {
+    return OFFICIAL_DUB_NAMES[normaliseName(name)] ?? null;
+}
+
+/**
+ * Which card name (normalised) one of our Digimon takes, given `hasCard(name)`, and how it was found, or null.
+ * The cards are printed in English, so the English name comes first, then our own name, then both again without
+ * the bracketed variant ("Agumon (Black)" -> Agumon's cards). Our name is skipped when it is another of our
+ * Digimon's English name: the dub swapped some, so the "Mercurymon" cards are our Mercuremon, not our Mercurymon
+ * (English Merukimon), and the "Gargomon" cards are our Galgomon.
+ */
+export function cardKeyFor(name, hasCard, fitsBase = () => true) {
+    const full = normaliseName(name), base = normaliseName(String(name).replace(/\(.*?\)/g, ''));
+    // Only a name with an English name of its own: our Regulusmon is Regulumon's English name and the same Digimon.
+    const someoneElses = k => DUB_NAMES[k] !== undefined && JAPANESE_NAMES[k] !== undefined && JAPANESE_NAMES[k] !== k;
+    if (DUB_NAMES[full] && hasCard(DUB_NAMES[full])) return { key: DUB_NAMES[full], how: 'alias' };
+    if (hasCard(full) && !someoneElses(full)) return { key: full, how: 'exact' };
+    if (base === full) return null;
+    // Without the variant it may be another form ("Algomon (Baby I)" -> the Ultimate Argomon): `fitsBase` checks.
+    if (DUB_NAMES[base] && hasCard(DUB_NAMES[base]) && fitsBase(DUB_NAMES[base])) return { key: DUB_NAMES[base], how: 'base' };
+    if (hasCard(base) && !someoneElses(base) && fitsBase(base)) return { key: base, how: 'base' };
+    return null;
+}
+
+/**
+ * Whether cards of card `level` can stand for one of ours at `stage`: the same level (an Ultimate also takes Lv.7),
+ * or any level for Armor, Hybrid and Unknown. For matches by base name, which keeps a Baby Algomon off the
+ * Ultimate Argomon's cards; an exact or English-name match is the same Digimon whatever level the card game gives it.
+ */
+export function cardFitsStage(level, stage) {
+    const want = CARD_LEVEL[stage];
+    if (!want || !level) return true;
+    return Number(level) === want || (want === 6 && Number(level) === 7);
+}
+
+/** The data's normalised Japanese name for a typed dub name ("Tyrannomon" -> "tyranomon"), or null. */
+export function japaneseName(text) {
+    return JAPANESE_NAMES[normaliseName(text)] ?? null;
+}
+
+/** A guess is right on the full name or the name without its bracketed variant ("Agumon" for "Agumon (Black)"),
+ * in the data's Japanese spelling or the dub's ("Tyrannomon" for Tyranomon). */
 export function nameMatches(guess, name) {
     const g = normaliseName(guess);
     if (!g) return false;
-    return g === normaliseName(name) || g === normaliseName(String(name).replace(/\(.*?\)/g, ''));
+    const full = normaliseName(name), base = normaliseName(String(name).replace(/\(.*?\)/g, ''));
+    // The dub name counts too: "Tyrannomon" for Tyranomon and for Tyranomon (X-Antibody), "Crabmon" for Ganimon.
+    return [full, base, DUB_NAMES[full], DUB_NAMES[base]].includes(g);
 }
 
 /**

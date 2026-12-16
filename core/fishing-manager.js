@@ -11,6 +11,10 @@ import {
   PETS, PETS_BY_ID, AUTOFISHER, WEATHER, SEASONAL,
   SHINY_CHANCE, SHINY_VALUE_MULT, SHINY_SUFFIX,
   XP_PER_RARITY, levelFromXp, xpForLevel, LEVEL_LUCK_PER, LEVEL_LUCK_CAP,
+  RARE_PLUS, fishValue, rarityWeights,
+  PRESTIGE_REQUIRES, PRESTIGE_COIN_BONUS, PRESTIGE_LUCK_BONUS,
+  AQUARIUM, aquariumBonus, TITLES, TITLES_BY_ID,
+  TOURNAMENT_FEE_MAX, TOURNAMENT_HOUSE_CUT, TOURNAMENT_SPLIT,
 } from './fishing-data.js';
 import { getConfig as getFeatureConfig } from './feature-config.js';
 
@@ -89,28 +93,30 @@ function normalize(row) {
     autofisherLevel: Number(row.autofisher_level) || 0,
     autofisherClaimedAt: Number(row.autofisher_claimed_at) || 0,
     shinyCaught: Number(row.shiny_caught) || 0,
+    prestige: Number(row.prestige) || 0,
+    ownedTitles: jparse(row.owned_titles, []),
+    title: row.current_title || null,
+    aquariumLevel: Number(row.aquarium_level) || 0,
   };
+}
+
+/** Multiplier on everything sold and collected from prestige rank alone (+15% per rank). Pure. */
+export function prestigeCoinMult(rank) { return 1 + Math.max(0, rank || 0) * PRESTIGE_COIN_BONUS; }
+/** Multiplier on catch luck from prestige rank (+5% per rank). Pure. */
+export function prestigeLuckMult(rank) { return 1 + Math.max(0, rank || 0) * PRESTIGE_LUCK_BONUS; }
+/**
+ * Multiplier applied when selling fish: 1 + pet coin bonus + aquarium bonus +
+ * prestige bonus (added together, not compounded). Pure.
+ */
+export function sellMultiplier(p) {
+  const pet = p.pet ? PETS_BY_ID[p.pet] : null;
+  return 1 + (pet ? pet.coinBonus : 0) + aquariumBonus(p.aquariumLevel) + Math.max(0, p.prestige || 0) * PRESTIGE_COIN_BONUS;
 }
 
 // ── Rarity rolling ──────────────────────────────────────────────────────────
 function rollRarity(luck, locationShift, pool_) {
-  const tiers = ['junk', 'common', 'uncommon', 'rare', 'epic', 'legendary', 'mythical'];
-  const present = new Set(pool_.map(f => f.rarity));
-  const weights = [];
-  let total = 0;
-  for (const key of tiers) {
-    const meta = RARITIES[key];
-    if (key !== 'junk' && !present.has(key)) continue;
-    let w = meta.weight;
-    if (key === 'junk') w = w / luck;
-    else if (key === 'common') { /* flat */ }
-    else {
-      const tierIndex = tiers.indexOf(key);
-      w = w * Math.pow(luck, tierIndex - 1) * Math.pow(locationShift, tierIndex - 1);
-    }
-    weights.push([key, w]);
-    total += w;
-  }
+  const weights = rarityWeights(luck, locationShift, new Set(pool_.map(f => f.rarity)));
+  const total = weights.reduce((s, [, w]) => s + w, 0);
   let r = Math.random() * total;
   for (const [key, w] of weights) { r -= w; if (r <= 0) return key; }
   return 'common';
@@ -127,17 +133,7 @@ function pickFishOfRarity(locationPool, locationId, rarity) {
   return { ...f, baseId: fishKey(locationId, f.id) };
 }
 
-function valueFor(meta, weight, shiny = false) {
-  const rmeta = RARITIES[meta.rarity] || RARITIES.common;
-  let val;
-  if (meta.rarity === 'junk') val = Math.max(1, Math.round(meta.base * rmeta.valueMult));
-  else {
-    const mid = (meta.minW + meta.maxW) / 2 || 1;
-    const sizeFactor = mid > 0 ? Math.min(2.2, Math.max(0.5, weight / mid)) : 1;
-    val = Math.max(1, Math.round(meta.base * rmeta.valueMult * sizeFactor));
-  }
-  return shiny ? val * SHINY_VALUE_MULT : val;
-}
+const valueFor = fishValue;
 
 // Build the active fish pool for a location, injecting the current month's
 // seasonal fish (if any) so events vary play through the year.
@@ -167,6 +163,7 @@ export async function cast(userId, guildId = null) {
   let luck = rod.luck * weather.luck;
   luck *= 1 + Math.min(p.level * LEVEL_LUCK_PER, LEVEL_LUCK_CAP);
   if (pet) luck *= pet.luck;
+  luck *= prestigeLuckMult(p.prestige);
   let baitConsumed = false;
   if (p.bait && p.baitUses > 0) {
     const bait = BAITS_BY_ID[p.bait];
@@ -197,7 +194,7 @@ export async function cast(userId, guildId = null) {
   // Quests (catch / rare), guild tally, tournament entry.
   const quest = await applyQuest(p, {
     catch: caught.filter(c => c.rarity !== 'junk').length,
-    rare: caught.filter(c => ['rare', 'epic', 'legendary', 'mythical'].includes(c.rarity)).length,
+    rare: caught.filter(c => RARE_PLUS.includes(c.rarity)).length,
   });
   if (guildId) {
     await bumpGuildStats(guildId, userId, caught.filter(c => c.rarity !== 'junk').length, 0);
@@ -223,13 +220,15 @@ async function persistCatch(p, caught, baitConsumed, xpGain) {
       if (c.rarity === 'junk') continue;
       newCatches++;
       if (c.shiny) shinyCount++;
-      // sellable bucket
+      // sellable bucket — value_total adds up each fish's own value, so a sale pays
+      // what was caught (it used to price every fish at the species' biggest one, H-857)
       await conn.execute(
-        `INSERT INTO fishing_inventory (user_id, fish_key, quantity, biggest_weight)
-         VALUES (?, ?, 1, ?)
+        `INSERT INTO fishing_inventory (user_id, fish_key, quantity, biggest_weight, value_total)
+         VALUES (?, ?, 1, ?, ?)
          ON DUPLICATE KEY UPDATE quantity = quantity + 1,
-           biggest_weight = GREATEST(biggest_weight, VALUES(biggest_weight))`,
-        [p.userId, c.key, c.weight]
+           biggest_weight = GREATEST(biggest_weight, VALUES(biggest_weight)),
+           value_total = value_total + VALUES(value_total)`,
+        [p.userId, c.key, c.weight, c.value]
       );
       // permanent bestiary record (survives selling)
       await conn.execute(
@@ -264,17 +263,20 @@ async function persistCatch(p, caught, baitConsumed, xpGain) {
 // ── Inventory + selling ─────────────────────────────────────────────────────
 export async function getInventory(userId) {
   const [rows] = await pool.execute(
-    'SELECT fish_key, quantity, biggest_weight FROM fishing_inventory WHERE user_id = ? AND quantity > 0',
+    'SELECT fish_key, quantity, biggest_weight, value_total FROM fishing_inventory WHERE user_id = ? AND quantity > 0',
     [userId]
   );
   return rows.map(r => {
     const shiny = isShinyKey(r.fish_key);
     const meta = metaFor(r.fish_key);
-    const unit = valueFor(meta, Number(r.biggest_weight) || ((meta.minW + meta.maxW) / 2 || 1), shiny);
+    const qty = Number(r.quantity);
+    let total = Number(r.value_total) || 0;
+    // Rows from before value_total existed: price each fish at the species' middle weight.
+    if (total <= 0) total = valueFor(meta, (meta.minW + meta.maxW) / 2 || 1, shiny) * qty;
     return {
       key: r.fish_key, baseKey: baseKey(r.fish_key), name: meta.name, emoji: meta.emoji,
-      rarity: meta.rarity, shiny, quantity: Number(r.quantity), biggestWeight: Number(r.biggest_weight),
-      unitValue: unit, totalValue: unit * Number(r.quantity),
+      rarity: meta.rarity, shiny, quantity: qty, biggestWeight: Number(r.biggest_weight),
+      unitValue: Math.round(total / Math.max(1, qty)), totalValue: total,
     };
   }).sort((a, b) => b.totalValue - a.totalValue);
 }
@@ -290,8 +292,7 @@ export async function sell(userId, fishKeyOrAll = 'all', guildId = null) {
   else targets = inv.filter(i => i.key === fishKeyOrAll || i.baseKey === fishKeyOrAll);
   if (!targets.length) return { sold: 0, coins: 0, balance: p.coins, skippedLocked: fishKeyOrAll === 'all' && inv.length > 0 };
 
-  const pet = p.pet ? PETS_BY_ID[p.pet] : null;
-  const bonus = pet ? (1 + pet.coinBonus) : 1;
+  const bonus = sellMultiplier(p);
   let coins = 0, sold = 0;
   const conn = await pool.getConnection();
   try {
@@ -425,10 +426,11 @@ export async function equipPet(userId, petId) {
 function autofisherPending(p) {
   if (!p.autofisherLevel) return { coins: 0, hours: 0, capped: false };
   const tier = AUTOFISHER[p.autofisherLevel - 1];
+  if (!tier) return { coins: 0, hours: 0, capped: false };
   const start = p.autofisherClaimedAt || Date.now();
   const elapsedH = Math.max(0, (Date.now() - start) / 3600000);
   const hours = Math.min(elapsedH, tier.capHours);
-  return { coins: Math.floor(hours * tier.perHour), hours, capped: elapsedH >= tier.capHours, tier };
+  return { coins: Math.floor(hours * tier.perHour * prestigeCoinMult(p.prestige)), hours, capped: elapsedH >= tier.capHours, tier };
 }
 export function getAutofisher(p) { return { level: p.autofisherLevel, pending: autofisherPending(p) }; }
 export async function buyAutofisher(userId) {
@@ -482,15 +484,19 @@ export async function giftFish(fromId, toId, query, qty = 1) {
   if (match.quantity < qty) return { ok: false, reason: `You only have ${match.quantity} of those.` };
   await getPlayer(toId);
   const meta = metaFor(match.key);
+  // the gifted fish take their share of the bucket's value with them
+  const moved = qty >= match.quantity ? match.totalValue : Math.round(match.totalValue * qty / match.quantity);
   const conn = await pool.getConnection();
   try {
     await conn.beginTransaction();
-    await conn.execute('UPDATE fishing_inventory SET quantity = quantity - ? WHERE user_id = ? AND fish_key = ?', [qty, fromId, match.key]);
+    await conn.execute('UPDATE fishing_inventory SET quantity = quantity - ?, value_total = ? WHERE user_id = ? AND fish_key = ?',
+      [qty, Math.max(0, match.totalValue - moved), fromId, match.key]);
     await conn.execute('DELETE FROM fishing_inventory WHERE user_id = ? AND fish_key = ? AND quantity <= 0', [fromId, match.key]);
     await conn.execute(
-      `INSERT INTO fishing_inventory (user_id, fish_key, quantity, biggest_weight) VALUES (?, ?, ?, ?)
-       ON DUPLICATE KEY UPDATE quantity = quantity + VALUES(quantity), biggest_weight = GREATEST(biggest_weight, VALUES(biggest_weight))`,
-      [toId, match.key, qty, match.biggestWeight]
+      `INSERT INTO fishing_inventory (user_id, fish_key, quantity, biggest_weight, value_total) VALUES (?, ?, ?, ?, ?)
+       ON DUPLICATE KEY UPDATE quantity = quantity + VALUES(quantity), biggest_weight = GREATEST(biggest_weight, VALUES(biggest_weight)),
+         value_total = value_total + VALUES(value_total)`,
+      [toId, match.key, qty, match.biggestWeight, moved]
     );
     // recipient also earns the bestiary record
     await conn.execute(
@@ -567,10 +573,15 @@ async function applyQuest(p, deltas) {
 
 // ── Leaderboards ─────────────────────────────────────────────────────────────
 export async function getLeaderboard(by = 'coins', limit = 10) {
-  const col = by === 'catches' ? 'total_catches' : 'coins';
+  const order = by === 'catches' ? 'total_catches DESC'
+    : by === 'prestige' ? 'prestige DESC, lifetime_earned DESC'
+    : 'coins DESC';
   const [rows] = await pool.execute(
-    `SELECT user_id, coins, total_catches, lifetime_earned FROM fishing_players ORDER BY ${col} DESC LIMIT ?`, [limit]);
-  return rows.map(r => ({ userId: r.user_id, coins: Number(r.coins), catches: Number(r.total_catches), lifetimeEarned: Number(r.lifetime_earned) }));
+    `SELECT user_id, coins, total_catches, lifetime_earned, prestige, current_title FROM fishing_players ORDER BY ${order} LIMIT ?`, [limit]);
+  return rows.map(r => ({
+    userId: r.user_id, coins: Number(r.coins), catches: Number(r.total_catches), lifetimeEarned: Number(r.lifetime_earned),
+    prestige: Number(r.prestige) || 0, title: r.current_title && TITLES_BY_ID[r.current_title] ? TITLES_BY_ID[r.current_title].name : null,
+  }));
 }
 export async function getGuildLeaderboard(guildId, by = 'earned', limit = 10) {
   const col = by === 'catches' ? 'catches' : 'earned';
@@ -592,18 +603,75 @@ export async function getActiveTournament(guildId) {
     "SELECT * FROM fishing_tournaments WHERE guild_id = ? AND status = 'active' ORDER BY id DESC LIMIT 1", [guildId]);
   return rows[0] || null;
 }
-export async function startTournament(guildId, channelId, startedBy, { type = 'biggest', minutes = 60, prize = 10000 } = {}) {
+export async function startTournament(guildId, channelId, startedBy, { type = 'biggest', minutes = 60, prize = 10000, entryFee = 0 } = {}) {
   const existing = await getActiveTournament(guildId);
   if (existing) return { ok: false, reason: 'A tournament is already running in this server.' };
   minutes = Math.min(1440, Math.max(5, Math.floor(minutes)));
   prize = Math.min(5000000, Math.max(0, Math.floor(prize)));
+  entryFee = Math.min(TOURNAMENT_FEE_MAX, Math.max(0, Math.floor(Number(entryFee) || 0)));
   const ends = new Date(Date.now() + minutes * 60000);
   const [res] = await pool.execute(
-    `INSERT INTO fishing_tournaments (guild_id, channel_id, type, prize, started_by, ends_at) VALUES (?, ?, ?, ?, ?, ?)`,
-    [guildId, channelId, type, prize, startedBy, ends.toISOString().slice(0, 19).replace('T', ' ')]
+    `INSERT INTO fishing_tournaments (guild_id, channel_id, type, prize, entry_fee, started_by, ends_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    [guildId, channelId, type, prize, entryFee, startedBy, ends.toISOString().slice(0, 19).replace('T', ' ')]
   );
-  return { ok: true, id: res.insertId, type, minutes, prize, endsAt: ends };
+  return { ok: true, id: res.insertId, type, minutes, prize, entryFee, endsAt: ends };
 }
+
+/**
+ * Pay the entry fee for this server's running tournament. Only tournaments with a
+ * fee need this; in a free one every catch counts without joining.
+ */
+export async function joinTournament(guildId, userId) {
+  const t = await getActiveTournament(guildId);
+  if (!t) return { ok: false, reason: 'No tournament is running in this server.' };
+  const fee = Number(t.entry_fee) || 0;
+  if (fee <= 0) return { ok: false, reason: 'This tournament is free — every `/fish catch` here already counts.' };
+  const p = await getPlayer(userId);
+  const conn = await pool.getConnection();
+  try {
+    await conn.beginTransaction();
+    const [have] = await conn.execute(
+      'SELECT paid_fee FROM fishing_tournament_entries WHERE tournament_id = ? AND user_id = ? FOR UPDATE', [t.id, userId]);
+    if (have.length && Number(have[0].paid_fee) > 0) {
+      await conn.rollback();
+      return { ok: false, reason: "You've already joined this tournament." };
+    }
+    const [debit] = await conn.execute(
+      'UPDATE fishing_players SET coins = coins - ? WHERE user_id = ? AND coins >= ?', [fee, userId, fee]);
+    if (!debit.affectedRows) {
+      await conn.rollback();
+      return { ok: false, reason: `The entry fee is ${fee.toLocaleString()} fishcoins — you have ${p.coins.toLocaleString()}.` };
+    }
+    await conn.execute(
+      `INSERT INTO fishing_tournament_entries (tournament_id, user_id, score, catches, paid_fee) VALUES (?, ?, 0, 0, ?)
+       ON DUPLICATE KEY UPDATE paid_fee = VALUES(paid_fee)`, [t.id, userId, fee]);
+    await conn.execute('UPDATE fishing_tournaments SET pot = pot + ? WHERE id = ?', [fee, t.id]);
+    await conn.commit();
+  } catch (e) {
+    await conn.rollback().catch(() => {});
+    throw e;
+  } finally {
+    conn.release();
+  }
+  return { ok: true, fee, tournament: t, balance: p.coins - fee };
+}
+
+/**
+ * How a finished tournament's pot is shared: prize + fees less the house cut, split
+ * 60/25/15 over the top three who scored (re-weighted when fewer than three did).
+ * Returns [{userId, amount}]. Pure.
+ */
+export function tournamentPayouts(prize, fees, standings) {
+  const pot = Math.max(0, Math.floor(Number(prize) || 0)) + Math.floor(Math.max(0, Number(fees) || 0) * (1 - TOURNAMENT_HOUSE_CUT));
+  const placed = (standings || []).filter(s => Number(s.score) > 0).slice(0, TOURNAMENT_SPLIT.length);
+  if (!placed.length || pot <= 0) return [];
+  const shares = TOURNAMENT_SPLIT.slice(0, placed.length);
+  const sum = shares.reduce((a, b) => a + b, 0);
+  const out = placed.map((s, i) => ({ userId: s.userId, amount: Math.floor(pot * shares[i] / sum) }));
+  out[0].amount += pot - out.reduce((a, o) => a + o.amount, 0); // rounding remainder to first place
+  return out;
+}
+
 async function updateTournamentEntry(guildId, userId, caughtNonJunk) {
   if (!caughtNonJunk.length) return;
   const t = await getActiveTournament(guildId);
@@ -611,6 +679,20 @@ async function updateTournamentEntry(guildId, userId, caughtNonJunk) {
   const addCatches = caughtNonJunk.length;
   let maxW = 0, bestKey = null;
   for (const c of caughtNonJunk) if (c.weight > maxW) { maxW = c.weight; bestKey = c.key; }
+  if (Number(t.entry_fee) > 0) {
+    // Fee tournaments: only players who joined (paid) are scored.
+    if (t.type === 'most') {
+      await pool.execute(
+        `UPDATE fishing_tournament_entries SET score = catches + ?, catches = catches + ?
+          WHERE tournament_id = ? AND user_id = ? AND paid_fee > 0`, [addCatches, addCatches, t.id, userId]);
+    } else {
+      await pool.execute(
+        `UPDATE fishing_tournament_entries SET catches = catches + ?,
+            best_key = IF(? > score, ?, best_key), score = GREATEST(score, ?)
+          WHERE tournament_id = ? AND user_id = ? AND paid_fee > 0`, [addCatches, maxW, bestKey, maxW, t.id, userId]);
+    }
+    return;
+  }
   if (t.type === 'most') {
     await pool.execute(
       `INSERT INTO fishing_tournament_entries (tournament_id, user_id, score, catches, best_key) VALUES (?, ?, ?, ?, ?)
@@ -639,18 +721,144 @@ export async function endDueTournaments() {
     "SELECT * FROM fishing_tournaments WHERE status = 'active' AND ends_at <= NOW()");
   const results = [];
   for (const t of due) {
+    // Claim the row first so two sweeps can never pay the same tournament twice.
+    const [claim] = await pool.execute("UPDATE fishing_tournaments SET status = 'ended' WHERE id = ? AND status = 'active'", [t.id]);
+    if (!claim.affectedRows) continue;
     const standings = await getTournamentStandings(t.id, 3);
-    const winner = standings[0] || null;
-    if (winner && t.prize > 0) {
-      await getPlayer(winner.userId);
-      await pool.execute('UPDATE fishing_players SET coins = coins + ?, lifetime_earned = lifetime_earned + ? WHERE user_id = ?',
-        [t.prize, t.prize, winner.userId]);
+    const fees = Number(t.pot) || 0;
+    let payouts = tournamentPayouts(t.prize, fees, standings);
+    let refunded = false;
+    if (!payouts.length && fees > 0) {
+      // nobody caught anything: hand every entry fee back
+      const [paid] = await pool.execute(
+        'SELECT user_id, paid_fee FROM fishing_tournament_entries WHERE tournament_id = ? AND paid_fee > 0', [t.id]);
+      for (const r of paid) {
+        await pool.execute('UPDATE fishing_players SET coins = coins + ? WHERE user_id = ?', [Number(r.paid_fee), r.user_id]);
+      }
+      refunded = paid.length > 0;
     }
-    await pool.execute("UPDATE fishing_tournaments SET status = 'ended', winner_id = ? WHERE id = ?",
-      [winner?.userId || null, t.id]);
-    results.push({ tournament: t, standings, winner });
+    for (const pay of payouts) {
+      await getPlayer(pay.userId);
+      await pool.execute('UPDATE fishing_players SET coins = coins + ?, lifetime_earned = lifetime_earned + ? WHERE user_id = ?',
+        [pay.amount, pay.amount, pay.userId]);
+    }
+    const winner = payouts.length ? standings[0] : null;
+    await pool.execute('UPDATE fishing_tournaments SET winner_id = ? WHERE id = ?', [winner?.userId || null, t.id]);
+    results.push({ tournament: t, standings, winner, payouts, refunded });
   }
   return results;
+}
+
+// ── Prestige ─────────────────────────────────────────────────────────────────
+/** What prestige needs and whether this player has it. */
+export function prestigeStatus(p) {
+  const rod = RODS_BY_ID[PRESTIGE_REQUIRES.rod];
+  const loc = LOCATIONS_BY_ID[PRESTIGE_REQUIRES.location];
+  const hasRod = p.ownedRods.includes(rod.id);
+  const hasLoc = p.ownedLocations.includes(loc.id);
+  return {
+    rank: p.prestige, nextRank: p.prestige + 1, rod, location: loc, hasRod, hasLoc, ready: hasRod && hasLoc,
+    coinMult: prestigeCoinMult(p.prestige + 1), luckMult: prestigeLuckMult(p.prestige + 1),
+  };
+}
+
+/**
+ * Prestige: rank +1; fishcoins, rods, bait, spots, pets, the auto-fisher and the whole
+ * bucket go back to the start. Level, XP, bestiary, aquarium, titles, shinies, records
+ * and the daily streak stay. Only runs when the requirements are met.
+ */
+export async function prestige(userId) {
+  const p = await getPlayer(userId);
+  const st = prestigeStatus(p);
+  if (!st.ready) return { ok: false, reason: `You need the ${st.rod.emoji} **${st.rod.name}** and the ${st.location.emoji} **${st.location.name}** to prestige.` };
+  const conn = await pool.getConnection();
+  try {
+    await conn.beginTransaction();
+    const [res] = await conn.execute(
+      `UPDATE fishing_players
+          SET prestige = prestige + 1, coins = ?,
+              owned_rods = ?, current_rod = 'wooden', current_bait = NULL, bait_uses = 0,
+              owned_locations = ?, current_location = 'pond', owned_pets = ?, current_pet = NULL,
+              autofisher_level = 0, autofisher_claimed_at = 0
+        WHERE user_id = ? AND prestige = ?`,
+      [STARTER_COINS, JSON.stringify(['wooden']), JSON.stringify(['pond']), JSON.stringify([]), userId, p.prestige]);
+    if (!res.affectedRows) {
+      await conn.rollback();
+      return { ok: false, reason: 'Your prestige changed while this was open — try again.' };
+    }
+    await conn.execute('DELETE FROM fishing_inventory WHERE user_id = ?', [userId]);
+    await conn.commit();
+  } catch (e) {
+    await conn.rollback().catch(() => {});
+    throw e;
+  } finally {
+    conn.release();
+  }
+  return { ok: true, rank: p.prestige + 1, coinMult: st.coinMult, luckMult: st.luckMult };
+}
+
+// ── Titles ───────────────────────────────────────────────────────────────────
+/** Ids of the earned (not bought) titles this player has unlocked. */
+export async function titleUnlocks(p) {
+  const out = new Set();
+  if (p.shinyCaught > 0) out.add('shiny');
+  if (p.prestige >= 1) out.add('reborn');
+  if (p.prestige >= 5) out.add('ascended');
+  if (p.prestige >= 10) out.add('eternal');
+  const { list, totalSpecies, caughtSpecies } = await getRecords(p.userId);
+  if (list.some(r => r.meta.rarity === 'primordial')) out.add('primordial');
+  if (totalSpecies > 0 && caughtSpecies >= totalSpecies) out.add('complete');
+  return out;
+}
+/** Every title with whether this player owns it (bought or earned) and which is worn. */
+export async function getTitles(userId) {
+  const p = await getPlayer(userId);
+  const earned = await titleUnlocks(p);
+  const bought = new Set(p.ownedTitles || []);
+  return {
+    player: p,
+    titles: TITLES.map(t => ({ ...t, owned: bought.has(t.id) || earned.has(t.id), worn: p.title === t.id })),
+  };
+}
+export async function buyTitle(userId, titleId) {
+  const t = TITLES_BY_ID[titleId];
+  if (!t) return { ok: false, reason: 'No such title.' };
+  if (!t.price) return { ok: false, reason: `**${t.name}** can't be bought — ${t.earn.toLowerCase()} to unlock it.` };
+  const p = await getPlayer(userId);
+  if ((p.ownedTitles || []).includes(t.id)) return { ok: false, reason: 'You already own that title.' };
+  if (p.coins < t.price) return { ok: false, reason: `Not enough fishcoins (need ${t.price.toLocaleString()}).` };
+  const owned = [...(p.ownedTitles || []), t.id];
+  const [res] = await pool.execute(
+    'UPDATE fishing_players SET coins = coins - ?, owned_titles = ?, current_title = ? WHERE user_id = ? AND coins >= ?',
+    [t.price, JSON.stringify(owned), t.id, userId, t.price]);
+  if (!res.affectedRows) return { ok: false, reason: `Not enough fishcoins (need ${t.price.toLocaleString()}).` };
+  return { ok: true, title: t, balance: p.coins - t.price };
+}
+export async function equipTitle(userId, titleId) {
+  if (!titleId) {
+    await pool.execute('UPDATE fishing_players SET current_title = NULL WHERE user_id = ?', [userId]);
+    return { ok: true, title: null };
+  }
+  const t = TITLES_BY_ID[titleId];
+  if (!t) return { ok: false, reason: 'No such title.' };
+  const { titles } = await getTitles(userId);
+  if (!titles.find(x => x.id === t.id)?.owned) {
+    return { ok: false, reason: t.price ? `You don't own **${t.name}** — buy it with \`/fish title buy\`.` : `**${t.name}** is locked — ${t.earn.toLowerCase()}.` };
+  }
+  await pool.execute('UPDATE fishing_players SET current_title = ? WHERE user_id = ?', [t.id, userId]);
+  return { ok: true, title: t };
+}
+
+// ── Aquarium upgrades ────────────────────────────────────────────────────────
+export async function buyAquarium(userId) {
+  const p = await getPlayer(userId);
+  const next = AQUARIUM[p.aquariumLevel];
+  if (!next) return { ok: false, reason: 'Your aquarium is already fully upgraded.' };
+  const [res] = await pool.execute(
+    'UPDATE fishing_players SET coins = coins - ?, aquarium_level = ? WHERE user_id = ? AND aquarium_level = ? AND coins >= ?',
+    [next.price, next.level, userId, p.aquariumLevel, next.price]);
+  if (!res.affectedRows) return { ok: false, reason: `Not enough fishcoins (need ${next.price.toLocaleString()}).` };
+  return { ok: true, tier: next, balance: p.coins - next.price };
 }
 
 // helpers exposed for autocomplete (fish-name suggestions from records/bucket)
@@ -666,4 +874,6 @@ export {
   RARITIES, RODS, BAITS, LOCATIONS, PETS, AUTOFISHER, WEATHER, SEASONAL,
   RODS_BY_ID, BAITS_BY_ID, LOCATIONS_BY_ID, PETS_BY_ID, FISH_INDEX,
   COOLDOWN_MS, fishKey, levelFromXp, xpForLevel,
+  RARITY_ORDER, TITLES, TITLES_BY_ID, AQUARIUM, aquariumSlots, aquariumBonus,
+  PRESTIGE_EMOJI, PRESTIGE_COIN_BONUS, PRESTIGE_LUCK_BONUS,
 } from './fishing-data.js';

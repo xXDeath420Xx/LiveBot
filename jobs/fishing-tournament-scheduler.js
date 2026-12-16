@@ -17,7 +17,7 @@ async function tick(client) {
   catch (e) { logger.error(`[FishTourney] sweep failed: ${e.message}`); return; }
   if (!ended || !ended.length) return;
 
-  for (const { tournament, standings, winner } of ended) {
+  for (const { tournament, standings, payouts = [], refunded } of ended) {
     try {
       /* The client this job was started with is the MAIN bot, which is not in
          custom-bot guilds — there, fetch returns null and the results are never
@@ -36,8 +36,10 @@ async function tick(client) {
         : ['_No one entered this one._'];
       const embed = new EmbedBuilder().setColor(0xf59e0b).setTitle('🏁 Fishing Tournament — Results!')
         .setDescription(`**${tournament.type === 'most' ? 'Most fish caught' : 'Biggest single catch'}**\n\n${lines.join('\n')}`);
-      if (winner && tournament.prize > 0) {
-        embed.addFields({ name: '🏆 Winner', value: `<@${winner.userId}> takes the **${n(tournament.prize)}** ${COIN} prize!` });
+      if (payouts.length) {
+        embed.addFields({ name: '🏆 Prizes', value: payouts.map((p, i) => `${medals[i]} <@${p.userId}> wins **${n(p.amount)}** ${COIN}`).join('\n') });
+      } else if (refunded) {
+        embed.addFields({ name: '🎟️ Entry fees', value: 'Nobody caught anything, so every entry fee was refunded.' });
       }
       await channel.send({ embeds: [embed] }).catch(() => {});
     } catch (e) {

@@ -41,7 +41,8 @@ export default {
             title: 'Go fishing',
             text: [
                 'Fishing is on until you turn it off on the **Fishing** page. Members cast with `/fish catch`, sell with `/fish sell`, buy rods, bait, spots and pets in `/fish shop`, and keep their best catches in `/fish aquarium`.',
-                '**Restrict to channels** keeps it to the channels you pick, and **Seconds between casts** sets the wait (3 by default). `/fish tournament start` (Manage Server) runs a timed contest, announced in **Tournament announcements** if you set it.',
+                '**Restrict to channels** keeps it to the channels you pick, and **Seconds between casts** sets the wait (3 by default). `/fish tournament start` (Manage Server) runs a timed contest, announced in **Tournament announcements** if you set it. With an entry fee, players join with `/fish tournament join` and the top three split the pot.',
+                'Once a member owns the Eternity Rod and the Primordial Rift, `/fish prestige` starts them over with a permanent bonus to coins and luck. Titles (`/fish title`) and aquarium upgrades (`/fish shop aquarium`) are kept through prestige.',
             ],
             command: '/fish catch',
         },

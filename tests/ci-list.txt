@@ -456,3 +456,6 @@ tests/migration-531-smoke-grandfather.test.js
 tests/twitch-client-channel-sync.test.js
 tests/team-apply-page.test.js
 tests/ticket-step-flow.test.js
+tests/scheduled-message-polls.test.js
+tests/text-plural-subcommands.test.js
+tests/cross-network-cards.test.js

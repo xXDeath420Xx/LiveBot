@@ -19,7 +19,7 @@ import pool from '../../../../utils/db.js';
 import logger from '../../../../utils/logger.js';
 import { getGuildTimezone, getZoneAbbreviation, getLocalDateParts } from '../../../../utils/guild-timezone.js';
 import ScheduledAnnouncementsManager, {
-    validatePostInput, describeSchedule, scheduleFields, embedFields, MAX_PER_GUILD, MIN_INTERVAL_MINUTES,
+    validatePostInput, describeSchedule, scheduleFields, embedFields, pollFields, MAX_PER_GUILD, MIN_INTERVAL_MINUTES,
 } from '../../../../core/scheduled-announcements-manager.js';
 import { getAnnouncementsManager } from '../../../../jobs/announcement-scheduler.js';
 
@@ -58,6 +58,7 @@ function view(row, tz) {
         channel_id: row.channel_id,
         message_content: row.message_content || '',
         embed: embedFields(row.embed_data),
+        poll: pollFields(row.poll_data),
         ping_role_id: row.ping_role_id || '',
         schedule_type: row.schedule_type,
         schedule_value: row.schedule_value,
@@ -116,10 +117,10 @@ router.post('/', async (req, res) => {
         const r = result.row;
         const [ins] = await pool.execute(
             `INSERT INTO scheduled_announcements
-                (guild_id, channel_id, name, message_content, embed_data, ping_role_id, schedule_type, schedule_value,
+                (guild_id, channel_id, name, message_content, embed_data, poll_data, ping_role_id, schedule_type, schedule_value,
                  next_run, end_at, max_runs, enabled, created_by)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-            [guildId, r.channel_id, r.name, r.message_content, r.embed_data, r.ping_role_id, r.schedule_type, r.schedule_value,
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            [guildId, r.channel_id, r.name, r.message_content, r.embed_data, r.poll_data, r.ping_role_id, r.schedule_type, r.schedule_value,
                 result.nextRun, r.end_at, r.max_runs, r.enabled, String(req.user.id)]);
         const row = await loadRow(guildId, ins.insertId);
         logger.info('[ScheduledMessages] created', { guildId, id: ins.insertId, by: req.user.id, schedule: r.schedule_type });
@@ -158,11 +159,11 @@ router.put('/:id', async (req, res) => {
         const resetCount = r.max_runs != null && Number(row.run_count) >= r.max_runs;
         await pool.execute(
             `UPDATE scheduled_announcements
-                SET channel_id = ?, name = ?, message_content = ?, embed_data = ?, ping_role_id = ?,
+                SET channel_id = ?, name = ?, message_content = ?, embed_data = ?, poll_data = ?, ping_role_id = ?,
                     schedule_type = ?, schedule_value = ?, next_run = ?, end_at = ?, max_runs = ?, enabled = ?,
                     last_error = NULL${resetCount ? ', run_count = 0' : ''}
               WHERE id = ? AND guild_id = ?`,
-            [r.channel_id, r.name, r.message_content, r.embed_data, r.ping_role_id, r.schedule_type, r.schedule_value,
+            [r.channel_id, r.name, r.message_content, r.embed_data, r.poll_data, r.ping_role_id, r.schedule_type, r.schedule_value,
                 result.nextRun, r.end_at, r.max_runs, r.enabled, id, guildId]);
         logger.info('[ScheduledMessages] updated', { guildId, id, by: req.user.id });
         res.json({ success: true, message: 'Scheduled message saved', post: view(await loadRow(guildId, id), tz) });

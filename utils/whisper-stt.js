@@ -4,7 +4,9 @@
  * Audio never leaves this machine. Three servers, chosen per guild:
  *   fast      base.en on 127.0.0.1:8178 — ~1s for a 6s phrase; the default, keeps captions live
  *   accurate  small.en on 127.0.0.1:8179 — ~3s for a 6s phrase; better with names and slang
- *   multilingual  small (multilingual) on 127.0.0.1:8180 — detects the spoken language; used for translated captions
+ *   multilingual  small (multilingual, q8_0) on 127.0.0.1:8180 — detects the spoken language; fallback for translated captions
+ *   parakeet  Parakeet TDT 0.6B v3 on 127.0.0.1:8181 (services/parakeet-server) — 25 European languages, detects
+ *             the language itself, ~1 s for 5 s of speech; translated captions and members who saved such a language
  *
  * Whisper is trained on subtitled video, so given near-silence or noise it confidently "hears"
  * subtitle boilerplate ("Thank you.", "[BLANK_AUDIO]", "Thanks for watching!"). Those are
@@ -17,17 +19,20 @@ const SERVERS = {
     fast: process.env.WHISPER_FAST_URL || 'http://127.0.0.1:8178/inference',
     accurate: process.env.WHISPER_ACCURATE_URL || 'http://127.0.0.1:8179/inference',
     multilingual: process.env.WHISPER_MULTI_URL || 'http://127.0.0.1:8180/inference',
+    parakeet: process.env.PARAKEET_URL || 'http://127.0.0.1:8181/inference',
 };
 
 // Per server, how many requests may run at once. whisper-server processes one at a time anyway;
 // queueing here keeps a busy channel from piling up timed-out HTTP requests.
 const MAX_CONCURRENT = 1;
+// parakeet-server runs `-c 2` workers (ecosystem.whisper.config.cjs), so two phrases go at once.
+const CONCURRENCY = { parakeet: Math.max(1, Number(process.env.PARAKEET_CONCURRENCY) || 2) };
 const MAX_QUEUED = 30;
 const REQUEST_TIMEOUT_MS = 30_000;
 
-const queues = { fast: { active: 0, waiting: [] }, accurate: { active: 0, waiting: [] }, multilingual: { active: 0, waiting: [] } };
+const queues = { fast: { active: 0, waiting: [] }, accurate: { active: 0, waiting: [] }, multilingual: { active: 0, waiting: [] }, parakeet: { active: 0, waiting: [] } };
 
-const modelKey = model => (model === 'accurate' || model === 'multilingual' ? model : 'fast');
+const modelKey = model => (model === 'accurate' || model === 'multilingual' || model === 'parakeet' ? model : 'fast');
 
 const HALLUCINATIONS = [
     /^\[.*\]$/,                       // [BLANK_AUDIO], [MUSIC], [ Silence ]
@@ -110,7 +115,7 @@ export function wavFromPcm16kMono(pcm) {
 
 async function runQueued(model, task) {
     const q = queues[model];
-    if (q.active >= MAX_CONCURRENT) {
+    if (q.active >= (CONCURRENCY[model] ?? MAX_CONCURRENT)) {
         if (q.waiting.length >= MAX_QUEUED) {
             throw new Error(`Whisper (${model}) is backed up — phrase dropped`);
         }
@@ -133,7 +138,7 @@ async function runQueued(model, task) {
  *   language: multilingual only — 'auto' to detect, or a code ('de', 'es') to pin it, which beats
  *   misdetection of short phrases. fast/accurate are English-only and ignore it.
  * @returns {Promise<{ text: string, language: string|null }>} text '' when nothing real was said;
- *   language is the pinned code when one was passed, null for 'auto' (multilingual), 'en' for fast/accurate.
+ *   language is the pinned code when one was passed, null for 'auto' (multilingual) and for parakeet (it detects), 'en' for fast/accurate.
  */
 export async function transcribePcmDetailed(pcm, model = 'fast', { language = 'auto', fetchImpl = fetch } = {}) {
     const key = modelKey(model);
@@ -151,7 +156,7 @@ export async function transcribePcmDetailed(pcm, model = 'fast', { language = 'a
         const text = String(body?.text || '').replace(/\s+/g, ' ').trim();
         // plain json does not name the detected language (verbose_json does, but its word timestamps
         // cost ~5 s a phrase), so 'auto' reports null and the caller detects it from the text.
-        const spoken = multi ? (language && language !== 'auto' ? language : null) : 'en';
+        const spoken = multi ? (language && language !== 'auto' ? language : null) : key === 'parakeet' ? null : 'en';
         return { text: isHallucination(text) ? '' : text, language: spoken };
     });
 }

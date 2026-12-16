@@ -23,9 +23,12 @@ import express from 'express';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sbt-dl-'));
 process.env.STUDIO_DOWNLOADS_DIR = dir;
-const { default: router, allowedFile, parseLatestYml, parseSums, release, parseRanges, MAX_RANGES } = await import('../dashboard/routes/downloads.js');
+process.env.STUDIO_APP_RELEASE_URL = '';   // no GitHub lookups in tests; the Studio App tests point it at this server
+const { default: router, allowedFile, parseLatestYml, parseSums, release, parseRanges, MAX_RANGES,
+    parseAppRelease, appRelease, resetAppReleaseCache, APP_FRESH_MS, APP_RETRY_MS } = await import('../dashboard/routes/downloads.js');
 
 let server, base;
+const ghAnswer = { status: 200, body: null };
 const SETUP = Buffer.from('MZ fake installer bytes '.repeat(50));
 const PORTABLE = Buffer.from('MZ fake portable bytes '.repeat(40));
 const sha = (b) => crypto.createHash('sha256').update(b).digest('hex');
@@ -50,6 +53,10 @@ test.before(async () => {
         const writeHead = res.writeHead;
         res.writeHead = function (...args) { if (req.session) res.setHeader('Set-Cookie', 'certifried.sid=x'); return writeHead.apply(this, args); };
         next();
+    });
+    app.get('/fake-github/latest', (req, res) => {
+        if (ghAnswer.status !== 200) return res.status(ghAnswer.status).json({ message: 'nope' });
+        return res.json(ghAnswer.body);
     });
     app.use('/', router);
     server = http.createServer(app);
@@ -294,4 +301,118 @@ test('Studio build config: generic feed, single-range differential requests, blo
     assert.equal(pub.useMultipleRangeRequest, false, "one request per changed run: Cloudflare can answer each from its cache");
     assert.notEqual(pkg.build.nsis?.differentialPackage, false, "the .blockmap is what makes the update differential");
     assert.notEqual(pkg.build.win?.target?.some?.((t) => t.target === "nsis"), false);
+});
+
+// The Studio App (2026-12-15): both apps on the page; the App's files are linked from its latest stable GitHub release ------
+const APP_TAG = 'v33.0.3-cf.151';
+const APP_DL = `https://github.com/xXDeath420Xx/certifried-studio-app/releases/download/${APP_TAG}/`;
+const ghRelease = (over = {}) => ({
+    tag_name: APP_TAG, draft: false, prerelease: false, published_at: '2026-12-15T05:24:04Z',
+    assets: [
+        { name: 'CertiFried-Studio-33.0.3-cf.151-Portable.zip', size: 297063257, digest: `sha256:${'a'.repeat(64)}`, browser_download_url: `${APP_DL}CertiFried-Studio-33.0.3-cf.151-Portable.zip` },
+        { name: 'CertiFried-Studio-33.0.3-cf.151-Setup.exe', size: 205578884, digest: `sha256:${'B'.repeat(64)}`, browser_download_url: `${APP_DL}CertiFried-Studio-33.0.3-cf.151-Setup.exe` },
+        { name: 'SHA256SUMS.txt', size: 219, digest: `sha256:${'c'.repeat(64)}`, browser_download_url: `${APP_DL}SHA256SUMS.txt` },
+    ],
+    ...over,
+});
+
+test('parseAppRelease: a stable release with its installer, portable zip and checksums; nothing else is accepted', () => {
+    const rel = parseAppRelease(ghRelease());
+    assert.equal(rel.version, '33.0.3-cf.151');
+    assert.equal(rel.releaseDate, '2026-12-15T05:24:04.000Z');
+    assert.deepEqual(rel.setup, { file: 'CertiFried-Studio-33.0.3-cf.151-Setup.exe', size: 205578884, sha256: 'b'.repeat(64), url: `${APP_DL}CertiFried-Studio-33.0.3-cf.151-Setup.exe` });
+    assert.equal(rel.portable.url, `${APP_DL}CertiFried-Studio-33.0.3-cf.151-Portable.zip`);
+    assert.equal(rel.sumsUrl, `${APP_DL}SHA256SUMS.txt`);
+    assert.equal(rel.pageUrl, `https://github.com/xXDeath420Xx/certifried-studio-app/releases/tag/${APP_TAG}`);
+
+    assert.equal(parseAppRelease(ghRelease({ prerelease: true })), null, 'a beta is never offered');
+    assert.equal(parseAppRelease(ghRelease({ draft: true })), null);
+    assert.equal(parseAppRelease(ghRelease({ tag_name: 'v1.2.3' })), null, 'not an app version');
+    assert.equal(parseAppRelease(ghRelease({ tag_name: 'v33.0.3-cf.151/../../evil' })), null);
+    assert.equal(parseAppRelease(null), null);
+    const elsewhere = ghRelease();
+    elsewhere.assets[1].browser_download_url = 'https://evil.example/CertiFried-Studio-33.0.3-cf.151-Setup.exe';
+    assert.equal(parseAppRelease(elsewhere), null, 'an installer URL outside this release is refused');
+    const otherTag = ghRelease();
+    otherTag.assets[1].browser_download_url = `https://github.com/xXDeath420Xx/certifried-studio-app/releases/download/v33.0.3-cf.140/CertiFried-Studio-33.0.3-cf.151-Setup.exe`;
+    assert.equal(parseAppRelease(otherTag), null);
+    const noZip = ghRelease({ assets: ghRelease().assets.slice(1) });
+    assert.equal(parseAppRelease(noZip).portable, null, 'the portable zip is optional');
+    const badDigest = ghRelease();
+    badDigest.assets[1].digest = 'md5:abc';
+    assert.equal(parseAppRelease(badDigest).setup.sha256, null, 'no checksum rather than a wrong one');
+});
+
+test('appRelease: cached for 10 minutes, a stale answer is shown while it refreshes, a failure keeps the last good one', async () => {
+    const prev = process.env.STUDIO_APP_RELEASE_URL;
+    process.env.STUDIO_APP_RELEASE_URL = 'https://api.example/latest';
+    resetAppReleaseCache();
+    let calls = 0;
+    let answer = () => new Response(JSON.stringify(ghRelease()), { status: 200 });
+    const fetchImpl = async () => { calls++; return answer(); };
+    try {
+        const t0 = Date.now();
+        assert.equal((await appRelease({ fetchImpl, now: t0 })).version, '33.0.3-cf.151');
+        assert.equal((await appRelease({ fetchImpl, now: t0 + 1000 })).version, '33.0.3-cf.151');
+        assert.equal(calls, 1, 'fresh: no second lookup');
+
+        answer = () => new Response('{"message":"rate limited"}', { status: 403 });
+        const t1 = t0 + APP_FRESH_MS + 1;
+        const stale = await appRelease({ fetchImpl, now: t1 });
+        assert.equal(stale.version, '33.0.3-cf.151', 'the stale answer is shown at once');
+        await new Promise((r) => setImmediate(r));
+        assert.equal(calls, 2);
+        assert.equal((await appRelease({ fetchImpl, now: t1 + 1000 })).version, '33.0.3-cf.151', 'still the last good one');
+        assert.equal(calls, 2, 'no retry within APP_RETRY_MS of a failure');
+        await appRelease({ fetchImpl, now: t1 + APP_RETRY_MS + 1 });
+        await new Promise((r) => setImmediate(r));
+        assert.equal(calls, 3, 'tried again after APP_RETRY_MS');
+
+        // Nothing ever found and GitHub hangs: the page waits only waitMs.
+        resetAppReleaseCache();
+        const started = Date.now();
+        const hang = () => new Promise(() => {});
+        assert.equal(await appRelease({ fetchImpl: hang, waitMs: 50 }), null);
+        assert.ok(Date.now() - started < 1000);
+    } finally {
+        process.env.STUDIO_APP_RELEASE_URL = prev;
+        resetAppReleaseCache();
+    }
+});
+
+test('the page offers both apps: the Studio App from GitHub, CertiFried Studio from here', async () => {
+    const prev = process.env.STUDIO_APP_RELEASE_URL;
+    process.env.STUDIO_APP_RELEASE_URL = `${base}/fake-github/latest`;
+    try {
+        resetAppReleaseCache();
+        ghAnswer.status = 200;
+        ghAnswer.body = ghRelease();
+        let html = await (await fetch(`${base}/downloads/studio`)).text();
+        assert.match(html, /id="studio-app"/);
+        assert.match(html, /id="studio-classic"/);
+        assert.match(html, /CertiFried Studio App: OBS built in/);
+        assert.match(html, /CertiFried Studio: for your own OBS/);
+        assert.ok(html.includes(`href="${APP_DL}CertiFried-Studio-33.0.3-cf.151-Setup.exe"`), 'the installer link goes to the GitHub release');
+        assert.ok(html.includes(`href="${APP_DL}CertiFried-Studio-33.0.3-cf.151-Portable.zip"`));
+        assert.ok(html.includes(`href="${APP_DL}SHA256SUMS.txt"`));
+        assert.ok(html.includes('b'.repeat(64)), 'the installer SHA-256 from GitHub');
+        assert.match(html, /Version 33\.0\.3-cf\.151, released <time datetime="2026-12-15T05:24:04.000Z">2026-12-15<\/time>/);
+        assert.ok(html.includes('href="/downloads/studio/CertiFried-Studio-Setup-0.2.0.exe"'), 'CertiFried Studio is still offered');
+        assert.ok(html.indexOf('id="studio-app"') < html.indexOf('id="studio-classic"'));
+        assert.match(html, /Get-FileHash \.\\CertiFried-Studio-33\.0\.3-cf\.151-Setup\.exe/);
+        assert.match(html, /Neither app is code-signed/);
+        assert.doesNotMatch(html, /\bolder\b|\bold Studio\b|retire/i, 'neither app is called old');
+
+        // GitHub down and nothing cached: a link to the releases page instead of the files.
+        resetAppReleaseCache();
+        ghAnswer.status = 503;
+        html = await (await fetch(`${base}/downloads/studio`)).text();
+        assert.ok(html.includes('href="https://github.com/xXDeath420Xx/certifried-studio-app/releases"'));
+        assert.match(html, /Get the Studio App on GitHub/);
+        assert.ok(html.includes('href="/downloads/studio/CertiFried-Studio-Setup-0.2.0.exe"'));
+        assert.equal((html.match(/<h1\b/g) || []).length, 1);
+    } finally {
+        process.env.STUDIO_APP_RELEASE_URL = prev;
+        resetAppReleaseCache();
+    }
 });

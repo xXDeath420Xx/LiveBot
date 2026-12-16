@@ -6,6 +6,7 @@ import platformCache from '../utils/platformCache.js';
 import * as twitchApi from '../utils/platforms/twitch.js';
 import * as kickApi from '../utils/platforms/kick.js';
 import * as youtubeApi from '../utils/platforms/youtube.js';
+import { cardSlot, cardFacts, refreshDue, isUnknownMessage, REFRESH_SLOTS } from '../core/cross-network-cards.js';
 
 const apiModules = { twitch: twitchApi, kick: kickApi, youtube: youtubeApi };
 
@@ -21,12 +22,17 @@ const apiModules = { twitch: twitchApi, kick: kickApi, youtube: youtubeApi };
  *   2. Query live_announcements for all currently-live streamers across all guilds
  *   3. For each config, post/update/delete messages in the target channel
  *   4. Track messages in cross_network_messages table for cleanup
+ *
+ * Card refreshes are spread out and skipped when nothing visible changed (core/cross-network-cards.js): every card
+ * fetched and re-edited at once every 5 minutes was ~170 requests to one channel in a minute and a 429 each time.
+ * Edits and deletes go to the message id directly, without fetching the message first.
  */
 
 let schedulerTask = null;
 let syncRunning = false;
 let cycleCount = 0;
-const EMBED_UPDATE_INTERVAL = 5; // Refresh embeds every 5th cycle (5 minutes)
+// messageId -> { text, viewers, at }: what we last put on each card. Lost on restart, which just means one refresh.
+const lastCard = new Map();
 
 const platformColors = { twitch: 0x9146FF, kick: 0x52E252, youtube: 0xFF0000, tiktok: 0x000000, facebook: 0x1877F2, instagram: 0xE4405F };
 const platformUrls = {
@@ -83,7 +89,7 @@ async function runCrossNetworkSync(client) {
     syncRunning = true;
     try {
         cycleCount++;
-        const shouldUpdateEmbeds = cycleCount % EMBED_UPDATE_INTERVAL === 0;
+        const slot = cycleCount % REFRESH_SLOTS;   // this minute's share of the cards
 
         // 1. Load configs
         const [configs] = await pool.execute('SELECT * FROM cross_network_notifications WHERE enabled = 1');
@@ -91,7 +97,7 @@ async function runCrossNetworkSync(client) {
 
         for (const config of configs) {
             try {
-                await syncConfig(client, config, shouldUpdateEmbeds);
+                await syncConfig(client, config, slot);
             } catch (err) {
                 logger.error(`[Cross-Network] Error syncing config ${config.id}: ${err.message}`, { category: 'streams' });
             }
@@ -105,7 +111,7 @@ async function runCrossNetworkSync(client) {
     }
 }
 
-async function syncConfig(client, config, shouldUpdateEmbeds) {
+async function syncConfig(client, config, slot) {
     const excludeGuilds = new Set(JSON.parse(config.exclude_guild_ids || '[]'));
     const excludeUsernames = new Set((JSON.parse(config.exclude_streamer_usernames || '[]')).map(u => u.toLowerCase()));
 
@@ -167,6 +173,7 @@ async function syncConfig(client, config, shouldUpdateEmbeds) {
         try {
             const embed = await buildStreamEmbed(streamer);
             const msg = await channel.send({ embeds: [embed] });
+            lastCard.set(msg.id, { ...cardFacts(embed), at: Date.now() });
 
             await pool.execute(
                 'INSERT INTO cross_network_messages (config_id, platform, username, person_key, message_id, source_guild_id) VALUES (?, ?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE message_id = VALUES(message_id)',
@@ -187,17 +194,17 @@ async function syncConfig(client, config, shouldUpdateEmbeds) {
         try {
             let discordDeleted = true;
             if (config.delete_on_end) {
-                const msg = await channel.messages.fetch(tracked_msg.message_id).catch(() => null);
-                if (msg) {
-                    try {
-                        await msg.delete();
-                    } catch (delErr) {
+                // Straight to the delete: a fetch first was one more request per ended stream.
+                try {
+                    await channel.messages.delete(tracked_msg.message_id);
+                } catch (delErr) {
+                    if (!isUnknownMessage(delErr)) {   // already gone counts as deleted
                         logger.warn(`[Cross-Network] Failed to delete Discord message ${tracked_msg.message_id}: ${delErr.message}`, { category: 'streams' });
                         discordDeleted = false;
                     }
                 }
-                // msg was null = already deleted from Discord, treat as success
             }
+            if (discordDeleted) lastCard.delete(tracked_msg.message_id);
 
             if (discordDeleted) {
                 await pool.execute('DELETE FROM cross_network_messages WHERE id = ?', [tracked_msg.id]);
@@ -211,29 +218,31 @@ async function syncConfig(client, config, shouldUpdateEmbeds) {
         }
     }
 
-    // 4c. UPDATE embeds for still-live streamers (keeps timestamps fresh, updates viewer counts/titles)
+    // 4c. UPDATE still-live cards: this minute's share of them (cardSlot), and only those whose title, game or
+    //     viewers visibly changed or that haven't been refreshed in 30 minutes (refreshDue).
     let updated = 0;
-    if (shouldUpdateEmbeds) {
-        for (const [personKey, streamer] of uniqueLive) {
-            const trackedMsg = trackedMap.get(personKey);
-            if (!trackedMsg) continue; // New — already posted above
+    for (const [personKey, streamer] of uniqueLive) {
+        const trackedMsg = trackedMap.get(personKey);
+        if (!trackedMsg) continue; // New — already posted above
+        if (cardSlot(personKey) !== slot) continue;
 
-            try {
-                const msg = await channel.messages.fetch(trackedMsg.message_id).catch(() => null);
-                if (!msg) {
-                    // Message was deleted externally — clean up DB row
-                    await pool.execute('DELETE FROM cross_network_messages WHERE id = ?', [trackedMsg.id]);
-                    logger.warn(`[Cross-Network] Message ${trackedMsg.message_id} for ${streamer.username} missing — removed tracking`, { category: 'streams' });
-                    continue;
-                }
-
-                const embed = await buildStreamEmbed(streamer);
-                await msg.edit({ embeds: [embed] });
-                updated++;
-                await new Promise(r => setTimeout(r, 300)); // Rate limit safety
-            } catch (err) {
-                logger.warn(`[Cross-Network] Failed to update embed for ${streamer.username}: ${err.message}`, { category: 'streams' });
+        try {
+            const embed = await buildStreamEmbed(streamer);
+            const facts = cardFacts(embed);
+            if (!refreshDue(lastCard.get(trackedMsg.message_id), facts)) continue;
+            await channel.messages.edit(trackedMsg.message_id, { embeds: [embed] });
+            lastCard.set(trackedMsg.message_id, { ...facts, at: Date.now() });
+            updated++;
+            await new Promise(r => setTimeout(r, 300)); // Rate limit safety
+        } catch (err) {
+            if (isUnknownMessage(err)) {
+                // Message was deleted externally — clean up DB row
+                await pool.execute('DELETE FROM cross_network_messages WHERE id = ?', [trackedMsg.id]);
+                lastCard.delete(trackedMsg.message_id);
+                logger.warn(`[Cross-Network] Message ${trackedMsg.message_id} for ${streamer.username} missing — removed tracking`, { category: 'streams' });
+                continue;
             }
+            logger.warn(`[Cross-Network] Failed to update embed for ${streamer.username}: ${err.message}`, { category: 'streams' });
         }
     }
 

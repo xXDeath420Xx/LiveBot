@@ -1,5 +1,9 @@
 /**
- * Translation client: the self-hosted LibreTranslate first, Google as the fallback. Results are cached
+ * Translation client: two engines, the self-hosted LibreTranslate and Google, one as the fallback for the other.
+ * The bot's own translator puts Google first (`prefer: 'google'`): LibreTranslate turns everyday German into English
+ * nobody says ("Ich hab keinen Bock mehr" -> "I don't have a buck anymore", Google: "I don't feel like it anymore").
+ * When Google fails or rate-limits it is skipped for GOOGLE_COOLDOWN_MS and LibreTranslate answers. The factory's
+ * own default stays LibreTranslate first. Results are cached
  * and each guild has a token bucket so background translation cannot flood the engines.
  * Pure of DB and Discord: the logger is injectable so tests (and later modules) stay connection-free.
  */
@@ -12,6 +16,7 @@ const TIMEOUT_MS = 8000;
 const CACHE_MAX = 5000;
 const CACHE_TTL_MS = 60 * 60 * 1000;
 const LIMIT_LOG_MS = 60 * 1000;
+const GOOGLE_COOLDOWN_MS = 5 * 60 * 1000;
 
 /**
  * What a failed engine call may say in the log: the error's kind, code and HTTP status. Our own errors
@@ -45,7 +50,9 @@ export function createTranslator({
     logger = null,
     cacheMax = CACHE_MAX,
     cacheTtlMs = CACHE_TTL_MS,
+    prefer = 'libre',
 } = {}) {
+    let googleDownUntil = 0;
     const base = String(libreUrl).replace(/\/+$/, '');
     const cache = new Map();
     const buckets = new Map();
@@ -145,18 +152,37 @@ export function createTranslator({
 
         const { masked, tokens } = maskTokens(text);
         const chunks = splitChunks(masked);
-        let engine = 'libre';
+        let engine;
         let result;
-        try {
-            result = await viaLibre(chunks, from, to);
-        } catch (err) {
-            warn('libretranslate failed, falling back to google', err, { from, to });
+        if (prefer === 'google' && now() >= googleDownUntil) {
             engine = 'google';
             try {
                 result = await viaGoogle(chunks, from, to);
-            } catch (err2) {
-                warn('google translate failed', err2, { from, to });
-                return null;
+            } catch (err) {
+                googleDownUntil = now() + GOOGLE_COOLDOWN_MS;
+                warn('google translate failed, using libretranslate for a while', err, { from, to });
+                engine = 'libre';
+                try {
+                    result = await viaLibre(chunks, from, to);
+                } catch (err2) {
+                    warn('libretranslate failed too', err2, { from, to });
+                    return null;
+                }
+            }
+        } else {
+            engine = 'libre';
+            try {
+                result = await viaLibre(chunks, from, to);
+            } catch (err) {
+                warn('libretranslate failed, falling back to google', err, { from, to });
+                engine = 'google';
+                try {
+                    result = await viaGoogle(chunks, from, to);
+                } catch (err2) {
+                    if (prefer === 'google') googleDownUntil = now() + GOOGLE_COOLDOWN_MS;
+                    warn('google translate failed', err2, { from, to });
+                    return null;
+                }
             }
         }
 
@@ -200,7 +226,7 @@ const projectLogger = {
     },
 };
 
-const defaultTranslator = createTranslator({ logger: projectLogger });
+const defaultTranslator = createTranslator({ logger: projectLogger, prefer: process.env.TRANSLATE_PREFER === 'libre' ? 'libre' : 'google' });
 export const translate = defaultTranslator.translate;
 export const detect = defaultTranslator.detect;
 export const allow = defaultTranslator.allow;

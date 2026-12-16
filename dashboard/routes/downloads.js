@@ -1,7 +1,9 @@
 /*
  * Downloads: CertiFried Studio (the stream bot's Windows app, docs/superpowers/specs/2026-11-19-stream-bot-design.md §5).
  *
- *   GET /downloads/studio          the download page (public, site frame, Dark/Light/Sand)
+ *   GET /downloads/studio          the download page (public, site frame, Dark/Light/Sand). Since 2026-12-15 it offers both
+ *                                  apps: the CertiFried Studio App (OBS built in; builds on GitHub Releases, see appRelease)
+ *                                  and CertiFried Studio (the Electron app for your own OBS; builds served from here)
  *   GET /downloads/studio/:file    the files themselves, and the auto-update feed electron-updater reads
  *                                  (generic provider, https://certifriedmultitool.com/downloads/studio/latest.yml)
  *
@@ -128,10 +130,99 @@ export async function release(dir = downloadsDir()) {
     return { version: latest.version, releaseDate: latest.releaseDate ? new Date(latest.releaseDate).toISOString() : null, builds, sums: hasSums, streamdeck, loupedeck };
 }
 
+/*
+ * The CertiFried Studio App (2026-12-15, owner: both apps are offered and maintained). It is the OBS-based app
+ * (github.com/xXDeath420Xx/certifried-studio-app). Its builds stay on GitHub Releases and are not copied here: the page
+ * links the release that is marked Latest, which is the last build the owner promoted to stable (betas are prereleases
+ * and never Latest). Name, size and SHA-256 come from the GitHub API (each asset's `digest`).
+ * STUDIO_APP_RELEASE_URL overrides the API URL (tests); set it to an empty string to switch the lookup off.
+ */
+export const APP_REPO = 'xXDeath420Xx/certifried-studio-app';
+export const APP_RELEASES_PAGE = `https://github.com/${APP_REPO}/releases`;
+const APP_API_DEFAULT = `https://api.github.com/repos/${APP_REPO}/releases/latest`;
+const appApiUrl = () => (process.env.STUDIO_APP_RELEASE_URL ?? APP_API_DEFAULT);
+const APP_VERSION = /^\d{1,4}\.\d{1,4}\.\d{1,4}-cf\.\d{1,6}$/;
+export const APP_FRESH_MS = 10 * 60 * 1000;    // a good answer is used for 10 minutes
+export const APP_RETRY_MS = 2 * 60 * 1000;     // after a failed lookup, the next try waits 2 minutes
+export const APP_WAIT_MS = 1500;               // the page waits at most this long for a first answer
+
+/**
+ * GitHub's "latest release" JSON → { version, tag, releaseDate, setup, portable, sumsUrl, pageUrl }, or null when it is not a
+ * usable stable release. setup/portable: { file, size, sha256, url } (portable may be null). Only download URLs inside this
+ * release of APP_REPO are accepted, so the page can never be made to link anywhere else.
+ */
+export function parseAppRelease(json) {
+    if (!json || typeof json !== 'object' || json.draft || json.prerelease) return null;
+    const tag = typeof json.tag_name === 'string' ? json.tag_name : '';
+    const version = tag.startsWith('v') ? tag.slice(1) : '';
+    if (!APP_VERSION.test(version)) return null;
+    const prefix = `https://github.com/${APP_REPO}/releases/download/${tag}/`;
+    const asset = (name) => {
+        const a = (Array.isArray(json.assets) ? json.assets : []).find((x) => x && x.name === name);
+        if (!a || a.browser_download_url !== prefix + name) return null;
+        const size = Number.isSafeInteger(a.size) && a.size > 0 ? a.size : null;
+        const m = typeof a.digest === 'string' ? a.digest.match(/^sha256:([0-9a-f]{64})$/i) : null;
+        return { file: name, size, sha256: m ? m[1].toLowerCase() : null, url: a.browser_download_url };
+    };
+    const setup = asset(`CertiFried-Studio-${version}-Setup.exe`);
+    if (!setup) return null;
+    const sums = asset('SHA256SUMS.txt');
+    const published = Date.parse(json.published_at || '');
+    return {
+        version, tag,
+        releaseDate: Number.isFinite(published) ? new Date(published).toISOString() : null,
+        setup, portable: asset(`CertiFried-Studio-${version}-Portable.zip`),
+        sumsUrl: sums ? sums.url : null,
+        pageUrl: `${APP_RELEASES_PAGE}/tag/${encodeURIComponent(tag)}`,
+    };
+}
+
+const appCache = { value: null, at: 0, failedAt: 0, pending: null };
+/** Test hook: forget what was looked up. */
+export function resetAppReleaseCache() { Object.assign(appCache, { value: null, at: 0, failedAt: 0, pending: null }); }
+
+async function lookUpAppRelease(fetchImpl) {
+    const url = appApiUrl();
+    if (!url) return null;
+    const res = await fetchImpl(url, {
+        headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'CertiFried-site', 'X-GitHub-Api-Version': '2022-11-28' },
+        signal: AbortSignal.timeout(5000),
+    });
+    if (!res.ok) throw new Error(`GitHub answered ${res.status}`);
+    const rel = parseAppRelease(await res.json());
+    if (!rel) throw new Error('the latest release has no usable installer');
+    return rel;
+}
+
+/**
+ * The App release for the page. A fresh answer comes from the cache; a stale one is shown while a new lookup runs in
+ * the background; a failed lookup keeps the last good answer and is not retried for APP_RETRY_MS. Only when nothing was
+ * ever found does the page wait, and then for at most APP_WAIT_MS. Never throws.
+ */
+export async function appRelease({ fetchImpl = fetch, now = Date.now(), waitMs = APP_WAIT_MS } = {}) {
+    const fresh = appCache.value && now - appCache.at < APP_FRESH_MS;
+    const mayTry = !appCache.failedAt || now - appCache.failedAt >= APP_RETRY_MS;
+    if (!fresh && mayTry && !appCache.pending) {
+        appCache.pending = lookUpAppRelease(fetchImpl)
+            .then((rel) => { appCache.value = rel; appCache.at = now; appCache.failedAt = 0; return rel; })
+            .catch((err) => {
+                appCache.failedAt = now;
+                logger.warn('[Downloads] could not read the Studio App release from GitHub', { error: err?.message });
+                return appCache.value;
+            })
+            .finally(() => { appCache.pending = null; });
+    }
+    if (appCache.value || !appCache.pending) return appCache.value;
+    let timer;
+    const timeout = new Promise((resolve) => { timer = setTimeout(() => resolve(null), waitMs); });
+    try { return await Promise.race([appCache.pending, timeout]); } finally { clearTimeout(timer); }
+}
+
 router.get('/downloads/studio', async (req, res) => {
     let rel = null;
     try { rel = await release(); } catch (err) { logger.warn('[Downloads] could not read the Studio release', { error: err?.message }); }
-    res.render('studio-download', { user: req.user || null, release: rel });
+    const app = await appRelease();
+    res.render('studio-download', { user: req.user || null, release: rel, appRelease: app, appReleasesPage: APP_RELEASES_PAGE });
 });
 
 router.get('/downloads/studio/:file', (req, res) => {
