@@ -18,7 +18,7 @@ import { themeColor } from '../../core/guild-theme.js';
 import { getConfig, setConfig } from '../../core/feature-config.js';
 import {
     STAGES, HEARTS_MAX, applyDecay, careLeaning, evolveBlockers, chooseEvolution, nextStage, addXp,
-    nameMatches, findOwnDigimon, stageReset, marketPayout, cannotMove, stableHash,
+    nameMatches, japaneseName, englishName, normaliseName, findOwnDigimon, stageReset, marketPayout, cannotMove, stableHash,
     RARITY, rollRarity, rarityOfStage, STARTERS, starterForm,
     TEAM_SIZE, DAY_MS, DEFAULT_LIFESPAN_DAYS, lifespanMs, lifeOver, rebirthIvs, formsOf, previousForm, wornOutRevert,
     formsBelow, dnaBlockers, CARD_KEYWORDS, CARD_LEVEL, SECURITY_SIZE, levelLabel, canBattle, dpOf, wildDp, battleLoser, runMatch,
@@ -937,8 +937,22 @@ const HANDLERS = {
 
     async lookup(interaction) {
         const q = interaction.options.getString('name').trim();
-        const [rows] = await pool.execute(
+        const [found] = await pool.execute(
             `SELECT * FROM digimon_data WHERE name LIKE ? ORDER BY (name = ?) DESC, CHAR_LENGTH(name) LIMIT 10`, [`%${q}%`, q]);
+        // The data uses Japanese names; a dub name ("Crabmon", "Gatomon") finds its entry first: the exact form, then
+        // its variants ("Crabmon" -> Ganimon, then Ganimon (X-Antibody)).
+        const jp = japaneseName(q);
+        let dub = [];
+        if (jp) {
+            const [all] = await pool.query('SELECT id, name FROM digimon_data');
+            const ids = all.filter(r => normaliseName(r.name) === jp)
+                .concat(all.filter(r => normaliseName(r.name) !== jp && normaliseName(r.name.replace(/\(.*?\)/g, '')) === jp))
+                .map(r => r.id).slice(0, 10);
+            if (ids.length) [dub] = await pool.query('SELECT * FROM digimon_data WHERE id IN (?) ORDER BY FIELD(id, ?)', [ids, ids]);
+        }
+        // Our own name still comes first: "Mercurymon" is ours, and also the dub name of our Mercuremon.
+        const exact = found.filter(r => normaliseName(r.name) === normaliseName(q));
+        const rows = [...new Map([...exact, ...dub, ...found].map(r => [r.id, r])).values()];
         if (!rows.length) return interaction.reply({ content: `No Digimon found matching "${q}".`, ...ephemeral });
         const d = species(rows[0]);
         const [[{ next }]] = await pool.execute('SELECT COUNT(*) AS next FROM digimon_evolutions WHERE from_id = ?', [d.id]);
@@ -947,7 +961,7 @@ const HANDLERS = {
         const wild = tier ? `${tier.name} in the wild` : 'Never appears in the wild';
         const embed = new EmbedBuilder()
             .setColor(themeColor(interaction.guildId, 'primary'))
-            .setTitle(d.name)
+            .setTitle(englishName(d.name) ? `${d.name} / ${englishName(d.name)}` : d.name)
             .setDescription(`${d.levels.join(', ') || 'Unknown'} · ${d.attributes.join('/') || 'Unknown'} · ${wild}\n\n${(d.description ?? 'No description recorded.').slice(0, 500)}`)
             .addFields(
                 { name: 'Fields', value: d.fields.join(', ') || 'Unknown', inline: true },

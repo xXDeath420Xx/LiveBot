@@ -26,6 +26,7 @@
             <span class="cfs-eyebrow">Stream bot app for Windows</span>
             <h1>CertiFried Studio</h1>
             <p class="cfs-lede">One app on your streaming PC that carries out what your CertiFried stream bot decides: switching OBS scenes, showing sources, playing sounds, pressing hotkeys, listening for voice commands and playing song requests without putting them in your Twitch VOD. You set it all up on the dashboard; Studio does the part that has to happen on your PC.</p>
+            <p class="cfs-meta">Two ways to run it: the <a href="/downloads/studio#studio-app">Studio App</a>, with OBS built in, or <a href="/downloads/studio#studio-classic">CertiFried Studio</a> next to the OBS you already use. Both do everything on this page.</p>
             <div class="cfs-actions-row">
                 <a class="btn btn-primary" href="/downloads/studio">Download for Windows</a>
                 <a class="btn btn-secondary" href="/studio/how-it-works">How it works</a>
@@ -96,7 +97,7 @@
             <h2 id="sp-req-h">Requirements</h2>
             <dl class="sp-facts">
                 <div><dt>Windows</dt><dd><%= _f.windows %>.</dd></div>
-                <div><dt>OBS Studio</dt><dd>OBS <%= _f.obsWebsocket %> or newer for the WebSocket connection Studio uses. OBS <%= _f.obsDocks %> or newer for the CertiFried docks, and <%= _f.obsTheme %> or newer for the CertiFried theme.</dd></div>
+                <div><dt>OBS Studio</dt><dd>OBS <%= _f.obsWebsocket %> or newer for the WebSocket connection Studio uses. OBS <%= _f.obsDocks %> or newer for the CertiFried docks, and <%= _f.obsTheme %> or newer for the CertiFried theme. Not needed with the Studio App, which has OBS built in.</dd></div>
                 <div><dt>A CertiFried account</dt><dd>Sign in on the site with Discord, open the stream bot and link your Twitch or Kick channel.</dd></div>
                 <div><dt>Song requests</dt><dd>OBS with Advanced output, so Studio can use the Twitch VOD track. Studio explains the change if you use Simple output.</dd></div>
                 <div><dt>Voice commands</dt><dd>A microphone. The first time, Studio downloads its speech model (about 150 MB, or about 1.2 GB on a PC with an NVIDIA graphics card, which makes commands faster and more accurate). The microphone stays off until you turn it on.</dd></div>

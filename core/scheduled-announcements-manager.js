@@ -1,6 +1,6 @@
 import logger from '../utils/logger.js';
 import pool from '../utils/db.js';
-import { EmbedBuilder } from 'discord.js';
+import { EmbedBuilder, PollLayoutType } from 'discord.js';
 import { logFeatureEvent } from './feature-log.js';
 import { getGuildTimezone, getLocalDateParts } from '../utils/guild-timezone.js';
 
@@ -18,6 +18,9 @@ import { getGuildTimezone, getLocalDateParts } from '../utils/guild-timezone.js'
  * Times of day are in the server's timezone (guild_settings.timezone, set on the Core page; UTC
  * when none is set), so a 09:00 post stays at 09:00 across daylight saving changes.
  *
+ * poll_data (optional): a Discord poll posted under the text, the same question and answers every time
+ * (buildPollData), for a server that asks members the same thing before each event.
+ *
  * Optional limits: end_at (no posts after it) and max_runs (stop after that many posts). A post
  * that fails records last_error and keeps its schedule; a deleted channel turns the post off.
  */
@@ -28,6 +31,10 @@ export const MAX_INTERVAL_MINUTES = 90 * 24 * 60;
 export const MAX_PER_GUILD = 50;
 export const NAME_MAX = 100;
 export const CONTENT_MAX = 2000;
+export const POLL_QUESTION_MAX = 300;
+export const POLL_ANSWER_MAX = 55;
+export const POLL_ANSWERS_MAX = 10;
+export const POLL_HOURS_MAX = 168;
 const PING_ROOM = 30; // "<@&id> " in front of the text
 const SNOWFLAKE = /^\d{17,20}$/;
 const DAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
@@ -242,7 +249,40 @@ export function embedFields(embedData) {
   };
 }
 
-/** The message a row posts: text with the optional ping in front, the optional embed, and only the ping allowed to notify. */
+/**
+ * The dashboard's poll fields ({ question, answers: list or one per line, hours, multi }) as poll_data, or null when
+ * there is no poll. Returns { poll } or { error }.
+ */
+export function buildPollData(input) {
+  if (!input || typeof input !== 'object') return { poll: null };
+  const question = String(input.question ?? '').replace(/\s+/g, ' ').trim();
+  const answers = (Array.isArray(input.answers) ? input.answers : String(input.answers ?? '').split('\n'))
+    .map((a) => String(a).replace(/\s+/g, ' ').trim()).filter(Boolean);
+  if (!question) return { error: 'Write the poll question.' };
+  if ([...question].length > POLL_QUESTION_MAX) return { error: `The poll question can be at most ${POLL_QUESTION_MAX} characters.` };
+  if (answers.length < 2) return { error: 'A poll needs at least two answers.' };
+  if (answers.length > POLL_ANSWERS_MAX) return { error: `A poll can have at most ${POLL_ANSWERS_MAX} answers.` };
+  const long = answers.find((a) => [...a].length > POLL_ANSWER_MAX);
+  if (long) return { error: `Each answer can be at most ${POLL_ANSWER_MAX} characters ("${long.slice(0, 20)}…" is longer).` };
+  if (new Set(answers.map((a) => a.toLowerCase())).size !== answers.length) return { error: 'Two of the answers are the same.' };
+  const hours = input.hours === undefined || input.hours === '' ? 24 : Number.parseInt(input.hours, 10);
+  if (!Number.isInteger(hours) || hours < 1 || hours > POLL_HOURS_MAX) return { error: `The poll can run from 1 to ${POLL_HOURS_MAX} hours.` };
+  const multi = input.multi === true || input.multi === 1 || input.multi === '1' || input.multi === 'true' || input.multi === 'on';
+  return { poll: { question, answers, hours, multi } };
+}
+
+/** poll_data back into the dashboard's fields, or null. */
+export function pollFields(pollData) {
+  let p = pollData;
+  if (typeof p === 'string') { try { p = JSON.parse(p); } catch { p = null; } }
+  if (!p || typeof p !== 'object' || !p.question || !Array.isArray(p.answers)) return null;
+  return { question: String(p.question), answers: p.answers.map(String), hours: Number(p.hours) || 24, multi: !!p.multi };
+}
+
+/**
+ * The message a row posts: text with the optional ping in front, the optional embed or poll, and only the ping
+ * allowed to notify.
+ */
 export function buildPayload(row) {
   let content = String(row.message_content || '');
   const allowedMentions = { parse: ['users'], roles: [] };
@@ -263,12 +303,32 @@ export function buildPayload(row) {
       logger.error(`[ScheduledAnnouncementsManager] Failed to parse embed data: ${embedError.message}`, { announcementId: row.id });
     }
   }
+  const poll = pollFields(row.poll_data);
+  if (poll) {
+    return {
+      ...(content ? { content } : {}),
+      poll: {
+        question: { text: poll.question },
+        answers: poll.answers.map((text) => ({ text })),
+        duration: poll.hours,
+        allowMultiselect: poll.multi,
+        layoutType: PollLayoutType.Default,
+      },
+      allowedMentions,
+    };
+  }
   return { ...(content ? { content } : {}), embeds, allowedMentions };
+}
+
+/** Nothing to post: no text, no embed and no poll. A poll message carries no embeds list at all. */
+export function payloadIsEmpty(payload) {
+  return !payload?.content && !payload?.embeds?.length && !payload?.poll;
 }
 
 /**
  * Validate a post from the dashboard against its guild. `input`:
- *   name, channel_id, message_content, embed (flat fields, or null), ping_role_id ('' | 'everyone' | role id),
+ *   name, channel_id, message_content, embed (flat fields, or null), poll ({ question, answers, hours, multi },
+ *   or null), ping_role_id ('' | 'everyone' | role id),
  *   enabled, schedule: { mode: 'interval'|'days'|'monthly'|'once', interval_value, interval_unit
  *   ('minutes'|'hours'|'days'), start_time, days: [0-6], time, day_of_month, once_date, once_time },
  *   end_date ('YYYY-MM-DD' or ''), max_runs (number or '')
@@ -289,7 +349,10 @@ export function validatePostInput(input, guild, tz, now = new Date()) {
 
   const built = buildEmbedData(input.embed);
   if (built.error) return { ok: false, error: built.error };
-  if (!content && !built.embed) return { ok: false, error: 'Write a message, an embed, or both.' };
+  const polled = buildPollData(input.poll);
+  if (polled.error) return { ok: false, error: polled.error };
+  if (polled.poll && built.embed) return { ok: false, error: 'A message posts an embed or a poll, not both. Turn one off.' };
+  if (!content && !built.embed && !polled.poll) return { ok: false, error: 'Write a message, an embed, or both.' };
 
   let ping = String(input.ping_role_id ?? '').trim();
   if (ping && ping !== 'everyone') {
@@ -379,6 +442,7 @@ export function validatePostInput(input, guild, tz, now = new Date()) {
       channel_id: channelId,
       message_content: content,
       embed_data: built.embed ? JSON.stringify(built.embed) : null,
+      poll_data: polled.poll ? JSON.stringify(polled.poll) : null,
       ping_role_id: ping || null,
       schedule_type: scheduleType,
       schedule_value: scheduleValue,
@@ -521,7 +585,7 @@ class ScheduledAnnouncementsManager {
       if (!channel.isTextBased()) return { ok: false, error: 'That channel cannot hold messages.' };
 
       const payload = buildPayload(announcement);
-      if (!payload.content && !payload.embeds.length) return { ok: false, error: 'The message is empty.' };
+      if (payloadIsEmpty(payload)) return { ok: false, error: 'The message is empty.' };
       await channel.send(payload);
 
       if (countRun) {

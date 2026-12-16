@@ -115,7 +115,7 @@ import { handleBulkCreateModal } from '../commands/admin/admin-roles-handler.js'
 import { handleTheaterBrowse, handleTheaterBrowsePage, handleTheaterPick, handleTheaterSearchModal, handleTheaterResultSelect } from '../handlers/cinema/theater-panel.js';
 import { handleCinemaButton, handleCinemaSeekModal, handleCinemaSelect, handleCinemaStart, handleCinemaSeasonSelect, handleCinemaEpisodeSelect, handleCinemaEpiPage, handleCinemaPlaySeason, handleCinemaPlayFrom, handleCinemaShowFrom, handleCinemaPlayShow } from '../handlers/cinema/panel.js';
 import { handleActivityOpen } from '../handlers/activities/launch.js';
-import { handleFishAgain, handleFishSellAll, handleFishInv } from './buttons/fish_actions.js';
+import { handleFishAgain, handleFishSellAll, handleFishInv, handleFishPrestige } from './buttons/fish_actions.js';
 import { handleSoundboardPlay, handleSoundboardPage } from './buttons/soundboard_play.js';
 import { handleSteamLibraryButton, handleSteamLibraryPasteModal } from './buttons/steam_library.js';
 import { handleDiscoverSelect } from './discover-handler.js';
@@ -374,6 +374,7 @@ export const buttonHandlers = {
   'fish_again': handleFishAgain,
   'fish_sellall': handleFishSellAll,
   'fish_inv': handleFishInv,
+  'fish_prestige:': handleFishPrestige,
 
   // Soundboard panel buttons (sb_play:<soundId>) + pagination (sb_page:<n>)
   'sb_play:': handleSoundboardPlay,

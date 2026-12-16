@@ -1,11 +1,12 @@
 <%#
-  GET /downloads/studio (dashboard/routes/downloads.js). Locals: release { version, releaseDate, builds: [{ kind, label, file, size,
+  GET /downloads/studio (dashboard/routes/downloads.js). Locals: appRelease (the Studio App on GitHub, parseAppRelease) or null,
+  appReleasesPage; release { version, releaseDate, builds: [{ kind, label, file, size,
   sha256 }], sums } or null when nothing is published yet.
 %>
 <!DOCTYPE html>
 <html lang="en" data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>">
 <head>
-<%- include('partials/site-head', { title: 'Download CertiFried Studio · CertiFried', description: 'CertiFried Studio is the free Windows app for the CertiFried stream bot: OBS control, sounds and hotkeys on your streaming PC.', path: '/downloads/studio' }) %>
+<%- include('partials/site-head', { title: 'Download CertiFried Studio · CertiFried', description: 'Download CertiFried Studio for Windows: the Studio App with OBS built in, or CertiFried Studio for the OBS you already use. Free apps for the CertiFried stream bot.', path: '/downloads/studio' }) %>
     <link rel="stylesheet" href="/css/cf-studio-pages.css">
     <style>
         .dl-builds { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--cf-3); }
@@ -18,6 +19,13 @@
         .dl-hash code { display: block; margin-top: 2px; font-family: var(--cf-mono); font-size: var(--cf-text-xs); color: var(--cf-text-2); overflow-wrap: anywhere; }
         .dl-steps { margin: 0; padding-left: 1.3em; color: var(--cf-text-2); }
         .dl-steps li + li { margin-top: var(--cf-2); }
+        .dl-pick { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--cf-3); margin-top: var(--cf-3); }
+        @media (max-width: 640px) { .dl-pick { grid-template-columns: minmax(0, 1fr); } }
+        .dl-pick a { display: block; padding: var(--cf-4); background: var(--cf-surface); border: 1px solid var(--cf-border); border-radius: var(--cf-radius-lg); color: var(--cf-text-2); text-decoration: none; }
+        .dl-pick a:hover, .dl-pick a:focus-visible { border-color: var(--cf-accent, var(--cf-border)); }
+        .dl-pick strong { display: block; color: var(--cf-text); font-size: var(--cf-text-md); }
+        .dl-pick span { display: block; margin-top: var(--cf-1, 4px); font-size: var(--cf-text-sm); }
+        .dl-app-intro { margin-bottom: var(--cf-3); }
     </style>
 </head>
 <body class="cfs-body">
@@ -26,22 +34,63 @@
   const _size = (n) => (n / 1048576).toFixed(1) + ' MB';
   const _date = (iso) => iso ? new Date(iso).toISOString().slice(0, 10) : '';
   const _rel = locals.release || null;
+  const _app = locals.appRelease || null;
+  const _appPage = locals.appReleasesPage || 'https://github.com/xXDeath420Xx/certifried-studio-app/releases';
+  const _appRepo = _appPage.replace(/\/releases$/, '');
 %>
     <main id="main-content" tabindex="-1" class="cfs-main cfs-main--narrow">
         <div class="cfs-pagehead">
             <h1>CertiFried Studio</h1>
-            <p class="cfs-lede">The Windows app for the CertiFried stream bot. It runs on your streaming PC and carries out the actions your automations send: switching OBS scenes, showing and hiding sources, playing sounds, pressing hotkeys, changing your lights and controlling Voicemeeter. Your settings stay on the dashboard.</p>
-            <p class="cfs-meta">Free and open source under the GNU AGPL-3.0-or-later. <a href="/studio">What Studio does</a>.</p>
-            <% if (_rel) { %><p class="cfs-meta">Version <%= _rel.version %><% if (_rel.releaseDate) { %>, released <time datetime="<%= _rel.releaseDate %>"><%= _date(_rel.releaseDate) %></time><% } %>. Windows 10 and 11, 64-bit.</p><% } %>
+            <p class="cfs-lede">The Windows apps for the CertiFried stream bot. They run on your streaming PC and carry out the actions your automations send: switching OBS scenes, showing and hiding sources, playing sounds, pressing hotkeys, changing your lights and controlling Voicemeeter. Your settings stay on the dashboard.</p>
+            <p class="cfs-meta">Free and open source under the GNU AGPL-3.0-or-later. <a href="/studio">What Studio does</a>. Windows 10 and 11, 64-bit.</p>
         </div>
 
         <%- include('partials/studio-nav', { current: 'download' }) %>
 
         <section class="cfs-section" aria-labelledby="dl-get-h">
             <h2 id="dl-get-h">Download</h2>
+            <p>There are two apps. Both do everything Studio does: automations, OBS control, sounds, hotkeys, voice commands, song requests, lights, Voicemeeter and the Stream Deck plugin. They use the same pairing, so you can switch between them at any time, and only one of them runs at a time on a PC.</p>
+            <div class="dl-pick">
+                <a href="#studio-app"><strong>CertiFried Studio App</strong><span>OBS built in. One app for streaming and recording, with Studio inside it.</span></a>
+                <a href="#studio-classic"><strong>CertiFried Studio</strong><span>For the OBS you already use. A smaller app that runs next to it.</span></a>
+            </div>
+        </section>
+
+        <section class="cfs-section" aria-labelledby="dl-app-h" id="studio-app">
+            <h2 id="dl-app-h">CertiFried Studio App: OBS built in</h2>
+            <p class="dl-app-intro">OBS Studio with Studio built in as a dock, so you have one app instead of two. It adds a performance check that suggests the best settings for your PC, updates you can roll back, and the Veyra source. The first time it starts, it copies your OBS Studio scenes, profiles and plugins, and brings over Studio's settings and pairing; OBS Studio itself is not changed.</p>
+            <% if (_app) { %>
+            <p class="cfs-meta">Version <%= _app.version %><% if (_app.releaseDate) { %>, released <time datetime="<%= _app.releaseDate %>"><%= _date(_app.releaseDate) %></time><% } %>. The files are on GitHub.</p>
+            <div class="dl-builds">
+                <div class="dl-build">
+                    <h3>Installer</h3>
+                    <p>Installs for your Windows account without an administrator prompt and adds a Start menu entry. It updates itself when you close it, and you can roll an update back.</p>
+                    <a class="btn btn-primary" href="<%= _app.setup.url %>" rel="noopener">Download the Studio App installer</a>
+                    <p class="dl-hash"><%= _app.setup.file %><% if (_app.setup.size) { %>, <%= _size(_app.setup.size) %><% } %><% if (_app.setup.sha256) { %><br>SHA-256 <code><%= _app.setup.sha256 %></code><% } %></p>
+                </div>
+                <% if (_app.portable) { %>
+                <div class="dl-build">
+                    <h3>Portable (no install)</h3>
+                    <p>A zip you unpack into any folder you can write to; run <code>bin\64bit\certifried-studio.exe</code>. It keeps its settings in that folder. It tells you when a new version is out but does not install it.</p>
+                    <a class="btn btn-secondary" href="<%= _app.portable.url %>" rel="noopener">Download the portable Studio App</a>
+                    <p class="dl-hash"><%= _app.portable.file %><% if (_app.portable.size) { %>, <%= _size(_app.portable.size) %><% } %><% if (_app.portable.sha256) { %><br>SHA-256 <code><%= _app.portable.sha256 %></code><% } %></p>
+                </div>
+                <% } %>
+            </div>
+            <p class="cfs-meta"><% if (_app.sumsUrl) { %>All checksums: <a href="<%= _app.sumsUrl %>" rel="noopener">SHA256SUMS.txt</a>. <% } %><a href="<%= _app.pageUrl %>" rel="noopener">Release notes</a> and <a href="<%= _appPage %>" rel="noopener">earlier versions</a>. <a href="<%= _appRepo %>/blob/stage1/certifried/docs/user-guide.md" rel="noopener">User guide</a>.</p>
+            <% } else { %>
+            <p><a class="btn btn-primary" href="<%= _appPage %>" rel="noopener">Get the Studio App on GitHub</a></p>
+            <p class="cfs-meta">Download <code>CertiFried-Studio-&lt;version&gt;-Setup.exe</code> from the newest release that is not marked Pre-release. <a href="<%= _appRepo %>/blob/stage1/certifried/docs/user-guide.md" rel="noopener">User guide</a>.</p>
+            <% } %>
+        </section>
+
+        <section class="cfs-section" aria-labelledby="dl-classic-h" id="studio-classic">
+            <h2 id="dl-classic-h">CertiFried Studio: for your own OBS</h2>
+            <p class="dl-app-intro">The smaller app. It runs next to the OBS Studio you already use (OBS 28 or newer) and controls it over OBS's WebSocket. Pick it if you want the stream bot's tools and are happy with your OBS.</p>
             <% if (!_rel) { %>
             <div class="cfs-note"><p>The download is not published yet. Check back soon.</p></div>
             <% } else { %>
+            <p class="cfs-meta">Version <%= _rel.version %><% if (_rel.releaseDate) { %>, released <time datetime="<%= _rel.releaseDate %>"><%= _date(_rel.releaseDate) %></time><% } %>.</p>
             <div class="dl-builds">
                 <% _rel.builds.forEach((b) => { %>
                 <div class="dl-build">
@@ -65,7 +114,7 @@
         <% if (_rel && _rel.streamdeck) { %>
         <section class="cfs-section" aria-labelledby="dl-sd-h" id="stream-deck">
             <h2 id="dl-sd-h">Stream Deck plugin</h2>
-            <p>Keys for the Elgato Stream Deck app: run an automation, switch scene, show or hide a source, mute an input, change a counter, play a sound and apply a light preset. It talks only to CertiFried Studio on the same PC. Studio also installs it for you (Settings, Stream Deck).</p>
+            <p>Keys for the Elgato Stream Deck app: run an automation, switch scene, show or hide a source, mute an input, change a counter, play a sound and apply a light preset. It talks only to CertiFried Studio or the Studio App on the same PC. Either app also installs it for you (Settings, Stream Deck).</p>
             <a class="btn btn-secondary" href="/downloads/studio/<%= encodeURIComponent(_rel.streamdeck.file) %>" download>Download the Stream Deck plugin</a>
             <p class="dl-hash"><%= _rel.streamdeck.file %>, <%= _size(_rel.streamdeck.size) %><% if (_rel.streamdeck.sha256) { %><br>SHA-256 <code><%= _rel.streamdeck.sha256 %></code><% } %></p>
         </section>
@@ -74,7 +123,7 @@
         <% if (_rel && _rel.loupedeck) { %>
         <section class="cfs-section" aria-labelledby="dl-ld-h" id="loupedeck">
             <h2 id="dl-ld-h">Loupedeck plugin</h2>
-            <p>Buttons and a dial for the Logi Plugin Service (Loupedeck CT, Live, Live S and MX Creative Console): skip, pause, resume, mute, clear and replay text to speech, and turn its volume. It talks only to CertiFried Studio on the same PC; turn it on in Studio (Tools), which also installs it for you.</p>
+            <p>Buttons and a dial for the Logi Plugin Service (Loupedeck CT, Live, Live S and MX Creative Console): skip, pause, resume, mute, clear and replay text to speech, and turn its volume. It talks only to CertiFried Studio or the Studio App on the same PC; turn it on in Studio (Tools), which also installs it for you.</p>
             <a class="btn btn-secondary" href="/downloads/studio/<%= encodeURIComponent(_rel.loupedeck.file) %>" download>Download the Loupedeck plugin</a>
             <p class="dl-hash"><%= _rel.loupedeck.file %>, <%= _size(_rel.loupedeck.size) %><% if (_rel.loupedeck.sha256) { %><br>SHA-256 <code><%= _rel.loupedeck.sha256 %></code><% } %></p>
         </section>
@@ -82,16 +131,16 @@
 
         <section class="cfs-section" aria-labelledby="dl-smart-h">
             <h2 id="dl-smart-h">Windows SmartScreen</h2>
-            <p>CertiFried Studio is not code-signed. The first time you open it, Windows SmartScreen shows "Windows protected your PC", as it does for new apps without a signature. To continue, click More info, then click Run anyway. <a href="/studio/faq#smartscreen">Why Studio is unsigned</a>.</p>
-            <p class="cfs-meta">To check that the file is the one published here, compare its SHA-256 with the value above. In PowerShell: <code>Get-FileHash .\CertiFried-Studio-Setup-<%= _rel ? _rel.version : 'x.y.z' %>.exe</code></p>
+            <p>Neither app is code-signed. The first time you open one, Windows SmartScreen shows "Windows protected your PC", as it does for new apps without a signature. To continue, click More info, then click Run anyway. <a href="/studio/faq#smartscreen">Why Studio is unsigned</a>.</p>
+            <p class="cfs-meta">To check that a file is the one published here, compare its SHA-256 with the value above. In PowerShell: <code>Get-FileHash .\<%= _app ? _app.setup.file : 'CertiFried-Studio-x.y.z-cf.n-Setup.exe' %></code> or <code>Get-FileHash .\CertiFried-Studio-Setup-<%= _rel ? _rel.version : 'x.y.z' %>.exe</code></p>
         </section>
 
         <section class="cfs-section" aria-labelledby="dl-start-h">
             <h2 id="dl-start-h">Getting started</h2>
             <ol class="dl-steps">
-                <li>Install and open CertiFried Studio.</li>
-                <li>On the dashboard, open <a href="/stream/bot/devices">Stream bot, Devices</a> and make a pairing code. Type it into Studio, or choose Open in CertiFried Studio.</li>
-                <li>In OBS, open Tools, WebSocket Server Settings. Turn the server on and note the port and password. Enter them in Studio under OBS.</li>
+                <li>Install and open the app you chose. In the Studio App, Studio is the CertiFried Studio dock (Docks menu).</li>
+                <li>On the dashboard, open <a href="/stream/bot/devices">Stream bot, Devices</a> and make a pairing code. Type it into Studio, or choose Open in CertiFried Studio. If you used CertiFried Studio before, the Studio App brings its pairing over and you can skip this.</li>
+                <li>CertiFried Studio only: in OBS, open Tools, WebSocket Server Settings. Turn the server on and note the port and password. Enter them in Studio under OBS. The Studio App has OBS built in and needs none of this.</li>
                 <li>Add OBS, sound and hotkey actions to your automations. Studio carries them out and reports back to the run history.</li>
                 <li>Optional: in Studio open Lights and choose Find lights, turn on Voicemeeter control under Audio, or turn on Stream Deck in Settings.</li>
             </ol>
@@ -101,9 +150,9 @@
         <section class="cfs-section" aria-labelledby="dl-terms-h">
             <h2 id="dl-terms-h">Before you install</h2>
             <ul class="dl-steps">
-                <li><a href="/studio/privacy">Studio privacy</a> lists what the app keeps on your PC and what it sends to CertiFried. It has no analytics, telemetry or crash reporting, and your microphone audio and OBS password never leave your PC.</li>
+                <li><a href="/studio/privacy">Studio privacy</a> lists what the app keeps on your PC and what it sends to CertiFried. It has no analytics, telemetry or crash reporting, and your microphone audio and OBS password never leave your PC. The Studio App also contacts GitHub to check for and download its updates.</li>
                 <li><a href="/studio/how-it-works">How it works</a> explains what runs where and what Studio changes in OBS.</li>
-                <li>Using Studio means accepting the <a href="/eula#certifried-studio">EULA</a> and the <a href="/terms">Terms of Service</a>. The code is licensed under the <a href="https://github.com/xXDeath420Xx/LiveBot/blob/dev/LICENSE" rel="noopener">AGPL-3.0-or-later</a>; you can read or build it from the <a href="https://github.com/xXDeath420Xx/LiveBot" rel="noopener">source code</a>.</li>
+                <li>Using Studio means accepting the <a href="/eula#certifried-studio">EULA</a> and the <a href="/terms">Terms of Service</a>. The code is licensed under the <a href="https://github.com/xXDeath420Xx/LiveBot/blob/dev/LICENSE" rel="noopener">AGPL-3.0-or-later</a>; you can read or build it from the source code of <a href="https://github.com/xXDeath420Xx/LiveBot" rel="noopener">CertiFried Studio</a> and of <a href="<%= _appRepo %>" rel="noopener">the Studio App</a>.</li>
             </ul>
         </section>
     </main>

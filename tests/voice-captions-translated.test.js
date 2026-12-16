@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { captionContent, translationsFor, resolveLanguage, createPostQueue, MAX_CAPTION } from '../core/translate/captions.js';
@@ -143,4 +144,70 @@ test('resolveLanguage takes the first candidate that is a server language', asyn
     assert.equal(await resolveLanguage('ok', null, ['en', 'de'], async () => d), 'de');
     const weak = { lang: 'fr', confidence: 0.9, candidates: [{ lang: 'fr', confidence: 0.9 }, { lang: 'de', confidence: 0.3 }] };
     assert.equal(await resolveLanguage('ok', null, ['en', 'de'], async () => weak), null);
+});
+
+test('phraseWhisper: a member who saved German is heard in German, translated captions or not', async () => {
+    const { phraseWhisper } = await import('../core/translate/captions.js');
+    // Translated captions on: multilingual, pinned when a language is saved, detected otherwise.
+    assert.deepEqual(phraseWhisper({ translating: true, savedLanguage: 'de', multiAvailable: true, model: 'fast' }), { model: 'multilingual', language: 'de', whisperLang: 'de' });
+    // Saved English: the English model, still marked English so the caption is translated from it.
+    assert.deepEqual(phraseWhisper({ translating: true, savedLanguage: 'en', multiAvailable: true, model: 'multilingual', englishModel: 'accurate' }), { model: 'accurate', language: null, whisperLang: 'en' });
+    assert.deepEqual(phraseWhisper({ translating: true, savedLanguage: null, multiAvailable: true, model: 'fast' }), { model: 'multilingual', language: 'auto', whisperLang: null });
+    // Off: German still goes to the multilingual model (the English one made "I have been working with you" of it)...
+    assert.deepEqual(phraseWhisper({ translating: false, savedLanguage: 'de', multiAvailable: true, model: 'fast' }), { model: 'multilingual', language: 'de', whisperLang: 'de' });
+    // ...unless it is down; English speakers and members with no saved language keep the server's model.
+    assert.deepEqual(phraseWhisper({ translating: false, savedLanguage: 'de', multiAvailable: false, model: 'fast' }), { model: 'fast', language: null, whisperLang: null });
+    assert.deepEqual(phraseWhisper({ translating: false, savedLanguage: 'en', multiAvailable: true, model: 'accurate' }), { model: 'accurate', language: null, whisperLang: null });
+    assert.deepEqual(phraseWhisper({ translating: false, savedLanguage: undefined, multiAvailable: true, model: 'fast' }), { model: 'fast', language: null, whisperLang: null });
+});
+
+test('the session re-reads the translation settings while it runs', () => {
+    const src = readFileSync(new URL('../core/voice-transcription-manager.js', import.meta.url), 'utf8');
+    assert.match(src, /await this\.refreshSettings\(\);/);
+    assert.match(src, /SETTINGS_REFRESH_MS = 30_000/);
+});
+
+test('phraseWhisper: Parakeet when every language is one of its 25, else whisper as before', async () => {
+    const { phraseWhisper, parakeetHears } = await import('../core/translate/captions.js');
+    const otter = ['en', 'de', 'es', 'fr', 'it', 'nl', 'pb', 'pt'];
+    const base = { multiAvailable: true, model: 'multilingual', englishModel: 'fast', parakeetAvailable: true };
+    // Translated captions: everyone to Parakeet, the language read from the text.
+    for (const savedLanguage of ['de', 'en', null]) {
+        assert.deepEqual(phraseWhisper({ ...base, translating: true, savedLanguage, serverLanguages: otter }), { model: 'parakeet', language: null, whisperLang: null });
+    }
+    // A server language Parakeet does not know (Japanese): whisper, pinned as before.
+    assert.deepEqual(phraseWhisper({ ...base, translating: true, savedLanguage: 'de', serverLanguages: ['en', 'ja'] }), { model: 'multilingual', language: 'de', whisperLang: 'de' });
+    // Parakeet down: whisper.
+    assert.deepEqual(phraseWhisper({ ...base, parakeetAvailable: false, translating: true, savedLanguage: 'de', serverLanguages: otter }), { model: 'multilingual', language: 'de', whisperLang: 'de' });
+    // Not translating: a German speaker to Parakeet, an English one to the server's model.
+    assert.deepEqual(phraseWhisper({ ...base, model: 'fast', translating: false, savedLanguage: 'de' }), { model: 'parakeet', language: null, whisperLang: null });
+    assert.deepEqual(phraseWhisper({ ...base, model: 'fast', translating: false, savedLanguage: 'en' }), { model: 'fast', language: null, whisperLang: null });
+    assert.ok(parakeetHears('pb') && parakeetHears('de') && !parakeetHears('ja') && !parakeetHears('no'));
+});
+
+test('resolveLanguage: too short to detect falls back to the saved language the server offers', async () => {
+    const { resolveLanguage } = await import('../core/translate/captions.js');
+    const unsure = async () => ({ lang: 'de', confidence: 0.2, candidates: [{ lang: 'de', confidence: 0.2 }] });
+    assert.equal(await resolveLanguage('Hallo.', null, ['en', 'de'], unsure, 'de'), 'de');
+    assert.equal(await resolveLanguage('Hallo.', null, ['en', 'de'], unsure, 'ja'), null);
+    assert.equal(await resolveLanguage('Hallo.', null, ['en', 'de'], unsure), null);
+    const sure = async () => ({ lang: 'en', confidence: 0.9, candidates: [{ lang: 'en', confidence: 0.9 }] });
+    assert.equal(await resolveLanguage('No, that one.', null, ['en', 'de'], sure, 'de'), 'en');
+});
+
+test('audienceLanguages: translate into what the people in the call read', async () => {
+    const { audienceLanguages } = await import('../core/translate/captions.js');
+    const otter = ['en', 'de', 'es', 'fr', 'it', 'nl', 'pb', 'pt'];
+    // Otter's call: two saved English, one German, one saved nothing (the server's first language, English).
+    assert.deepEqual(audienceLanguages(otter, ['en', 'en', 'de', null]), ['en', 'de']);
+    // Only a German speaker saved a language: English still comes along for the others.
+    assert.deepEqual(audienceLanguages(otter, ['de', null]), ['en', 'de']);
+    // Everyone saved German: German only (a German phrase then needs no translation at all).
+    assert.deepEqual(audienceLanguages(otter, ['de', 'de']), ['de']);
+    // A language the server doesn't offer counts as the server's first.
+    assert.deepEqual(audienceLanguages(otter, ['ja']), ['en']);
+    // The read-aloud language is always kept; nobody known means every server language.
+    assert.deepEqual(audienceLanguages(otter, ['de'], 'es'), ['de', 'es']);
+    assert.deepEqual(audienceLanguages(otter, []), otter);
+    assert.deepEqual(audienceLanguages([], ['de']), []);
 });

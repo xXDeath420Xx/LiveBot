@@ -25,8 +25,7 @@ import { VoiceReceiver, ensureSodium } from './voice-receiver.js';
 import { acquireVoice, redeafen, waitReady } from './voice-connection-share.js';
 import { transcribePcm, transcribePcmDetailed, whisperAvailable, downmixTo16kMono, rmsLevel, isFiller } from '../utils/whisper-stt.js';
 import { CaptionPoster } from './voice-caption-poster.js';
-import { translationsFor, resolveLanguage, createPostQueue } from './translate/captions.js';
-import { whisperCode } from './translate/langs.js';
+import { translationsFor, resolveLanguage, createPostQueue, phraseWhisper, audienceLanguages } from './translate/captions.js';
 import { createOptOutState } from './voice-optouts.js';
 
 const require = createRequire(import.meta.url);
@@ -36,10 +35,11 @@ const CONFIG_TTL_MS = 60_000;
 const MIN_PHRASE_MS = 450;          // shorter than this is a cough, a click, or "uh"
 const MIN_RMS = 0.006;              // below this the clip is mic hiss, not speech
 const SILENCE_END_MS = 900;         // a pause this long ends a phrase
-const MAX_PHRASE_MS = 20_000;       // a monologue is still captioned in chunks as it goes
+const MAX_PHRASE_MS = 12_000;       // a monologue is captioned in chunks as it goes, so a long talker isn't 20 s behind
 const EMPTY_STOP_MS = 60_000;       // nobody (human) left in the channel for this long → stop
 const MAX_SESSION_MS = 4 * 60 * 60_000;
 const DRAIN_TIMEOUT_MS = 20_000;
+const SETTINGS_REFRESH_MS = 30_000;    // translated captions switched on or off mid-session apply within this
 const TRANSLATE_TIMEOUT_MS = 4_000;   // a slow translation posts the caption without it, never holds it up
 const TRANSLATION_DOWN_NOTICE = 'Translated captions are unavailable right now; captions will be in English only.';
 
@@ -175,6 +175,10 @@ class Session {
         this.captions = truthy(config.live_captions) && captionChannel
             ? new CaptionPoster({ channel: captionChannel, client, style: config.caption_style })
             : null;
+        this.settingsCheckedAt = Date.now();    // the translation settings were just read by startSession
+        this.settingsCheck = null;
+        this.multiAvailable = !!translation;    // checked again with the settings
+        this.parakeetAvailable = false;         // set by startSession, checked again with the settings
         this.notified = new Set([starter.id]);
         this.emptySince = null;
         this.stopping = false;
@@ -183,6 +187,10 @@ class Session {
         this.receiver.on('unsubscribedAudio', userId => this.onSpeakingStart(userId));
         // Pipeline counters, so "captions aren't appearing" can be traced to the stage that stops.
         this.phraseStats = { phrases: 0, tooShort: 0, tooQuiet: 0, transcribed: 0, empty: 0, failed: 0, undecodable: 0 };
+        // From the end of a phrase to its caption being queued for Discord: the delay people notice.
+        this.latency = { count: 0, totalMs: 0, maxMs: 0 };
+        this.prefsCache = new Map();            // userId -> { at, prefs }
+        this.audienceCache = null;              // { at, list }
         this.maxTimer = setTimeout(() => stopSession(this.guild.id, 'time_limit'), MAX_SESSION_MS);
         this.healthTimer = setTimeout(() => this.healthCheck(), 30_000);
     }
@@ -193,7 +201,8 @@ class Session {
         return `udp ${r.udpPackets}, opus ${r.opusPackets}, unmapped ${r.unmappedPackets}, mapped ${r.mappedPackets}, `
             + `decrypted ${r.pushedPackets}, decrypt-fail ${this.receiver.decryptFailures}, speakers known ${this.receiver.tracker.map.size} · `
             + `phrases ${p.phrases} (short ${p.tooShort}, quiet ${p.tooQuiet}, undecodable frames ${p.undecodable}), `
-            + `transcribed ${p.transcribed}, empty ${p.empty}, failed ${p.failed}`;
+            + `transcribed ${p.transcribed}, empty ${p.empty}, failed ${p.failed}`
+            + (this.latency.count ? ` · caption delay avg ${(this.latency.totalMs / this.latency.count / 1000).toFixed(1)} s, max ${(this.latency.maxMs / 1000).toFixed(1)} s` : '');
     }
 
     /** Thirty seconds in, say plainly in the log if audio is not making it through. */
@@ -241,7 +250,7 @@ class Session {
         });
         stream.once('end', () => {
             if (stream.optedOut || isOptedOut(userId) || !chunks.length) return;
-            const job = this.transcribePhrase(member, startedAt, Buffer.concat(chunks))
+            const job = this.transcribePhrase(member, startedAt, Buffer.concat(chunks), Date.now())
                 .catch(err => { this.phraseStats.failed++; logger.warn(`[Transcribe] Phrase failed in ${this.guild.id}: ${err.message}`); })
                 .finally(() => this.pending.delete(job));
             this.pending.add(job);
@@ -250,24 +259,26 @@ class Session {
         stream.once('error', err => logger.debug(`[Transcribe] Stream error for ${userId}: ${err.message}`));
     }
 
-    async transcribePhrase(member, startedAt, pcm48kStereo) {
+    async transcribePhrase(member, startedAt, pcm48kStereo, endedAt = Date.now()) {
         this.phraseStats.phrases++;
         const durationMs = Math.round((pcm48kStereo.length / 4 / 48000) * 1000);
         if (durationMs < MIN_PHRASE_MS) { this.phraseStats.tooShort++; return; }
         const mono = downmixTo16kMono(pcm48kStereo);
         if (rmsLevel(mono) < MIN_RMS) { this.phraseStats.tooQuiet++; return; }
 
-        let text, whisperLang = null, prefs = {};
-        if (this.translation) {
-            // A member's saved language is passed to whisper instead of auto-detecting a short phrase.
-            prefs = await this.userPrefs(member.id);
-            // Whisper has its own codes (Norwegian is 'no', Brazilian Portuguese 'pt'); a language it cannot pin is auto-detected.
-            const pinned = prefs.language ? whisperCode(prefs.language) : null;
-            ({ text } = await transcribePcmDetailed(mono, 'multilingual', { language: pinned || 'auto' }));
-            whisperLang = pinned ? prefs.language : null;
-        } else {
-            text = await transcribePcm(mono, this.config.model);
-        }
+        await this.refreshSettings();
+        // A member's saved language is passed to whisper instead of auto-detecting a short phrase, and decides the
+        // model: German through the English-only model comes out as unrelated English (phraseWhisper).
+        const prefs = await this.userPrefs(member.id);
+        const route = phraseWhisper({
+            translating: !!this.translation, savedLanguage: prefs.language, multiAvailable: this.multiAvailable,
+            model: this.config.model, englishModel: this.config.english_model,
+            parakeetAvailable: this.parakeetAvailable, serverLanguages: this.translation?.languages ?? [],
+        });
+        const whisperLang = route.whisperLang;
+        const text = route.model === 'multilingual'
+            ? (await transcribePcmDetailed(mono, 'multilingual', { language: route.language })).text
+            : await transcribePcm(mono, route.model);
         // Claim this phrase's place in the posting order the moment transcription returns, so a later
         // phrase with a faster translation can never post ahead of it.
         const slot = this.translation ? this.postQueue.claim() : null;
@@ -289,11 +300,13 @@ class Session {
             // of what a conversation produces and all of what makes captions unreadable.
             if (this.captions && !(truthy(this.config.skip_filler) && isFiller(text))) {
                 const { lang: detected, translations } = this.translation && !prefs.opted_out && !isOptedOutStrict(member.id)
-                    ? await this.translateCaption(text, whisperLang)
+                    ? await this.translateCaption(text, whisperLang, prefs.language)
                     : { lang: null, translations: [] };
                 if (slot) await slot.turn;
                 if (isOptedOut(member.id)) return;
                 this.captions.add({ name, avatarURL: member.displayAvatarURL({ size: 128 }), text, translations });
+                const waited = Date.now() - endedAt;
+                this.latency.count++; this.latency.totalMs += waited; this.latency.maxMs = Math.max(this.latency.maxMs, waited);
                 this.speakTranslated(member, detected, translations);
             }
         } finally {
@@ -301,14 +314,60 @@ class Session {
         }
     }
 
+    /**
+     * Read the server's translation settings again at most every SETTINGS_REFRESH_MS, so translated captions turned
+     * on (or off) on the dashboard during a session apply to it, instead of only to the next session.
+     */
+    async refreshSettings() {
+        if (Date.now() - this.settingsCheckedAt < SETTINGS_REFRESH_MS) return;
+        this.settingsCheck ??= (async () => {
+            try {
+                const { getTranslationConfig } = await import('./translate/config.js');
+                const tc = await getTranslationConfig(this.guild.id);
+                this.multiAvailable = await whisperAvailable('multilingual');
+                this.parakeetAvailable = await whisperAvailable('parakeet');
+                const want = !!(tc?.enabled && tc.voice_captions && this.captions && (this.multiAvailable || this.parakeetAvailable));
+                const was = !!this.translation;
+                this.translation = want
+                    ? { languages: tc.languages, voice_speak: !!tc.voice_speak, voice_speak_language: tc.voice_speak_language || 'en' }
+                    : null;
+                if (want !== was) logger.info(`[Transcribe] Translated captions turned ${want ? 'on' : 'off'} during session ${this.rowId} in ${this.guild.id}`);
+            } catch (err) {
+                logger.debug(`[Transcribe] Could not re-read translation settings for ${this.guild.id}: ${err.message}`);
+            } finally {
+                this.settingsCheckedAt = Date.now();
+                this.settingsCheck = null;
+            }
+        })();
+        await this.settingsCheck;
+    }
+
+    /** A member's saved translation language and opt-out, read at most every SETTINGS_REFRESH_MS. */
     async userPrefs(userId) {
+        const hit = this.prefsCache.get(userId);
+        if (hit && Date.now() - hit.at < SETTINGS_REFRESH_MS) return hit.prefs;
+        let prefs = {};
         try {
             const { getUserPrefs } = await import('./translate/config.js');
-            return (await getUserPrefs(userId)) || {};
+            prefs = (await getUserPrefs(userId)) || {};
         } catch (err) {
             logger.debug(`[Transcribe] Could not read translation prefs for ${userId}: ${err.message}`);
-            return {};
         }
+        this.prefsCache.set(userId, { at: Date.now(), prefs });
+        return prefs;
+    }
+
+    /** The languages this call's captions are translated into (audienceLanguages), re-read with the settings. */
+    async audience(languages) {
+        if (this.audienceCache && Date.now() - this.audienceCache.at < SETTINGS_REFRESH_MS && this.audienceCache.of === languages) {
+            return this.audienceCache.list;
+        }
+        const ids = [...this.humansInChannel().keys()];
+        const saved = await Promise.all(ids.map(id => this.userPrefs(id).then(p => (p.opted_out ? undefined : p.language ?? null))));
+        const speak = this.translation?.voice_speak ? this.translation.voice_speak_language : null;
+        const list = audienceLanguages(languages, saved.filter(l => l !== undefined), speak);
+        this.audienceCache = { at: Date.now(), of: languages, list };
+        return list;
     }
 
     /**
@@ -329,13 +388,13 @@ class Session {
     }
 
     /** Detected language and translations of one phrase into the other server languages. Always resolves; no translations on trouble. */
-    async translateCaption(text, whisperLang) {
+    async translateCaption(text, whisperLang, savedLanguage = null) {
         try {
             const { translate, detect } = (await import('./translate/translator.js'));
             const { languages } = this.translation;
             const work = (async () => {
-                const lang = await resolveLanguage(text, whisperLang, languages, detect);
-                const translations = await translationsFor(text, lang, languages,
+                const lang = await resolveLanguage(text, whisperLang, languages, detect, savedLanguage);
+                const translations = await translationsFor(text, lang, await this.audience(languages),
                     (t, o) => translate(t, { ...o, guildId: this.guild.id, priority: 'background', bucket: 'voice' }),
                     { speakLang: this.translation.voice_speak ? this.translation.voice_speak_language : null });
                 return { lang, translations };
@@ -451,6 +510,7 @@ export async function startSession({ client, channel, starter, captionChannel = 
     if (!perms?.has(PermissionFlagsBits.Connect)) throw new Error(`I don't have permission to join ${channel}.`);
 
     let model = config.model === 'accurate' ? 'accurate' : 'fast';
+    const englishModel = model;   // members who saved English stay on it even with translated captions
     const captionStyle = config.caption_style === 'compact' ? 'compact' : 'webhook';
 
     const resolve = id => (id ? channel.guild.channels.cache.get(String(id)) ?? null : null);
@@ -465,9 +525,11 @@ export async function startSession({ client, channel, starter, captionChannel = 
         const { getTranslationConfig } = await import('./translate/config.js');
         const tc = await getTranslationConfig(guildId);
         if (tc?.enabled && tc.voice_captions && truthy(config.live_captions) && captions?.isTextBased?.()) {
-            if (await whisperAvailable('multilingual')) {
+            // Parakeet or multilingual whisper: either can hear the languages (phraseWhisper picks per phrase).
+            const multi = await whisperAvailable('multilingual');
+            if (multi || await whisperAvailable('parakeet')) {
                 translation = { languages: tc.languages, voice_speak: !!tc.voice_speak, voice_speak_language: tc.voice_speak_language || 'en' };
-                model = 'multilingual';
+                model = multi ? 'multilingual' : 'parakeet';
             } else {
                 translationDown = true;
             }
@@ -501,9 +563,12 @@ export async function startSession({ client, channel, starter, captionChannel = 
     );
 
     const session = new Session({
-        client, channel, connection, created, config: { ...config, model, caption_style: captionStyle }, translation,
+        client, channel, connection, created, config: { ...config, model, english_model: englishModel, caption_style: captionStyle }, translation,
         captionChannel: captions, transcriptChannel: transcripts, starter, rowId: res.insertId,
     });
+    // Members who saved another language are heard by the multilingual model even without translated captions.
+    if (!translation) session.multiAvailable = await whisperAvailable('multilingual');
+    session.parakeetAvailable = await whisperAvailable('parakeet');
     sessions.set(guildId, session);
 
     if (session.receiver.needsFreshNetworking) {

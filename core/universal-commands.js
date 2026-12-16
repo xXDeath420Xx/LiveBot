@@ -183,6 +183,17 @@ export function ensureIndex(client) {
  *   needsSub: the typed command (or `command group`) that needs a subcommand; subs are relative to it;
  *   unknown: the word typed where a subcommand was expected that is not one (`/voice jion` -> 'jion').
  */
+/** The singular spellings a plural word could have: rods -> rod, boxes -> box / boxe, entries -> entry. */
+export function singularsOf(word) {
+  const w = String(word);
+  if (w.length < 4 || !w.endsWith('s') || w.endsWith('ss')) return [];
+  const out = [];
+  if (w.endsWith('ies')) out.push(`${w.slice(0, -3)}y`);
+  if (w.endsWith('es')) out.push(w.slice(0, -2));
+  out.push(w.slice(0, -1));
+  return out;
+}
+
 export function resolve(tokens, _aliasDepth = 0) {
   if (!tokens.length) return null;
   const t = tokens.map(x => x.toLowerCase());
@@ -194,6 +205,16 @@ export function resolve(tokens, _aliasDepth = 0) {
     const entry = paths.get(path);
     // A merged path (`owo shards`) answers with the command's own path (`owo2 shards`).
     if (entry) return { entry, rest: tokens.slice(depth), path: entry.canonical || path, depth, typed: path };
+  }
+  // A plural subcommand where only the singular exists: `!fish shop rods` -> fish shop rod. Never the command's
+  // own name, and only when nothing above matched, so a real path ending in s always wins.
+  for (const depth of [3, 2]) {
+    if (t.length < depth) continue;
+    for (const word of singularsOf(t[depth - 1])) {
+      const path = [...t.slice(0, depth - 1), word].join(' ');
+      const entry = paths.get(path);
+      if (entry) return { entry, rest: tokens.slice(depth), path: entry.canonical || path, depth, typed: path };
+    }
   }
 
   // A top-level command that needs a subcommand we didn't get (or got a word that is not one).
@@ -389,16 +410,19 @@ function missingRequired(optionDefs, args) {
  *
  * @returns {string|null} a user-facing error, or null when every option is acceptable.
  */
-function validateOptions(optionDefs, args) {
+export function validateOptions(optionDefs, args) {
   for (const def of optionDefs ?? []) {
     const raw = args[def.name];
     if (raw == null || raw === '') continue;
 
     if (def.choices?.length) {
       const want = String(raw).trim().toLowerCase();
-      // Accept either the value users see (name) or the value handlers receive.
+      // Accept either the value users see (name) or the value handlers receive, then the name without a trailing
+      // " — price" and ignoring case, spaces and punctuation: "carbon rod" for "Carbon Rod — 5,000 🪙".
+      const loose = x => String(x).split(' — ')[0].toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
       const hit = def.choices.find(c =>
-        String(c.value).toLowerCase() === want || String(c.name).toLowerCase() === want);
+        String(c.value).toLowerCase() === want || String(c.name).toLowerCase() === want)
+        ?? (loose(want) ? def.choices.find(c => loose(c.value) === loose(want) || loose(c.name) === loose(want)) : undefined);
       if (!hit) {
         const list = def.choices.slice(0, 12).map(c => `\`${c.value}\``).join(', ');
         return `**${def.name}** must be one of: ${list}${def.choices.length > 12 ? ', …' : ''}`;

@@ -8,9 +8,12 @@ import {
   getRecords, toggleLock, buyPet, equipPet, getAutofisher, buyAutofisher,
   collectAutofisher, giftCoins, giftFish, getWeather,
   startTournament, getActiveTournament, getTournamentStandings, suggestFishNames,
+  joinTournament, prestigeStatus, getTitles, buyTitle, equipTitle, buyAquarium, sellMultiplier,
   RARITIES, RODS, BAITS, LOCATIONS, PETS, AUTOFISHER,
   RODS_BY_ID, BAITS_BY_ID, LOCATIONS_BY_ID, PETS_BY_ID, FISH_INDEX,
   levelFromXp, xpForLevel,
+  RARITY_ORDER, TITLES, TITLES_BY_ID, AQUARIUM, aquariumSlots, aquariumBonus,
+  PRESTIGE_EMOJI, PRESTIGE_COIN_BONUS, PRESTIGE_LUCK_BONUS,
 } from '../../core/fishing-manager.js';
 import { displayNameFor } from '../../utils/display-name.js';
 import { getConfig as getFeatureConfig } from '../../core/feature-config.js';
@@ -27,13 +30,36 @@ function postableChannel(guild, channelId) {
 
 const COIN = '🪙';
 const n = (x) => Number(x).toLocaleString();
-const RANKS = ['junk', 'common', 'uncommon', 'rare', 'epic', 'legendary', 'mythical'];
+const RANKS = RARITY_ORDER;
+/** "🔱3 " for prestige rank 3, '' for none. */
+const prestigeTag = (rank) => (rank > 0 ? `${PRESTIGE_EMOJI}${rank} ` : '');
 const rank = (k) => RANKS.indexOf(k);
 
 function choicesFromList(list) {
   return list.slice(0, 25).map(x => ({ name: `${x.name}${x.price ? ` — ${n(x.price)} ${COIN}` : ''}`, value: x.id }));
 }
 function metaName(meta, shiny) { return `${shiny ? '✨ ' : ''}${meta.name}`; }
+
+/** Prestige: what it needs, what resets, what stays, and a confirm button when ready. */
+export function prestigeButtons(userId, disabled = false) {
+  return new ActionRowBuilder().addComponents(
+    new ButtonBuilder().setCustomId(`fish_prestige:confirm:${userId}`).setLabel('Prestige now').setEmoji(PRESTIGE_EMOJI).setStyle(ButtonStyle.Danger).setDisabled(disabled),
+    new ButtonBuilder().setCustomId(`fish_prestige:cancel:${userId}`).setLabel('Not yet').setStyle(ButtonStyle.Secondary).setDisabled(disabled),
+  );
+}
+export function prestigeEmbed(st) {
+  const pct = (x) => `${Math.round((x - 1) * 100)}%`;
+  return new EmbedBuilder().setColor(0xec4899)
+    .setTitle(`${PRESTIGE_EMOJI} Prestige ${st.rank} → ${st.nextRank}`)
+    .setDescription([
+      `**Needs:** ${st.hasRod ? '✅' : '❌'} ${st.rod.emoji} ${st.rod.name} · ${st.hasLoc ? '✅' : '❌'} ${st.location.emoji} ${st.location.name}`,
+      '',
+      `**You get, for good:** +${pct(st.coinMult)} on everything you sell and collect, +${pct(st.luckMult)} catch luck, and ${PRESTIGE_EMOJI}${st.nextRank} next to your name.`,
+      '**Goes back to the start:** fishcoins, rods, bait, spots, pets, the auto-fisher and every fish in your bucket (sell first!).',
+      '**You keep:** level, bestiary, aquarium and its upgrades, titles, shinies and records.',
+    ].join('\n'))
+    .setFooter({ text: st.ready ? 'This cannot be undone.' : 'Not ready yet — keep climbing!' });
+}
 
 // ── Shared catch renderer (reused by the "Catch again" button) ──────────────
 export function castButtons(disabled = false) {
@@ -102,22 +128,30 @@ export default {
     .addSubcommand(s => s.setName('weather').setDescription('🌦️ Today\'s fishing weather'))
     .addSubcommand(s => s.setName('daily').setDescription('📅 Claim your daily fishcoins (streak bonus)'))
     .addSubcommand(s => s.setName('quest').setDescription('🎯 View today\'s fishing quest'))
+    .addSubcommand(s => s.setName('prestige').setDescription(`${PRESTIGE_EMOJI} Start over for a permanent coin and luck bonus`))
     .addSubcommand(s => s.setName('leaderboard').setDescription('🏆 Top anglers')
       .addStringOption(o => o.setName('scope').setDescription('Global or this server').addChoices(
         { name: 'Global', value: 'global' }, { name: 'This server', value: 'server' }))
       .addStringOption(o => o.setName('by').setDescription('Rank by').addChoices(
-        { name: 'Fishcoins', value: 'coins' }, { name: 'Fish caught', value: 'catches' })))
+        { name: 'Fishcoins', value: 'coins' }, { name: 'Fish caught', value: 'catches' }, { name: 'Prestige', value: 'prestige' })))
     .addSubcommandGroup(g => g.setName('shop').setDescription('Buy gear')
       .addSubcommand(s => s.setName('view').setDescription('🛒 Browse everything for sale'))
       .addSubcommand(s => s.setName('rod').setDescription('🎣 Buy a rod')
-        .addStringOption(o => o.setName('rod').setDescription('Which rod').setRequired(true).addChoices(...choicesFromList(RODS.filter(r => r.price > 0)))))
+        .addStringOption(o => o.setName('rod').setDescription('Which rod (leave out to see what is for sale)').setRequired(false).addChoices(...choicesFromList(RODS.filter(r => r.price > 0)))))
       .addSubcommand(s => s.setName('bait').setDescription('🪱 Buy bait')
-        .addStringOption(o => o.setName('bait').setDescription('Which bait').setRequired(true).addChoices(...choicesFromList(BAITS))))
+        .addStringOption(o => o.setName('bait').setDescription('Which bait (leave out to see what is for sale)').setRequired(false).addChoices(...choicesFromList(BAITS))))
       .addSubcommand(s => s.setName('location').setDescription('🗺️ Unlock a fishing spot')
-        .addStringOption(o => o.setName('location').setDescription('Which spot').setRequired(true).addChoices(...choicesFromList(LOCATIONS.filter(l => l.price > 0)))))
+        .addStringOption(o => o.setName('location').setDescription('Which spot (leave out to see what is for sale)').setRequired(false).addChoices(...choicesFromList(LOCATIONS.filter(l => l.price > 0)))))
       .addSubcommand(s => s.setName('pet').setDescription('🐾 Buy a companion pet')
-        .addStringOption(o => o.setName('pet').setDescription('Which pet').setRequired(true).addChoices(...choicesFromList(PETS))))
-      .addSubcommand(s => s.setName('autofisher').setDescription('🤖 Buy / upgrade your idle auto-fisher')))
+        .addStringOption(o => o.setName('pet').setDescription('Which pet (leave out to see what is for sale)').setRequired(false).addChoices(...choicesFromList(PETS))))
+      .addSubcommand(s => s.setName('autofisher').setDescription('🤖 Buy / upgrade your idle auto-fisher'))
+      .addSubcommand(s => s.setName('aquarium').setDescription('🐠 Upgrade your aquarium (more trophies, +3% sell per level)')))
+    .addSubcommandGroup(g => g.setName('title').setDescription('Titles shown on your card and the leaderboard')
+      .addSubcommand(s => s.setName('list').setDescription('🏷️ Every title and how to get it'))
+      .addSubcommand(s => s.setName('buy').setDescription('🏷️ Buy a title')
+        .addStringOption(o => o.setName('title').setDescription('Which title').setRequired(true).addChoices(...choicesFromList(TITLES.filter(t => t.price)))))
+      .addSubcommand(s => s.setName('equip').setDescription('🏷️ Wear a title you own (or none)')
+        .addStringOption(o => o.setName('title').setDescription('Which title (omit to remove)').setRequired(false).addChoices(...TITLES.map(t => ({ name: t.name, value: t.id })), { name: 'None (remove)', value: 'none' }))))
     .addSubcommandGroup(g => g.setName('equip').setDescription('Equip gear you own')
       .addSubcommand(s => s.setName('rod').setDescription('🎣 Equip a rod')
         .addStringOption(o => o.setName('rod').setDescription('Which rod').setRequired(true).addChoices(...choicesFromList(RODS))))
@@ -138,7 +172,9 @@ export default {
         .addStringOption(o => o.setName('type').setDescription('Win condition').addChoices(
           { name: 'Biggest catch', value: 'biggest' }, { name: 'Most fish', value: 'most' }))
         .addIntegerOption(o => o.setName('minutes').setDescription('Duration (5-1440)').setMinValue(5).setMaxValue(1440))
-        .addIntegerOption(o => o.setName('prize').setDescription('Prize pool in fishcoins').setMinValue(0)))
+        .addIntegerOption(o => o.setName('prize').setDescription('Prize added by the server, in fishcoins (max 5,000,000)').setMinValue(0))
+        .addIntegerOption(o => o.setName('entry_fee').setDescription('Fishcoins each player pays to join (0 = free, everyone counts)').setMinValue(0).setMaxValue(100000000)))
+      .addSubcommand(s => s.setName('join').setDescription('🎟️ Pay the entry fee to join this server\'s contest'))
       .addSubcommand(s => s.setName('status').setDescription('📊 Current contest standings'))),
 
   async autocomplete(interaction) {
@@ -159,6 +195,8 @@ export default {
     // ── shop group ──
     if (group === 'shop') {
       if (sub === 'view') return shopView(interaction);
+      // No item named (`/fish shop rod`, `!fish shop rods`): show that part of the shop.
+      if (['rod', 'bait', 'location', 'pet'].includes(sub) && !interaction.options.getString(sub)) return shopCategory(interaction, sub);
       if (sub === 'rod') { const r = await buyRod(uid, interaction.options.getString('rod')); return interaction.reply({ content: r.ok ? `✅ Bought & equipped ${r.rod.emoji} **${r.rod.name}**! Balance: **${n(r.balance)}** ${COIN}` : `❌ ${r.reason}`, ephemeral: !r.ok }); }
       if (sub === 'bait') { const r = await buyBait(uid, interaction.options.getString('bait')); return interaction.reply({ content: r.ok ? `✅ Bought ${r.bait.emoji} **${r.bait.name}** — ${r.uses} casts ready. Balance: **${n(r.balance)}** ${COIN}` : `❌ ${r.reason}`, ephemeral: !r.ok }); }
       if (sub === 'location') { const r = await buyLocation(uid, interaction.options.getString('location')); return interaction.reply({ content: r.ok ? `🗺️ Unlocked & travelled to ${r.location.emoji} **${r.location.name}**! Balance: **${n(r.balance)}** ${COIN}` : `❌ ${r.reason}`, ephemeral: !r.ok }); }
@@ -166,6 +204,19 @@ export default {
       if (sub === 'autofisher') {
         const r = await buyAutofisher(uid);
         return interaction.reply({ content: r.ok ? `🤖 Auto-fisher upgraded to **Lv ${r.tier.level}** — ${n(r.tier.perHour)} ${COIN}/hr (banks up to ${r.tier.capHours}h)${r.collected ? `\nCollected **${n(r.collected)}** ${COIN} pending.` : ''}\nBalance: **${n(r.balance)}** ${COIN}` : `❌ ${r.reason}`, ephemeral: !r.ok });
+      }
+      if (sub === 'aquarium') {
+        const r = await buyAquarium(uid);
+        return interaction.reply({ content: r.ok ? `🐠 Aquarium upgraded to **Lv ${r.tier.level}** — shows ${aquariumSlots(r.tier.level)} trophies, +${Math.round(r.tier.bonus * 100)}% on everything you sell.\nBalance: **${n(r.balance)}** ${COIN}` : `❌ ${r.reason}`, ephemeral: !r.ok });
+      }
+    }
+    if (group === 'title') {
+      if (sub === 'list') return titleList(interaction);
+      if (sub === 'buy') { const r = await buyTitle(uid, interaction.options.getString('title')); return interaction.reply({ content: r.ok ? `🏷️ You're now **${r.title.name}**! Balance: **${n(r.balance)}** ${COIN}` : `❌ ${r.reason}`, ephemeral: !r.ok }); }
+      if (sub === 'equip') {
+        const raw = interaction.options.getString('title');
+        const r = await equipTitle(uid, (!raw || raw === 'none') ? null : raw);
+        return interaction.reply({ content: r.ok ? (r.title ? `🏷️ Now wearing **${r.title.name}**.` : '🏷️ Title removed.') : `❌ ${r.reason}`, ephemeral: !r.ok });
       }
     }
     if (group === 'equip') {
@@ -201,10 +252,14 @@ export default {
           type: interaction.options.getString('type') || 'biggest',
           minutes: interaction.options.getInteger('minutes') || 60,
           prize: interaction.options.getInteger('prize') ?? 10000,
+          entryFee: interaction.options.getInteger('entry_fee') || 0,
         });
         if (!r.ok) return interaction.reply({ content: `❌ ${r.reason}`, ephemeral: true });
+        const how = r.entryFee > 0
+          ? `**Entry fee:** ${n(r.entryFee)} ${COIN} — join with \`/fish tournament join\`; only players who joined are scored. Fees go into the pot (less a 10% harbour fee) and the top three split it 60/25/15.`
+          : 'Every `/fish catch` in this server counts automatically — no sign-up needed. The top three split the prize 60/25/15.';
         const embed = new EmbedBuilder().setColor(0xf59e0b).setTitle('🏁 Fishing Tournament started!')
-          .setDescription(`**Win condition:** ${r.type === 'most' ? 'Most fish caught' : 'Biggest single catch'}\n**Prize:** ${n(r.prize)} ${COIN}\n**Ends:** <t:${Math.floor(r.endsAt.getTime() / 1000)}:R>\n\nEvery \`/fish catch\` in this server counts automatically — no sign-up needed.`);
+          .setDescription(`**Win condition:** ${r.type === 'most' ? 'Most fish caught' : 'Biggest single catch'}\n**Prize:** ${n(r.prize)} ${COIN}\n**Ends:** <t:${Math.floor(r.endsAt.getTime() / 1000)}:R>\n\n${how}`);
         const announcement = { embeds: [embed], allowedMentions: { roles: pingRole ? [pingRole] : [] } };
         if (pingRole) announcement.content = `<@&${pingRole}>`;
         if (target.id === interaction.channelId) return interaction.reply(announcement);
@@ -217,11 +272,20 @@ export default {
           return interaction.reply(announcement);
         }
       }
+      if (sub === 'join') {
+        const r = await joinTournament(interaction.guildId, uid);
+        return interaction.reply({ content: r.ok ? `🎟️ You're in! Paid **${n(r.fee)}** ${COIN}. Your catches in this server now count. Balance: **${n(r.balance)}** ${COIN}` : `❌ ${r.reason}`, ephemeral: !r.ok });
+      }
       if (sub === 'status') return tournamentStatus(interaction);
     }
 
     // ── top-level subcommands ──
     if (sub === 'catch') return doCast(interaction);
+
+    if (sub === 'prestige') {
+      const st = prestigeStatus(await getPlayer(uid));
+      return interaction.reply({ embeds: [prestigeEmbed(st)], components: st.ready ? [prestigeButtons(uid)] : [], ephemeral: !st.ready });
+    }
 
     if (sub === 'inventory') {
       const inv = await getInventory(uid);
@@ -263,8 +327,9 @@ export default {
       const big = p.biggestKey ? FISH_INDEX[p.biggestKey.replace('#s', '')] : null;
       const af = getAutofisher(p);
       const nextLvlXp = xpForLevel(p.level + 1);
+      const title = p.title && TITLES_BY_ID[p.title] ? TITLES_BY_ID[p.title].name : null;
       const embed = new EmbedBuilder().setColor(0xf59e0b)
-        .setAuthor({ name: `${displayNameFor(target, interaction.guild)}'s angler card`, iconURL: target.displayAvatarURL() })
+        .setAuthor({ name: `${prestigeTag(p.prestige)}${displayNameFor(target, interaction.guild)}'s angler card`, iconURL: target.displayAvatarURL() })
         .addFields(
           { name: '🪙 Fishcoins', value: n(p.coins), inline: true },
           { name: '⭐ Level', value: `${p.level} (${n(p.xp)}/${n(nextLvlXp)} XP)`, inline: true },
@@ -275,7 +340,11 @@ export default {
           { name: '🐾 Pet', value: pet ? `${pet.emoji} ${pet.name}` : 'None', inline: true },
           { name: '🤖 Auto-fisher', value: af.level ? `Lv ${af.level} · ${n(af.pending.coins)} ${COIN} banked` : 'None', inline: true },
           { name: '✨ Shinies', value: n(p.shinyCaught), inline: true },
+          { name: `${PRESTIGE_EMOJI} Prestige`, value: p.prestige ? `${p.prestige} (+${Math.round(p.prestige * PRESTIGE_COIN_BONUS * 100)}% coins, +${Math.round(p.prestige * PRESTIGE_LUCK_BONUS * 100)}% luck)` : 'None yet', inline: true },
+          { name: '🐠 Aquarium', value: p.aquariumLevel ? `Lv ${p.aquariumLevel} (+${Math.round(aquariumBonus(p.aquariumLevel) * 100)}% sell)` : 'Lv 0', inline: true },
+          { name: '💰 Sell bonus', value: `×${sellMultiplier(p).toFixed(2)}`, inline: true },
         );
+      if (title) embed.setTitle(`🏷️ ${title}`);
       if (big) embed.addFields({ name: '🏅 Biggest catch', value: `${big.emoji} ${big.name} — ${p.biggestWeight} kg` });
       if (p.dailyStreak) embed.setFooter({ text: `🔥 Daily streak: ${p.dailyStreak}` });
       return interaction.reply({ embeds: [embed] });
@@ -299,12 +368,15 @@ export default {
     }
 
     if (sub === 'aquarium') {
+      const p = await getPlayer(uid);
       const { list } = await getRecords(uid);
-      const best = list.filter(i => i.meta.rarity !== 'junk').sort((a, b) => (b.shiny - a.shiny) || rank(b.meta.rarity) - rank(a.meta.rarity) || b.bestWeight - a.bestWeight).slice(0, 12);
+      const slots = aquariumSlots(p.aquariumLevel);
+      const best = list.filter(i => i.meta.rarity !== 'junk').sort((a, b) => (b.shiny - a.shiny) || rank(b.meta.rarity) - rank(a.meta.rarity) || b.bestWeight - a.bestWeight).slice(0, slots);
       if (!best.length) return interaction.reply({ content: '🐠 Your aquarium is empty — go catch some prize fish!', ephemeral: true });
-      const embed = new EmbedBuilder().setColor(0xa855f7).setTitle(`🐠 ${displayNameFor(interaction.user, interaction.guild)}'s Aquarium`)
-        .setDescription(best.map(i => `${i.meta.emoji} ${(RARITIES[i.meta.rarity] || RARITIES.common).emoji} **${metaName(i.meta, i.shiny)}** — best ${i.bestWeight} kg (×${n(i.timesCaught)})`).join('\n'))
-        .setFooter({ text: 'Trophies are kept forever — selling never removes them.' });
+      const next = AQUARIUM[p.aquariumLevel];
+      const embed = new EmbedBuilder().setColor(0xa855f7).setTitle(`🐠 ${displayNameFor(interaction.user, interaction.guild)}'s Aquarium · Lv ${p.aquariumLevel}`)
+        .setDescription(best.map(i => `${i.meta.emoji} ${(RARITIES[i.meta.rarity] || RARITIES.common).emoji} **${metaName(i.meta, i.shiny)}** — best ${i.bestWeight} kg (×${n(i.timesCaught)})`).join('\n').slice(0, 4096))
+        .setFooter({ text: `${slots} trophy slots · +${Math.round(aquariumBonus(p.aquariumLevel) * 100)}% sell bonus · ${next ? `next level ${n(next.price)} ${COIN} with /fish shop aquarium` : 'fully upgraded'} · trophies are kept forever` });
       return interaction.reply({ embeds: [embed] });
     }
 
@@ -347,8 +419,12 @@ export default {
       }
       const rows = await getLeaderboard(by, 10);
       if (!rows.length) return interaction.reply({ content: 'No anglers yet — be the first! `/fish catch`', ephemeral: true });
-      const lines = rows.map((r, i) => `${medals[i] || `**${i + 1}.**`} <@${r.userId}> — ${by === 'catches' ? `${n(r.catches)} caught` : `${n(r.coins)} ${COIN}`}`);
-      return interaction.reply({ embeds: [new EmbedBuilder().setColor(0xf59e0b).setTitle(`🏆 Top Anglers — global (${by === 'catches' ? 'fish caught' : 'fishcoins'})`).setDescription(lines.join('\n'))] });
+      const what = (r) => by === 'catches' ? `${n(r.catches)} caught`
+        : by === 'prestige' ? `${PRESTIGE_EMOJI} ${n(r.prestige)} · ${n(r.lifetimeEarned)} ${COIN} earned`
+        : `${n(r.coins)} ${COIN}`;
+      const lines = rows.map((r, i) => `${medals[i] || `**${i + 1}.**`} ${prestigeTag(r.prestige)}<@${r.userId}>${r.title ? ` *${r.title}*` : ''} — ${what(r)}`);
+      const label = by === 'catches' ? 'fish caught' : by === 'prestige' ? 'prestige' : 'fishcoins';
+      return interaction.reply({ embeds: [new EmbedBuilder().setColor(0xf59e0b).setTitle(`🏆 Top Anglers — global (${label})`).setDescription(lines.join('\n'))] });
     }
   },
 };
@@ -363,14 +439,34 @@ async function resolveKeyForSell(userId, query) {
 // autocomplete returns the display name as the value (resolvers match by name)
 function metaFor_name(x) { return x.name.replace(/^✨ /, ''); }
 
+/** The shop's lines for rods, bait, locations and pets, with ✅ on what the player owns. */
+function shopLists(p) {
+  return {
+    rod: RODS.map(r => `${r.emoji} **${r.name}** — ${r.price ? `${n(r.price)} ${COIN}` : 'starter'}${p.ownedRods.includes(r.id) ? ' ✅' : ''} · max ${r.maxCatch}/cast, luck ×${r.luck}`),
+    bait: BAITS.map(b => `${b.emoji} **${b.name}** — ${n(b.price)} ${COIN} · ${b.uses} casts, luck ×${b.luck}`),
+    location: LOCATIONS.map(l => `${l.emoji} **${l.name}** — ${l.price ? `${n(l.price)} ${COIN}` : 'free'}${p.ownedLocations.includes(l.id) ? ' ✅' : ''}`),
+    pet: PETS.map(pt => `${pt.emoji} **${pt.name}** — ${n(pt.price)} ${COIN} · luck ×${pt.luck}, +${Math.round(pt.coinBonus * 100)}% sell${pt.cdReduce ? `, -${pt.cdReduce}ms cd` : ''}${p.ownedPets.includes(pt.id) ? ' ✅' : ''}`),
+  };
+}
+
+const SHOP_TITLES = { rod: '🎣 Rods', bait: '🪱 Bait', location: '🗺️ Locations', pet: '🐾 Pets' };
+
+/** One part of the shop (`/fish shop rod` with no rod named), and how to buy from it. */
+async function shopCategory(interaction, kind) {
+  const p = await getPlayer(interaction.user.id);
+  const embed = new EmbedBuilder().setColor(0x22c55e).setTitle(`${SHOP_TITLES[kind]} for sale`)
+    .setDescription(`${shopLists(p)[kind].join('\n').slice(0, 3900)}\n\nYour balance: **${n(p.coins)}** ${COIN}`)
+    .setFooter({ text: `Buy one with /fish shop ${kind} and its name, e.g. /fish shop ${kind} ${{ rod: RODS[1], bait: BAITS[0], location: LOCATIONS[1], pet: PETS[0] }[kind]?.name ?? ''}` });
+  return interaction.reply({ embeds: [embed] });
+}
+
 async function shopView(interaction) {
   const p = await getPlayer(interaction.user.id);
-  const rodList = RODS.map(r => `${r.emoji} **${r.name}** — ${r.price ? `${n(r.price)} ${COIN}` : 'starter'}${p.ownedRods.includes(r.id) ? ' ✅' : ''} · max ${r.maxCatch}/cast, luck ×${r.luck}`);
-  const baitList = BAITS.map(b => `${b.emoji} **${b.name}** — ${n(b.price)} ${COIN} · ${b.uses} casts, luck ×${b.luck}`);
-  const locList = LOCATIONS.map(l => `${l.emoji} **${l.name}** — ${l.price ? `${n(l.price)} ${COIN}` : 'free'}${p.ownedLocations.includes(l.id) ? ' ✅' : ''}`);
-  const petList = PETS.map(pt => `${pt.emoji} **${pt.name}** — ${n(pt.price)} ${COIN} · luck ×${pt.luck}, +${Math.round(pt.coinBonus * 100)}% sell${pt.cdReduce ? `, -${pt.cdReduce}ms cd` : ''}${p.ownedPets.includes(pt.id) ? ' ✅' : ''}`);
+  const { rod: rodList, bait: baitList, location: locList, pet: petList } = shopLists(p);
   const af = getAutofisher(p);
   const nextAf = AUTOFISHER[p.autofisherLevel];
+  const nextAq = AQUARIUM[p.aquariumLevel];
+  const st = prestigeStatus(p);
   const embed = new EmbedBuilder().setColor(0x22c55e).setTitle('🛒 Fishing Shop')
     .setDescription(`Your balance: **${n(p.coins)}** ${COIN}`)
     .addFields(
@@ -379,6 +475,9 @@ async function shopView(interaction) {
       { name: '🐾 Pets — `/fish shop pet`', value: petList.join('\n').slice(0, 1024) },
       { name: '🗺️ Locations — `/fish shop location` / `/fish equip travel`', value: locList.join('\n').slice(0, 1024) },
       { name: '🤖 Auto-fisher — `/fish shop autofisher`', value: nextAf ? `Now: ${af.level ? `Lv ${af.level}` : 'none'} → **Lv ${nextAf.level}** for ${n(nextAf.price)} ${COIN} (${n(nextAf.perHour)} ${COIN}/hr)` : `Maxed (Lv ${af.level}) ✅` },
+      { name: '🐠 Aquarium — `/fish shop aquarium`', value: nextAq ? `Now: Lv ${p.aquariumLevel} → **Lv ${nextAq.level}** for ${n(nextAq.price)} ${COIN} (+${Math.round(nextAq.bonus * 100)}% sell, ${aquariumSlots(nextAq.level)} trophies) · kept through prestige` : `Maxed (Lv ${p.aquariumLevel}) ✅` },
+      { name: '🏷️ Titles — `/fish title list`', value: `${TITLES.filter(t => t.price).length} to buy (${n(Math.min(...TITLES.filter(t => t.price).map(t => t.price)))}–${n(Math.max(...TITLES.filter(t => t.price).map(t => t.price)))} ${COIN}) and ${TITLES.filter(t => !t.price).length} to earn · kept through prestige` },
+      { name: `${PRESTIGE_EMOJI} Prestige — \`/fish prestige\``, value: st.ready ? `**Ready!** Prestige ${st.nextRank} gives +${Math.round((st.coinMult - 1) * 100)}% coins and +${Math.round((st.luckMult - 1) * 100)}% luck for good.` : `Own the ${st.rod.emoji} ${st.rod.name} and the ${st.location.emoji} ${st.location.name} to start over with a permanent bonus.` },
     );
   return interaction.reply({ embeds: [embed] });
 }
@@ -391,6 +490,18 @@ async function tournamentStatus(interaction) {
   const lines = standings.length ? standings.map((s, i) => `${medals[i] || `**${i + 1}.**`} <@${s.userId}> — ${t.type === 'most' ? `${n(s.catches)} fish` : `${s.score} kg ${s.bestMeta ? `(${s.bestMeta.emoji} ${s.bestMeta.name})` : ''}`}`) : ['_No entries yet — be the first to `/fish catch`!_'];
   const ends = Math.floor(new Date(t.ends_at).getTime() / 1000);
   const embed = new EmbedBuilder().setColor(0xf59e0b).setTitle('🏁 Tournament Standings')
-    .setDescription(`**${t.type === 'most' ? 'Most fish caught' : 'Biggest single catch'}** · Prize **${n(t.prize)}** ${COIN} · Ends <t:${ends}:R>\n\n${lines.join('\n')}`);
+    .setDescription(`**${t.type === 'most' ? 'Most fish caught' : 'Biggest single catch'}** · Prize **${n(t.prize)}** ${COIN}${Number(t.entry_fee) > 0 ? ` + **${n(t.pot)}** ${COIN} in fees (entry ${n(t.entry_fee)} — \`/fish tournament join\`)` : ''} · Ends <t:${ends}:R>\n\n${lines.join('\n')}`);
+  return interaction.reply({ embeds: [embed] });
+}
+
+async function titleList(interaction) {
+  const { player, titles } = await getTitles(interaction.user.id);
+  const fmt = (t) => `${t.worn ? '🏷️' : t.owned ? '✅' : '▫️'} **${t.name}**${t.price ? ` — ${n(t.price)} ${COIN}` : ` — ${t.earn}`}`;
+  const embed = new EmbedBuilder().setColor(0xec4899).setTitle('🏷️ Fishing Titles')
+    .setDescription(`Your balance: **${n(player.coins)}** ${COIN} · titles are kept through prestige.\nBuy with \`/fish title buy\`, wear with \`/fish title equip\`.`)
+    .addFields(
+      { name: 'To buy', value: titles.filter(t => t.price).map(fmt).join('\n').slice(0, 1024) },
+      { name: 'To earn', value: titles.filter(t => !t.price).map(fmt).join('\n').slice(0, 1024) },
+    );
   return interaction.reply({ embeds: [embed] });
 }

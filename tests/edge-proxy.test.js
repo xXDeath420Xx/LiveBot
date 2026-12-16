@@ -5,7 +5,21 @@ import http from 'node:http';
 import net from 'node:net';
 import { createEdge, parseMembers, forwardHeaders, routeFor } from '../services/edge/edge.js';
 
-const freePort = () => new Promise((resolve) => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => resolve(port)); }); });
+// A port the tests bind later (a backend "restarting" 300-600 ms on) must stay free in between. Port 0 hands out an
+// ephemeral port (32768-60999 on Linux), which another test's outgoing connection can take as its source port in
+// that gap (CI, 2026-12-16: EADDRINUSE 127.0.0.1:37901). So pick below that range, where source ports never land.
+const tryPort = (port) => new Promise((resolve) => {
+    const s = net.createServer();
+    s.once('error', () => resolve(null));
+    s.listen(port, '127.0.0.1', () => s.close(() => resolve(port)));
+});
+const freePort = async () => {
+    for (let i = 0; i < 200; i++) {
+        const port = await tryPort(20000 + Math.floor(Math.random() * 12000));
+        if (port) return port;
+    }
+    throw new Error('no free port in 20000-31999');
+};
 const listen = (server, port) => new Promise((resolve) => server.listen(port, '127.0.0.1', resolve));
 const close = (server) => new Promise((resolve) => { server.closeAllConnections?.(); server.close(() => resolve()); });
 

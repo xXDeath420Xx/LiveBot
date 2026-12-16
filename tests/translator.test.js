@@ -289,3 +289,21 @@ test('errorInfo keeps our own error messages and drops anyone else\'s', async ()
     assert.deepEqual(errorInfo(new SyntaxError('Unexpected token < in "hola amigo"')), { kind: 'SyntaxError', code: null, status: null });
     assert.deepEqual(errorInfo('boom'), { kind: 'string', code: null, status: null });
 });
+
+test('prefer google: Google answers first; when it fails LibreTranslate answers and Google rests 5 minutes', async () => {
+    const calls = [];
+    let clock = 0, googleUp = true, googleCalls = 0;
+    const google = async (q) => { googleCalls++; if (!googleUp) throw new Error('429'); return { text: `G(${q})`, from: 'de' }; };
+    const t = createTranslator({ fetchImpl: libreFetch(calls), libreUrl: 'http://x', google, prefer: 'google', now: () => clock, rate: { perMin: 6000, burst: 1000 } });
+    assert.equal((await t.translate('Ich hab keinen Bock mehr', { to: 'en', from: 'de' })).engine, 'google');
+    assert.equal(calls.length, 0);
+    googleUp = false;
+    const r = await t.translate('Leck mich', { to: 'en', from: 'de' });
+    assert.equal(r.engine, 'libre');
+    const before = googleCalls;
+    assert.equal((await t.translate('Na ja', { to: 'en', from: 'de' })).engine, 'libre');
+    assert.equal(googleCalls, before, 'google is not asked while it rests');
+    clock += 5 * 60 * 1000;
+    googleUp = true;
+    assert.equal((await t.translate('Mal gucken', { to: 'en', from: 'de' })).engine, 'google');
+});

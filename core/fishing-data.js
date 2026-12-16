@@ -4,18 +4,29 @@
 
 // ── Rarity tiers ───────────────────────────────────────────────────────────
 // `weight` is the base relative chance of rolling that tier on a cast at the
-// starter location with the starter rod/no bait. Rods + bait shift the curve
-// toward the rarer tiers (see fishing-manager rollRarity).
+// starter location with the starter rod/no bait. Luck (rod × bait × pet × weather
+// × level × prestige) times the location's rarityShift raises each tier's weight
+// by luck^luckExp (see rollRarity), so gear helps without flooding the top tiers:
+// with the best gear in the Cosmic Sea about 2% of fish are Mythical (it was 80%
+// when every tier used luck^(tier-1), H-856).
+// A fish sells for base × valueMult × its size factor. `base` already rises
+// ~3-8× per tier, so valueMult is only a small premium for the rarer tiers (it
+// was up to ×120 on top of base, which made one Mythical worth more than the
+// whole shop).
 export const RARITIES = {
-  junk:      { key: 'junk',      name: 'Junk',      emoji: '🗑️', color: 0x6b7280, weight: 70,    valueMult: 0.2 },
-  common:    { key: 'common',    name: 'Common',    emoji: '⚪', color: 0x9ca3af, weight: 1000,  valueMult: 1 },
-  uncommon:  { key: 'uncommon',  name: 'Uncommon',  emoji: '🟢', color: 0x22c55e, weight: 380,   valueMult: 1.8 },
-  rare:      { key: 'rare',      name: 'Rare',      emoji: '🔵', color: 0x3b82f6, weight: 120,   valueMult: 4 },
-  epic:      { key: 'epic',      name: 'Epic',      emoji: '🟣', color: 0xa855f7, weight: 34,    valueMult: 11 },
-  legendary: { key: 'legendary', name: 'Legendary', emoji: '🟡', color: 0xf59e0b, weight: 8,     valueMult: 35 },
-  mythical:  { key: 'mythical',  name: 'Mythical',  emoji: '🔴', color: 0xef4444, weight: 1.4,   valueMult: 120 },
+  junk:       { key: 'junk',       name: 'Junk',       emoji: '🗑️', color: 0x6b7280, weight: 70,   valueMult: 0.2 },
+  common:     { key: 'common',     name: 'Common',     emoji: '⚪', color: 0x9ca3af, weight: 1000, valueMult: 1,   luckExp: 0 },
+  uncommon:   { key: 'uncommon',   name: 'Uncommon',   emoji: '🟢', color: 0x22c55e, weight: 380,  valueMult: 1.2, luckExp: 0.35 },
+  rare:       { key: 'rare',       name: 'Rare',       emoji: '🔵', color: 0x3b82f6, weight: 120,  valueMult: 1.5, luckExp: 0.6 },
+  epic:       { key: 'epic',       name: 'Epic',       emoji: '🟣', color: 0xa855f7, weight: 34,   valueMult: 2,   luckExp: 0.8 },
+  legendary:  { key: 'legendary',  name: 'Legendary',  emoji: '🟡', color: 0xf59e0b, weight: 8,    valueMult: 2.6, luckExp: 1.0 },
+  mythical:   { key: 'mythical',   name: 'Mythical',   emoji: '🔴', color: 0xef4444, weight: 1.4,  valueMult: 3.5, luckExp: 1.15 },
+  // Only Sunken Atlantis and the Primordial Rift have Primordial fish.
+  primordial: { key: 'primordial', name: 'Primordial', emoji: '🌈', color: 0xec4899, weight: 0.12, valueMult: 4.5, luckExp: 1.3 },
 };
-export const RARITY_ORDER = ['junk', 'common', 'uncommon', 'rare', 'epic', 'legendary', 'mythical'];
+export const RARITY_ORDER = ['junk', 'common', 'uncommon', 'rare', 'epic', 'legendary', 'mythical', 'primordial'];
+// Rare-or-better, for the "Catch N Rare-or-better fish" quest.
+export const RARE_PLUS = ['rare', 'epic', 'legendary', 'mythical', 'primordial'];
 
 // ── Fishing rods (tackle) ──────────────────────────────────────────────────
 // maxCatch  — upper bound of fish reeled in per cast (1 = single).
@@ -29,6 +40,8 @@ export const RODS = [
   { id: 'gold',     name: 'Golden Rod',    emoji: '🥇', price: 95000,   maxCatch: 4, luck: 2.0 },
   { id: 'diamond',  name: 'Diamond Rod',   emoji: '💎', price: 400000,  maxCatch: 5, luck: 2.6 },
   { id: 'celestial',name: 'Celestial Rod', emoji: '🌌', price: 1800000, maxCatch: 6, luck: 3.4 },
+  { id: 'void',     name: 'Voidforged Rod',emoji: '🌀', price: 7000000, maxCatch: 7, luck: 4.2 },
+  { id: 'eternity', name: 'Eternity Rod',  emoji: '♾️', price: 32000000, maxCatch: 8, luck: 5.2 },
 ];
 
 // ── Bait (consumable; boosts rare odds for a number of casts) ───────────────
@@ -39,6 +52,7 @@ export const BAITS = [
   { id: 'minnow',  name: 'Minnows',      emoji: '🐟', price: 3500,   uses: 25,  luck: 1.9 },
   { id: 'shrimp',  name: 'Glow Shrimp',  emoji: '🦐', price: 14000,  uses: 30,  luck: 2.4 },
   { id: 'magic',   name: 'Magic Bait',   emoji: '✨', price: 75000,  uses: 30,  luck: 3.2 },
+  { id: 'stardust',name: 'Stardust Lure',emoji: '🌠', price: 300000, uses: 30,  luck: 4.0 },
 ];
 
 // ── Locations / biomes ─────────────────────────────────────────────────────
@@ -124,6 +138,30 @@ export const LOCATIONS = [
       { id: 'galaxydragon',name:'Galaxy Dragon',  emoji: '🐉', rarity: 'mythical',  minW: 5000, maxW: 50000,base: 90000 },
     ],
   },
+  {
+    id: 'atlantis', name: 'Sunken Atlantis', emoji: '🏛️', price: 15000000, rarityShift: 1.75,
+    fish: [
+      { id: 'gildsardine', name: 'Gilded Sardine',  emoji: '🐟', rarity: 'common',    minW: 0.05, maxW: 0.4,  base: 180 },
+      { id: 'tridentbass', name: 'Trident Bass',    emoji: '🔱', rarity: 'uncommon',  minW: 1,    maxW: 6,    base: 560 },
+      { id: 'marblegrouper',name:'Marble Grouper',  emoji: '🗿', rarity: 'rare',      minW: 5,    maxW: 40,   base: 1450 },
+      { id: 'oracleoctopus',name:'Oracle Octopus',  emoji: '🐙', rarity: 'epic',      minW: 3,    maxW: 30,   base: 5000 },
+      { id: 'hippocamp',   name: 'Golden Hippocamp',emoji: '🐴', rarity: 'legendary', minW: 200,  maxW: 900,  base: 21000 },
+      { id: 'titanwhale',  name: 'Atlantean Titan', emoji: '🐋', rarity: 'mythical',  minW: 8000, maxW: 60000,base: 135000 },
+      { id: 'pearlserpent',name: 'Pearl Serpent',   emoji: '🐍', rarity: 'primordial',minW: 20000,maxW: 90000,base: 600000 },
+    ],
+  },
+  {
+    id: 'rift', name: 'The Primordial Rift', emoji: '✴️', price: 60000000, rarityShift: 1.9,
+    fish: [
+      { id: 'riftmite',    name: 'Rift Mite',       emoji: '✨', rarity: 'common',    minW: 0.01, maxW: 0.1,  base: 260 },
+      { id: 'echofish',    name: 'Echo Fish',       emoji: '🔊', rarity: 'uncommon',  minW: 0.5,  maxW: 4,    base: 820 },
+      { id: 'timecarp',    name: 'Timeless Carp',   emoji: '⏳', rarity: 'rare',      minW: 2,    maxW: 20,   base: 2100 },
+      { id: 'paradoxray',  name: 'Paradox Ray',     emoji: '🌀', rarity: 'epic',      minW: 100,  maxW: 1200, base: 7400 },
+      { id: 'worldeater',  name: 'Worldeater Eel',  emoji: '🌍', rarity: 'legendary', minW: 3000, maxW: 30000,base: 31000 },
+      { id: 'genesisdragon',name:'Genesis Dragon',  emoji: '🐲', rarity: 'mythical',  minW: 20000,maxW: 120000,base: 200000 },
+      { id: 'firstfish',   name: 'The First Fish',  emoji: '🌈', rarity: 'primordial',minW: 0.5,  maxW: 3,    base: 950000 },
+    ],
+  },
 ];
 
 // ── Junk pulls (the "trash" tier) ──────────────────────────────────────────
@@ -160,6 +198,8 @@ export const PETS = [
   { id: 'parrot',  name: 'Pirate Parrot',   emoji: '🦜', price: 90000,   luck: 1.08, coinBonus: 0.20, cdReduce: 0 },
   { id: 'dolphin', name: 'Lucky Dolphin',   emoji: '🐬', price: 250000,  luck: 1.25, coinBonus: 0.10, cdReduce: 400 },
   { id: 'dragon',  name: 'Baby Sea Dragon', emoji: '🐉', price: 1200000, luck: 1.45, coinBonus: 0.25, cdReduce: 700 },
+  { id: 'kraken',  name: 'Kraken Hatchling',emoji: '🦑', price: 10000000, luck: 1.6, coinBonus: 0.30, cdReduce: 900 },
+  { id: 'phoenix', name: 'Tide Phoenix',    emoji: '🔥', price: 42000000, luck: 1.75, coinBonus: 0.40, cdReduce: 1000 },
 ];
 export const PETS_BY_ID = Object.fromEntries(PETS.map(p => [p.id, p]));
 
@@ -172,7 +212,66 @@ export const AUTOFISHER = [
   { level: 3, price: 220000,  perHour: 4200,  capHours: 12 },
   { level: 4, price: 600000,  perHour: 11000, capHours: 16 },
   { level: 5, price: 1800000, perHour: 30000, capHours: 24 },
+  { level: 6, price: 6000000, perHour: 80000, capHours: 24 },
+  { level: 7, price: 22000000,perHour: 200000,capHours: 24 },
 ];
+
+// ── Prestige ("rebirth") ────────────────────────────────────────────────────
+// Once you own the top rod and have unlocked the top spot you can prestige:
+// fishcoins, rods, bait, spots, pets, the auto-fisher and the unsold bucket go
+// back to the start; level, bestiary, aquarium, titles, shinies and records stay.
+// Every rank adds +15% to everything you sell and collect and +5% catch luck,
+// for good, so each climb is quicker. There is no top rank.
+export const PRESTIGE_REQUIRES = { rod: 'eternity', location: 'rift' };
+export const PRESTIGE_COIN_BONUS = 0.15;
+export const PRESTIGE_LUCK_BONUS = 0.05;
+export const PRESTIGE_EMOJI = '🔱';
+
+// ── Aquarium upgrades (permanent; kept through prestige) ────────────────────
+// Each level shows 2 more trophies in /fish aquarium and adds +3% to what you sell.
+export const AQUARIUM_BASE_SLOTS = 12;
+export const AQUARIUM = [
+  { level: 1,  price: 50000,      bonus: 0.03 },
+  { level: 2,  price: 150000,     bonus: 0.06 },
+  { level: 3,  price: 450000,     bonus: 0.09 },
+  { level: 4,  price: 1350000,    bonus: 0.12 },
+  { level: 5,  price: 4000000,    bonus: 0.15 },
+  { level: 6,  price: 12000000,   bonus: 0.18 },
+  { level: 7,  price: 36000000,   bonus: 0.21 },
+  { level: 8,  price: 110000000,  bonus: 0.24 },
+  { level: 9,  price: 330000000,  bonus: 0.27 },
+  { level: 10, price: 1000000000, bonus: 0.30 },
+];
+export function aquariumSlots(level) { return AQUARIUM_BASE_SLOTS + 2 * Math.max(0, level || 0); }
+export function aquariumBonus(level) { return level > 0 ? (AQUARIUM[Math.min(level, AQUARIUM.length) - 1]?.bonus || 0) : 0; }
+
+// ── Titles (shown on the angler card and the leaderboard; kept through prestige) ─
+// Bought ones are a place to spend coins once the gear is maxed; earned ones are
+// unlocked by what you've done (`earn` is checked in fishing-manager titleUnlocks).
+export const TITLES = [
+  { id: 'deckhand',  name: 'Deckhand',             price: 25000 },
+  { id: 'angler',    name: 'Seasoned Angler',      price: 250000 },
+  { id: 'oldsalt',   name: 'Old Salt',             price: 2500000 },
+  { id: 'captain',   name: 'Sea Captain',          price: 25000000 },
+  { id: 'admiral',   name: 'Admiral of the Fleet', price: 100000000 },
+  { id: 'tidelord',  name: 'Lord of the Tides',    price: 400000000 },
+  { id: 'heir',      name: "Poseidon's Heir",      price: 1500000000 },
+  { id: 'shiny',     name: 'Shiny Hunter',         earn: 'Catch a shiny fish' },
+  { id: 'primordial',name: 'Primordial Angler',    earn: 'Catch a Primordial fish' },
+  { id: 'complete',  name: 'Completionist',        earn: 'Discover every species in the bestiary' },
+  { id: 'reborn',    name: 'Reborn',               earn: 'Prestige once' },
+  { id: 'ascended',  name: 'Ascended',             earn: 'Reach prestige 5' },
+  { id: 'eternal',   name: 'Eternal',              earn: 'Reach prestige 10' },
+];
+export const TITLES_BY_ID = Object.fromEntries(TITLES.map(t => [t.id, t]));
+
+// ── Tournament entry fees ───────────────────────────────────────────────────
+// With a fee, players join with /fish tournament join and only their catches
+// count. The pot is the admin's prize plus the fees, less a 10% harbour fee that
+// is taken out of the game; the top three split it 60/25/15.
+export const TOURNAMENT_FEE_MAX = 100000000;
+export const TOURNAMENT_HOUSE_CUT = 0.10;
+export const TOURNAMENT_SPLIT = [0.60, 0.25, 0.15];
 
 // ── Weather (rotates hourly, shared by everyone; shifts the odds) ───────────
 // luck — multiplies catch luck. Deterministic from the current hour (no storage).
@@ -202,7 +301,7 @@ export const SEASONAL = {
 
 // ── Angler XP / levels ──────────────────────────────────────────────────────
 // XP per catch by rarity; level from total XP via a soft curve.
-export const XP_PER_RARITY = { junk: 1, common: 3, uncommon: 7, rare: 18, epic: 50, legendary: 160, mythical: 600 };
+export const XP_PER_RARITY = { junk: 1, common: 3, uncommon: 7, rare: 18, epic: 50, legendary: 160, mythical: 600, primordial: 2000 };
 export function levelFromXp(xp) { return Math.max(1, Math.floor(Math.sqrt(xp / 80)) + 1); }
 export function xpForLevel(level) { return Math.pow(level - 1, 2) * 80; }
 export const LEVEL_LUCK_PER = 0.004;   // +0.4% luck per level
@@ -226,4 +325,54 @@ export const FISH_INDEX = (() => {
 
 export function fishKey(locationId, fishId) {
   return `${locationId}:${fishId}`;
+}
+
+/**
+ * Sell value of one fish: base × the tier's valueMult × a size factor (its own
+ * weight against the species' middle weight, 0.5-2.2), ×SHINY_VALUE_MULT if shiny.
+ * Junk is base × 0.2. Pure.
+ */
+export function fishValue(meta, weight, shiny = false) {
+  const rmeta = RARITIES[meta.rarity] || RARITIES.common;
+  let val;
+  if (meta.rarity === 'junk') val = Math.max(1, Math.round(meta.base * rmeta.valueMult));
+  else {
+    const mid = (meta.minW + meta.maxW) / 2 || 1;
+    const w = Number(weight);
+    const sizeFactor = Number.isFinite(w) && w > 0 ? Math.min(2.2, Math.max(0.5, w / mid)) : 1;
+    val = Math.max(1, Math.round(meta.base * rmeta.valueMult * sizeFactor));
+  }
+  return shiny ? val * SHINY_VALUE_MULT : val;
+}
+
+/**
+ * Relative weight of each rarity tier for a cast, as [[tier, weight], ...].
+ * Junk shrinks with luck, Common is flat, and every rarer tier is multiplied by
+ * (luck × the spot's rarityShift)^luckExp. Tiers the spot has no fish for are
+ * left out. Pure.
+ */
+export function rarityWeights(luck, locationShift, tiersPresent) {
+  const L = Math.max(0.01, Number(luck) || 1);
+  const Le = L * (Number(locationShift) || 1);
+  const out = [];
+  for (const key of RARITY_ORDER) {
+    const meta = RARITIES[key];
+    if (key !== 'junk' && !tiersPresent.has(key)) continue;
+    let w = meta.weight;
+    if (key === 'junk') w = w / L;
+    else if (key !== 'common') w = w * Math.pow(Le, meta.luckExp);
+    out.push([key, w]);
+  }
+  return out;
+}
+
+/**
+ * Old fishcoin balances (before the 2026-12 rebalance) on the new scale: the
+ * first 2,000 are kept as they are and the rest is divided by 100, so small
+ * balances are untouched and the order of every balance stays the same. Pure;
+ * the same rule is in migrations/541_fishing_endgame.js.
+ */
+export function convertLegacyCoins(coins) {
+  const c = Math.max(0, Math.floor(Number(coins) || 0));
+  return c <= 2000 ? c : 2000 + Math.floor((c - 2000) / 100);
 }

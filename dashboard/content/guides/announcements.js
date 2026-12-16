@@ -47,6 +47,13 @@ export default {
             image: 'announcements-scheduled',
         },
         {
+            title: 'Post the same poll before every event',
+            text: [
+                'In a scheduled message, turn on **Add a poll**. Write the **Question** and the **Answers**, one per line (2 to 10, up to 55 characters each), choose how many hours it stays **Open for** (up to 168, a week) and whether members can pick more than one answer.',
+                'Every time the message posts, a new Discord poll goes up with the same question and answers, under the message text and the **Ping**. For a vote before Friday and Saturday events, pick **On days**, tick Friday and Saturday, and set the time. A message has an embed or a poll, not both.',
+            ],
+        },
+        {
             title: 'Keep a message at the bottom of a channel',
             text: [
                 'Open **Sticky messages** and select **Add sticky message**. Pick the **Channel** and write the **Message**: plain text, up to 2,000 characters, one per channel. The bot posts it after the next message in the channel, then deletes and reposts it each time a member writes there, so it stays last. Editing the text takes effect at the next repost, which replaces the old copy.',
