@@ -14,6 +14,7 @@ test('every PC action has a plain label', () => {
     for (const id of Object.keys(PC_LABELS)) assert.ok(COMMANDS.actions.some((a) => a.id === id), `${id} is a real action`);
     assert.equal(PC_LABELS['window.minimise'], 'minimise a window');
     assert.equal(PC_LABELS['window.focus'], 'switch to a window');
+    assert.equal(pcLabel('studio.show'), 'show CertiFried Studio');
     assert.equal(pcLabel('nope'), 'a PC command');
     assert.equal(pcLabel(undefined), 'a PC command');
     assert.equal(pcLabel('__proto__'), 'a PC command');

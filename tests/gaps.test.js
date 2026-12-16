@@ -13,7 +13,8 @@ import path from 'node:path';
  */
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gaps-'));
 process.env.LOG_DIR ||= tmp;
-test.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+// Removed at exit, not in test.after: the logger's file transport can still write here after the last test.
+process.on('exit', () => fs.rmSync(tmp, { recursive: true, force: true }));
 
 const MA = await import('../core/manual-action-logic.js');
 const AI = await import('../core/ai-judge-logic.js');

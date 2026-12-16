@@ -323,4 +323,7 @@ async function runTests() {
     }
 }
 
-runTests().catch(console.error);
+// It used to end with exit code 0 whatever happened, so CI counted it as passed while every request failed.
+runTests()
+    .then(() => { if (failed > 0 || passed === 0) process.exitCode = 1; })
+    .catch((error) => { console.error(error); process.exitCode = 1; });

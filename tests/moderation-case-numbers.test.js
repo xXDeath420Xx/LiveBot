@@ -28,7 +28,8 @@ const { publicActionLine, plainReason, postPublicAction, answersInPublic, normal
 const { MessageContextAdapter } = await import('../core/message-context-adapter.js');
 const configCache = (await import('../utils/configCache.js')).default;
 const migration = await import('../migrations/518_moderation_case_numbers.js');
-test.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+// Removed at exit, not in test.after: the logger's file transport can still write here after the last test.
+process.on('exit', () => fs.rmSync(tmp, { recursive: true, force: true }));
 
 /** A fake single connection holding counters and infractions in memory, speaking just the SQL the module sends. */
 function fakeConn({ counters = {}, maxCase = {}, failInsert = false, noAdvance = false } = {}) {

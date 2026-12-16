@@ -169,6 +169,12 @@ export default {
                             { name: 'Announcing in', value: targetLines },
                         )
                         .setTimestamp();
+                    if (status.keyRejectedAt) {
+                        embed.addFields({
+                            name: '⚠️ Alerts paused',
+                            value: `Buy Me a Coffee stopped accepting your saved key <t:${Math.floor(status.keyRejectedAt / 1000)}:R>. New supporters are not announced until a working key is linked with \`/creator buymeacoffee link\`.`,
+                        });
+                    }
                     return interaction.editReply({ embeds: [embed] });
                 }
 

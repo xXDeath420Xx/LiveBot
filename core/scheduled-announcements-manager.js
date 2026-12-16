@@ -163,6 +163,19 @@ export function computeNextRun(scheduleType, scheduleValue, tz, from = new Date(
   }
 }
 
+/**
+ * Where the schedule goes when a "Send now" stands in for the next scheduled post: the post after
+ * that one, or null when it was the last (a one-off, or the end date comes first). undefined means
+ * nothing is scheduled, so there is no post to stand in for.
+ */
+export function nextRunAfterSkipping(row, tz) {
+  if (!row?.enabled || !row.next_run) return undefined;
+  const due = new Date(row.next_run);
+  if (Number.isNaN(due.getTime())) return undefined;
+  const next = computeNextRun(row.schedule_type, row.schedule_value, tz, due, due);
+  return next && !(row.end_at && next > new Date(row.end_at)) ? next : null;
+}
+
 function plural(n, word) { return `${n} ${word}${n === 1 ? '' : 's'}`; }
 
 /** "Every 6 hours", "Every day at 09:00", "Mondays and Fridays at 15:00", ... */
@@ -580,7 +593,7 @@ class ScheduledAnnouncementsManager {
             ['Text', preview ? (preview.length > 150 ? `${preview.slice(0, 149)}…` : preview) : null, false],
           ],
         }));
-        return { ok: false, error: 'The channel no longer exists, so the message was turned off.' };
+        return { ok: false, turnedOff: true, error: 'The channel no longer exists, so the message was turned off.' };
       }
       if (!channel.isTextBased()) return { ok: false, error: 'That channel cannot hold messages.' };
 

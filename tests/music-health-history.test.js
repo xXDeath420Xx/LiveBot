@@ -15,7 +15,8 @@ process.env.MUSIC_HEALTH_DATA_DIR = tmp;
 process.env.LOG_DIR = tmp;
 const { componentOf, componentsFor, buildTimelines, uptimeByCheck, buildTrends } = await import('../dashboard/services/music-health-history.js');
 const { sampleMetrics } = await import('../core/music-health-monitor.js');
-test.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+// Removed at exit, not in test.after: the logger's file transport can still write here after the last test.
+process.on('exit', () => fs.rmSync(tmp, { recursive: true, force: true }));
 
 const MIN = 60_000, from = 1_800_000_000_000, to = from + 4 * 15 * MIN; // four 15-minute buckets
 const at = (bucket, minute) => from + bucket * 15 * MIN + minute * MIN;

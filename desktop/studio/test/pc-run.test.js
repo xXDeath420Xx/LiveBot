@@ -125,6 +125,7 @@ function setup(over = {}) {
         lists: over.lists || fakeLists(),
         opened: [],
         helps: 0,
+        shows: 0,
         logs: [],
     };
     x.shell = over.shell || { openPath: async (p) => { x.opened.push(p); return ''; } };
@@ -133,7 +134,7 @@ function setup(over = {}) {
     x.realpath = over.realpath || (async (p) => p);
     const logger = { info: (...a) => x.logs.push(a), warn: (...a) => x.logs.push(a), error: (...a) => x.logs.push(a) };
     x.runner = createPcRun({ win32: x.win32, audio: x.audio, files: x.files, lists: x.lists, shell: x.shell, spawnImpl: x.spawnImpl,
-        onHelp: () => { x.helps += 1; }, now: () => x.t, logger, getOpenWith: over.getOpenWith || (() => APPROVED), realpath: x.realpath, ...(over.env ? { env: over.env } : {}), ...(over.launch ? { launch: over.launch } : {}) });
+        onHelp: () => { x.helps += 1; }, onShowStudio: () => { x.shows += 1; }, now: () => x.t, logger, getOpenWith: over.getOpenWith || (() => APPROVED), realpath: x.realpath, ...(over.env ? { env: over.env } : {}), ...(over.launch ? { launch: over.launch } : {}) });
     // the confirm word was said (pc-voice passes { confirmed: true } only then); x.runRaw for anything else
     x.run = (action, targets = {}) => x.runner.run({ action, targets }, { confirmed: true });
     x.runRaw = (...a) => x.runner.run(...a);
@@ -188,11 +189,12 @@ const TABLE = {
         [['select', { select: 'named', filename: 'my clip', from: 'f-downloads' }], ['copy', [SHOT], 'f-clips']])],
     'pc.undo': [{}, (x) => assert.deepEqual(x.files.calls, [['undo']])],
     'pc.help': [{}, (x) => assert.equal(x.helps, 1)],
+    'studio.show': [{}, (x) => assert.equal(x.shows, 1)],
 };
 
 test('every action id in pc-commands.json has a handler that asks the right module with the right arguments', async () => {
     const ids = COMMANDS.actions.map((a) => a.id);
-    assert.equal(ids.length, 34);
+    assert.equal(ids.length, 35);
     assert.deepEqual(Object.keys(TABLE).sort(), [...ids].sort(), 'the table covers exactly the command list');
     for (const id of ids) {
         const x = setup();
@@ -478,6 +480,15 @@ test('pc.help: a failing onHelp is failed', async () => {
     const r = createPcRun({ win32: fakeWin32(), audio: fakeAudio(), files: fakeFiles(), lists: fakeLists(), shell: { openPath: async () => '' },
         spawnImpl: fakeSpawn(), onHelp: () => { throw new Error('no window'); } });
     assert.equal((await r.run({ action: 'pc.help', targets: {} })).code, 'failed');
+});
+
+test('studio.show: a missing or failing onShowStudio is failed', async () => {
+    const base = { win32: fakeWin32(), audio: fakeAudio(), files: fakeFiles(), lists: fakeLists(), shell: { openPath: async () => '' }, spawnImpl: fakeSpawn() };
+    assert.equal((await createPcRun(base).run({ action: 'studio.show', targets: {} })).code, 'failed', 'missing');
+    const r = await createPcRun({ ...base, onShowStudio: () => { throw new Error('no window'); } }).run({ action: 'studio.show', targets: {} });
+    assert.deepEqual([r.ok, r.code], [false, 'failed']);
+    const a = await createPcRun({ ...base, onShowStudio: async () => { throw new Error('gone'); } }).run({ action: 'studio.show', targets: {} });
+    assert.equal(a.code, 'failed', 'a rejected promise');
 });
 
 test('the runner checks confirmation itself: a confirm-class action without { confirmed: true } is refused, nothing touched', async () => {

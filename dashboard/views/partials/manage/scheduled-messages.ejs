@@ -14,6 +14,9 @@
     .sm-days .cf-choice { align-items: center; }
     .sm-inline { display: flex; flex-wrap: wrap; align-items: center; gap: var(--cf-2); }
     .sm-inline .form-control, .sm-inline .form-select { width: auto; min-width: 6rem; }
+    .sm-send-choices { display: grid; gap: var(--cf-3); }
+    .sm-send-choices .btn { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; text-align: left; white-space: normal; padding: var(--cf-3) var(--cf-4); }
+    .sm-send-choices .sm-send-sub { font-size: var(--cf-text-xs); font-weight: 400; opacity: .85; }
     .sm-total { margin-left: 4px; font-size: var(--cf-text-sm); font-weight: 500; color: var(--cf-text-3); font-variant-numeric: tabular-nums; }
     .sm-msg { display: grid; gap: 6px; padding: var(--cf-3) var(--cf-4); background: var(--cf-inset, var(--cf-surface-2)); border: 1px solid var(--cf-border); border-radius: var(--cf-radius); min-width: 0; }
     .sm-msg-text { font-size: var(--cf-text-sm); color: var(--cf-text); line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -74,6 +77,33 @@
             <div class="cf-state cf-state--compact cf-state--loading" role="status"><span class="cf-spinner" aria-hidden="true"></span><p class="cf-state-text">Loading</p></div>
         </div>
     </section>
+</div>
+
+<div id="smSendModal" class="cf-modal" hidden>
+    <div class="cf-modal-dialog" role="dialog" aria-modal="true" aria-labelledby="smSendTitle" aria-describedby="smSendDesc">
+        <header class="cf-modal-head">
+            <div>
+                <h3 class="cf-modal-title" id="smSendTitle">Post this poll now?</h3>
+                <p class="cf-modal-desc" id="smSendDesc">Each post is a new poll, and votes do not move from one poll to another. If it posts now and again at its scheduled time, members get a second, empty poll and have to vote again.</p>
+            </div>
+            <button type="button" class="cf-modal-close" id="smSendClose" aria-label="Close"><i class="fas fa-times" aria-hidden="true"></i></button>
+        </header>
+        <div class="cf-modal-body">
+            <div class="sm-send-choices">
+                <button type="button" class="btn btn-primary" id="smSendInstead">
+                    <span id="smSendInsteadLabel">Post now instead of the next one</span>
+                    <span class="sm-send-sub">The schedule moves on to the post after it.</span>
+                </button>
+                <button type="button" class="btn btn-secondary" id="smSendExtra">
+                    <span>Post an extra poll</span>
+                    <span class="sm-send-sub" id="smSendExtraSub">The scheduled post still goes out as well.</span>
+                </button>
+            </div>
+        </div>
+        <footer class="cf-modal-foot">
+            <button type="button" class="btn btn-secondary" id="smSendCancel">Cancel</button>
+        </footer>
+    </div>
 </div>
 
 <div id="smModal" class="cf-modal" hidden>
@@ -495,12 +525,37 @@
         render();
     }
 
-    async function sendNow(p, btn) {
+    // A poll that will post again is asked about first: posting it now as well as at its time
+    // leaves members two polls, and votes on the first do not carry over to the second.
+    var sending = null;
+    function sendNow(p, btn) {
+        if (!(p.poll && p.enabled && p.next_run)) { postNow(p, btn, false); return; }
+        sending = { p: p, btn: btn };
+        lastFocus = btn;
+        $('smSendInsteadLabel').textContent = 'Post now instead of ' + fmt(p.next_run);
+        $('smSendExtraSub').textContent = 'The scheduled poll still posts on ' + fmt(p.next_run) + '.';
+        $('smSendModal').hidden = false;
+        $('smSendInstead').focus();
+    }
+    function closeSend() {
+        $('smSendModal').hidden = true;
+        sending = null;
+        if (lastFocus && lastFocus.focus) lastFocus.focus();
+    }
+    function chooseSend(instead) {
+        var s = sending;
+        closeSend();
+        if (s) postNow(s.p, s.btn, instead);
+    }
+
+    async function postNow(p, btn, instead) {
         btn.disabled = true;
         try {
-            await call(api + '/' + p.id + '/send', { method: 'POST' });
-            toast('Posted to ' + (channelName(p.channel_id) || 'the channel'), 'success');
+            var data = await call(api + '/' + p.id + '/send', { method: 'POST', body: JSON.stringify(instead ? { instead: true } : {}) });
             p.last_error = null;
+            if (data.post) Object.assign(p, data.post);
+            var where = 'Posted to ' + (channelName(p.channel_id) || 'the channel');
+            toast(instead ? where + (p.enabled && p.next_run ? '. Next post: ' + fmt(p.next_run) : '. That was its last post.') : where, 'success');
         } catch (err) {
             toast(err.message, 'error');
             await load();
@@ -748,6 +803,12 @@
     }
 
     $('smNew').addEventListener('click', function () { openEditor(null); });
+    $('smSendInstead').addEventListener('click', function () { chooseSend(true); });
+    $('smSendExtra').addEventListener('click', function () { chooseSend(false); });
+    $('smSendClose').addEventListener('click', closeSend);
+    $('smSendCancel').addEventListener('click', closeSend);
+    $('smSendModal').addEventListener('click', function (e) { if (e.target === $('smSendModal')) closeSend(); });
+    document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && !$('smSendModal').hidden) closeSend(); });
     $('smClose').addEventListener('click', closeEditor);
     $('smCancel').addEventListener('click', closeEditor);
     $('smModal').addEventListener('click', function (e) { if (e.target === $('smModal')) closeEditor(); });

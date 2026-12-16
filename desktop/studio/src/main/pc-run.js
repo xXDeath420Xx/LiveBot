@@ -4,7 +4,7 @@
  * { action, safety, targets }) through the modules that touch the PC: pc-win32 (windows, monitors, keys), pc-audio (volume
  * and mute), pc-files (select, move, copy, undo), pc-lists (shortcuts, folders) and Electron's shell.
  *
- *   createPcRun({ win32, audio, files, lists, shell, spawnImpl = spawn, onHelp, now = Date.now, logger, selfProcess,
+ *   createPcRun({ win32, audio, files, lists, shell, spawnImpl = spawn, onHelp, onShowStudio, now = Date.now, logger, selfProcess,
  *                 getOpenWith = () => [], env = process.env, realpath = fs.promises.realpath, launch = null })
  *     launch({file, args}) -> Promise   the CertiFried Studio app (Task 2.10b, ruling R20b; main.js passes the app's
  *                    shell.launch): every program pc-run starts (a Store app's Explorer, file.openIn's program) is started
@@ -80,6 +80,7 @@
  *                   starts the app without the file, so it is refused clearly instead of opened without it.
  *   file.move/copy  pc-files.select() then move() / copy() to targets.to (all awaited: pc-files is asynchronous)
  *   pc.undo         files.undo()                                   pc.help: onHelp()
+ *   studio.show     onShowStudio(): shows the CertiFried Studio window (missing or throwing: failed)
  *
  * Starting a program (spawn): 'failed' when it has not said it started within SPAWN_WAIT_MS (R26), when it errors first,
  * or when spawn gives back no child process to watch (G2: never assumed started); an error after the start is caught.
@@ -159,7 +160,7 @@ const isData = (file) => DATA_EXT.has(path.win32.extname(lower(fileName(file).re
  */
 const splitArgs = splitWinArgs;
 
-function createPcRun({ win32, audio, files, lists, shell, spawnImpl = spawn, onHelp = null, now = () => Date.now(), logger = null,
+function createPcRun({ win32, audio, files, lists, shell, spawnImpl = spawn, onHelp = null, onShowStudio = null, now = () => Date.now(), logger = null,
     selfProcess = path.basename(process.execPath), getOpenWith = () => [], env = process.env, realpath = fs.promises.realpath, launch = null } = {}) {
     const stamps = [];
     // Task 2.1: the all-in-one app that hosts Studio is protected like Studio's own exe
@@ -566,6 +567,11 @@ function createPcRun({ win32, audio, files, lists, shell, spawnImpl = spawn, onH
         'pc.help': async () => {
             if (typeof onHelp !== 'function') throw err('failed', 'The command list cannot be shown');
             await onHelp();
+            return {};
+        },
+        'studio.show': async () => {
+            if (typeof onShowStudio !== 'function') throw err('failed', 'The Studio window cannot be shown');
+            await onShowStudio();
             return {};
         },
     };

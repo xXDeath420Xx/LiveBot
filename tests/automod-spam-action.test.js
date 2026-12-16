@@ -14,7 +14,8 @@ import path from 'node:path';
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'amspam-'));
 process.env.LOG_DIR ||= tmp;
 const { spamRuleAction, spamLadderMinutes, SPAM_ACTIONS } = await import('../core/automod.js');
-test.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+// Removed at exit, not in test.after: the logger's file transport can still write here after the last test.
+process.on('exit', () => fs.rmSync(tmp, { recursive: true, force: true }));
 
 const ROOT = path.join(import.meta.dirname, '..');
 const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');

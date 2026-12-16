@@ -21,7 +21,8 @@ import * as mig from '../migrations/332_prune_activity.js';
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'pa-'));
 process.env.LOG_DIR ||= tmp;
-test.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+// Removed at exit, not in test.after: the logger's file transport can still write here after the last test.
+process.on('exit', () => fs.rmSync(tmp, { recursive: true, force: true }));
 const ROOT = path.join(import.meta.dirname, '..');
 const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
 

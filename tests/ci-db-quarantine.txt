@@ -10,3 +10,5 @@ tests/cfx/v2/drop-migration.test.js      # "the real archive" subtest reads back
 # Build output that is not in git:
 tests/theme-render.test.js               # the Greenhouse page needs frontend/greenhouse/dist (built, not committed): "greenhouse: not rendered"; 8 of 9 pass
 tests/cfx/v2/frontend-privacy.test.js    # compares a fresh panel build with frontend/greenhouse/dist/greenhouse-panel.zip (not committed); 3 of 4 pass
+# A service that CI does not start:
+tests/e2e/certifried-game.test.js        # calls the CertiFried extension API on 127.0.0.1:4020 and is not a node:test file; it exited 0 with every request failing, so CI counted it as passed (2026-12-16)

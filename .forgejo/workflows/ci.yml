@@ -67,7 +67,11 @@ jobs:
         working-directory: src
         # The preload makes each test child flush its results before --test-force-exit ends it; without it, tests
         # went missing from the totals at random and a cut-off report failed the job (tests/fixtures/flush-before-exit.js).
-        run: node --import ./tests/fixtures/flush-before-exit.js --test --test-force-exit --test-timeout=60000 $(grep -v '^#' tests/ci-list.txt)
+        # tap-empty-files: a file that ran no tests (crashed while loading) fails the job even when it exited 0.
+        run: |
+          set -euo pipefail
+          node --import ./tests/fixtures/flush-before-exit.js --test --test-force-exit --test-timeout=60000 --test-reporter=tap $(grep -v '^#' tests/ci-list.txt) | tee /tmp/ci-tap.txt
+          node scripts/ci/tap-empty-files.mjs /tmp/ci-tap.txt
 
   db:
     name: Database (MariaDB 11.8 from scratch, DB tests, boot test)

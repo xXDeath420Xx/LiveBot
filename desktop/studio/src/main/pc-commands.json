@@ -74,6 +74,8 @@
         { "id": "pc.undo", "safety": "safe", "say": "undo that",
           "patterns": ["undo that", "undo", "undo the last move", "put it back"] },
         { "id": "pc.help", "safety": "safe", "say": "what can I say",
-          "patterns": ["what can I say", "what can you do", "help", "show the commands", "list the commands"] }
+          "patterns": ["what can I say", "what can you do", "help", "show the commands", "list the commands"] },
+        { "id": "studio.show", "safety": "safe", "say": "open the Studio",
+          "patterns": ["open the studio", "open studio", "show the studio", "start the studio", "launch the studio"] }
     ]
 }

@@ -42,7 +42,7 @@ export default {
             title: 'Repeat a post on a schedule',
             text: [
                 'Open **Scheduled messages** and select **New message**. Pick the **Channel**, write the **Message**, or turn on **Add an embed** for a boxed post, and choose a **Ping** if you want one.',
-                'Under **When to post** pick **Repeat every** (from every 10 minutes to every 90 days), **On days** (the weekdays you tick, at one time), **Monthly** (a day of the month) or **Once**. Times are in the server\'s timezone. **End date** and **Stop after** end it on their own, and **Send now** posts it once as a test without changing its schedule.',
+                'Under **When to post** pick **Repeat every** (from every 10 minutes to every 90 days), **On days** (the weekdays you tick, at one time), **Monthly** (a day of the month) or **Once**. Times are in the server\'s timezone. **End date** and **Stop after** end it on their own, and **Send now** posts it once without changing its schedule. For a poll, Send now asks first: post it **instead of** the next scheduled one (so members vote on one poll, not two), or as an extra.',
             ],
             image: 'announcements-scheduled',
         },

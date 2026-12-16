@@ -12,7 +12,8 @@ import path from 'node:path';
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tw-'));
 process.env.LOG_DIR ||= tmp;
 const { fxStatusToTweet } = await import('../utils/platforms/twitter-api.js');
-test.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+// Removed at exit, not in test.after: the logger's file transport can still write here after the last test.
+process.on('exit', () => fs.rmSync(tmp, { recursive: true, force: true }));
 
 test('an own post converts to the feed shape', () => {
     const t = fxStatusToTweet({

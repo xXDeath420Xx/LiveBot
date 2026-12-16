@@ -45,7 +45,7 @@ const ACTION_IDS = ['app.open', 'app.close', 'app.focus', 'window.focus', 'windo
     'window.half', 'window.full', 'window.monitor', 'window.showDesktop', 'window.close', 'volume.masterSet', 'volume.masterUp',
     'volume.masterDown', 'volume.masterMute', 'volume.masterUnmute', 'volume.appSet', 'volume.appUp', 'volume.appDown',
     'volume.appMute', 'volume.appUnmute', 'mic.mute', 'mic.unmute', 'media.playPause', 'media.next', 'media.previous',
-    'folder.open', 'file.openIn', 'file.move', 'file.copy', 'pc.undo', 'pc.help'];
+    'folder.open', 'file.openIn', 'file.move', 'file.copy', 'pc.undo', 'pc.help', 'studio.show'];
 const CONFIRM = new Set(['app.close', 'window.close', 'file.move', 'file.copy']);
 const SLOTS = new Set(['app', 'window', 'program', 'folder', 'monitor', 'number', 'kind', 'filename', 'side']);
 
@@ -350,4 +350,18 @@ test('K2 (R44): folder words are window words only: never an app, a program or a
     const lists = withWindows(FOLDER_WINDOWS);
     assert.equal(parse('mute studio test', lists), null, 'no program is named by a folder window');
     assert.equal(parse('open studio test', lists), null, 'no app is named by a folder window');
+});
+
+test('studio.show: opening the Studio shows its window and never opens an app', () => {
+    for (const t of ['open the studio', 'open studio', 'show the studio', 'start the studio', 'launch the studio']) {
+        assert.deepEqual(P(t), { action: 'studio.show', safety: 'safe', targets: {} }, t);
+    }
+    // a Start-menu app called Studio One still opens as an app
+    const lists = { ...LISTS, apps: [...LISTS.apps, { id: 'a-studio-one', name: 'Studio One', words: ['studio one'] }] };
+    assert.equal(parse('open studio one', lists).action, 'app.open');
+    assert.deepEqual(parse('open studio one', lists).targets, { app: 'a-studio-one' });
+    // a whole-pattern match on the fixed action beats an {app} slot, even when an app named Studio is listed
+    const named = { ...LISTS, apps: [...LISTS.apps, { id: 'a-studio', name: 'Studio', words: ['studio'] }] };
+    assert.equal(parse('open the studio', named).action, 'studio.show');
+    assert.equal(parse('open studio', named).action, 'studio.show');
 });

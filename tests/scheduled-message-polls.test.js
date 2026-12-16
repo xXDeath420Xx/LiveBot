@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildPollData, pollFields, buildPayload, validatePostInput, payloadIsEmpty } from '../core/scheduled-announcements-manager.js';
+import { buildPollData, pollFields, buildPayload, validatePostInput, payloadIsEmpty, nextRunAfterSkipping } from '../core/scheduled-announcements-manager.js';
 
 const guild = {
     id: '100000000000000001',
@@ -69,4 +69,27 @@ test('payloadIsEmpty: a poll with no text is not empty (Send now crashed on it: 
     assert.equal(payloadIsEmpty(buildPayload({ message_content: 'Hi' })), false);
     assert.equal(payloadIsEmpty(buildPayload({ message_content: '', embed_data: JSON.stringify({ title: 'T' }) })), false);
     assert.equal(payloadIsEmpty(buildPayload({ message_content: '' })), true);
+});
+
+// "Send now" in place of the next post (a poll posted early must not post again at its time).
+const tuesdayPoll = { enabled: 1, schedule_type: 'weekly', schedule_value: '2 21:00', next_run: new Date('2026-12-16T02:00:00Z'), end_at: null };
+
+test('nextRunAfterSkipping: a weekly poll moves on to the same time next week', () => {
+    assert.equal(nextRunAfterSkipping(tuesdayPoll, 'America/New_York').toISOString(), '2026-12-23T02:00:00.000Z');
+});
+
+test('nextRunAfterSkipping: an interval keeps its rhythm from the post it replaced', () => {
+    const row = { enabled: 1, schedule_type: 'interval', schedule_value: '1440', next_run: new Date('2026-12-16T09:00:00Z'), end_at: null };
+    assert.equal(nextRunAfterSkipping(row, 'UTC').toISOString(), '2026-12-17T09:00:00.000Z');
+});
+
+test('nextRunAfterSkipping: null when the replaced post was the last one', () => {
+    assert.equal(nextRunAfterSkipping({ ...tuesdayPoll, schedule_type: 'once', schedule_value: '2026-12-16T02:00:00Z' }, 'UTC'), null);
+    assert.equal(nextRunAfterSkipping({ ...tuesdayPoll, end_at: new Date('2026-12-20T00:00:00Z') }, 'America/New_York'), null);
+});
+
+test('nextRunAfterSkipping: undefined when nothing is scheduled to replace', () => {
+    assert.equal(nextRunAfterSkipping({ ...tuesdayPoll, enabled: 0 }, 'UTC'), undefined);
+    assert.equal(nextRunAfterSkipping({ ...tuesdayPoll, next_run: null }, 'UTC'), undefined);
+    assert.equal(nextRunAfterSkipping(null, 'UTC'), undefined);
 });

@@ -399,6 +399,13 @@ function missingRequired(optionDefs, args) {
   return null;
 }
 
+/** The one choice whose plain name or value starts with what was typed ("voidforged" for "Voidforged Rod"), else undefined. */
+function uniquePrefixChoice(choices, typed, loose) {
+  if (typed.length < 3) return undefined;
+  const found = choices.filter(c => loose(c.name).startsWith(typed) || loose(c.value).startsWith(typed));
+  return found.length === 1 ? found[0] : undefined;
+}
+
 /**
  * Discord validates `addChoices`, `setMinValue`/`setMaxValue` and numeric types before it
  * ever dispatches a slash command. A chat message gets none of that, so handlers would
@@ -422,9 +429,11 @@ export function validateOptions(optionDefs, args) {
       const loose = x => String(x).split(' — ')[0].toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
       const hit = def.choices.find(c =>
         String(c.value).toLowerCase() === want || String(c.name).toLowerCase() === want)
-        ?? (loose(want) ? def.choices.find(c => loose(c.value) === loose(want) || loose(c.name) === loose(want)) : undefined);
+        ?? (loose(want) ? def.choices.find(c => loose(c.value) === loose(want) || loose(c.name) === loose(want)) : undefined)
+        ?? uniquePrefixChoice(def.choices, loose(want), loose);
       if (!hit) {
-        const list = def.choices.slice(0, 12).map(c => `\`${c.value}\``).join(', ');
+        // The names people see ("Voidforged Rod"), without the price; the value when a choice has no name.
+        const list = def.choices.slice(0, 12).map(c => `\`${String(c.name ?? c.value).split(' — ')[0]}\``).join(', ');
         return `**${def.name}** must be one of: ${list}${def.choices.length > 12 ? ', …' : ''}`;
       }
       args[def.name] = String(hit.value);

@@ -129,7 +129,10 @@ async function updateLists() {
 
     for (const [source, url] of Object.entries(SOURCES)) {
         const domains = await fetchDomainList(url, source);
+        let handled = 0;
         for (const domain of domains) {
+            // ~430k domains: pause every 10k so the sync does not hold the event loop for most of a second.
+            if (++handled % 10000 === 0) await new Promise((resolve) => setImmediate(resolve));
             const normalized = domain.toLowerCase().trim();
             if (!normalized || seen.has(normalized)) continue;
             // Dropped at ingest, not just at load: otherwise clearing a false

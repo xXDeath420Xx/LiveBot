@@ -8,7 +8,9 @@
  *   POST   /             create a post
  *   PUT    /:id          edit a post (the full editor body), or { enabled } alone to pause/resume
  *   DELETE /:id          delete a post
- *   POST   /:id/send     post it now as a test (its schedule and post count are not touched)
+ *   POST   /:id/send     post it now as an extra (its schedule and post count are not touched), or
+ *                        with { instead: true } in place of its next scheduled post, which moves
+ *                        the schedule on one post (a poll then has one copy to vote on, not two)
  *
  * Rows live in scheduled_announcements; validation, scheduling and sending are in
  * core/scheduled-announcements-manager.js, and jobs/announcement-scheduler.js posts what is due
@@ -19,7 +21,7 @@ import pool from '../../../../utils/db.js';
 import logger from '../../../../utils/logger.js';
 import { getGuildTimezone, getZoneAbbreviation, getLocalDateParts } from '../../../../utils/guild-timezone.js';
 import ScheduledAnnouncementsManager, {
-    validatePostInput, describeSchedule, scheduleFields, embedFields, pollFields, MAX_PER_GUILD, MIN_INTERVAL_MINUTES,
+    validatePostInput, describeSchedule, scheduleFields, embedFields, pollFields, nextRunAfterSkipping, MAX_PER_GUILD, MIN_INTERVAL_MINUTES,
 } from '../../../../core/scheduled-announcements-manager.js';
 import { getAnnouncementsManager } from '../../../../jobs/announcement-scheduler.js';
 
@@ -196,10 +198,36 @@ router.post('/:id/send', async (req, res) => {
         const row = await loadRow(guildId, id);
         if (!row) return res.status(404).json({ error: 'That scheduled message no longer exists.' });
         const manager = getAnnouncementsManager(guildId) || new ScheduledAnnouncementsManager(null);
-        const result = await manager.sendAnnouncement(row, { countRun: false });
-        if (!result.ok) return res.status(400).json({ error: result.error });
-        logger.info('[ScheduledMessages] sent now', { guildId, id, by: req.user.id });
-        res.json({ success: true, message: 'Posted' });
+        if (req.body?.instead !== true) {
+            const result = await manager.sendAnnouncement(row, { countRun: false });
+            if (!result.ok) return res.status(400).json({ error: result.error });
+            logger.info('[ScheduledMessages] sent now', { guildId, id, by: req.user.id });
+            return res.json({ success: true, message: 'Posted' });
+        }
+
+        // In place of the next scheduled post: move the schedule on first, under the same guard the
+        // scheduler claims with, so the two can never both post this one.
+        const tz = await getGuildTimezone(guildId);
+        const next = nextRunAfterSkipping(row, tz);
+        if (next === undefined) return res.status(400).json({ error: 'This message has no upcoming post to replace.' });
+        const [claim] = await pool.execute(
+            'UPDATE scheduled_announcements SET next_run = ?, enabled = ? WHERE id = ? AND enabled = 1 AND next_run = ?',
+            [next || row.next_run, next ? 1 : 0, id, row.next_run]);
+        if (!claim.affectedRows) {
+            return res.status(409).json({ error: 'Its scheduled post just went out or was changed. Reload the page before posting it again.' });
+        }
+        const result = await manager.sendAnnouncement(row, { countRun: true });
+        if (!result.ok) {
+            // Nothing was posted: put the skipped post back, unless sending turned the message off.
+            if (!result.turnedOff) {
+                await pool.execute('UPDATE scheduled_announcements SET next_run = ?, enabled = 1 WHERE id = ? AND next_run = ?',
+                    [row.next_run, id, next || row.next_run]).catch(() => {});
+            }
+            return res.status(400).json({ error: result.error });
+        }
+        const fresh = await loadRow(guildId, id);
+        logger.info('[ScheduledMessages] sent now in place of the next post', { guildId, id, by: req.user.id, replaced: new Date(row.next_run).toISOString() });
+        res.json({ success: true, message: 'Posted', post: fresh ? view(fresh, tz) : null });
     } catch (error) {
         logger.error('[ScheduledMessages] send-now failed', { guildId, id, error: error.message });
         res.status(500).json({ error: 'Could not post the message.' });

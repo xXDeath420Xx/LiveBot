@@ -53,7 +53,8 @@ test('customBotNameForGuild names the serving bot, null when none or on error', 
 
 test('the main bot recognises a custom bot server by guildId, not the cached guild', () => {
     const src = fs.readFileSync(new URL('../events/interactionCreate.js', import.meta.url), 'utf8');
-    assert.match(src, /isDefaultBot && interaction\.guildId && await shouldIgnoreGuild\(interaction\.guildId\)/);
+    // (the line-up panel's sblineup: buttons are exempt, a8ab7744; the guard itself still keys on guildId)
+    assert.match(src, /isDefaultBot && interaction\.guildId && [^\n]*await shouldIgnoreGuild\(interaction\.guildId\)/);
     assert.doesNotMatch(src, /isDefaultBot && interaction\.guild && await shouldIgnoreGuild/);
 });
 

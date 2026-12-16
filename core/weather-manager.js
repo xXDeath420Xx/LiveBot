@@ -3,11 +3,15 @@ import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
 import { EmbedBuilder } from 'discord.js';
 
+/** weather.gov failing this many alert checks in a row (3 minutes apart) is worth one warning. */
+const ALERT_FETCH_WARN_AFTER = 3;
+
 class WeatherManager {
     constructor(client) {
         this.client = client;
         this.processedAlerts = new Set();
         this.checkInterval = null;
+        this.alertFetchFailures = 0;
 
         // Alert type to color mapping
         this.alertColors = {
@@ -315,8 +319,22 @@ class WeatherManager {
             }
             logger.debug(`[WeatherManager] ${alerts.length} active alerts across ${codes.length} saved zones`);
             for (const alert of alerts) await this.processAlert(alert, rows);
+            if (this.alertFetchFailures >= ALERT_FETCH_WARN_AFTER) {
+                logger.info(`[WeatherManager] weather.gov answers again after ${this.alertFetchFailures} failed checks`);
+            }
+            this.alertFetchFailures = 0;
         } catch (error) {
-            logger.error(`[WeatherManager] Error fetching weather alerts: ${error.message}`);
+            // weather.gov timing out or answering 5xx is common and passes: alerts stay active for hours, so the next
+            // check (3 minutes) picks them up. Warn once when it keeps failing; everything else is a real error.
+            const upstream = error?.isAxiosError && (!error.response || error.response.status >= 500);
+            if (!upstream) {
+                logger.error(`[WeatherManager] Error fetching weather alerts: ${error.message}`);
+                return;
+            }
+            this.alertFetchFailures += 1;
+            const msg = `[WeatherManager] weather.gov did not answer (${error.message}); ${this.alertFetchFailures} checks in a row`;
+            if (this.alertFetchFailures === ALERT_FETCH_WARN_AFTER) logger.warn(msg);
+            else logger.debug(msg);
         }
     }
 
