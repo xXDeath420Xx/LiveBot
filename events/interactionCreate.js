@@ -633,6 +633,15 @@ export default {
         }
       }
 
+      // RPG ability score setup (H-876)
+      if (interaction.customId.startsWith('rpgstats:')) {
+        const rpgCommand = interaction.client.commands.get('rpg');
+        if (rpgCommand?.handleStatsComponent) {
+          await rpgCommand.handleStatsComponent(interaction);
+          return;
+        }
+      }
+
       // Check if it's an RPG guide button (absorbed from /rpghelp into /rpg guide)
       if (interaction.customId.startsWith('rpgguide:')) {
         const rpgCommand = interaction.client.commands.get('rpg');
@@ -728,6 +737,15 @@ export default {
       if (selectMenuHandler) {
         await selectMenuHandler(interaction);
         return;
+      }
+
+      // RPG ability score setup menu (H-876)
+      if (interaction.customId.startsWith('rpgstats:')) {
+        const rpgCommand = interaction.client.commands.get('rpg');
+        if (rpgCommand?.handleStatsComponent) {
+          await rpgCommand.handleStatsComponent(interaction);
+          return;
+        }
       }
 
       // Check if it's an RPG guide select menu (absorbed from /rpghelp into /rpg guide)

@@ -14,6 +14,7 @@ import { parseUnexpected429 } from '../utils/announcement-edit-governor.js';
 // One gateway session per bot (Redis lease) and per-bot restarts with backoff (2026-11-21, reliability item 2).
 import { botLeases } from './bot-session-lease.js';
 import { createSupervisor } from './bot-supervisor.js';
+import { waitForDiscord } from './discord-reachability.js';
 
 /**
  * Turn an opaque discord.js login failure into something an operator can act on.
@@ -260,6 +261,10 @@ class BotManager {
             } catch (err) { logger.warn(`[BotManager] offline fixture not loaded: ${err.message}`); }
             return client;
         }
+
+        // A failed login cannot be retried on this client and exits the process, so only try
+        // once Discord answers (H-871).
+        await waitForDiscord({ log: logger });
 
         try {
             await client.login(token);

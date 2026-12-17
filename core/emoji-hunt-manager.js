@@ -41,6 +41,10 @@ const HUNT_COLS = `id, guild_id, channel_id, host_id, target_emoji, emojis_json,
 
 /** messageId → guildId for placed spots that can still be claimed. Rebuilt from the DB each tick. */
 const liveSpots = new Map();
+/** guildId → { id, count, target, channels } for running hunts, so guess reactions can be noted (H-878). */
+const activeHunts = new Map();
+/** Guess reactions noted per hunt, at most: enough for a busy hunt, bounded against reaction spam. */
+export const MAX_GUESSES_PER_HUNT = 1000;
 
 function parseSpots(raw) {
     if (!raw) return [];
@@ -65,11 +69,99 @@ function parseIds(raw) {
 
 function indexHunt(hunt, spots = parseSpots(hunt.emojis_json)) {
     for (const [msg, gid] of liveSpots) if (gid === hunt.guild_id) liveSpots.delete(msg);
-    if (hunt.status !== 'active') return;
+    if (hunt.status !== 'active') { activeHunts.delete(hunt.guild_id); return; }
+    if (hunt.id != null && hunt.target_emoji) {
+        activeHunts.set(hunt.guild_id, {
+            id: Number(hunt.id),
+            count: Number(hunt.hunt_count) || 0,
+            target: hunt.target_emoji,
+            channels: new Set([...parseIds(hunt.hunt_channels), ...(hunt.channel_id ? [String(hunt.channel_id)] : [])]),
+        });
+    }
     const finders = Number(hunt.finders_per_emoji) || 1;
     for (const s of spots) {
         if (L.isPlaced(s) && !s.gone && s.msg && s.claims.length < finders) liveSpots.set(s.msg, hunt.guild_id);
     }
+}
+
+/**
+ * Note a member's hunt-emoji reaction on a message that is not a live spot, during a hunt, in one of
+ * its channels (H-878). Only these, plus the spots themselves, are cleared when the hunt ends, so 🥚
+ * reactions that were on messages before the hunt stay.
+ */
+export async function recordGuess(reaction, user, db = pool) {
+    const guildId = reaction.message?.guildId;
+    const h = guildId ? activeHunts.get(guildId) : null;
+    if (!h || !h.channels.has(String(reaction.message.channelId))) return false;
+    if (!L.emojiMatches(h.target, reaction.emoji)) return false;
+    if (!isOwningClient(reaction.client, guildId)) return false;
+    const [res] = await db.execute(
+        `INSERT IGNORE INTO emoji_hunt_guesses (hunt_id, hunt_count, channel_id, message_id, user_id)
+         SELECT ?, ?, ?, ?, ? FROM DUAL
+          WHERE (SELECT COUNT(*) FROM emoji_hunt_guesses WHERE hunt_id = ? AND hunt_count = ?) < ?`,
+        [h.id, h.count, String(reaction.message.channelId), String(reaction.message.id), String(user.id),
+            h.id, h.count, MAX_GUESSES_PER_HUNT]);
+    return res.affectedRows === 1;
+}
+
+/**
+ * Clear a finished hunt's reactions (H-878): the hunt emoji on every hiding spot (the bot never hides one
+ * on a message that already had it, so all of those came from the hunt), and each member's guess reaction
+ * noted during the hunt, removed one member at a time so anyone else's older reaction on that message stays.
+ * Without Manage Messages only the bot's own reactions can go; the noted guesses are then kept for a retry.
+ * @returns {Promise<{spots:number, guesses:number, failed:number, noPermission:boolean}>}
+ */
+export async function clearHuntReactions(guild, client, hunt, db = pool) {
+    const target = hunt.target_emoji;
+    const out = { spots: 0, guesses: 0, failed: 0, noPermission: false };
+    const messages = new Map();
+    const fetchMessage = async (channelId, messageId) => {
+        const key = `${channelId}/${messageId}`;
+        if (!messages.has(key)) {
+            const ch = guild.channels.cache.get(channelId) || await client.channels?.fetch?.(channelId).catch(() => null);
+            messages.set(key, ch?.messages ? await ch.messages.fetch(messageId).catch(() => null) : null);
+        }
+        return messages.get(key);
+    };
+    const findReaction = msg => msg?.reactions?.cache?.find(r => L.emojiMatches(target, r.emoji)) || null;
+
+    const spots = parseSpots(hunt.emojis_json).filter(sp => L.isPlaced(sp) && sp.msg && sp.ch);
+    const spotIds = new Set(spots.map(sp => String(sp.msg)));
+    for (const sp of spots) {
+        const r = findReaction(await fetchMessage(sp.ch, sp.msg));
+        if (!r) continue;
+        try {
+            await r.remove();
+            out.spots++;
+        } catch (err) {
+            if (err.code === 50013) {
+                out.noPermission = true;
+                await r.users.remove(client.user.id).catch(() => {});
+            } else {
+                out.failed++;
+            }
+        }
+    }
+
+    const [guesses] = await db.execute(
+        'SELECT channel_id, message_id, user_id FROM emoji_hunt_guesses WHERE hunt_id = ? AND hunt_count = ?',
+        [hunt.id, hunt.hunt_count]);
+    for (const g of guesses) {
+        if (out.noPermission) break;
+        if (spotIds.has(String(g.message_id))) continue;
+        const r = findReaction(await fetchMessage(g.channel_id, g.message_id));
+        if (!r) continue;
+        try {
+            await r.users.remove(g.user_id);
+            out.guesses++;
+        } catch (err) {
+            if (err.code === 50013) out.noPermission = true;
+            else out.failed++;
+        }
+    }
+    if (!out.noPermission) await db.execute('DELETE FROM emoji_hunt_guesses WHERE hunt_id = ?', [hunt.id]);
+    logger.info('[EmojiHunt] Hunt reactions cleared', { guildId: guild.id, huntId: hunt.id, huntCount: hunt.hunt_count, ...out });
+    return out;
 }
 
 export async function getHunt(guildId) {
@@ -260,6 +352,8 @@ async function updateSpots(guildId, mutate) {
 
 /** Guilds with a placement pass in flight (the start command and the scheduler can overlap). */
 const placing = new Set();
+/** Guilds already warned that auto hunts have no channel (once per process). */
+const warnedNoChannel = new Set();
 
 /** Hide every spot that is due. Called by the scheduler and right after a hunt starts. */
 export async function placeDueSpots(guild, client) {
@@ -361,7 +455,12 @@ export async function handleReactionAdd(reaction, user) {
     if (user.bot) return;
     const messageId = reaction.message?.id;
     const guildId = reaction.message?.guildId;
-    if (!messageId || !guildId || liveSpots.get(messageId) !== guildId) return;
+    if (!messageId || !guildId) return;
+    if (liveSpots.get(messageId) !== guildId) {
+        await recordGuess(reaction, user).catch(err =>
+            logger.warn('[EmojiHunt] Could not note a guess reaction', { guildId, messageId, error: err.message }));
+        return;
+    }
     if (!isOwningClient(reaction.client, guildId)) return;
 
     let claim = null;
@@ -446,12 +545,24 @@ export async function handleReactionAdd(reaction, user) {
     const bits = [`+**${hunt.points_per_find}** pts`];
     if (coins > 0) bits.push(`+${await formatCoins(guildId, coins)}`);
     if (xp > 0) bits.push(`+**${xp}** XP`);
+    // Post the find in the finds/announcement channel with a link to the spot, not as a reply where the emoji
+    // was hidden: staff deleted those from general chat (H-875).
     try {
-        await reaction.message.reply({
-            content: `🎉 <@${user.id}> found a hidden ${hunt.target_emoji} in **${L.formatDuration(claim.findMs)}**! ${bits.join(' ')}`
-                + (left > 0 ? ` — **${left}** still out there.` : ''),
-            allowedMentions: { users: [user.id], repliedUser: false },
-        });
+        const settings = await getSettings('emojihunt', guildId);
+        const targetId = L.findPostChannelId(settings, hunt);
+        const ch = targetId
+            ? (reaction.client.channels.cache.get(targetId) || await reaction.client.channels.fetch(targetId).catch(() => null))
+            : null;
+        if (ch?.isTextBased?.()) {
+            await ch.send({
+                content: `🎉 <@${user.id}> found a hidden ${hunt.target_emoji} in **${L.formatDuration(claim.findMs)}**! ${bits.join(' ')}`
+                    + (left > 0 ? ` — **${left}** still out there.` : '')
+                    + `\n-# [Where it was hidden](${reaction.message.url})`,
+                allowedMentions: { users: [user.id] },
+            });
+        } else {
+            logger.warn('[EmojiHunt] No channel to post a find in', { guildId, targetId });
+        }
     } catch (err) {
         logger.debug?.('[EmojiHunt] Could not post the find message', { guildId, messageId, error: err.message });
     }
@@ -497,12 +608,17 @@ export async function endHunt(guild, client, status = 'completed', note = null) 
     }
 
     for (const [msg, gid] of liveSpots) if (gid === guildId) liveSpots.delete(msg);
+    activeHunts.delete(guildId);
     const spots = parseSpots(hunt.emojis_json);
     const finders = Number(hunt.finders_per_emoji) || 1;
     logger.info('[EmojiHunt] Hunt ended', { guildId, huntId: hunt.id, status, found: L.summarise(spots, finders).found });
 
     const s = await getSettings('emojihunt', guildId);
-    if (s.remove_unfound) {
+    if (s.clear_reactions) {
+        // Every hunt reaction goes, nothing older (H-878). Runs in the background: it can be hundreds of calls.
+        clearHuntReactions(guild, client, hunt)
+            .catch(err => logger.warn('[EmojiHunt] Could not clear hunt reactions', { guildId, huntId: hunt.id, error: err.message }));
+    } else if (s.remove_unfound) {
         for (const spot of spots) {
             if (!L.isPlaced(spot) || spot.gone || spot.claims.length >= finders) continue;
             try {
@@ -601,10 +717,31 @@ export async function leaderboard(guildId, limit = 10) {
  */
 export async function rebuildIndex() {
     const [active] = await pool.execute(
-        "SELECT guild_id, status, emojis_json, finders_per_emoji FROM emoji_hunts WHERE status = 'active'");
+        `SELECT id, guild_id, status, emojis_json, finders_per_emoji, target_emoji, hunt_channels, channel_id, hunt_count
+           FROM emoji_hunts WHERE status = 'active'`);
+    const activeGuilds = new Set(active.map(h => h.guild_id));
+    for (const [msg, gid] of liveSpots) if (!activeGuilds.has(gid)) liveSpots.delete(msg);
+    for (const gid of activeHunts.keys()) if (!activeGuilds.has(gid)) activeHunts.delete(gid);
     for (const hunt of active) indexHunt(hunt);
     return liveSpots.size;
 }
+
+let indexTimer = null;
+
+/**
+ * Custom-bot workers (cf-bots) run no scheduler, so their live-spot index stayed empty, yet their bots receive
+ * the reactions for the guilds they serve, and the bot process ignores those (isOwningClient). Spots in a guild
+ * served by a custom bot could never be claimed (H-874). Workers keep the index fresh from the DB instead.
+ */
+export function startIndexRefresher(everyMs = INDEX_REFRESH_MS) {
+    if (indexTimer) return;
+    const run = () => rebuildIndex().catch(err => logger.warn('[EmojiHunt] Index refresh failed', { error: err.message }));
+    run();
+    indexTimer = setInterval(run, everyMs);
+    indexTimer.unref?.();
+}
+
+export const INDEX_REFRESH_MS = 10_000;
 
 /**
  * Scheduler tick: place due spots, end hunts whose time is up, rebuild the live-spot index, and
@@ -640,6 +777,7 @@ export async function tick(client, { autoHunts = true } = {}) {
     }
     // Drop index entries for hunts that are no longer active (ended elsewhere, or by another process).
     for (const [msg, gid] of liveSpots) if (!activeGuilds.has(gid)) liveSpots.delete(msg);
+    for (const gid of activeHunts.keys()) if (!activeGuilds.has(gid)) activeHunts.delete(gid);
 
     if (!autoHunts) return;
     let configs;
@@ -651,7 +789,15 @@ export async function tick(client, { autoHunts = true } = {}) {
     }
     for (const { guildId, settings } of configs) {
         if (!settings.enabled || !settings.auto_enabled || activeGuilds.has(guildId)) continue;
-        if (!settings.hunt_channels.length) continue;
+        // No hunt channels set used to skip the guild silently, so an auto hunt never ran (H-873).
+        const channelIds = L.autoHuntChannels(settings);
+        if (!channelIds.length) {
+            if (!warnedNoChannel.has(guildId)) {
+                warnedNoChannel.add(guildId);
+                logger.warn('[EmojiHunt] Auto hunts are on but no hunt or announce channel is set', { guildId });
+            }
+            continue;
+        }
         try {
             const [[row]] = await pool.execute(
                 `SELECT status, UNIX_TIMESTAMP(COALESCE(ended_at, started_at)) * 1000 AS last_ms FROM emoji_hunts WHERE guild_id = ?`,
@@ -661,7 +807,7 @@ export async function tick(client, { autoHunts = true } = {}) {
             const c = clientFor(guildId, client);
             const guild = c?.guilds.cache.get(guildId);
             if (!guild) continue;
-            const res = await startHunt({ guild, client: c, trigger: 'auto' });
+            const res = await startHunt({ guild, client: c, trigger: 'auto', channelIds });
             if (!res.ok) logger.warn('[EmojiHunt] Auto hunt could not start', { guildId, reason: res.error });
         } catch (err) {
             logger.error('[EmojiHunt] Auto hunt failed', { guildId, error: err.message });

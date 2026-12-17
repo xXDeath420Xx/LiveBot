@@ -186,3 +186,25 @@ export async function handleConfig(interaction) {
         return interaction.editReply({ content: '❌ Could not save the settings.' });
     }
 }
+
+/** /arcade emojihunt clear (H-878): remove the last hunt's reactions now; reactions from before the hunt stay. */
+export async function handleClear(interaction) {
+    if (!isHuntStaff(interaction.member)) return denyStaff(interaction);
+    await interaction.deferReply(EPHEMERAL);
+    const hunt = await hunts.getHunt(interaction.guildId);
+    if (!hunt) return interaction.editReply({ content: 'No hunt has run in this server yet.' });
+    if (hunt.status === 'active') {
+        return interaction.editReply({ content: 'A hunt is running. Its reactions are cleared when it ends, or end it now with `/arcade emojihunt stop`.' });
+    }
+    try {
+        const r = await hunts.clearHuntReactions(interaction.guild, interaction.client, hunt);
+        let msg = `🧹 Hunt #${hunt.hunt_count}: cleared ${hunt.target_emoji} from **${r.spots}** hiding spot${r.spots === 1 ? '' : 's'}`
+            + ` and **${r.guesses}** guess reaction${r.guesses === 1 ? '' : 's'}. Reactions from before the hunt were left alone.`;
+        if (r.noPermission) msg += '\n⚠️ I need **Manage Messages** in the hunt channels to remove members\' reactions; only my own were removed. Grant it and run this again.';
+        if (r.failed) msg += `\n${r.failed} could not be removed (the message or channel may be gone).`;
+        return interaction.editReply({ content: msg });
+    } catch (err) {
+        logger.error('[EmojiHunt] /clear failed', { guildId: interaction.guildId, error: err.message });
+        return interaction.editReply({ content: '❌ Something went wrong clearing the reactions.' });
+    }
+}

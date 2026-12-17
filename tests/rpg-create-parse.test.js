@@ -169,7 +169,7 @@ test('an unknown class says which classes exist; missing pieces ask for them; us
 
 test('the slash command offers the same fields with Discord-side limits', () => {
     const byName = Object.fromEntries(create.options.map(o => [o.name, o]));
-    assert.deepEqual(create.options.map(o => o.name), ['name', 'class', 'species', 'background', 'backstory']);
+    assert.deepEqual(create.options.map(o => o.name), ['name', 'class', 'species', 'stats', 'background', 'backstory']);
     assert.equal(byName.backstory.max_length, MAX_BACKSTORY);
     assert.equal(byName.species.max_length, MAX_RACE);
     assert.equal(byName.name.max_length, 100);

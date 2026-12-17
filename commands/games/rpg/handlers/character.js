@@ -6,6 +6,8 @@ import logger from '../../../../utils/logger.js';
 import { parseCharacterFromURL, convertToRPGCharacter } from '../../../../utils/pdf-character-parser.js';
 import { createProgressBar, formatAbilityScore } from '../utils.js';
 import { themeColor } from '../../../../core/guild-theme.js';
+import { MessageContextAdapter } from '../../../../core/message-context-adapter.js';
+import { startStatSetup } from './stat-setup.js';
 
 export async function handleCharacter(interaction, subcommand, characterManager) {
     if (subcommand === 'create') {
@@ -14,6 +16,8 @@ export async function handleCharacter(interaction, subcommand, characterManager)
         return handleView(interaction, characterManager);
     } else if (subcommand === 'stats') {
         return handleStats(interaction, characterManager);
+    } else if (subcommand === 'rollstats') {
+        return handleRollStats(interaction, characterManager);
     } else if (subcommand === 'delete') {
         return handleDelete(interaction, characterManager);
     } else if (subcommand === 'import') {
@@ -27,6 +31,39 @@ async function handleCreate(interaction, characterManager) {
     const species = interaction.options.getString('species') || 'human';
     const background = interaction.options.getString('background');
     const backstory = interaction.options.getString('backstory');
+    const statsChoice = interaction.options.getString?.('stats') ?? null;
+    const args = { name, className, species, background, backstory };
+
+    // D&D 5E stat generation (H-876): the slash command asks how to set ability scores unless
+    // "class defaults" was picked. Text commands cannot show buttons, so they keep the class defaults.
+    if (!(interaction instanceof MessageContextAdapter) && statsChoice !== 'class') {
+        if (await characterManager.getCharacter(interaction.user.id, interaction.guild.id)) {
+            await interaction.reply({ content: 'You already have a character in this server. Delete it first to create a new one.', ephemeral: true });
+            return;
+        }
+        await startStatSetup(interaction, characterManager, {
+            mode: 'create',
+            method: statsChoice,
+            species,
+            classInfo: characterManager.classStats?.[className.toLowerCase()],
+            finish: async (ci, { baseStats, method }) => {
+                let result;
+                try {
+                    result = await characterManager.createCharacter(ci.user.id, ci.guild.id, name, className,
+                        { species, background, backstory, baseStats, statsMethod: method });
+                } catch (error) {
+                    if (/already have a character|Invalid class/i.test(error.message)) {
+                        await ci.update({ content: error.message, embeds: [], components: [] });
+                        return;
+                    }
+                    throw error;
+                }
+                await ci.update({ content: `✅ **${name}** is ready.`, embeds: [], components: [] });
+                await ci.followUp({ embeds: [buildCreatedEmbed(ci.guildId, characterManager, args, result, method)] });
+            },
+        });
+        return;
+    }
 
     await interaction.deferReply();
 
@@ -37,7 +74,7 @@ async function handleCreate(interaction, characterManager) {
             interaction.guild.id,
             name,
             className,
-            { species, background, backstory }
+            { species, background, backstory, statsMethod: 'class' }
         );
     } catch (error) {
         // Say what is wrong in plain words instead of a blanket error.
@@ -48,6 +85,15 @@ async function handleCreate(interaction, characterManager) {
         throw error;
     }
 
+    const embed = buildCreatedEmbed(interaction.guildId, characterManager, args, result, 'class');
+    if (interaction instanceof MessageContextAdapter) {
+        embed.setFooter({ text: 'Class default scores • the /rpg character create slash command lets you roll them • /rpg character view for the full sheet' });
+    }
+    await interaction.editReply({ embeds: [embed] });
+}
+
+/** The public "character created" card, shared by the class-defaults path and the stat setup (H-876). */
+function buildCreatedEmbed(guildId, characterManager, { name, className, species, background, backstory }, result, method) {
     const classDisplay = className.charAt(0).toUpperCase() + className.slice(1);
     const speciesDisplay = species.charAt(0).toUpperCase() + species.slice(1).replace('-', ' ');
     let description = `*Level 1 ${speciesDisplay} ${classDisplay}*`;
@@ -57,12 +103,14 @@ async function handleCreate(interaction, characterManager) {
     }
 
     if (!characterManager.racialBonuses?.[species.toLowerCase()]) {
-        description += '\n*Custom race: it has no racial bonuses, only your class stats.*';
+        description += method === 'class'
+            ? '\n*Custom race: it has no racial bonuses, only your class stats.*'
+            : '\n*Custom race: it has no racial bonuses of its own.*';
     }
     if (backstory) description += '\n**Backstory saved.**';
 
     const embed = new EmbedBuilder()
-        .setColor(themeColor(interaction.guildId, 'success'))
+        .setColor(themeColor(guildId, 'success'))
         .setTitle(`${name}`)
         .setDescription(description)
         .addFields(
@@ -93,9 +141,59 @@ async function handleCreate(interaction, characterManager) {
         });
     }
 
-    embed.setFooter({ text: 'Use /rpg statroll to see stat rolling options • /rpg character view for full sheet' });
+    const how = { roll: 'Rolled scores (4d6 drop lowest)', standard: 'Standard array', pointbuy: 'Point buy', class: 'Class default scores' }[method] || 'Class default scores';
+    embed.setFooter({ text: `${how} • /rpg character view for the full sheet` });
+    return embed;
+}
 
-    await interaction.editReply({ embeds: [embed] });
+/**
+ * /rpg character rollstats (H-876): characters made before stat rolling existed get one chance to set
+ * their scores by roll, standard array or point buy. Imported D&D Beyond sheets keep theirs.
+ */
+async function handleRollStats(interaction, characterManager) {
+    if (interaction instanceof MessageContextAdapter) {
+        await interaction.reply({ content: 'Use the `/rpg character rollstats` slash command: choosing scores needs buttons.' });
+        return;
+    }
+    const character = await characterManager.getCharacter(interaction.user.id, interaction.guild.id);
+    if (!character) {
+        await interaction.reply({ content: 'You don\'t have a character yet. `/rpg character create` lets you roll your scores.', ephemeral: true });
+        return;
+    }
+    if (character.stats_method) {
+        const why = character.stats_method === 'imported'
+            ? 'Your character was imported from D&D Beyond, so it keeps the scores from that sheet.'
+            : 'Your character\'s ability scores are already set. The one-time choice is for characters made before stat rolling was added.';
+        await interaction.reply({ content: why, ephemeral: true });
+        return;
+    }
+    await startStatSetup(interaction, characterManager, {
+        mode: 'existing',
+        species: character.species || 'human',
+        character,
+        finish: async (ci, { baseStats, method }) => {
+            const r = await characterManager.applyChosenStats(ci.user.id, ci.guild.id, baseStats, method);
+            if (!r.ok) {
+                const msg = r.reason === 'already_chosen' ? 'Your scores were already set, so nothing changed.'
+                    : r.reason === 'no_character' ? 'Your character no longer exists, so nothing changed.'
+                    : 'Those scores could not be saved. Nothing changed.';
+                await ci.update({ content: msg, embeds: [], components: [] });
+                return;
+            }
+            await ci.update({ content: '✅ Your new scores are saved.', embeds: [], components: [] });
+            const labels = { str: 'STR', dex: 'DEX', con: 'CON', int: 'INT', wis: 'WIS', cha: 'CHA' };
+            const embed = new EmbedBuilder()
+                .setColor(themeColor(ci.guildId, 'success'))
+                .setTitle(`${character.character_name} set their ability scores`)
+                .setDescription(Object.keys(labels).map(k => `**${labels[k]}** ${r.before[k]} → **${r.after[k]}**`).join(' · '))
+                .addFields(
+                    { name: 'Max HP', value: `${r.before.max_health} → **${r.after.max_health}**`, inline: true },
+                    { name: 'Armor Class', value: `**${r.after.armor_class}**`, inline: true },
+                )
+                .setFooter({ text: { roll: 'Rolled 4d6, dropped the lowest', standard: 'Standard array', pointbuy: 'Point buy' }[method] });
+            await ci.followUp({ embeds: [embed] });
+        },
+    });
 }
 
 async function handleView(interaction, characterManager) {

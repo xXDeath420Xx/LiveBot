@@ -5,6 +5,7 @@
 import { SlashCommandBuilder } from 'discord.js';
 import logger from '../../utils/logger.js';
 import RPGLeaderboardManager from '../../core/rpg-leaderboard-manager.js';
+import { handleStatsComponent } from './rpg/handlers/stat-setup.js';
 import { parseCreateText, CREATE_USAGE, MAX_NAME, MAX_RACE, MAX_BACKGROUND, MAX_BACKSTORY } from './rpg/create-args.js';
 
 // Import handlers
@@ -59,12 +60,20 @@ const rpgCommand = {
                                 { name: 'Warlock', value: 'warlock' }, { name: 'Wizard', value: 'wizard' }
                             ))
                         .addStringOption(opt => opt.setName('species').setDescription('Race (e.g. elf, dwarf, or your own)').setRequired(false).setMaxLength(MAX_RACE))
+                        .addStringOption(opt => opt.setName('stats').setDescription('How to set ability scores (you are asked if you leave this out)').setRequired(false)
+                            .addChoices(
+                                { name: 'Roll 4d6, drop lowest', value: 'roll' },
+                                { name: 'Standard array (15, 14, 13, 12, 10, 8)', value: 'standard' },
+                                { name: 'Point buy (27 points)', value: 'pointbuy' },
+                                { name: 'Class defaults', value: 'class' }
+                            ))
                         .addStringOption(opt => opt.setName('background').setDescription('Background (e.g. soldier)').setRequired(false).setMaxLength(MAX_BACKGROUND))
                         .addStringOption(opt => opt.setName('backstory').setDescription('Your character\'s story (optional)').setRequired(false).setMaxLength(MAX_BACKSTORY))
                 )
                 .addSubcommand(sub => sub.setName('view').setDescription('View character information')
                     .addUserOption(opt => opt.setName('user').setDescription('User to view').setRequired(false)))
                 .addSubcommand(sub => sub.setName('stats').setDescription('View detailed character statistics'))
+                .addSubcommand(sub => sub.setName('rollstats').setDescription('One time: roll, standard array or point buy for a character made before rolling existed'))
                 .addSubcommand(sub => sub.setName('delete').setDescription('Delete your character'))
                 .addSubcommand(sub => sub.setName('import').setDescription('Import from D&D Beyond PDF')
                     .addAttachmentOption(opt => opt.setName('pdf').setDescription('D&D Beyond character sheet PDF').setRequired(true)))
@@ -516,6 +525,11 @@ const rpgCommand = {
     // Handle select menu interactions for guide navigation (rpgguide:select)
     async handleSelectMenu(interaction, selected) {
         await handleGuideSelectMenu(interaction, selected);
+    },
+
+    // Ability score setup buttons and menu (rpgstats:*), H-876
+    async handleStatsComponent(interaction) {
+        await handleStatsComponent(interaction);
     },
 
     category: 'games'

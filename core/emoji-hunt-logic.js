@@ -54,6 +54,25 @@ export function reactArg(target) {
 }
 
 /**
+ * Where an automatic hunt hides its spots: the hunt channels, or when none are set the announce
+ * channel, as a manual /start hides in the channel it ran in. Empty when neither is set (H-873).
+ */
+/**
+ * Where an "X found one" message goes (H-875): the finds channel if one is set, otherwise the hunt's
+ * announcement channel. Never the channel the emoji was hidden in, so finds do not clutter general chat.
+ */
+export function findPostChannelId(settings, hunt) {
+    const id = settings?.found_channel_id || hunt?.announce_channel_id;
+    return id ? String(id) : null;
+}
+
+export function autoHuntChannels(settings) {
+    const hunt = Array.isArray(settings?.hunt_channels) ? settings.hunt_channels.filter(Boolean).map(String) : [];
+    if (hunt.length) return hunt;
+    return settings?.announce_channel_id ? [String(settings.announce_channel_id)] : [];
+}
+
+/**
  * When to hide each spot: spread over the first 75% of the hunt so the last ones still have time
  * to be found, with jitter so the timing cannot be predicted. Sorted ascending.
  */

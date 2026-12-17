@@ -491,3 +491,11 @@ tests/ci-lists-complete.test.js
 tests/weather-alert-fetch.test.js
 tests/phishing-load-yields.test.js
 tests/kbd-phishing-load-yields.test.js
+tests/gateway-network-resilience.test.js
+tests/catbot-who-ping.test.js
+tests/emojihunt-auto-channels.test.js
+tests/emojihunt-worker-claims.test.js
+tests/emojihunt-find-channel.test.js
+tests/rpg-stat-generation.test.js
+tests/catbot-packs-open.test.js
+tests/emojihunt-clear-reactions.test.js

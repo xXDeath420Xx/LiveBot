@@ -2,6 +2,7 @@ import { Client, Collection, GatewayIntentBits, Partials, Events } from 'discord
 import dotenv from 'dotenv';
 import logger from './utils/logger.js';
 import { captureError, flushErrorTracking, errorTrackingConfigured } from './utils/error-tracking.js';
+import { isOrphanedHandshakeTimeout } from './utils/uncaught-filter.js';
 import pool from './utils/db.js';
 // Records which of our bots deleted a message, and from which feature, for the delete logs (core/rest-delete-hook.js).
 // Wraps the REST class before any client is created; covers the bot process and the custom-bot workers.
@@ -1636,6 +1637,8 @@ async function startWorker() {
   const mainPort = process.env.CF_STAGING === '1' ? 13041 : 3041;
   const others = [`main=127.0.0.1:${mainPort}`, ...workerEndpointSpec().split(',').filter((e) => e && !e.startsWith(`w${id}=`))].join(',');
   const remote = attachRemoteBridges(others, `worker-${id}`).catch((err) => logger.warn(`[Worker ${id}] remote bridges: ${err.message}`));
+  // Emoji hunts are placed by the bot process, but this worker's bots receive the reactions that claim them (H-874).
+  import('./core/emoji-hunt-manager.js').then((m) => m.startIndexRefresher()).catch((err) => logger.warn(`[Worker ${id}] emoji hunt index: ${err.message}`));
   // the main bot first (up to 30 s): command deploys for this worker's bots hide the main bot's commands in their
   // servers through it, and that ran before it was attached ("default bot not available")
   await Promise.race([remote, new Promise((r) => setTimeout(r, 30_000))]);
@@ -2212,6 +2215,11 @@ process.on('uncaughtException', (error) => {
   // mysql2 pool can cause stack overflow under heavy concurrent load — non-fatal, don't crash
   if (error instanceof RangeError && error.message === 'Maximum call stack size exceeded') {
     logger.warn('[Process] Stack overflow caught (likely mysql2 pool pressure) — suppressed');
+    return;
+  }
+  // A gateway socket @discordjs/ws abandoned mid-handshake timed out with no listener left (H-871).
+  if (isOrphanedHandshakeTimeout(error)) {
+    logger.warn('[Process] An abandoned Discord gateway socket timed out during its handshake; ignored (H-871)');
     return;
   }
   logger.error('[Process] Uncaught Exception', { error: error.message, stack: error.stack });

@@ -25,6 +25,7 @@ import { catEmoji } from './emoji.js';
 import { boostCatch } from './prisms.js';
 import { rollPackDrop, grantPack } from './packs.js';
 import { checkAndAward } from './achievements.js';
+import { isDirectPing } from './ping.js';
 import { addCoins, coinsForCat } from './economy.js';
 import { activeEffects } from './catnip.js';
 import { advance as advanceQuests, questLine } from './battlepass.js';
@@ -329,8 +330,9 @@ export async function handleCatMessage(message) {
 
     // Pinging the bot earns "Who Ping" and nothing else. Deliberately does NOT return true:
     // a mention is not a catch attempt, and swallowing it here would blind every other
-    // message handler in the pipeline to it.
-    if (message.mentions?.users?.has(message.client.user.id)) {
+    // message handler in the pipeline to it. Only a typed tag in a Cat Bot channel counts:
+    // a reply to the bot also lists it in mentions.users, and other channels are not the game (H-872).
+    if (catChannelIds.has(message.channelId) && isDirectPing(message.content, message.client.user.id)) {
       await awardPing(message).catch(() => {});
     }
 
