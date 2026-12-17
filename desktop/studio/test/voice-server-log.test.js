@@ -53,3 +53,19 @@ test('ordinary noise still carries its words with both switches on (only PC line
     assert.equal(s.heard, 'nice shot');
     assert.equal(s.closest, 'Pokeycheck');
 });
+
+test("final fix 5: a browser line's step and opened address never reach the server", () => {
+    const e = { id: 'w1', t: 3, outcome: 'pc-done', heard: 'computer go to orsokuma dot com', action: 'web.go', safety: 'safe', result: 'ok',
+        step: 0, url: 'https://orsokuma.com' };
+    for (const v of [{ logAllSpeech: false, shareSpeechText: false }, { logAllSpeech: true, shareSpeechText: true }]) {
+        const s = voiceSummary(e, v);
+        assert.equal(s.outcome, 'noise');
+        assert.equal(s.step, undefined);
+        assert.equal(s.url, undefined);
+        const text = JSON.stringify(s);
+        for (const leak of ['orsokuma', 'https', 'web.go']) assert.ok(!text.includes(leak), `${leak} must not reach the server`);
+    }
+    const r = voiceSummary({ ...e, outcome: 'pc-refused', result: 'not_allowed', error: 'Only your nicknames and known sites open while live' }, { logAllSpeech: true, shareSpeechText: true });
+    assert.ok(!JSON.stringify(r).includes('nicknames'), 'the refusal text stays local');
+});
+

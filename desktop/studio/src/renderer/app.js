@@ -1054,12 +1054,23 @@
         if (e.outcome === 'short') return `${e.vad.reason === 'unclear' ? 'Not clearly a voice' : `Too short for speech (${secs(e.vad.speechMs || 0)})`}${e.count > 1 ? `, ${e.count} times` : ''}`;
         return `Speech, ${secs(e.vad.speechMs || 0)}`;
     }
+    /** Which lookup step found a website (design §5.3), in plain words. */
+    function webStepText(step) {
+        const T = ['you said it as an address', 'your nickname', 'a known site', 'its .com exists', 'the local AI guessed it', 'the first search result', 'a Google search'];
+        return Number.isInteger(step) && step >= 0 && step < T.length ? `step ${step}: ${T[step]}` : '';
+    }
     function outcomeText(e) {
         const base = OUTCOME_TEXT[e.outcome] || e.outcome;
         if (isPc(e.outcome)) {
             const label = pcLabelText(e.action);
             const code = e.outcome === 'pc-refused' && typeof e.result === 'string' && /^[a-z][a-z_-]{0,29}$/.test(e.result) ? e.result.replace(/[_-]/g, ' ') : '';
-            return `${base}${label || code ? ` (${[label, code].filter(Boolean).join(', ')})` : ''}`;
+            // browser and tab lines (this PC's log only): the refusal in its own words, and the address opened and the step that found it
+            const web = typeof e.action === 'string' && /^(web|tab)\./.test(e.action);
+            const why = web && e.outcome === 'pc-refused' && typeof e.error === 'string' && e.error.trim() ? e.error.trim().slice(0, 200) : '';
+            const opened = web && e.outcome === 'pc-done' && typeof e.url === 'string' && e.url
+                ? `opened ${e.url.slice(0, 300)}${webStepText(e.step) ? `, ${webStepText(e.step)}` : ''}` : '';
+            const bits = [label, why || code, opened].filter(Boolean);
+            return `${base}${bits.length ? ` (${bits.join(', ')})` : ''}`;
         }
         return e.outcome === 'fired' && Number.isFinite(e.latencyMs) ? `${base}, ${secs(e.latencyMs)} after you stopped` : base;
     }
@@ -1132,6 +1143,12 @@
     let pcApps = [];      // { id, name, store, squirrel } of the Start-menu apps, from voice:pc-help
     let pcAppsPending = false;   // H10: main's first Start-menu scan has not ended yet ('voice-pc-apps' says when it has)
     let pcHelp = null;    // the last voice:pc-help answer
+    // voice browser: the browsers found on this PC and Ollama's models, asked for again when the Voice tab opens
+    const BROWSER_NAMES = { firefox: 'Firefox', chrome: 'Chrome', edge: 'Edge', brave: 'Brave' };
+    let pcBrowsers = null;   // [{ id, name }] once asked, else null
+    let pcModels = null;     // [name] once asked, else null (empty: Ollama is not running)
+    let pcWebAt = 0;
+    let pcWebLoading = null;
     const pcSettings = () => (S && S.voice && S.voice.settings.pc) || {};
     const pcList = (k) => (Array.isArray(pcSettings()[k]) ? pcSettings()[k] : []);
     const appName = (id) => { const a = pcApps.find((x) => x.id === id); return a ? a.name : String(id || '').replace(/^a-/, '').replace(/-/g, ' '); };
@@ -1153,7 +1170,7 @@
             }
             try {
                 if (r && r.pc && S && S.voice) S.voice.settings.pc = r.pc;
-                if (okText) setMsg(msgId, typeof okText === 'function' ? okText() : okText, 'ok');
+                if (okText) setMsg(msgId, typeof okText === 'function' ? okText(r) : okText, 'ok');
                 if ((r && r.pc && r.pc.enabled) || !$('pc-help').hidden) loadPc();
             } catch (e) { /* saved; only the page could not show it */ }
             return true;
@@ -1171,9 +1188,48 @@
                     pcAppsPending = pcHelp.appsPending === true;
                 } catch (err) { setMsg('pc-msg', err.message, 'bad'); return; }
                 if (S && S.voice) renderPc(S.voice);
+                loadPcWeb();
             })().finally(() => { pcLoading = null; });
         }
         return pcLoading;
+    }
+    // Browsers and models are not asked for on every save, only when the tab opens or a while has passed. Two calls, each
+    // shown as soon as it answers (Ollama can be slow; the browsers never wait for it). A call that fails leaves its list
+    // not known (null): the page then claims nothing, rather than "No supported browser found" / "Ollama is not running".
+    function loadPcWeb() {
+        if (!pcWebLoading && Date.now() - pcWebAt > 10000) {
+            const show = () => { if (S && S.voice) renderPc(S.voice); };
+            const browsers = Promise.resolve().then(() => call('voice:pc-browsers'))
+                .then((b) => { pcBrowsers = b && Array.isArray(b.browsers) ? b.browsers : null; }, () => { pcBrowsers = null; }).then(show);
+            const models = Promise.resolve().then(() => call('voice:pc-ai-models'))
+                .then((m) => { pcModels = m && Array.isArray(m.models) ? m.models : null; }, () => { pcModels = null; }).then(show);
+            pcWebLoading = Promise.all([browsers, models]).catch(() => {}).finally(() => { pcWebAt = Date.now(); pcWebLoading = null; });
+        }
+        return pcWebLoading;
+    }
+    // the browser picker lists the browsers found, plus the saved one when it is not found; the model picker lists Ollama's
+    // models, plus the saved one so it is never lost while Ollama is off. Not known yet (null): the saved ones, no claim.
+    function renderPcWeb(pc) {
+        const saved = BROWSER_NAMES[pc.browser] ? pc.browser : 'firefox';
+        const list = pcBrowsers === null ? [{ id: saved, name: BROWSER_NAMES[saved] }]
+            : pcBrowsers.map((b) => ({ id: b.id, name: b.name || BROWSER_NAMES[b.id] || b.id }));
+        if (!list.some((b) => b.id === saved)) list.push({ id: saved, name: `${BROWSER_NAMES[saved]} (not found)` });
+        if ($('pc-browser') !== document.activeElement) {
+            $('pc-browser').replaceChildren(...list.map((b) => el('option', { value: b.id, text: b.name })));
+            $('pc-browser').value = saved;
+        }
+        $('pc-browser-none').hidden = pcBrowsers === null || pcBrowsers.length > 0;
+        if (document.activeElement !== $('pc-web-ai')) $('pc-web-ai').checked = pc.webGuessAi !== false;
+        if (document.activeElement !== $('pc-web-first')) $('pc-web-first').checked = pc.webFirstResult !== false;
+        const model = pc.webAiModel || 'qwen2.5:7b';
+        const models = (pcModels || []).slice();
+        if (!models.includes(model)) models.unshift(model);
+        if ($('pc-web-ai-model') !== document.activeElement) {
+            $('pc-web-ai-model').replaceChildren(...models.map((n) => el('option', { value: n, text: n })));
+            $('pc-web-ai-model').value = model;
+        }
+        $('pc-web-ai-model').disabled = pc.webGuessAi === false;
+        $('pc-web-ai-note').hidden = pcModels === null || pcModels.length > 0;
     }
     // desktopOnly: the "Open files with" picker leaves out Store apps (F3) and Squirrel Update.exe apps (H17): neither can
     // be handed a file, and main refuses both there too
@@ -1227,6 +1283,14 @@
         $('pc-nicknames').hidden = !nicks.length;
         $('pc-nicknames-empty').hidden = nicks.length > 0;
         $('pc-nick-fold').querySelector('summary').textContent = `Nicknames (${nicks.length})`;
+        const sites = Array.isArray(pc.sites) ? pc.sites : [];
+        $('pc-sites').tBodies[0].replaceChildren(...sites.map((n) => el('tr', null,
+            el('td', { text: n.name }), el('td', { text: n.url }),
+            el('td', { class: 'right' }, removeBtn(`the website nickname ${n.name}`, () => pcSet(() => ({ sites: pcList('sites').filter((x) => !(x.name === n.name && x.url === n.url)) }), 'pc-sites-msg', `"${n.name}" removed.`))))));
+        $('pc-sites').hidden = !sites.length;
+        $('pc-sites-empty').hidden = sites.length > 0;
+        $('pc-site-fold').querySelector('summary').textContent = `Website nicknames (${sites.length})`;
+        renderPcWeb(pc);
         const openWith = Array.isArray(pc.openWith) ? pc.openWith : [];
         $('pc-openwith').tBodies[0].replaceChildren(...openWith.map((id) => el('tr', null,
             el('td', { text: appName(id) }),
@@ -1244,6 +1308,7 @@
         $('pc-help-list').tBodies[0].replaceChildren(...groups.flatMap((g) => [
             el('tr', null, el('th', { colspan: '2', text: g.title })),
             ...(g.items || []).map((it) => el('tr', null, el('td', { text: `"${it.say}"` }), el('td', { text: it.label }))),
+            ...(g.note ? [el('tr', null, el('td', { colspan: '2', class: 'quiet', text: g.note }))] : []),
         ]));
     }
     async function openPcHelp() {
@@ -1315,6 +1380,39 @@
         const app = $('pc-nick-app').value;
         if (!name || !app) { setMsg('pc-nick-msg', 'Type a nickname and pick the app it stands for.', 'bad'); return; }
         if (await pcSet(() => ({ nicknames: [...pcList('nicknames'), { name, app }] }), 'pc-nick-msg', `"${name}" now also means ${appName(app)}.`)) $('pc-nick-name').value = '';
+    });
+    /** "<name> now opens <address>": the address as main saved it (a bare host gets https://), from the reply. */
+    function siteSavedText(r, name, typed) {
+        const key = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, '');
+        const sites = r && r.pc && Array.isArray(r.pc.sites) ? r.pc.sites : [];
+        const hit = sites.find((s) => s && typeof s.url === 'string' && key(s.name) === key(name));
+        return hit ? `"${hit.name}" now opens ${hit.url}.` : `"${name}" now opens ${typed}.`;
+    }
+    $('pc-site-form').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const name = $('pc-site-name').value.replace(/\s+/g, ' ').trim();
+        const url = $('pc-site-url').value.trim();
+        if (!name || !url) { setMsg('pc-sites-msg', 'Type a nickname and the website address it stands for.', 'bad'); return; }
+        if (await pcSet(() => ({ sites: [...pcList('sites'), { name, url }] }), 'pc-sites-msg', (r) => siteSavedText(r, name, url))) { $('pc-site-name').value = ''; $('pc-site-url').value = ''; }
+    });
+    $('pc-browser').addEventListener('change', async (e) => {
+        const id = e.target.value;
+        const ok = await pcSet({ browser: id }, 'pc-web-msg', `Websites now open in ${BROWSER_NAMES[id] || id}.`);
+        if (!ok) renderPcWeb(pcSettings());
+    });
+    $('pc-web-ai').addEventListener('change', async (e) => {
+        const on = e.target.checked;
+        const ok = await pcSet({ webGuessAi: on }, 'pc-web-msg', on ? 'The local AI may guess website addresses.' : 'The local AI no longer guesses website addresses.');
+        if (!ok) e.target.checked = !on;
+    });
+    $('pc-web-ai-model').addEventListener('change', async (e) => {
+        const ok = await pcSet({ webAiModel: e.target.value }, 'pc-web-msg', `The local AI model is now ${e.target.value}.`);
+        if (!ok) renderPcWeb(pcSettings());
+    });
+    $('pc-web-first').addEventListener('change', async (e) => {
+        const on = e.target.checked;
+        const ok = await pcSet({ webFirstResult: on }, 'pc-web-msg', on ? 'Unknown names jump to the first search result.' : 'Unknown names open a Google search instead.');
+        if (!ok) e.target.checked = !on;
     });
     $('pc-open-form').addEventListener('submit', async (e) => {
         e.preventDefault();

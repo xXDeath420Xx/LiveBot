@@ -28,6 +28,7 @@ import { registerInvalidator, publishInvalidate } from './cache-bus.js';
 import { ActionRowBuilder, ButtonBuilder, ButtonStyle, EmbedBuilder } from 'discord.js';
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
+import { BAN_DELETE_SECONDS, purgeAfterBanInBackground } from './ban-purge.js';
 import { logFeatureEvent, userLabel } from './feature-log.js';
 import { fingerprintUrl } from './avatar-protection.js';
 import { avatarTargets, fpToString, fpFromString } from './avatar-match-logic.js';
@@ -431,7 +432,8 @@ export async function confirmFlag(guild, flagId, actorId) {
     if (row.outcome !== 'banned') {
         const who = row.matched_name || row.matched_user_id;
         try {
-            await guild.members.ban(row.user_id, { reason: `Alt detection: confirmed as an alt of ${who} by staff`.slice(0, 500), deleteMessageSeconds: 0 });
+            await guild.members.ban(row.user_id, { reason: `Alt detection: confirmed as an alt of ${who} by staff`.slice(0, 500), deleteMessageSeconds: BAN_DELETE_SECONDS });
+            purgeAfterBanInBackground(guild, row.user_id);   // H-879
         } catch (err) {
             return { ok: false, error: `Could not ban them: ${err.message}` };
         }

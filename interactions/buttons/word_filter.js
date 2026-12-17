@@ -11,6 +11,7 @@
  */
 import { ActionRowBuilder, EmbedBuilder, ModalBuilder, PermissionFlagsBits, TextInputBuilder, TextInputStyle } from 'discord.js';
 import logger from '../../utils/logger.js';
+import { BAN_DELETE_SECONDS, purgeAfterBanInBackground } from '../../core/ban-purge.js';
 import { themeColor } from '../../core/guild-theme.js';
 import { logInfraction, sendModerationDm, protectedRoleFor } from '../../core/moderation-manager.js';
 import { whyCannot, whyFailed } from '../../core/manual-action.js';
@@ -142,7 +143,8 @@ export async function handleWordFilterModal(interaction) {
             await logInfraction(interaction, user, 'Kick', reason);
         } else {
             await tell(user, guild, 'ban', { ...dm, permanent: true });
-            await guild.members.ban(id.userId, { reason: audit, deleteMessageSeconds: 3600 });
+            await guild.members.ban(id.userId, { reason: audit, deleteMessageSeconds: BAN_DELETE_SECONDS });
+            purgeAfterBanInBackground(guild, id.userId);   // H-879: the rest of the last 14 days
             await logInfraction(interaction, user, 'Ban', reason);
         }
     } catch (err) {

@@ -86,11 +86,12 @@ const FN_DEPLOYMENT = '62a9473a2dca46b29ccf17577fcf42d7';
 const SPRITE_MODULE = '9cdd0076-97b9-428c-913a-acb19654245e';   // Fortnite Infinite S1 — 10 NEW families (ACTIVE 2026-12-08)
 // Unvaulted Garden overlay. WHICH Garden families are currently unvaulted is an
 // Epic rotation NOT derivable from the backend (ownership persists across seasons),
-// so it is a hand-curated allow-list — refresh at each rotation (next wave reportedly
-// Air/Seven/Aura/ZeroPoint ~Dec 12). Only these families merge from 70329e8f.
+// so it is a hand-curated allow-list — refresh at each rotation. The 2026-12-12
+// wave (Air/Seven/Aura/ZeroPoint) is confirmed live in-game (owner, 2026-12-17).
+// Only these families merge from 70329e8f.
 const UNVAULTED_MODULE = '70329e8f-f377-4a73-90cf-76b7ace87a07';
 const UNVAULTED_VERSION = 17;
-const UNVAULTED_FAMILIES = new Set(['water', 'ghostsprite', 'peelysprite']);
+const UNVAULTED_FAMILIES = new Set(['water', 'ghostsprite', 'peelysprite', 'airsprite', 'sevensprite', 'driftersprite', 'zeropointsprite']);
 export const OVERRIDE_MODULE = '828c9446-3eb8-497e-a282-d95b92243c14'; // S4 Override (LEGACY as of 2026-12-08 re-cutover; snapshot in override_json)
 export const TREASURE_MODULE = '05b7e211-c684-4622-a9e2-10e6ede94d60'; // CH7 Treasure Hunters (legacy, treasure_json)
 export const GARDEN_MODULE = '70329e8f-f377-4a73-90cf-76b7ace87a07'; // CH7S3 Garden (== UNVAULTED_MODULE; partially re-activated 2026-12-08)
@@ -808,6 +809,28 @@ export const FAMILY_LABEL = {
   // Unvaulted Garden family re-enabled in the Infinite rotation (module 70329e8f).
   // (water -> 'Water', ghostsprite -> 'Ghost' already mapped above.)
   peelysprite: 'Peely',     // Peeky Peely — pings nearby rare-sprite holders
+  // Ch8S1 Winterfest wave (2026-12-17). In-game collection-book names, read from
+  // the game by the owner; Epic's pak DisplayNames are codename-echoes so these
+  // are authoritative (also in LABEL_LOCKED below). cheer->Chiri is by elimination.
+  habanero: 'Pepp',         // collection #080 (habanero = pepper)
+  cheer: 'Chiri',           // collection #081
+  snowman: 'Snowbud',       // collection #082 (snow)
+  glitchsprite: 'Glitch',   // collection #083 (shown as "Infinite Glitch" at the Infinite tier)
+};
+
+// In-game collection-book family numbers (the "#" in the collection UI). NOT in
+// Epic's backend feed — catalog/magpie/athena carry no index — so this is read
+// from the in-game book by hand (owner, 2026-12-17) and appended per new family.
+// Inferred (unconfirmed): infinity(Fin)=79 — #079 is the one number gap; Fin
+// is the single obtainable family the owner did not list, so it maps there by
+// elimination, NOT ownership. cheer(Chiri)=81 is also by elimination. Fix a line
+// if the in-game book disagrees.
+export const FAMILY_NUMBER = {
+  water: 1, ghostsprite: 5, zeropointsprite: 11, driftersprite: 14,
+  airsprite: 17, sevensprite: 18, peelysprite: 24,
+  nox: 70, bookwyrm: 71, triage: 72, motorhead: 73, burdee: 74, knight: 75,
+  forageable: 76, commando: 77, assassin: 78, infinity: 79,
+  habanero: 80, cheer: 81, snowman: 82, glitchsprite: 83,
 };
 // Tier order matters: it drives the column order in the sprite grid.
 // Basic/Gold/Gummy/Galaxy are the four the game has actually shipped so far.
@@ -1449,11 +1472,12 @@ export function buildModel(catalog, invJson, athena, opts = {}) {
       // families FAMILY_LABEL is authoritative, so a 44.00 pak-scan upload can
       // never override the correct in-game names (Fixem/Specks/Dirk/Maddival/…).
       // See reference_fortnite_sprite_ch7s4_infinite.
-      const LABEL_LOCKED = new Set(['nox', 'bookwyrm', 'triage', 'motorhead', 'knight', 'burdee', 'commando', 'assassin', 'forageable', 'infinity']);
+      const LABEL_LOCKED = new Set(['nox', 'bookwyrm', 'triage', 'motorhead', 'knight', 'burdee', 'commando', 'assassin', 'forageable', 'infinity', 'snowman', 'cheer', 'habanero', 'glitchsprite']);
       const resolved = (LABEL_LOCKED.has(familyToken) && FAMILY_LABEL[familyToken])
         ? FAMILY_LABEL[familyToken]
         : (cleanPakName || FAMILY_LABEL[familyToken]);
       const g = { familyToken, label: resolved || PENDING_FAMILY_LABEL, variants: {} };
+      if (FAMILY_NUMBER[familyToken] != null) g.number = FAMILY_NUMBER[familyToken];
       if (!resolved) g.labelPending = true;
       families.set(familyToken, g);
     }

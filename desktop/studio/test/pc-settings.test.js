@@ -192,7 +192,7 @@ test('one bad part refuses the whole patch', () => {
 
 test('"What can I say": every action once, grouped by area, said after the lead word, with its plain label', () => {
     const groups = pcHelpGroups('computer');
-    assert.deepEqual(groups.map((g) => g.title), ['Apps', 'Windows', 'Sound', 'Media', 'Files and folders', 'Other']);
+    assert.deepEqual(groups.map((g) => g.title), ['Apps', 'Windows', 'Sound', 'Media', 'Files and folders', 'Browser', 'Other']);
     const items = groups.flatMap((g) => g.items);
     assert.equal(items.length, COMMANDS.actions.length);
     for (const a of COMMANDS.actions) {
@@ -203,7 +203,14 @@ test('"What can I say": every action once, grouped by area, said after the lead 
     assert.ok(groups[1].items.some((x) => x.say === 'computer, minimise Chrome'));
     assert.ok(groups[2].items.some((x) => x.say === 'computer, mute my mic'), 'the microphone is under Sound');
     assert.ok(groups[4].items.some((x) => x.say === 'computer, open my Downloads folder'));
-    assert.ok(groups[5].items.some((x) => x.say === 'computer, what can I say'));
+    assert.ok(groups[6].items.some((x) => x.say === 'computer, what can I say'));
+    const browser = ['web.go', 'web.goOn', 'web.search', 'web.wrong', 'tab.new', 'tab.close', 'tab.reopen', 'tab.refresh', 'tab.next',
+        'tab.previous', 'web.back', 'web.forward'];
+    assert.deepEqual(groups[5].items.map((x) => x.label).sort(), browser.map((id) => PC_LABELS[id]).sort(), 'the Browser group lists all 12');
+    assert.ok(groups[5].items.some((x) => x.say === 'computer, go to YouTube'));
+    // final fix 22: "wrong site" closes whatever tab is in front; the Browser group says so, and how to undo it
+    assert.equal(groups[5].note, '"Wrong site" closes the tab in front, then searches for what you said; "reopen the tab" brings the tab back.');
+    assert.ok(groups.every((g, i) => i === 5 || g.note === undefined), 'only the Browser group has a note');
     assert.equal(pcHelpGroups('  Jarvis ')[0].items[0].say, 'Jarvis, open Discord');
     assert.equal(pcHelpGroups('')[0].items[0].say, 'computer, open Discord', 'no lead word set: the default');
     assert.equal(pcHelpGroups(null)[0].items[0].say, 'computer, open Discord');
@@ -245,4 +252,51 @@ test('F3: open files with takes only desktop programs (openWithIds); a Store app
     assert.deepEqual(ok(cleanPcPatch({ openWith: ['a-notepad', 'a-discord'] }, { ...c, current: { openWith: ['a-notepad'] } })), { openWith: ['a-notepad', 'a-discord'] });
     // without openWithIds every scanned app counts, as before
     assert.deepEqual(ok(cleanPcPatch({ openWith: ['a-discord'] }, ctx())), { openWith: ['a-discord'] });
+});
+
+// ── voice browser (Task 5): site nicknames, browser, web settings ──
+test('sites: a nickname stores the url as nicknameUrl gives it', () => {
+    const v = ok(cleanPcPatch({ sites: [{ name: ' kumabot ', url: 'orsokuma.com' }, { name: 'plain', url: 'http://example.org/a' }] }, ctx()));
+    assert.deepEqual(v.sites, [{ name: 'kumabot', url: 'https://orsokuma.com' }, { name: 'plain', url: 'http://example.org/a' }]);
+    assert.deepEqual(ok(cleanPcPatch({ sites: [] }, ctx())), { sites: [] });
+});
+
+test('sites: a bad url refuses the patch and names the nickname', () => {
+    for (const url of ['javascript:alert(1)', 'http://127.0.0.1/x', '192.168.1.5', 'https://' + 'a'.repeat(300) + '.com', '', 5, null]) {
+        bad(cleanPcPatch({ sites: [{ name: 'kumabot', url }] }, ctx()), /kumabot/);
+    }
+});
+
+test('sites: names need a letter or digit, no two alike, at most 40 characters, at most 50 entries, a list of objects', () => {
+    bad(cleanPcPatch({ sites: [{ name: '!!!', url: 'a.com' }] }, ctx()), /letters A to Z or digits/);
+    bad(cleanPcPatch({ sites: [{ name: '', url: 'a.com' }] }, ctx()));
+    bad(cleanPcPatch({ sites: [{ name: 'Kuma Bot', url: 'a.com' }, { name: 'kuma-bot', url: 'b.com' }] }, ctx()), /already used/);
+    bad(cleanPcPatch({ sites: [{ name: 'x'.repeat(MAX_NAME + 1), url: 'a.com' }] }, ctx()));
+    bad(cleanPcPatch({ sites: Array.from({ length: MAX_LIST + 1 }, (_, i) => ({ name: `s${i}`, url: 'a.com' })) }, ctx()), /At most/);
+    ok(cleanPcPatch({ sites: Array.from({ length: MAX_LIST }, (_, i) => ({ name: `s${i}`, url: 'a.com' })) }, ctx()));
+    bad(cleanPcPatch({ sites: 'a.com' }, ctx()));
+    bad(cleanPcPatch({ sites: ['a.com'] }, ctx()));
+});
+
+test('sites: a site nickname may share a name with an app nickname', () => {
+    const v = ok(cleanPcPatch({ nicknames: [{ name: 'chat', app: 'a-discord' }], sites: [{ name: 'chat', url: 'a.com' }] }, ctx()));
+    assert.equal(v.nicknames.length, 1);
+    assert.equal(v.sites.length, 1);
+});
+
+test('browser: only one found on this PC, or the one already saved', () => {
+    assert.deepEqual(ok(cleanPcPatch({ browser: 'edge' }, ctx({ browsers: ['edge', 'firefox'] }))), { browser: 'edge' });
+    bad(cleanPcPatch({ browser: 'opera' }, ctx({ browsers: ['edge', 'firefox'] })), /browser/i);
+    bad(cleanPcPatch({ browser: 'edge' }, ctx()), /browser/i);
+    bad(cleanPcPatch({ browser: 5 }, ctx({ browsers: ['edge'] })));
+    assert.deepEqual(ok(cleanPcPatch({ browser: 'brave' }, ctx({ browsers: [], current: { browser: 'brave' } }))), { browser: 'brave' });
+});
+
+test('webGuessAi / webFirstResult are booleans only; webAiModel is a short model name', () => {
+    assert.deepEqual(ok(cleanPcPatch({ webGuessAi: false, webFirstResult: false }, ctx())), { webGuessAi: false, webFirstResult: false });
+    bad(cleanPcPatch({ webGuessAi: 'yes' }, ctx()));
+    bad(cleanPcPatch({ webFirstResult: 1 }, ctx()));
+    assert.deepEqual(ok(cleanPcPatch({ webAiModel: 'hf.co/org/m-1:q4_K_M' }, ctx())), { webAiModel: 'hf.co/org/m-1:q4_K_M' });
+    for (const m of ['', 'has space', 'a'.repeat(101), 5, 'semi;colon']) bad(cleanPcPatch({ webAiModel: m }, ctx()));
+    ok(cleanPcPatch({ webAiModel: 'a'.repeat(100) }, ctx()));
 });

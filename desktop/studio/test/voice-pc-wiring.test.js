@@ -48,7 +48,7 @@ function appFns(...names) {
 
 test('settings: PC control is off by default, lead word "computer", no folders, nicknames or approved programs', () => {
     const { DEFAULTS } = require('../src/main/config');
-    assert.deepEqual(DEFAULTS.voice.pc, { enabled: false, leadWord: 'computer', folders: [], nicknames: [], openWith: [], whileLive: false });
+    assert.deepEqual(DEFAULTS.voice.pc, { enabled: false, leadWord: 'computer', folders: [], nicknames: [], openWith: [], whileLive: false, sites: [], browser: 'firefox', webGuessAi: true, webAiModel: 'qwen2.5:7b', webFirstResult: true });
 });
 
 test('main.js: only the Whisper engine gets PC control', () => {
@@ -69,6 +69,11 @@ test('main.js: only the Whisper engine gets PC control', () => {
     const pr = callText(main, 'createPcRun');
     assert.match(pr, /getOpenWith: \(\) => config\.get\(\)\.voice\.pc\?\.openWith \|\| \[\]/, 'files open only in programs the streamer approved');
     assert.match(pr, /onHelp: /);
+    // voice browser (Task 6): the resolver and the browser, and the live rule
+    assert.match(pr, /\bweb: webParts\.web\b/);
+    assert.match(pr, /\bbrowser: webParts\.browser\b/);
+    assert.match(pr, /isLiveLocked: \(\) => isLive\(\) && config\.get\(\)\.voice\.pc\?\.whileLive === true/, 'live with PC control kept on: only nicknames and known sites');
+    assert.match(pr, /launch: appLaunch\.launch/);
     const pl = callText(main, 'createPcLists');
     assert.match(pl, /readShortcut: \(p\) => shell\.readShortcutLink\(p\)/);
     assert.match(pl, /getSettings: \(\) => config\.get\(\)\.voice/);
@@ -315,6 +320,30 @@ test('Voice tab: outcome labels for private and PC lines, and "Last heard" never
     const view = main.slice(main.indexOf('function voiceView'), main.indexOf('function voiceView') + 2000);
     assert.match(view, /pcLabels: PC_LABELS/);
     assert.match(read('src', 'main', 'voice-whisper.js'), /lastHeard = \{[^}]*action: entry\.action \?\? null/);
+});
+
+test('final fix 5 + 19: a browser line in the Voice tab log shows the address opened and its step, a refusal its own words', () => {
+    const js = read('src', 'renderer', 'app.js').replace(/\r\n/g, '\n');
+    const ot = js.slice(js.indexOf('const OUTCOME_TEXT'), js.indexOf('};', js.indexOf('const OUTCOME_TEXT')) + 2);
+    const S = { voice: { pcLabels: require('../src/main/pc-labels').PC_LABELS } };
+    // eslint-disable-next-line no-new-func
+    const outcomeText = new Function('S', `${ot}
+        const isPc = (o) => typeof o === 'string' && o.startsWith('pc-');
+        const secs = (ms) => String(ms);
+        ${appFns('pcLabelText', 'webStepText', 'outcomeText')}
+        return outcomeText;`)(S);
+    assert.equal(outcomeText({ outcome: 'pc-done', action: 'web.go', result: 'ok', step: 3, url: 'https://certifriedmultitool.com' }),
+        'PC command: done (go to a website, opened https://certifriedmultitool.com, step 3: its .com exists)');
+    assert.equal(outcomeText({ outcome: 'pc-done', action: 'web.search', result: 'ok', step: 6, url: 'https://www.google.com/search?q=bread' }),
+        'PC command: done (search Google, opened https://www.google.com/search?q=bread, step 6: a Google search)');
+    assert.equal(outcomeText({ outcome: 'pc-refused', action: 'web.go', result: 'not_allowed', error: 'Only your nicknames and known sites open while live' }),
+        'PC command: refused (go to a website, Only your nicknames and known sites open while live)', 'the words, not "not allowed"');
+    assert.equal(outcomeText({ outcome: 'pc-refused', action: 'tab.close', result: 'refused', error: 'Let go of the keys and try again' }),
+        'PC command: refused (close a tab, Let go of the keys and try again)');
+    assert.equal(outcomeText({ outcome: 'pc-refused', action: 'tab.close', result: 'refused' }), 'PC command: refused (close a tab, refused)', 'no text: the code');
+    // other PC lines are as before: the code, never the error text (it may hold a file name) and no address
+    assert.equal(outcomeText({ outcome: 'pc-refused', action: 'file.move', result: 'busy', error: 'C:\\x\\clip.mp4 is in use' }), 'PC command: refused (move files, busy)');
+    assert.equal(outcomeText({ outcome: 'pc-done', action: 'window.minimise', result: 'ok', url: 'https://x.com' }), 'PC command: done (minimise a window)');
 });
 
 // ── Task 12 fix round 1 ──
@@ -719,13 +748,16 @@ test('H10: voice:pc-help answers at once with what is known, starts the first sc
 test('H3: a PC helper that fails to start leaves PC control out and never stops stream voice commands', async () => {
     const main = read('src', 'main', 'main.js');
     const src = topFn(main, 'createPcHelpers');
-    const run = (breakAt) => {
+    const run = (breakAt, webBreak = false) => {
         const made = [];
         const errors = [];
         const mk = (name, value) => () => { made.push(name); if (name === breakAt) throw new Error(`${name} failed`); return value; };
         const stopped = [];
         const runArgs = [];
         const vmArgs = [];
+        const webArgs = [];
+        const state = { live: false, whileLive: false };
+        const webParts = { web: { resolve: () => null }, browser: { open: () => null } };
         const deps = {
             createWin32: mk('win32', { foreground: () => null }),
             createPcAudio: mk('audio', { stop: () => stopped.push('audio'), app: async (...a) => ['app', ...a], mic: async (...a) => ['mic', ...a] }),
@@ -734,21 +766,23 @@ test('H3: a PC helper that fails to start leaves PC control out and never stops 
             voicemeeter: { session: async () => null },
             createPcLists: mk('lists', { lists: () => ({}), folders: () => [] }),
             createPcFiles: mk('files', {}),
+            createWebHelpers: (o) => { webArgs.push(o); if (webBreak) throw new Error('web failed'); return webParts; },
             createPcRun: (o) => { runArgs.push(o); return mk('run', { run: async () => ({ ok: true }) })(); },
             createPcVoice: mk('voice', { consider: async () => null }),
             app: { getPath: () => 'C:\\x' }, shell: {}, appLaunch: {}, path: require('node:path'), process: { env: {} },
-            config: { get: () => ({ voice: {} }) }, log: { error: (m, meta) => errors.push([m, meta]) },
-            send() {}, parsePcCommand() {}, isStreamWhole() {}, whisperVoice: null, pcFeedback() {}, isLive: () => false, pcAppsWait: async () => {},
+            config: { get: () => ({ voice: { pc: { whileLive: state.whileLive } } }) }, log: { error: (m, meta) => errors.push([m, meta]) },
+            send() {}, parsePcCommand() {}, isStreamWhole() {}, whisperVoice: null, pcFeedback() {}, isLive: () => state.live, pcAppsWait: async () => {},
         };
         // eslint-disable-next-line no-new-func
-        const f = new Function(...Object.keys(deps), `let pcAudio = null, pcLists = null, pcFiles = null, pcVoice = null;
+        const f = new Function(...Object.keys(deps), `let pcAudio = null, pcLists = null, pcFiles = null, pcVoice = null, webHelpers = null, webRegistry = 'made by createWebHelpers';
             ${src}
             const ok = createPcHelpers({ automationOn: () => true });
-            return { ok, pcAudio, pcLists, pcFiles, pcVoice };`);
-        return { ...f(...Object.values(deps)), errors, stopped, made, runArgs, vmArgs, deps };
+            return { ok, pcAudio, pcLists, pcFiles, pcVoice, webHelpers, webRegistry };`);
+        return { ...f(...Object.values(deps)), errors, stopped, made, runArgs, vmArgs, deps, webArgs, webParts, state };
     };
     const good = run(null);
     assert.equal(good.ok, true);
+    assert.equal(good.webHelpers, good.webParts, 'the browser parts are kept for the Voice tab');
     assert.ok(good.pcVoice && good.pcLists && good.pcAudio && good.pcFiles);
     // L1 (R49): pc-vm-master gets the same pc-audio and reads voicemeeter when a command runs (it is made later at startup)
     assert.equal(good.vmArgs[0].audio, good.pcAudio);
@@ -758,10 +792,30 @@ test('H3: a PC helper that fails to start leaves PC control out and never stops 
     assert.deepEqual(await audio.master('up'), ['vm', 'up', undefined]);
     assert.deepEqual(await audio.app('spotify.exe', 'mute'), ['app', 'spotify.exe', 'mute']);
     assert.deepEqual(await audio.mic('mute'), ['mic', 'mute']);
+    // voice browser: the runner gets the resolver and the browser; the live rule is isLive() with whileLive on
+    assert.equal(good.runArgs[0].web, good.webParts.web);
+    assert.equal(good.runArgs[0].browser, good.webParts.browser);
+    assert.equal(good.webArgs[0].win32, good.runArgs[0].win32);
+    const locked = good.runArgs[0].isLiveLocked;
+    assert.equal(locked(), false, 'not live');
+    good.state.live = true;
+    assert.equal(locked(), false, 'live, whileLive off: pc-voice pauses every command before a run, so this rule does not lock');
+    good.state.whileLive = true;
+    assert.equal(locked(), true, 'live with PC control kept on: locked');
+    good.state.live = false;
+    assert.equal(locked(), false);
+    // a failure in the browser parts leaves only the browser commands out, never the rest of PC control
+    const noWeb = run(null, true);
+    assert.equal(noWeb.ok, true);
+    assert.ok(noWeb.pcVoice);
+    assert.equal(noWeb.runArgs[0].web, null);
+    assert.equal(noWeb.runArgs[0].browser, null);
     for (const at of ['win32', 'audio', 'vmMaster', 'lists', 'files', 'run', 'voice']) {
         const r = run(at);
         assert.equal(r.ok, false, at);
         assert.deepEqual([r.pcAudio, r.pcLists, r.pcFiles, r.pcVoice], [null, null, null, null], `${at}: nothing half-made is kept`);
+        // final fix 21: the browser parts made before the failure are not kept either
+        assert.deepEqual([r.webHelpers, r.webRegistry], [null, null], `${at}: no browser parts kept`);
         assert.equal(r.errors.length, 1, `${at}: logged`);
         assert.match(r.errors[0][0], /stream voice commands carry on/);
         if (r.made.includes('audio') && at !== 'audio') assert.deepEqual(r.stopped, ['audio'], `${at}: the volume helper made before it is stopped`);
@@ -769,6 +823,63 @@ test('H3: a PC helper that fails to start leaves PC control out and never stops 
     // startup: the helpers are made before Whisper, which gets pc: pcVoice (null after a failure) and no PC words then
     const start = main.indexOf('createPcHelpers({ automationOn });');
     assert.ok(start > 0 && start < main.indexOf('whisperVoice = createWhisperVoice('), 'made before the Whisper voice');
+});
+
+test('Review Focus 5: createWebHelpers gives the resolver a live lock that fails closed, a DNS lookup that maps to true/false, and the right browser choice', async () => {
+    const main = read('src', 'main', 'main.js');
+    const src = topFn(main, 'createWebHelpers');
+    const build = (cfg) => {
+        const cap = {};
+        const state = { live: false, cfg };
+        const deps = {
+            webRegistry: null,
+            createRegistryReader: (o) => { cap.reg = o; return { refresh: async () => {}, read: (e) => `read:${e}` }; },
+            createWebResolver: (o) => { cap.resolver = o; return { resolve() {} }; },
+            createWebBrowser: (o) => { cap.browser = o; return { found() {} }; },
+            execFile: () => {},
+            // final fix 18: a Resolver (c-ares, no libuv thread) with a short timeout; A then AAAA
+            dns: { promises: { Resolver: class {
+                constructor(o) { cap.dnsOptions = o; cap.resolvers = (cap.resolvers || 0) + 1; }
+                async resolve4(h) { (cap.asked ||= []).push(['A', h]); if (h === 'example.com') return ['1.2.3.4']; if (h === 'empty.example') return []; throw new Error('ENOTFOUND'); }
+                async resolve6(h) { (cap.asked ||= []).push(['AAAA', h]); if (h === 'v6only.example') return ['::1']; throw new Error('ENODATA'); }
+            }, lookup: async () => { throw new Error('dns.promises.lookup must not be used'); } } },
+            config: { get: () => { if (state.cfg === 'throw') throw new Error('config'); return { voice: { pc: state.cfg } }; } },
+            isLive: () => state.live, log: {}, process: { env: {} }, appLaunch: { launch: () => 'launched' },
+        };
+        // eslint-disable-next-line no-new-func
+        const f = new Function(...Object.keys(deps), `${src}\nreturn createWebHelpers({ win32: 'W' });`);
+        f(...Object.values(deps));
+        return { cap, state, deps };
+    };
+    const { cap, state } = build({ whileLive: false });
+    for (const [live, whileLive, want] of [[false, false, false], [false, true, false], [true, false, false], [true, true, true]]) {
+        state.live = live; state.cfg = { whileLive };
+        assert.equal(cap.resolver.isLiveLocked(), want, `live ${live}, whileLive ${whileLive}`);
+    }
+    state.live = true; state.cfg = { whileLive: 'true' };
+    assert.equal(cap.resolver.isLiveLocked(), false, 'only exactly true keeps PC control on while live');
+    state.cfg = 'throw';
+    assert.equal(cap.resolver.isLiveLocked(), true, 'config unreadable: locked');
+    assert.equal(await cap.resolver.lookup('example.com'), true);
+    assert.equal(await cap.resolver.lookup('nope.invalid'), false);
+    assert.equal(await cap.resolver.lookup('v6only.example'), true, 'AAAA alone is enough');
+    assert.equal(await cap.resolver.lookup('empty.example'), false, 'no address at all is a miss');
+    assert.deepEqual(cap.dnsOptions, { timeout: 1500, tries: 1 });
+    // residual (a): a Resolver per lookup, so DNS servers changed since startup (VPN, WAN failover) are used
+    const before = cap.resolvers;
+    await cap.resolver.lookup('example.com');
+    await cap.resolver.lookup('example.com');
+    assert.equal(cap.resolvers - before, 2, 'two lookups, two Resolvers');
+    assert.deepEqual(cap.asked.slice(0, 1), [['A', 'example.com']], 'A first; AAAA only when A has nothing');
+    assert.ok(!cap.asked.some(([t, h]) => t === 'AAAA' && h === 'example.com'));
+    state.live = false;
+    for (const [pick, want] of [['firefox', 'firefox'], ['chrome', 'chrome'], ['edge', 'edge'], ['brave', 'brave'], ['opera', 'firefox'], [undefined, 'firefox'], ['__proto__', 'firefox']]) {
+        state.cfg = { browser: pick };
+        assert.equal(cap.browser.getChoice(), want, String(pick));
+    }
+    assert.equal(cap.browser.launch(), 'launched', 'the Studio App starts the browser');
+    assert.equal(cap.browser.win32, 'W');
+    assert.equal(cap.browser.readRegistry('firefox.exe'), 'read:firefox.exe');
 });
 
 test('H15: PC commands read the lists after the first scan (getLists waits, bounded)', () => {
@@ -1062,4 +1173,166 @@ test('H fix round 2: docks:add when Studio cannot tell whether OBS runs: refused
     assert.equal(fs.readFileSync(path.join(dir, 'user.ini'), 'utf8'), ini);
     assert.deepEqual(activity, []);
     fs.rmSync(dir, { recursive: true, force: true });
+});
+
+// ── Task 7 (voice browser): website nicknames, browser, AI guess and first-result settings ──
+test('Voice tab: website nicknames, browser, AI guess and first-result controls exist', () => {
+    const html = read('src', 'renderer', 'index.html');
+    const tab = html.slice(html.indexOf('id="tab-voice"'), html.indexOf('<!-- OBS setup -->'));
+    assert.match(tab, /<table class="table" id="pc-sites">/);
+    for (const id of ['pc-sites-empty', 'pc-site-fold', 'pc-sites-msg', 'pc-site-form', 'pc-site-name', 'pc-site-url', 'pc-browser', 'pc-web-ai', 'pc-web-ai-model', 'pc-web-first', 'pc-web-msg']) {
+        assert.match(tab, new RegExp(`id="${id}"`), id);
+    }
+    assert.match(tab, /<select id="pc-browser">/);
+    assert.match(tab, /<input type="checkbox" id="pc-web-ai"> Let the local AI guess website addresses/);
+    assert.match(tab, /<input type="checkbox" id="pc-web-first"> Jump to the first search result when nothing else matches/);
+    assert.ok(tab.indexOf('id="pc-open-fold"') < tab.indexOf('id="pc-site-fold"'), 'after "Open files with"');
+    assert.doesNotMatch(tab, /\bnew Studio\b|\bold (Studio|App)\b/i);
+});
+
+test('Voice tab: app.js saves sites like nicknames, and the browser, AI and first-result settings through pcSet', () => {
+    const js = read('src', 'renderer', 'app.js');
+    assert.match(js, /pcSet\(\(\) => \(\{ sites: \[\.\.\.pcList\('sites'\), \{ name, url \}\] \}\), 'pc-sites-msg'/, 'add');
+    assert.match(js, /pcSet\(\(\) => \(\{ sites: pcList\('sites'\)\.filter\(/, 'remove');
+    assert.match(js, /\$\('pc-sites'\)\.tBodies\[0\]\.replaceChildren\(/);
+    assert.match(js, /\$\('pc-sites-empty'\)\.hidden/);
+    assert.match(js, /\$\('pc-site-fold'\)\.querySelector\('summary'\)\.textContent = `Website nicknames \(\$\{sites\.length\}\)`/);
+    assert.match(js, /pcSet\(\{ browser: /);
+    assert.match(js, /pcSet\(\{ webGuessAi: /);
+    assert.match(js, /pcSet\(\{ webAiModel: /);
+    assert.match(js, /pcSet\(\{ webFirstResult: /);
+    for (const c of ['voice:pc-browsers', 'voice:pc-ai-models']) assert.match(js, new RegExp(`call\\('${c}'`), c);
+    assert.match(js, /\(not found\)/);
+    assert.match(js, /\$\('pc-browser-none'\)\.hidden = /);
+    assert.match(js, /\$\('pc-web-ai-note'\)\.hidden = /);
+    const tab = read('src', 'renderer', 'index.html');
+    assert.match(tab, /id="pc-browser-none"[^>]*>No supported browser found</);
+    assert.match(tab, /id="pc-web-ai-note"[^>]*>Ollama is not running</);
+    const pre = read('src', 'preload', 'preload.js');
+    for (const c of ['voice:pc-browsers', 'voice:pc-ai-models']) assert.ok(pre.includes(`'${c}'`), c);
+    const main = read('src', 'main', 'main.js');
+    for (const c of ['voice:pc-browsers', 'voice:pc-ai-models']) assert.match(main, new RegExp(`handle\\('${c}', `), c);
+});
+
+// ── final fix wave: the Voice tab's browser and model pickers ──
+/** loadPcWeb + renderPcWeb from app.js with a fake page; call(channel) answers through main(channel). */
+function pcWebTab({ main, pc = { browser: 'firefox', webGuessAi: true, webAiModel: 'qwen2.5:14b' } } = {}) {
+    const els = new Map();
+    const $ = (id) => {
+        if (!els.has(id)) els.set(id, { id, value: '', hidden: false, disabled: false, checked: false, options: [], replaceChildren(...k) { this.options = k; } });
+        return els.get(id);
+    };
+    const S = { voice: { settings: { pc } } };
+    let renders = 0;
+    const deps = {
+        $, S, document: { activeElement: null },
+        el: (tag, a) => ({ tag, ...a }),
+        call: (ch) => main(ch),
+        renderPc: () => { renders += 1; api.renderPcWeb(S.voice.settings.pc); },
+        BROWSER_NAMES: { firefox: 'Firefox', chrome: 'Chrome', edge: 'Edge', brave: 'Brave' },
+    };
+    // eslint-disable-next-line no-new-func
+    const api = new Function(...Object.keys(deps), `
+        let pcBrowsers = null, pcModels = null, pcWebAt = 0, pcWebLoading = null;
+        ${appFns('loadPcWeb', 'renderPcWeb')}
+        return { loadPcWeb, renderPcWeb, state: () => ({ pcBrowsers, pcModels }) };`)(...Object.values(deps));
+    const texts = (id) => $(id).options.map((o) => o.text);
+    return { ...api, $, texts, renders: () => renders };
+}
+
+test('final fix 12: a failed browser or model call is "not known yet", never "none found"', async () => {
+    const x = pcWebTab({ main: async () => { throw new Error('ipc'); } });
+    x.renderPcWeb({ browser: 'firefox', webAiModel: 'qwen2.5:14b' });
+    assert.deepEqual(x.texts('pc-browser'), ['Firefox'], 'before any answer: the saved browser, no "(not found)"');
+    assert.deepEqual(x.texts('pc-web-ai-model'), ['qwen2.5:14b']);
+    await x.loadPcWeb();
+    assert.deepEqual(x.state(), { pcBrowsers: null, pcModels: null });
+    assert.deepEqual(x.texts('pc-browser'), ['Firefox']);
+    assert.equal(x.$('pc-browser-none').hidden, true, 'no "No supported browser found"');
+    assert.equal(x.$('pc-web-ai-note').hidden, true, 'no "Ollama is not running"');
+    assert.deepEqual(x.texts('pc-web-ai-model'), ['qwen2.5:14b']);
+});
+
+test('final fix 12: browsers are shown without waiting for the models (two calls, not one Promise.all)', async () => {
+    let releaseModels;
+    const x = pcWebTab({ main: (ch) => (ch === 'voice:pc-browsers'
+        ? Promise.resolve({ browsers: [{ id: 'chrome', name: 'Chrome' }] })
+        : new Promise((res) => { releaseModels = () => res({ models: [] }); })) });
+    const done = x.loadPcWeb();
+    await new Promise((r) => setImmediate(r));
+    assert.deepEqual(x.texts('pc-browser'), ['Chrome', 'Firefox (not found)'], 'the answer counts: the saved one is not found');
+    assert.equal(x.$('pc-browser-none').hidden, true);
+    assert.equal(x.$('pc-web-ai-note').hidden, true, 'models still unknown');
+    releaseModels();
+    await done;
+    assert.equal(x.$('pc-web-ai-note').hidden, false, 'an answer of no models: Ollama is not running');
+    const none = pcWebTab({ main: async (ch) => (ch === 'voice:pc-browsers' ? { browsers: [] } : { models: ['qwen2.5:7b'] }) });
+    await none.loadPcWeb();
+    assert.equal(none.$('pc-browser-none').hidden, false, 'an answer of no browsers: say so');
+    assert.deepEqual(none.texts('pc-web-ai-model'), ['qwen2.5:14b', 'qwen2.5:7b']);
+});
+
+test('final fix 23: "now opens" names the address as saved, not as typed', () => {
+    // eslint-disable-next-line no-new-func
+    const siteSavedText = new Function(`${appFns('siteSavedText')}\nreturn siteSavedText;`)();
+    assert.equal(siteSavedText({ pc: { sites: [{ name: 'other', url: 'https://x.com' }, { name: 'kumabot', url: 'https://orsokuma.com' }] } }, 'kumabot', 'orsokuma.com'),
+        '"kumabot" now opens https://orsokuma.com.');
+    assert.equal(siteSavedText({ pc: { sites: [{ name: 'Kuma Bot', url: 'https://orsokuma.com' }] } }, 'kuma  bot', 'orsokuma.com'),
+        '"Kuma Bot" now opens https://orsokuma.com.', 'found however the name was cleaned');
+    assert.equal(siteSavedText(null, 'kumabot', 'orsokuma.com'), '"kumabot" now opens orsokuma.com.', 'no reply: what was typed');
+    const js = read('src', 'renderer', 'app.js');
+    assert.match(js, /pcSet\(\(\) => \(\{ sites: \[\.\.\.pcList\('sites'\), \{ name, url \}\] \}\), 'pc-sites-msg', \(r\) => siteSavedText\(r, name, url\)\)/);
+    assert.match(appFns('pcSet'), /okText\(r\)/, 'pcSet hands the reply to a message function');
+});
+
+test('final fix 6, 15, 22: the Voice tab names orsokuma.com for kumabot, warns about big models, and explains "wrong site"', () => {
+    const html = read('src', 'renderer', 'index.html');
+    const fold = html.slice(html.indexOf('id="pc-site-fold"'), html.indexOf('id="pc-sites-msg"'));
+    assert.match(fold, /for example "kumabot" for orsokuma\.com/);
+    assert.doesNotMatch(fold, /kumabot\.com/, 'kumabot.com is someone else\'s site');
+    assert.match(fold, /id="pc-site-name"[^>]*placeholder="kumabot"/);
+    assert.match(fold, /id="pc-site-url"[^>]*placeholder="orsokuma\.com"/);
+    const web = html.slice(html.indexOf('id="pc-web"'), html.indexOf('id="pc-web-msg"'));
+    assert.match(web, /may not answer within 4 seconds/);
+    assert.doesNotMatch(html, /\bnew Studio\b|\bold(er)? (Studio|App)\b/i);
+    const js = read('src', 'renderer', 'app.js');
+    assert.match(js, /g\.note \? \[el\('tr', null, el\('td', \{ colspan: '2', class: 'quiet', text: g\.note \}\)\)\] : \[\]/, 'a group note is shown under it');
+});
+
+test('voice:pc-set passes the browsers found on this PC to cleanPcPatch', async () => {
+    const x = pcSetHandler({ enabled: true, browser: 'firefox' });
+    x.deps.webHelpers = { browser: { found: () => [{ id: 'firefox', name: 'Firefox' }, { id: 'chrome', name: 'Chrome' }] } };
+    const fnSrc = handlerSrc('voice:pc-set');
+    const names = Object.keys(x.deps);
+    // eslint-disable-next-line no-new-func
+    const fn = new Function(...names, `return (${fnSrc});`)(...names.map((n) => x.deps[n]));
+    const ok = await fn({ browser: 'chrome' });
+    assert.equal(ok.pc.browser, 'chrome');
+    await assert.rejects(() => fn({ browser: 'brave' }), /Pick one of the browsers Studio found/);
+    const sites = await fn({ sites: [{ name: 'kumabot', url: 'orsokuma.com' }] });
+    assert.deepEqual(sites.pc.sites, [{ name: 'kumabot', url: 'https://orsokuma.com' }]);
+});
+
+test('voice:pc-browsers refreshes the registry and lists id and name; voice:pc-ai-models lists the models', async () => {
+    const calls = [];
+    const make = (channel, deps) => {
+        const all = { log: { warn() {} }, ...deps };
+        const names = Object.keys(all);
+        // eslint-disable-next-line no-new-func
+        return new Function(...names, `return (${handlerSrc(channel)});`)(...names.map((n) => all[n]));
+    };
+    const browsers = make('voice:pc-browsers', {
+        webRegistry: { refresh: async () => { calls.push('refresh'); } },
+        webHelpers: { browser: { found: () => { calls.push('found'); return [{ id: 'firefox', name: 'Firefox', exe: 'C:\\x.exe' }, { id: 'edge', name: 'Edge', exe: 'C:\\y.exe' }]; } } },
+    });
+    assert.deepEqual(await browsers(), { browsers: [{ id: 'firefox', name: 'Firefox' }, { id: 'edge', name: 'Edge' }] });
+    assert.deepEqual(calls, ['refresh', 'found'], 'the registry is read again before found()');
+    const none = make('voice:pc-browsers', { webRegistry: null, webHelpers: null });
+    assert.deepEqual(await none(), { browsers: [] }, 'helpers failed to start: an empty list');
+    const failing = make('voice:pc-browsers', { webRegistry: { refresh: async () => { throw new Error('reg'); } }, webHelpers: { browser: { found: () => [{ id: 'chrome', name: 'Chrome' }] } } });
+    assert.deepEqual(await failing(), { browsers: [{ id: 'chrome', name: 'Chrome' }] });
+    const models = make('voice:pc-ai-models', { webHelpers: { web: { aiModels: async () => ['qwen2.5:7b', 'llama3'] } } });
+    assert.deepEqual(await models(), { models: ['qwen2.5:7b', 'llama3'] });
+    assert.deepEqual(await make('voice:pc-ai-models', { webHelpers: null })(), { models: [] });
+    assert.deepEqual(await make('voice:pc-ai-models', { webHelpers: { web: { aiModels: async () => { throw new Error('x'); } } } })(), { models: [] });
 });

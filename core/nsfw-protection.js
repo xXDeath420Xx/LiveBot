@@ -37,6 +37,7 @@
 import { EmbedBuilder, PermissionFlagsBits } from 'discord.js';
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
+import { BAN_DELETE_SECONDS, purgeAfterBanInBackground } from './ban-purge.js';
 import { logFeatureEvent, userLabel } from './feature-log.js';
 import { protectionHold, isExempt, isPaused } from './protection-exempt.js';
 import { isStaff } from './spammer-guard.js';
@@ -761,7 +762,8 @@ export async function decideReviews(guild, surface, userIds, decision, actorId) 
             const member = await guild.members.fetch(id).catch(() => null);
             if (!member) {
                 if (decision === 'ban') {
-                    await guild.members.ban(id, { reason: nsfwReason('review', `by ${actorId}`), deleteMessageSeconds: 3600 });
+                    await guild.members.ban(id, { reason: nsfwReason('review', `by ${actorId}`), deleteMessageSeconds: BAN_DELETE_SECONDS });
+                    purgeAfterBanInBackground(guild, id);   // H-879
                     await setStatus(guild.id, id, kind, 'banned', actorId, 'banned after leaving', 'ban');
                     out.done++;
                 } else {
@@ -783,6 +785,7 @@ export async function decideReviews(guild, surface, userIds, decision, actorId) 
             if (!actionable(member, decision)) { out.failed.push({ id, problem: 'Their highest role is above the bot' }); continue; }
             const r = await punishMember(member, decision, nsfwReason('review', `by ${actorId}`));
             if (!r.ok) { out.failed.push({ id, problem: r.problem }); continue; }
+            if (decision === 'ban') purgeAfterBanInBackground(guild, id, { nativeSeconds: 3600 });   // H-879: hour 1 to day 14
             await setStatus(guild.id, id, kind, decision === 'ban' ? 'banned' : 'kicked', actorId, undefined, decision);
             if (kind === REVIEW_KINDS.avatar) await recordEvent(guild.id, member.user, avatarEventAction(decision), 'NSFW review');
             out.done++;

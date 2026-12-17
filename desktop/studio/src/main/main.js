@@ -76,6 +76,12 @@ const { createPcAudio } = require('./pc-audio');
 const { createPcLists } = require('./pc-lists');
 const { createPcFiles } = require('./pc-files');
 const { createPcRun } = require('./pc-run');
+// voice browser: "go to YouTube", "google ...", tab commands (web-resolve: the site lookup chain; web-browser: the chosen browser)
+const dns = require('node:dns');
+const { execFile } = require('node:child_process');
+const { createWebResolver } = require('./web-resolve');
+const { createWebBrowser } = require('./web-browser');
+const { createRegistryReader } = require('./web-registry');
 const { HOST, isApp } = require('./host');
 const { fallbackMic, appDefaultMic } = require('./voice-input');
 const { claim, isHeld, ELECTRON_MUTEX, APP_MUTEX } = require('./exclusive');
@@ -721,6 +727,8 @@ let pcAudio = null;    // the volume helper (one PowerShell, started on first us
 let pcLists = null;    // apps, windows, folders, monitors
 let pcFiles = null;    // select / move / copy / undo of files in the folder list
 let pcVoice = null;
+let webHelpers = null;  // { web, browser } of the browser voice commands; null when they could not start
+let webRegistry = null; // App Paths of the four browsers, read at startup (refresh() again when the Voice tab asks)
 let pcAppsFailed = false;
 
 /** The short tone for a PC command (done, confirm, refused), played by the hidden audio window on the sound output device. */
@@ -854,9 +862,40 @@ async function pcAppList() {
 }
 
 /**
+ * The website resolver and the browser for the browser voice commands. The browser is started by the CertiFried Studio App's
+ * own process when Studio runs inside it (appLaunch.launch). voice.pc.browser: firefox | chrome | edge | brave; an unknown id
+ * (hand-edited settings) is Firefox. The App Paths registry is read once now into a cache (found() is synchronous).
+ * The ".com exists" check asks DNS directly (a Resolver: c-ares, so a slow DNS server holds no libuv thread), A then AAAA,
+ * 1.5 s and one try each: true when either answers with an address. A Resolver is made per lookup: one made at startup
+ * keeps the DNS servers it read then, so after a VPN or WAN failover change every check would time out.
+ */
+function createWebHelpers({ win32 }) {
+    const pcSettings = () => config.get().voice.pc || {};
+    webRegistry = createRegistryReader({ execFile, env: process.env, logger: log });
+    webRegistry.refresh().catch(() => {});
+    const answers = (p) => p.then((a) => Array.isArray(a) && a.length > 0, () => false);
+    const web = createWebResolver({
+        lookup: async (host) => {
+            const resolver = new dns.promises.Resolver({ timeout: 1500, tries: 1 });
+            return (await answers(resolver.resolve4(host))) || answers(resolver.resolve6(host));
+        },
+        getSettings: pcSettings,
+        isLiveLocked: () => { try { return isLive() && pcSettings().whileLive === true; } catch { return true; } },   // cannot tell: locked
+        logger: log,
+    });
+    const browser = createWebBrowser({
+        win32, launch: appLaunch.launch, env: process.env, logger: log,
+        readRegistry: (exe) => webRegistry.read(exe),
+        getChoice: () => (['firefox', 'chrome', 'edge', 'brave'].includes(pcSettings().browser) ? pcSettings().browser : 'firefox'),
+    });
+    return { web, browser };
+}
+
+/**
  * H3: PC voice commands' helpers, made at startup. Any failure leaves PC control out (logged) and never stops stream
  * voice commands: createWhisperVoice then gets pc: null. Nothing here touches the PC until a lead-word command is heard
  * with PC control on: user32 loads on the first window call, the volume helper starts on the first volume command.
+ * Nothing half-made is kept: a failure after the browser parts were made clears them too.
  */
 function createPcHelpers({ automationOn }) {
     try {
@@ -882,8 +921,15 @@ function createPcHelpers({ automationOn }) {
         // back), else the Windows volume as before. voicemeeter is made later at startup: read when a command runs.
         const pcMaster = createVmMaster({ audio: pcAudio, voicemeeter: () => voicemeeter, logger: log });
         const pcRunAudio = { master: (op, v) => pcMaster.master(op, v), app: (...a) => pcAudio.app(...a), mic: (op) => pcAudio.mic(op) };
+        // a failure here leaves only the browser commands out ("Browser commands are not available"), never the rest of PC control
+        let webParts = { web: null, browser: null };
+        try { webParts = createWebHelpers({ win32: pcWin32 }); } catch (e) { log.error('Browser voice commands could not start', { error: e?.message }); }
+        webHelpers = webParts;
         const pcRun = createPcRun({
             win32: pcWin32, audio: pcRunAudio, files: pcFiles, lists: pcLists, shell, launch: appLaunch.launch,
+            web: webParts.web, browser: webParts.browser,
+            // live with PC control kept on (voice.pc.whileLive): only nicknames and known sites; "google" and "wrong site" refused
+            isLiveLocked: () => isLive() && config.get().voice.pc?.whileLive === true,
             onHelp: () => send('voice-pc-help', {}),
             onShowStudio: () => showWindow(),
             getOpenWith: () => config.get().voice.pc?.openWith || [],
@@ -919,6 +965,7 @@ function createPcHelpers({ automationOn }) {
         log.error('PC voice commands could not start; stream voice commands carry on without them', { error: e?.message });
         try { pcAudio?.stop(); } catch { /* ignore */ }
         pcAudio = null; pcLists = null; pcFiles = null; pcVoice = null;
+        webHelpers = null; webRegistry = null;
         return false;
     }
 }
@@ -2085,7 +2132,9 @@ function registerIpc() {
             const late = new Promise((res) => { setTimeout(() => res(false), 5000).unref?.(); });
             if (await Promise.race([isDir, late])) found.add(f);
         }));
-        const r = cleanPcPatch(p, { appIds, openWithIds, exists: (f) => found.has(f), current: cur, picked });
+        // the browsers found on this PC (read from the App Paths cache): only a browser patch needs them
+        const browsers = p.browser !== undefined ? (webHelpers?.browser?.found() || []).map((b) => b.id) : [];
+        const r = cleanPcPatch(p, { appIds, openWithIds, exists: (f) => found.has(f), current: cur, picked, browsers });
         if (!r.ok) throw new Error(r.error);
         config.update({ voice: { pc: r.value } });
         // on / off as saved: a patch carries `enabled` only when it changes it (the Folders list sends { folders } alone)
@@ -2102,6 +2151,19 @@ function registerIpc() {
         }
         pushState();
         return { pc: config.get().voice.pc };
+    });
+    // The Voice tab's browser picker: the registry is read again, so a browser installed since startup shows up.
+    handle('voice:pc-browsers', async () => {
+        try { await webRegistry?.refresh(); } catch (e) { log.warn('the browser list could not be refreshed', { error: e?.message }); }
+        let list = [];
+        try { list = webHelpers?.browser?.found() || []; } catch (e) { log.warn('the browsers could not be listed', { error: e?.message }); }
+        return { browsers: list.map((b) => ({ id: b.id, name: b.name })) };
+    });
+    // Ollama's models for the "local AI guess" picker; empty when Ollama is not running
+    handle('voice:pc-ai-models', async () => {
+        let models = [];
+        try { models = webHelpers?.web ? await webHelpers.web.aiModels() : []; } catch { models = []; }
+        return { models: Array.isArray(models) ? models : [] };
     });
     handle('voice:pc-pick-folder', async () => {
         const r = await dialog.showOpenDialog(mainWindow, { title: 'Pick a folder for PC voice commands', properties: ['openDirectory'] });

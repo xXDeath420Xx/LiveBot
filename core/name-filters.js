@@ -33,6 +33,7 @@ import { registerInvalidator, publishInvalidate } from './cache-bus.js';
 import { EmbedBuilder, PermissionFlagsBits } from 'discord.js';
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
+import { purgeAfterBanInBackground } from './ban-purge.js';
 import { logFeatureEvent, userLabel } from './feature-log.js';
 import { protectionHold, isExempt, isPaused, getState as protectionState } from './protection-exempt.js';
 import { isStaff } from './spammer-guard.js';
@@ -1015,6 +1016,7 @@ export async function decideReviews(guild, userIds, decision, actorId) {
             out.failed.push({ id, problem: result.problem });
             continue;
         }
+        if (decision === 'ban') purgeAfterBanInBackground(guild, id, { nativeSeconds: 3600 });   // H-879: hour 1 to day 14
         await setReview(guild.id, id, decision === 'ban' ? 'banned' : 'kicked', actorId, delivered ? 'told by DM' : null);
         await recordEvent(guild.id, member.user, nameEventAction(decision), `review: ${row.filter_label ?? 'name filter'}`);
         out.done++;

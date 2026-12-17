@@ -6,7 +6,7 @@
  */
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { FOCUS_POLL_MS, FOCUS_WAIT_MS, createWin32, snapRect, halfRect, fullRect, moveRect } = require('../src/main/pc-win32');
+const { FOCUS_POLL_MS, FOCUS_WAIT_MS, createWin32, snapRect, halfRect, fullRect, moveRect, COMBOS } = require('../src/main/pc-win32');
 
 // ---- a fake koffi over an in-memory desktop ---------------------------------------------------------------------
 function fakeDesktop(opts = {}) {
@@ -38,6 +38,7 @@ function fakeDesktop(opts = {}) {
         failLoad: { ...(opts.failLoad || {}) },   // dll name -> how many loads fail first
         failFunc: { ...(opts.failFunc || {}) },   // function name -> how many lib.func() declarations of it fail first
         sendInputResult: null,     // null: SendInput answers the count it was given
+        held: new Set(opts.held || []),   // virtual keys GetAsyncKeyState reports as down
         openHandles: 0,
     };
     const win = (h) => state.windows.find((w) => w.h === Number(h));
@@ -124,6 +125,8 @@ function fakeDesktop(opts = {}) {
             return state.focusPolicy === 'lie' ? 1 : 0;      // 'lie': says yes, but another window stays in front
         },
         GetForegroundWindow: () => state.foreground,
+        // SHORT: the high bit (negative as int16) when the key is down now
+        GetAsyncKeyState: (vk) => (state.held.has(vk) ? -32768 : 0),
         PostMessageW(h, msg, wp, lp) { rec('PostMessageW', Number(h), msg, wp, lp); return win(h) || Number(h) === state.tray ? 1 : 0; },
         FindWindowW(cls, name) { rec('FindWindowW', cls, name); return cls === 'Shell_TrayWnd' ? state.tray : 0; },
         GetClassNameW(h, buf, n) {
@@ -386,6 +389,109 @@ test('keys: media keys as one SendInput of extended key down and up; show deskto
     state.calls.length = 0;
     assert.equal(w.key('format c'), false);
     assert.deepEqual(state.calls, []);
+});
+
+test('combo: refresh is F5 down and up only; newTab is Ctrl down, T down, T up, Ctrl up in one SendInput', () => {
+    const { koffi, state } = fakeDesktop();
+    const w = createWin32({ koffi });
+    assert.equal(w.combo('refresh'), true);
+    assert.equal(state.calls.length, 1);
+    let [, n, size, buf] = state.calls[0];
+    assert.deepEqual([state.calls[0][0], n, size, buf.length], ['SendInput', 2, 40, 80]);
+    assert.deepEqual(decodeInputs(n, size, buf).map((r) => [r.type, r.vk, r.flags]), [['key', 0x74, 0], ['key', 0x74, 0x0002]]);
+    state.calls.length = 0;
+    assert.equal(w.combo('newTab'), true);
+    assert.equal(state.calls.length, 1);
+    [, n, size, buf] = state.calls[0];
+    assert.equal(n, 4);
+    assert.deepEqual(decodeInputs(n, size, buf).map((r) => [r.vk, r.flags]), [[0x11, 0], [0x54, 0], [0x54, 0x0002], [0x11, 0x0002]]);
+});
+
+test('combo: the eight tab keys and their exact key sequences', () => {
+    const { koffi, state } = fakeDesktop();
+    const w = createWin32({ koffi });
+    const UP = 0x0002, EXT = 0x0001;
+    const seq = (mods, vk, ext) => [
+        ...mods.map((m) => [m, 0]), [vk, ext], [vk, ext | UP], ...[...mods].reverse().map((m) => [m, UP]),
+    ];
+    const want = {
+        newTab: seq([0x11], 0x54, 0),
+        closeTab: seq([0x11], 0x57, 0),
+        reopenTab: seq([0x11, 0x10], 0x54, 0),
+        refresh: seq([], 0x74, 0),
+        nextTab: seq([0x11], 0x22, EXT),
+        previousTab: seq([0x11], 0x21, EXT),
+        back: seq([0x12], 0x25, EXT),
+        forward: seq([0x12], 0x27, EXT),
+    };
+    assert.deepEqual(Object.keys(COMBOS).sort(), Object.keys(want).sort());
+    for (const [name, keys] of Object.entries(want)) {
+        state.calls.length = 0;
+        assert.equal(w.combo(name), true, name);
+        const [, n, size, buf] = state.calls[0];
+        assert.deepEqual(decodeInputs(n, size, buf).map((r) => [r.vk, r.flags]), keys, name);
+        assert.ok(decodeInputs(n, size, buf).every((r) => r.type === 'key'), name);
+    }
+});
+
+test('combo: any other name sends nothing; a partial SendInput count is false', () => {
+    const { koffi, state } = fakeDesktop();
+    const w = createWin32({ koffi });
+    for (const bad of ['nope', 'playPause', 'showDesktop', '', undefined, null, 'toString', '__proto__', 'constructor']) {
+        assert.equal(w.combo(bad), false, String(bad));
+    }
+    assert.deepEqual(state.calls, []);
+    state.sendInputResult = 3;     // 3 of 4 records taken
+    assert.equal(w.combo('newTab'), false);
+    state.sendInputResult = 0;
+    assert.equal(w.combo('refresh'), false);
+    state.sendInputResult = null;
+    assert.equal(w.combo('refresh'), true);
+    assert.ok(!state.calls.some((c) => c[0] === 'keybd_event'));
+});
+
+test('final fix 7: keysHeld() is true while Shift, Ctrl, Alt or a Windows key is down; combo then sends nothing', () => {
+    for (const vk of [0x10, 0x11, 0x12, 0x5B, 0x5C]) {
+        const { koffi, state } = fakeDesktop({ held: [vk] });
+        const w = createWin32({ koffi });
+        assert.equal(w.keysHeld(), true, vk.toString(16));
+        assert.equal(w.combo('closeTab'), false, `held ${vk.toString(16)}: not sent`);
+        assert.equal(sendInputs(state).length, 0, 'no SendInput while a key is held');
+    }
+    const { koffi, state } = fakeDesktop({ held: [0x41] });   // an ordinary letter is not a modifier
+    const w = createWin32({ koffi });
+    assert.equal(w.keysHeld(), false);
+    assert.equal(w.combo('closeTab'), true);
+    assert.equal(sendInputs(state).length, 1);
+    assert.match(state.decls.find((d) => /GetAsyncKeyState/.test(d)), /^int16_t __stdcall GetAsyncKeyState\(int \w+\)$/);
+});
+
+test('final fix 8: a SendInput that takes part of a combo is followed by key-ups for the key and every modifier', () => {
+    const UP = 0x0002, EXT = 0x0001;
+    const { koffi, state } = fakeDesktop();
+    const w = createWin32({ koffi });
+    state.sendInputResult = 2;     // Ctrl+Shift down taken, the rest not: Ctrl and Shift would stay held
+    assert.equal(w.combo('reopenTab'), false);
+    let calls = sendInputs(state);
+    assert.equal(calls.length, 2, 'the combo, then the key-ups');
+    let [, n, size, buf] = calls[1];
+    assert.deepEqual(decodeInputs(n, size, buf).map((r) => [r.vk, r.flags]), [[0x54, UP], [0x11, UP], [0x10, UP]]);
+    // an extended key keeps its flag on the key-up
+    state.calls.length = 0;
+    state.sendInputResult = 1;
+    assert.equal(w.combo('back'), false);
+    calls = sendInputs(state);
+    [, n, size, buf] = calls[1];
+    assert.deepEqual(decodeInputs(n, size, buf).map((r) => [r.vk, r.flags]), [[0x25, EXT | UP], [0x12, UP]]);
+    // nothing taken: nothing is held, no key-ups; everything taken: no key-ups either
+    state.calls.length = 0;
+    state.sendInputResult = 0;
+    assert.equal(w.combo('newTab'), false);
+    assert.equal(sendInputs(state).length, 1);
+    state.calls.length = 0;
+    state.sendInputResult = null;
+    assert.equal(w.combo('newTab'), true);
+    assert.equal(sendInputs(state).length, 1);
 });
 
 test('real Windows (read-only): lists windows and monitors', { skip: process.platform !== 'win32' && 'Windows only' }, () => {

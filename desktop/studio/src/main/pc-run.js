@@ -59,7 +59,8 @@
  *   volume.* mic.*  pc-audio master / app / mic                    media.*, window.showDesktop: win32.key()
  *                   main.js gives volume.master* pc-vm-master.js's master (L1, R49: the Voicemeeter input strip the default
  *                   playback device feeds, else pc-audio's); its via / strip / gain are kept in the result
- *   folder.open     shell.openPath(the folder's path)
+ *   folder.open     shell.openPath(the folder's path); the folder is targets.folder, else targets.to ("go to my Downloads"
+ *                   fills targets.to: a {folder} after "to")
  *   file.openIn     A Store app (lists.appAumid) never: not_allowed, nothing selected (only desktop programs take a file).
  *                   pc-files.select() → one file (of several of today's: the newest) → spawn(the shortcut's target,
  *                   [...its arguments, file], { shell: false, detached: true }) and let it go. Checked in this order:
@@ -82,6 +83,24 @@
  *   pc.undo         files.undo()                                   pc.help: onHelp()
  *   studio.show     onShowStudio(): shows the CertiFried Studio window (missing or throwing: failed)
  *
+ * Voice browser (Task 6; createPcRun also takes web, browser, isLiveLocked = () => false; web / browser missing: every
+ * action below is failed "Browser commands are not available"):
+ *   web.go          web.resolve(site) (web-resolve): { ok: false, code: 'live' } is not_allowed, any other miss bad_params;
+ *                   while live only steps 0-2 open (a second check behind the resolver); else browser.open(url, { allowHttp:
+ *                   step === 1 }) (http only for the owner's own nickname). Answers { step, url } and remembers the words
+ *                   for 120 s ("wrong site")
+ *   web.goOn        web-address handleUrl(platform, handle) (null: bad_params) opened; remembers "<handle> <platform>";
+ *                   answers { step: 2, url } (a platform is a built-in, §5.3 step 2)
+ *   web.search      isLiveLocked() (live with PC control kept on): not_allowed; else the Google search address of the topic;
+ *                   answers { step: 6, url }
+ *   web.wrong       isLiveLocked(): not_allowed; nothing remembered within 120 s: not_found; else the tab is closed only when
+ *                   the browser is in front (browser.isFront(); a refused close is only logged, with its code), then the same
+ *                   words are searched; forgotten once that search has opened (a failed open keeps them). { step: 6, url }
+ *   The web results carry exactly step and url (pc-voice puts them in the local voice log; the server never sees them).
+ *   tab.new/close/reopen/refresh/next/previous, web.back/forward   browser.tab(newTab, closeTab, reopenTab, refresh, nextTab,
+ *                   previousTab, back, forward); its { ok: false, code, error } is the refusal
+ * The address is always a checked https:// one from web-address / web-resolve; nothing heard reaches the browser's command line.
+ *
  * Starting a program (spawn): 'failed' when it has not said it started within SPAWN_WAIT_MS (R26), when it errors first,
  * or when spawn gives back no child process to watch (G2: never assumed started); an error after the start is caught.
  * Results: win32 answering false → refused; win32 throwing (the DLL cannot load) → failed; an Error with one of the known
@@ -98,11 +117,15 @@ const { PROTECTED, NO_CLOSE } = require('./winapps');
 const { hostExeName } = require('./host');
 const { isAumid, splitWinArgs, processStarts, FOLDER_CLASS } = require('./pc-lists');
 const { windowsPath, NO_SYSTEM_ROOT } = require('./win-paths');
+const { handleUrl, searchUrl } = require('./web-address');
 const COMMANDS = require('./pc-commands.json');
 
 const RATE_MAX = 30;
 const RATE_MS = 60000;
 const SPAWN_WAIT_MS = 5000;
+const WRONG_MS = 120000;         // "wrong site" corrects the site opened within this long
+const LIVE_SITES = 'Only your nicknames and known sites open while live';
+const LIVE_SEARCH = 'Searching is not available while live';
 const REALPATH_WAIT_MS = 5000;   // a target that does not answer: failed, never a run that waits forever
 // A full drive path. Never relative, drive-relative (C:x, \x), a device path (\\?\, \\.\) or a share (\\server\...):
 // realpath on a server that does not answer holds a thread long after the cap (fix round 1), so shares are refused.
@@ -161,8 +184,10 @@ const isData = (file) => DATA_EXT.has(path.win32.extname(lower(fileName(file).re
 const splitArgs = splitWinArgs;
 
 function createPcRun({ win32, audio, files, lists, shell, spawnImpl = spawn, onHelp = null, onShowStudio = null, now = () => Date.now(), logger = null,
-    selfProcess = path.basename(process.execPath), getOpenWith = () => [], env = process.env, realpath = fs.promises.realpath, launch = null } = {}) {
+    selfProcess = path.basename(process.execPath), getOpenWith = () => [], env = process.env, realpath = fs.promises.realpath, launch = null,
+    web = null, browser = null, isLiveLocked = () => false } = {}) {
     const stamps = [];
+    let lastSite = null;   // { words, at }: the site just opened, for "wrong site"
     // Task 2.1: the all-in-one app that hosts Studio is protected like Studio's own exe
     const hostExe = hostExeName(env);
     const noClose = new Set([...PROTECTED, ...NO_CLOSE, selfProcess, hostExe].filter(Boolean).map(lower));
@@ -193,6 +218,21 @@ function createPcRun({ win32, audio, files, lists, shell, spawnImpl = spawn, onH
         try { list = getOpenWith(); } catch { return false; }
         return Array.isArray(list) && list.some((id) => typeof id === 'string' && id === appId);
     };
+
+    // voice browser
+    const liveLocked = () => { try { return isLiveLocked() === true; } catch { return true; } };   // cannot tell: locked
+    const browserParts = () => {
+        if (!web || !browser) throw err('failed', 'Browser commands are not available');
+        return { web, browser };
+    };
+    const remember = (words) => { lastSite = { words, at: now() }; };
+    /** A tab or page key combo by pc-win32's name; its { ok: false } is the refusal. */
+    async function tabKeys(name) {
+        const { browser: b } = browserParts();
+        const r = await b.tab(name);
+        if (!r?.ok) throw err(CODES.has(r?.code) ? r.code : 'failed', r?.error || 'The browser did not take the key');
+        return {};
+    }
 
     // ── rate ──
     function allow() {
@@ -521,7 +561,8 @@ function createPcRun({ win32, audio, files, lists, shell, spawnImpl = spawn, onH
         'media.next': () => key('next'),
         'media.previous': () => key('previous'),
         'folder.open': (t) => {
-            const p = lists.folderPath(need(t.folder, 'folder'));
+            // "go to my Downloads" fills targets.to ("go to {folder}": a {folder} after "to"); "open my Downloads" targets.folder
+            const p = lists.folderPath(need(t.folder ?? t.to, 'folder'));
             if (!p) throw err('not_found', 'That folder is not in the list');
             return open(p);
         },
@@ -574,6 +615,62 @@ function createPcRun({ win32, audio, files, lists, shell, spawnImpl = spawn, onH
             await onShowStudio();
             return {};
         },
+        // voice browser (Task 6): web = the website resolver (web-resolve), browser = the chosen browser (web-browser)
+        'web.go': async (t) => {
+            const { web, browser } = browserParts();
+            const site = need(t.site, 'site');
+            const r = await web.resolve(site);
+            if (!r?.ok) {
+                if (r?.code === 'live') throw err('not_allowed', LIVE_SITES);
+                throw err('bad_params', 'Say which site');
+            }
+            // a second check behind the resolver: while live only steps 0, 1 and 2 (said as an address, a nickname, a
+            // built-in site) may open (§5.7, R4)
+            if (liveLocked() && ![0, 1, 2].includes(r.step)) throw err('not_allowed', LIVE_SITES);
+            await browser.open(r.url, { allowHttp: r.step === 1 });
+            remember(site);
+            return { step: r.step, url: r.url };
+        },
+        'web.goOn': async (t) => {
+            const { browser } = browserParts();
+            const url = handleUrl(t.platform, t.handle);
+            if (!url) throw err('bad_params', 'Say a handle and a site');
+            await browser.open(url, { allowHttp: false });
+            remember(`${String(t.handle)} ${String(t.platform)}`);
+            return { step: 2, url };
+        },
+        'web.search': async (t) => {
+            const { browser } = browserParts();
+            if (liveLocked()) throw err('not_allowed', LIVE_SEARCH);
+            const url = searchUrl(need(t.topic, 'topic'));
+            await browser.open(url, { allowHttp: false });
+            return { step: 6, url };
+        },
+        // "wrong site": the tab just opened is closed (only when the browser is in front) and the same words are searched
+        'web.wrong': async () => {
+            const { browser } = browserParts();
+            if (liveLocked()) throw err('not_allowed', LIVE_SEARCH);
+            const last = lastSite;
+            if (!last || now() - last.at > WRONG_MS) throw err('not_found', 'There is no site to correct');
+            if (browser.isFront()) {
+                // tab() answers { ok: false, code } rather than throwing: a refused close is logged (its code only), the search still opens
+                let c;
+                try { c = await browser.tab('closeTab'); } catch (e) { c = { ok: false, code: e?.code }; }
+                if (!c?.ok) log('info', 'close refused', { code: c?.code });
+            }
+            const url = searchUrl(last.words);
+            await browser.open(url, { allowHttp: false });
+            if (lastSite === last) lastSite = null;   // forgotten once the search opened (a failed open keeps the words)
+            return { step: 6, url };
+        },
+        'tab.new': () => tabKeys('newTab'),
+        'tab.close': () => tabKeys('closeTab'),
+        'tab.reopen': () => tabKeys('reopenTab'),
+        'tab.refresh': () => tabKeys('refresh'),
+        'tab.next': () => tabKeys('nextTab'),
+        'tab.previous': () => tabKeys('previousTab'),
+        'web.back': () => tabKeys('back'),
+        'web.forward': () => tabKeys('forward'),
     };
 
     function precheck(intent) {

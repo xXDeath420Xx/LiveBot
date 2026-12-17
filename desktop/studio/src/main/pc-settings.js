@@ -3,7 +3,7 @@
  * Studio 0.2.31: the Voice tab's PC control settings (voice.pc), checked in the main process before they are saved, and
  * the "What can I say" list. No Electron here, so both are tested directly.
  *
- *   cleanPcPatch(patch, { appIds, openWithIds = appIds, exists, current, picked })  -> { ok: true, value } | { ok: false, error }
+ *   cleanPcPatch(patch, { appIds, openWithIds = appIds, exists, current, picked, browsers = [] })  -> { ok: true, value } | { ok: false, error }
  *       patch    the part of voice.pc to change: { enabled?, whileLive?, leadWord?, folders?, nicknames?, openWith? }; other keys are
  *                ignored, and only the keys it has are in value (a list replaces the whole saved list)
  *       appIds   the ids of the apps scanned from the Start menu (pc-lists.js: 'a-<slug>')
@@ -12,6 +12,7 @@
  *       current  the saved voice.pc: a nickname or open-with entry already saved stays allowed after its app goes, and
  *                a folder whose path is already saved is not checked again (an unplugged drive or an offline NAS never
  *                blocks renaming or removing another folder)
+ *       browsers browser ids found on this PC (web-browser found()); a saved current.browser stays allowed after its browser goes
  *       picked   (path) -> true when the streamer picked that path in the folder dialog (main.js voice:pc-pick-folder);
  *                H9: a new network path (\\server\share) is accepted, and looked up, only then
  *       enabled    a boolean
@@ -26,22 +27,29 @@
  *                  exists (checked only when it is new or changed); a new \\server\share path only when picked (H9)
  *       nicknames  at most MAX_LIST { name, app }: name 1..MAX_NAME characters, no two alike; app a scanned app id
  *       openWith   at most MAX_LIST openWithIds, duplicates dropped (R27: the only programs a file is handed to)
+ *       sites      at most MAX_LIST { name, url } (voice browser): name as a nickname's (letter or digit, 1..MAX_NAME, no two
+ *                  alike; it may match an app nickname, they are other lists); url stored as web-address nicknameUrl() gives it
+ *       browser    one of `browsers` (the ids found on this PC) or the one already saved
+ *       webGuessAi, webFirstResult  booleans;  webAiModel  a model name, 1..MAX_MODEL of A-Z a-z 0-9 . _ : / -
  *       One bad part refuses the whole patch, with a message for the streamer.
  *   newFolderPaths(patch, current, { picked })  -> string[]   the full paths in patch.folders that are not saved yet (at
  *       most MAX_LIST + 1, no duplicates; a network path only when picked, H9): the only ones the caller looks up on
  *       disk, asynchronously, before cleanPcPatch
  *   isNetworkPath(path)  -> boolean   \\server\share or //server/share
- *   pcHelpGroups(leadWord)  -> [{ title, items: [{ say, label }] }]   every action of pc-commands.json once, by area
+ *   pcHelpGroups(leadWord)  -> [{ title, items: [{ say, label }], note? }]   every action of pc-commands.json once, by area;
+ *                           the Browser group's note says that "wrong site" closes the tab in front and how to get it back
  *       (Apps, Windows, Sound, Media, Files and folders, Other): say = '<lead word>, <its example>', label = pc-labels.js
  */
 const path = require('node:path');
 const COMMANDS = require('./pc-commands.json');
 const { pcLabel } = require('./pc-labels');
 const { normalise } = require('./voice-match');
+const { nicknameUrl } = require('./web-address');
 
 const MAX_NAME = 40;
 const MAX_LIST = 50;
 const MAX_PATH = 500;
+const MAX_MODEL = 100;
 const DEFAULT_LEAD = 'computer';
 // pc-lists.js adds these by itself (Screenshots when Pictures\Screenshots exists)
 const KNOWN_FOLDERS = Object.freeze(['Desktop', 'Documents', 'Downloads', 'Music', 'Pictures', 'Videos', 'Screenshots']);
@@ -144,6 +152,22 @@ function cleanNicknames(v, known, saved) {
     });
 }
 
+function cleanSites(v) {
+    const seen = new Set();
+    return cleanList(v, 'website nicknames').map((n) => {
+        if (!isObj(n)) refuse('Each website nickname needs a name and an address.');
+        const name = cleanName(n.name, 'nickname');
+        const k = key(name);
+        if (seen.has(k)) refuse(`The nickname "${name}" is already used. Give each website its own nickname.`);
+        seen.add(k);
+        const url = typeof n.url === 'string' ? nicknameUrl(n.url) : null;
+        if (!url) {
+            refuse(`The address for "${name}" is not one Studio can open. Give a website such as orsokuma.com (https only unless you type http://), not an IP address, and at most 300 characters.`);
+        }
+        return { name, url };
+    });
+}
+
 function cleanOpenWith(v, known, saved, programs) {
     const was = new Set(saved.filter((x) => typeof x === 'string'));
     const out = [];
@@ -155,7 +179,7 @@ function cleanOpenWith(v, known, saved, programs) {
     return out;
 }
 
-function cleanPcPatch(patch, { appIds = [], openWithIds = appIds, exists = () => false, current = {}, picked = null } = {}) {
+function cleanPcPatch(patch, { appIds = [], openWithIds = appIds, exists = () => false, current = {}, picked = null, browsers = [] } = {}) {
     if (!isObj(patch)) return { ok: false, error: 'Nothing to change.' };
     const known = new Set(Array.isArray(appIds) ? appIds : []);
     const programs = new Set((Array.isArray(openWithIds) ? openWithIds : []).filter((id) => known.has(id)));
@@ -182,6 +206,25 @@ function cleanPcPatch(patch, { appIds = [], openWithIds = appIds, exists = () =>
         }
         if (Object.hasOwn(patch, 'folders')) value.folders = cleanFolders(patch.folders, exists, savedPaths(cur), picked);
         if (Object.hasOwn(patch, 'nicknames')) value.nicknames = cleanNicknames(patch.nicknames, known, Array.isArray(cur.nicknames) ? cur.nicknames : []);
+        if (Object.hasOwn(patch, 'sites')) value.sites = cleanSites(patch.sites);
+        if (Object.hasOwn(patch, 'browser')) {
+            const found = Array.isArray(browsers) ? browsers : [];
+            if (typeof patch.browser !== 'string' || !patch.browser || !(found.includes(patch.browser) || patch.browser === cur.browser)) refuse('Pick one of the browsers Studio found on this PC.');
+            value.browser = patch.browser;
+        }
+        if (Object.hasOwn(patch, 'webGuessAi')) {
+            if (typeof patch.webGuessAi !== 'boolean') refuse('Guessing a website with the local AI is either on or off.');
+            value.webGuessAi = patch.webGuessAi;
+        }
+        if (Object.hasOwn(patch, 'webFirstResult')) {
+            if (typeof patch.webFirstResult !== 'boolean') refuse('Opening the first search result is either on or off.');
+            value.webFirstResult = patch.webFirstResult;
+        }
+        if (Object.hasOwn(patch, 'webAiModel')) {
+            const m = patch.webAiModel;
+            if (typeof m !== 'string' || !m || m.length > MAX_MODEL || !/^[A-Za-z0-9._:/-]+$/.test(m)) refuse(`The AI model name can be at most ${MAX_MODEL} characters: letters, digits and . _ : / - only.`);
+            value.webAiModel = m;
+        }
         if (Object.hasOwn(patch, 'openWith')) value.openWith = cleanOpenWith(patch.openWith, known, Array.isArray(cur.openWith) ? cur.openWith : [], programs);
     } catch (e) {
         if (e instanceof Refused) return { ok: false, error: e.message };
@@ -196,11 +239,14 @@ const GROUPS = [
     ['Sound', (id) => id.startsWith('volume.') || id.startsWith('mic.')],
     ['Media', (id) => id.startsWith('media.')],
     ['Files and folders', (id) => id.startsWith('folder.') || id.startsWith('file.')],
+    ['Browser', (id) => id.startsWith('web.') || id.startsWith('tab.')],
 ];
+// a line shown under a group in "What can I say" (final fix 22: "wrong site" closes whatever tab is in front)
+const NOTES = new Map([['Browser', '"Wrong site" closes the tab in front, then searches for what you said; "reopen the tab" brings the tab back.']]);
 
 function pcHelpGroups(leadWord) {
     const lead = (typeof leadWord === 'string' && squeeze(leadWord)) || DEFAULT_LEAD;
-    const groups = [...GROUPS.map(([title]) => ({ title, items: [] })), { title: 'Other', items: [] }];
+    const groups = [...GROUPS.map(([title]) => ({ title, items: [], ...(NOTES.has(title) ? { note: NOTES.get(title) } : {}) })), { title: 'Other', items: [] }];
     for (const a of COMMANDS.actions) {
         const i = GROUPS.findIndex(([, test]) => test(a.id));
         groups[i < 0 ? groups.length - 1 : i].items.push({ say: `${lead}, ${a.say}`, label: pcLabel(a.id) });

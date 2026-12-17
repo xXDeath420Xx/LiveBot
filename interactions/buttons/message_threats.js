@@ -3,7 +3,7 @@
  * (core/message-threats.js postCard). The member waits in name_filter_reviews (kind 'message'); the same
  * decision is on the dashboard's Message Threats page.
  *
- *   mthreat_ban:<userId>   ban (deletes their last hour of messages) — needs Ban Members
+ *   mthreat_ban:<userId>   ban (deletes their last 14 days of messages, H-879) — needs Ban Members
  *   mthreat_ok:<userId>    dismiss — needs a moderation permission or a bot-manager role
  *   mthreat_undo:<detectionId>  undo an automatic action (core/auto-escalation.js): unban (Ban Members) or lift the
  *                          timeout (Moderate Members); labels the detections behind it as fine; takes back the ban's
@@ -103,7 +103,7 @@ export async function handleMessageThreatButton(interaction) {
             .setFooter({ text: `${ban ? 'Banned' : 'Dismissed'} by ${interaction.user.tag}${original.footer?.text ? ` | ${original.footer.text}` : ''}`.slice(0, 2048) });
         await interaction.message.edit({ embeds: [embed], components: [] }).catch(() => {});
     }
-    return interaction.editReply(ban ? `Banned <@${userId}> and deleted their last hour of messages.` : 'Dismissed. No action was taken against them.');
+    return interaction.editReply(ban ? `Banned <@${userId}>. Their messages from the last 14 days are being removed.` : 'Dismissed. No action was taken against them.');
 }
 
 export default { handleMessageThreatButton };

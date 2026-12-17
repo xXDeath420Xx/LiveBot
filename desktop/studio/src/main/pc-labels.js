@@ -47,6 +47,18 @@ const PC_LABELS = Object.freeze({
     'pc.undo': 'undo the last move',
     'pc.help': 'show what you can say',
     'studio.show': 'show CertiFried Studio',
+    'web.go': 'go to a website',
+    'web.goOn': 'go to a channel or profile',
+    'web.search': 'search Google',
+    'web.wrong': 'say the site was wrong',
+    'tab.new': 'open a tab',
+    'tab.close': 'close a tab',
+    'tab.reopen': 'reopen a tab',
+    'tab.refresh': 'refresh the page',
+    'tab.next': 'next tab',
+    'tab.previous': 'previous tab',
+    'web.back': 'go back a page',
+    'web.forward': 'go forward a page',
 });
 
 const CODE = /^[a-z][a-z_-]{0,29}$/;
