@@ -4,6 +4,7 @@ import RPGSpellManager, { normalizeClassName } from './rpg-spell-manager.js';
 import RPGClassResourceManager from './rpg-class-resource-manager.js';
 import RPGConditionManager from './rpg-condition-manager.js';
 import RPGLeaderboardManager from './rpg-leaderboard-manager.js';
+import * as StatGen from './rpg-stat-gen.js';
 
 /** Table key for a background name: lower case, with spaces, underscores and hyphens as single spaces. */
 export function backgroundKey(name) {
@@ -726,8 +727,10 @@ class RPGCharacterManager {
 
             const classInfo = this.classStats[classLower];
 
-            // Start with base class stats
-            let finalStats = {
+            // Base scores: the player's rolled / standard-array / point-buy scores (H-876), else the class defaults
+            const chosen = options.baseStats && StatGen.ABILITIES.every(a => Number.isInteger(options.baseStats[a]))
+                ? options.baseStats : null;
+            let finalStats = chosen ? { ...chosen } : {
                 str: classInfo.strength,
                 dex: classInfo.dexterity,
                 con: classInfo.constitution,
@@ -735,6 +738,7 @@ class RPGCharacterManager {
                 wis: classInfo.wisdom,
                 cha: classInfo.charisma
             };
+            const statsMethod = chosen && StatGen.METHODS.includes(options.statsMethod) ? options.statsMethod : 'class';
 
             // Apply racial bonuses if species is provided
             let racialInfo = { traits: [], speed: 30, hpBonus: 0 };
@@ -771,9 +775,9 @@ class RPGCharacterManager {
                     health, max_health, mana, max_mana, strength, dexterity, constitution,
                     intelligence, wisdom, charisma, gold, current_zone,
                     armor_class, speed, initiative, proficiency_bonus, hit_dice,
-                    species, background, saving_throws, skill_proficiencies, racial_traits, backstory
+                    species, background, saving_throws, skill_proficiencies, racial_traits, backstory, stats_method
                 )
-                 VALUES (?, ?, ?, ?, 1, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 100, 'town', ?, ?, ?, 2, ?, ?, ?, ?, ?, ?, ?)`,
+                 VALUES (?, ?, ?, ?, 1, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 100, 'town', ?, ?, ?, 2, ?, ?, ?, ?, ?, ?, ?, ?)`,
                 [
                     userId, guildId, characterName, classLower,
                     startingHP, startingHP, classInfo.mana, classInfo.mana,
@@ -784,7 +788,8 @@ class RPGCharacterManager {
                     JSON.stringify(classInfo.saveProficiencies),
                     JSON.stringify(allSkillProfs),
                     JSON.stringify(racialInfo.traits || []),
-                    options.backstory || null
+                    options.backstory || null,
+                    statsMethod
                 ]
             );
 
@@ -821,6 +826,72 @@ class RPGCharacterManager {
     /**
      * Get character info
      */
+    /**
+     * The member's 4d6-drop-lowest roll for this server (H-876): the stored one while it is under 24 hours
+     * old, otherwise a new one, stored. So cancelling or deleting a character never buys a better roll.
+     * @returns {Promise<{scores:number[], details:object[], rolledAt:number, reused:boolean}>}
+     */
+    async getStatRoll(userId, guildId, { now = Date.now(), rng = Math.random } = {}) {
+        const [rows] = await pool.execute(
+            'SELECT scores, details, UNIX_TIMESTAMP(rolled_at) * 1000 AS rolled_ms FROM rpg_stat_rolls WHERE user_id = ? AND guild_id = ?',
+            [userId, guildId]);
+        const row = rows[0];
+        if (row && StatGen.isRollReusable(Number(row.rolled_ms), now)) {
+            try {
+                const scores = JSON.parse(row.scores);
+                const details = JSON.parse(row.details);
+                if (Array.isArray(scores) && scores.length === 6) return { scores, details, rolledAt: Number(row.rolled_ms), reused: true };
+            } catch { /* unreadable: roll again */ }
+        }
+        const fresh = StatGen.rollScores(rng);
+        await pool.execute(
+            `INSERT INTO rpg_stat_rolls (user_id, guild_id, scores, details, rolled_at) VALUES (?, ?, ?, ?, FROM_UNIXTIME(? / 1000))
+             ON DUPLICATE KEY UPDATE scores = VALUES(scores), details = VALUES(details), rolled_at = VALUES(rolled_at)`,
+            [userId, guildId, JSON.stringify(fresh.scores), JSON.stringify(fresh.details), now]);
+        return { ...fresh, rolledAt: now, reused: false };
+    }
+
+    /**
+     * One-time stat choice for a character made before stat rolling existed (stats_method IS NULL), H-876.
+     * Racial bonuses are re-applied to the new base scores; HP, AC and initiative follow (StatGen.rebaseDerived).
+     * @returns {Promise<{ok:true, before:object, after:object}|{ok:false, reason:string}>}
+     */
+    async applyChosenStats(userId, guildId, baseStats, method) {
+        if (!StatGen.ABILITIES.every(a => Number.isInteger(baseStats?.[a])) || !['roll', 'standard', 'pointbuy'].includes(method)) {
+            return { ok: false, reason: 'invalid' };
+        }
+        const conn = await pool.getConnection();
+        try {
+            await conn.beginTransaction();
+            const [[c]] = await conn.execute(
+                `SELECT character_id, species, level, health, max_health, strength, dexterity, constitution,
+                        intelligence, wisdom, charisma, stats_method
+                   FROM dnd_characters WHERE user_id = ? AND guild_id = ? FOR UPDATE`, [userId, guildId]);
+            if (!c) { await conn.rollback(); return { ok: false, reason: 'no_character' }; }
+            if (c.stats_method) { await conn.rollback(); return { ok: false, reason: 'already_chosen' }; }
+            const final = this.applyRacialBonuses({ ...baseStats }, c.species || 'human').stats;
+            const d = StatGen.rebaseDerived(c, final);
+            await conn.execute(
+                `UPDATE dnd_characters SET strength = ?, dexterity = ?, constitution = ?, intelligence = ?, wisdom = ?, charisma = ?,
+                        max_health = ?, health = ?, armor_class = ?, initiative = ?, stats_method = ?, stats_chosen_at = NOW()
+                  WHERE character_id = ?`,
+                [final.str, final.dex, final.con, final.int, final.wis, final.cha,
+                    d.maxHealth, d.health, d.armorClass, d.initiative, method, c.character_id]);
+            await conn.commit();
+            logger.info(`[RPGCharacterManager] Character ${c.character_id} chose stats by ${method} (H-876)`);
+            return {
+                ok: true,
+                before: { str: c.strength, dex: c.dexterity, con: c.constitution, int: c.intelligence, wis: c.wisdom, cha: c.charisma, max_health: c.max_health },
+                after: { ...final, max_health: d.maxHealth, armor_class: d.armorClass },
+            };
+        } catch (err) {
+            await conn.rollback().catch(() => {});
+            throw err;
+        } finally {
+            conn.release();
+        }
+    }
+
     async getCharacter(userId, guildId) {
         try {
             const [rows] = await pool.execute(
@@ -930,6 +1001,9 @@ class RPGCharacterManager {
             // Spell slots + class resources for the imported character
             await syncCharacterProgression(result.insertId);
             RPGLeaderboardManager.trackAchievements(result.insertId);
+            // An imported sheet keeps its own scores: no one-time stat choice for it (H-876).
+            await pool.execute("UPDATE dnd_characters SET stats_method = 'imported' WHERE character_id = ?", [result.insertId])
+                .catch(err => logger.warn(`[RPGCharacterManager] Could not mark import ${result.insertId}: ${err.message}`));
 
             return { characterId: result.insertId, ...characterData };
 

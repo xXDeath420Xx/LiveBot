@@ -23,6 +23,23 @@ export const PACKS = Object.freeze([
 export const PACK_IDS = PACKS.map(p => p.id);
 export function getPack(id) { return PACKS.find(p => p.id === id) || null; }
 
+/**
+ * Which pack a member means (H-877). Typed commands arrive as "open paper", "Paper Pack", "open Golden",
+ * "🥈 silver" or "gold", not the id; the slash autocomplete sends the id. Null when nothing (or only the
+ * word "open") names a pack.
+ */
+export function resolvePackId(input) {
+  let s = String(input ?? '').normalize('NFKC').toLowerCase()
+    .replace(/[^\p{L}\p{N}\s]/gu, ' ').replace(/\s+/g, ' ').trim();
+  s = s.replace(/^open\b\s*/, '').replace(/\s*\bpacks?$/, '').trim();
+  if (!s) return null;
+  const exact = PACKS.find(p => p.id === s || p.name.toLowerCase().replace(/ pack$/, '') === s);
+  if (exact) return exact.id;
+  if (s.length < 3) return null;
+  const starts = PACKS.filter(p => p.id.startsWith(s) || s.startsWith(p.id));
+  return starts.length === 1 ? starts[0].id : null;
+}
+
 /** Weighted pick restricted to `minTier` and above. */
 export function rollFromPack(pack, rng = Math.random) {
   const pool_ = CAT_TYPES.slice(pack.minTier);

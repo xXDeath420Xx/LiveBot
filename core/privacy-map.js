@@ -62,6 +62,8 @@ export const TABLE_MAP = Object.freeze({
     dnd_characters: D(['user_id'], { label: 'Your D&D characters' }),
     dnd_party_invites: D(['invited_user_id']),
     dnd_party_members: D(['user_id']),
+    emoji_hunt_guesses: D(['user_id']),   // H-878: hunt-emoji guess reactions noted until the hunt ends
+    rpg_stat_rolls: D(['user_id'], { label: 'Your RPG ability-score rolls' }),   // H-876
     economy: D(['user_id']),
     event_schedule_events: D(['user_id']),
     event_schedule_posts: D(['user_id']),

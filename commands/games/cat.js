@@ -8,7 +8,7 @@ import {
 } from '../../core/catbot/stats.js';
 import { listPrisms, prismCounts, boostFor, prismProgress } from '../../core/catbot/prisms.js';
 import { progressFor, checkAndAward } from '../../core/catbot/achievements.js';
-import { getPacks, openPack } from '../../core/catbot/packs.js';
+import { getPacks, openPack, resolvePackId } from '../../core/catbot/packs.js';
 import { catEmoji } from '../../core/catbot/emoji.js';
 import { CAT_TYPES, MIN_SPAWN_FLOOR, DEFAULT_SPAWN_MIN, DEFAULT_SPAWN_MAX } from '../../core/catbot/constants.js';
 import { getWallet, getRichest, getGameStats, getGameProfile } from '../../core/catbot/economy.js';
@@ -350,7 +350,18 @@ export default {
     }
 
     if (sub === 'packs') {
-      const toOpen = interaction.options.getString('open');
+      // Typed commands send "open paper" / "Paper Pack"; the slash autocomplete sends the id (H-877).
+      const raw = interaction.options.getString('open');
+      const toOpen = raw ? resolvePackId(raw) : null;
+      if (raw && !toOpen && raw.trim().toLowerCase() !== 'open') {
+        const owned = (await getPacks(guildId, interaction.user.id)).filter(p => p.count > 0);
+        return interaction.reply({
+          content: `There's no pack called **${raw.slice(0, 50)}**. `
+            + (owned.length ? `Yours: ${owned.map(p => `${p.emoji} ${p.name} ×${p.count}`).join(', ')}. Try \`/cat packs open:${owned[0].id}\`.` : 'You have no packs yet.'),
+          allowedMentions: { parse: [] },
+          ...EPHEMERAL,
+        });
+      }
       if (toOpen) {
         const res = await openPack(guildId, interaction.user.id, toOpen);
         if (!res.ok) {
@@ -382,7 +393,7 @@ export default {
         .setDescription(owned.length
           ? owned.map(p => `${p.emoji} **${p.name}** ×${p.count} — ${p.cats} cats, ${CAT_TYPES[p.minTier]} or better`).join('\n')
           : 'No packs yet. They drop occasionally when you catch a cat.')
-        .setFooter({ text: 'Open one with /cat packs open:<pack>' });
+        .setFooter({ text: 'Open one with /cat packs open:<pack>, or type !cat packs open paper' });
       return interaction.reply({ embeds: [embed], ...EPHEMERAL });
     }
 

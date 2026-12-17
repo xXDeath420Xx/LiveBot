@@ -230,6 +230,7 @@ export default {
                             .addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement))
                 )
                 .addSubcommand(sub => sub.setName('stop').setDescription('End the running hunt now (staff)'))
+                .addSubcommand(sub => sub.setName('clear').setDescription('Remove the last hunt\'s reactions; older reactions stay (staff)'))
                 .addSubcommand(sub => sub.setName('status').setDescription('How the current hunt is going'))
                 .addSubcommand(sub => sub.setName('leaderboard').setDescription('All-time best hunters'))
                 .addSubcommand(sub =>
@@ -383,6 +384,7 @@ export default {
                 switch (subcommand) {
                     case 'start': return emojihuntHandler.handleStart(interaction);
                     case 'stop': return emojihuntHandler.handleStop(interaction);
+                    case 'clear': return emojihuntHandler.handleClear(interaction);
                     case 'status': return emojihuntHandler.handleStatus(interaction);
                     case 'leaderboard': return emojihuntHandler.handleLeaderboard(interaction);
                     case 'config': return emojihuntHandler.handleConfig(interaction);

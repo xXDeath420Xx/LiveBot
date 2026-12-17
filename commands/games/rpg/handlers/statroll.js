@@ -16,7 +16,7 @@ export async function handleStatroll(interaction, subcommand, characterManager) 
         const embed = new EmbedBuilder()
             .setTitle('🎲 Roll for Stats (4d6 Drop Lowest)')
             .setColor('#9C27B0')
-            .setDescription('Here are your rolled ability scores!\nAssign them to your character when creating.')
+            .setDescription('A practice roll. Your real roll happens in `/rpg character create`, where you place the scores yourself.')
             .addFields({
                 name: '📊 Your Rolled Scores',
                 value: rollResult.scores.map((s, i) => `**${s}**`).join(' | '),
@@ -32,7 +32,7 @@ export async function handleStatroll(interaction, subcommand, characterManager) 
         embed.addFields({ name: '🎲 Roll Details', value: rollBreakdown, inline: false });
         embed.addFields({
             name: '📝 How to Use',
-            value: 'Use `/rpg character create` and manually assign these values to STR, DEX, CON, INT, WIS, CHA.',
+            value: '`/rpg character create` asks how to set your scores (roll, standard array or point buy) and walks you through placing them. Made your character before rolling existed? `/rpg character rollstats` gives you one chance.',
             inline: false
         });
         embed.setFooter({ text: 'Fighters: STR/CON | Wizards: INT | Rogues: DEX' });

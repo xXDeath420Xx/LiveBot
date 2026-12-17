@@ -21,6 +21,7 @@ export const DEFAULTS = Object.freeze({
         enabled: true,
         hunt_channels: [],              // where spots may be hidden; empty = the channel /start ran in
         announce_channel_id: null,      // start/results posts; empty = the channel /start ran in
+        found_channel_id: null,         // "X found one" posts; empty = the hunt's announcement channel (H-875)
         ping_role_id: null,
         default_emoji: '🥚',
         default_count: 5,
@@ -31,6 +32,7 @@ export const DEFAULTS = Object.freeze({
         xp_per_find: 0,
         max_message_age_minutes: 1440,
         remove_unfound: true,
+        clear_reactions: true,          // clear the spots' and members' guess reactions when a hunt ends (H-878)
         auto_enabled: false,            // scheduled hunts are opt-in
         auto_interval_hours: 24,
     }),
@@ -52,7 +54,7 @@ export const DEFAULTS = Object.freeze({
 
 const LIST_KEYS = new Set(['hunt_channels']);
 const BOOL_KEYS = new Set([
-    'enabled', 'remove_unfound', 'auto_enabled', 'milestone_announcements',
+    'enabled', 'remove_unfound', 'clear_reactions', 'auto_enabled', 'milestone_announcements',
 ]);
 
 const CACHE_TTL_MS = 30_000;
