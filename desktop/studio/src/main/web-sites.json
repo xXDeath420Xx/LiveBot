@@ -1,0 +1,32 @@
+{
+  "sites": [
+    { "name": "YouTube", "words": ["youtube", "you tube"], "url": "https://www.youtube.com/" },
+    { "name": "Google", "words": ["google"], "url": "https://www.google.com/" },
+    { "name": "Twitch", "words": ["twitch"], "url": "https://www.twitch.tv/" },
+    { "name": "Facebook", "words": ["facebook", "face book"], "url": "https://www.facebook.com/" },
+    { "name": "Kick", "words": ["kick"], "url": "https://kick.com/" },
+    { "name": "X", "words": ["x", "twitter"], "url": "https://x.com/" },
+    { "name": "Reddit", "words": ["reddit"], "url": "https://www.reddit.com/" },
+    { "name": "Discord", "words": ["discord"], "url": "https://discord.com/" },
+    { "name": "Instagram", "words": ["instagram", "insta"], "url": "https://www.instagram.com/" },
+    { "name": "TikTok", "words": ["tiktok", "tik tok"], "url": "https://www.tiktok.com/" },
+    { "name": "GitHub", "words": ["github", "git hub"], "url": "https://github.com/" },
+    { "name": "Gmail", "words": ["gmail", "g mail"], "url": "https://mail.google.com/" },
+    { "name": "Amazon", "words": ["amazon"], "url": "https://www.amazon.com/" },
+    { "name": "Netflix", "words": ["netflix"], "url": "https://www.netflix.com/" },
+    { "name": "Spotify", "words": ["spotify"], "url": "https://open.spotify.com/" },
+    { "name": "Wikipedia", "words": ["wikipedia"], "url": "https://www.wikipedia.org/" },
+    { "name": "LinkedIn", "words": ["linkedin", "linked in"], "url": "https://www.linkedin.com/" },
+    { "name": "eBay", "words": ["ebay", "e bay"], "url": "https://www.ebay.com/" },
+    { "name": "Pinterest", "words": ["pinterest"], "url": "https://www.pinterest.com/" }
+  ],
+  "platforms": {
+    "twitch": { "words": ["twitch"], "url": "https://www.twitch.tv/{h}", "min": 4, "max": 25 },
+    "youtube": { "words": ["youtube", "you tube"], "url": "https://www.youtube.com/@{h}", "min": 1, "max": 30 },
+    "kick": { "words": ["kick"], "url": "https://kick.com/{h}", "min": 1, "max": 30 },
+    "x": { "words": ["x", "twitter"], "url": "https://x.com/{h}", "min": 1, "max": 30 },
+    "tiktok": { "words": ["tiktok", "tik tok"], "url": "https://www.tiktok.com/@{h}", "min": 1, "max": 30 },
+    "instagram": { "words": ["instagram", "insta"], "url": "https://www.instagram.com/{h}", "min": 1, "max": 30 },
+    "github": { "words": ["github", "git hub"], "url": "https://github.com/{h}", "min": 1, "max": 30 }
+  }
+}

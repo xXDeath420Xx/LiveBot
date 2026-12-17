@@ -39,6 +39,7 @@ import { registerInvalidator, publishInvalidate } from './cache-bus.js';
 import { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle, PermissionFlagsBits, MessageFlags } from 'discord.js';
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
+import { BAN_DELETE_SECONDS, purgeAfterBanInBackground } from './ban-purge.js';
 import configCache from '../utils/configCache.js';
 import { foldConfusables } from '../utils/text-fold.js';
 import { logFeatureEvent, userLabel } from './feature-log.js';
@@ -1083,7 +1084,9 @@ export async function decideReviews(guild, userIds, decision, actorId) {
             continue;
         }
         try {
-            await guild.members.ban(userId, { deleteMessageSeconds: DELETE_SECONDS, reason: threatReason('review', `by ${actorId}`) });
+            // A person's Ban: Discord's full 7 days, then the rest of the last 14 (H-879).
+            await guild.members.ban(userId, { deleteMessageSeconds: BAN_DELETE_SECONDS, reason: threatReason('review', `by ${actorId}`) });
+            purgeAfterBanInBackground(guild, userId);
             await pool.execute(
                 "UPDATE name_filter_reviews SET status = 'banned', decided_by = ?, decided_at = NOW() WHERE guild_id = ? AND user_id = ? AND kind = 'message'",
                 [actorId, guild.id, userId]);

@@ -1,5 +1,6 @@
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
+import { BAN_DELETE_SECONDS, purgeAfterBanInBackground } from './ban-purge.js';
 import { insertInfraction } from './infraction-cases.js';
 import { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle, PermissionFlagsBits } from 'discord.js';
 import { isProtectedFromBanCommands } from '../utils/owner-protection.js';
@@ -591,7 +592,7 @@ class SelfbotDetectionManager {
                 // User may have left, try to ban by ID
                 await interaction.guild.bans.create(userId, {
                     reason: `Self-bot detection escalation by ${interaction.user.tag}`,
-                    deleteMessageSeconds: 86400
+                    deleteMessageSeconds: BAN_DELETE_SECONDS
                 });
             } else {
                 if (!member.bannable) {
@@ -599,9 +600,10 @@ class SelfbotDetectionManager {
                 }
                 await member.ban({
                     reason: `Self-bot detection escalation by ${interaction.user.tag}`,
-                    deleteMessageSeconds: 86400
+                    deleteMessageSeconds: BAN_DELETE_SECONDS
                 });
             }
+            purgeAfterBanInBackground(interaction.guild, userId);   // H-879: the rest of the last 14 days
 
             // Update embed
             const message = interaction.message;

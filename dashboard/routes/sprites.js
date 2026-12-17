@@ -2231,7 +2231,7 @@ function renderCollection(state, { readOnly = false, shareUrl = null, firstSynce
       ? '<span class="famcount-vaulted">Vaulted</span>'
       : `<span class="famcount ${full ? 'full' : ''}">${g.ownedCount}/${obtainable}${g.masteredCount ? ` · ${g.masteredCount}✦` : ''}</span>`;
     return `<tr data-order="${i}" data-name="${esc(g.label)}" data-owned="${g.ownedCount}" data-need="${need}" data-master="${g.masteredCount}" data-future="${futureCount}"${fullyVaulted ? ' data-vaulted="1"' : ''}>
-      <th class="fam"><span class="famname">${esc(g.label)}</span>
+      <th class="fam">${g.number != null ? `<span class="famnum">#${String(g.number).padStart(3, '0')}</span> ` : ''}<span class="famname">${esc(g.label)}</span>
       ${countLabel}</th>
       ${activeTiers.map((t) => cell(g.variants[t.key], cellOpts)).join('')}</tr>`;
   }).join('');
@@ -2467,6 +2467,11 @@ const OVERRIDE_RARITY = {
   doublejumpsprite: 'Legendary', jazzjackrabbit: 'Legendary',
   // Treasure Hunters secret Mythic sprites (hidden from the #1-57 collection book):
   yortmelee: 'Mythic', starlight: 'Mythic', yortmeleesprite: 'Mythic', starlightsprite: 'Mythic',
+  // Ch8S1 "Infinite" + Winterfest families (rarity from fortnite.gg game files, 2026-12-17)
+  nox: 'Legendary', commando: 'Legendary', assassin: 'Legendary', snowman: 'Legendary',
+  bookwyrm: 'Rare', triage: 'Rare', motorhead: 'Rare', habanero: 'Rare',
+  burdee: 'Epic', knight: 'Epic', forageable: 'Epic', cheer: 'Epic',
+  infinity: 'Mythic', glitchsprite: 'Mythic',
 };
 function rarityForFamily(familyToken, baseCost) {
   return OVERRIDE_RARITY[familyToken] || rarityFromBaseCost(baseCost);
@@ -3814,6 +3819,22 @@ const FAMILY_ABILITY = {
   unbotheredfish: "Restores health over time when in water. Increased amount of health with each Level Up!",
   whitetiger: "Grants increased Pickaxe damage, also gives a temporary speed boost when your Shield breaks. Increased Pickaxe damage and speed boost with each Level Up!",
   yortmelee: "Grants regenerating Zero Point dash charges. Max charges increase and recharge time decrease with Level Up!",
+  // Ch8S1 "Infinite" + Winterfest families — ability text from Epic's own copy
+  // (fortnite.gg sprite pages, 2026-12-17). Keyed by token minus "sprite".
+  nox: "All cooldown and recharge times are reduced! Reduction increases with each Level Up!",
+  bookwyrm: "Sprites in your inventory gain a percentage of the Sprite XP you gain. Percentage increases with each Level Up!",
+  triage: "All healing effects now heal for more! Bonus increases with each Level Up!",
+  motorhead: "Vehicles you ride have extra health and consume fuel more slowly. Extra health increases with each Level Up!",
+  burdee: "Allies near you get a portion of any healing consumable you use. Shared amount increases with each Level Up!",
+  knight: "When your shield breaks, a shield bubble jr. spawns on top of you! Bubble duration increases with each Level Up!",
+  forageable: "Chance to find food when looting containers and food grants bonus healing! Chance increases with each Level Up!",
+  commando: "Gain ammo with each Level Up! At max level, each elimination grants ammo!",
+  assassin: "Remaining crouched for a few seconds grants cloak for a duration. Duration increases with each Level Up!",
+  infinity: "While you're an Infinite and at max level, you can equip 2 Infinite rarity items. Eliminating other Infinites levels this sprite up to max.",
+  snowman: "Power up your sliding with ice, allowing you to slide faster. Speed increases with each Level Up!",
+  cheer: "You get revived and revive your allies faster. Revive speed increases with each Level Up!",
+  habanero: "When you sprint, gain Spicy for a few seconds. Decreased cooldown with each Level Up!",
+  glitch: "Upgrades a random item in the player's inventory with each Level Up!",
 };
 function resolveFamilyAbility(token, familyMeta) {
   const nf = (s) => String(s).toLowerCase().replace(/sprite$/, '');
@@ -6320,7 +6341,10 @@ async function runSpriteHealthAudit() {
   // Until then, demote their "MISSING IMAGE" from a hard problem (which DM-alerts)
   // to a soft warning so the accuracy alert stops nagging. Remove this set once the
   // icons land. See reference_fortnite_sprite_ch7s4_infinite.
-  const ICON_PENDING_FAMILIES = new Set(['nox', 'bookwyrm', 'triage', 'motorhead', 'knight', 'burdee', 'commando', 'assassin', 'forageable', 'infinity']);
+  // 2026-12-17 Winterfest wave on the same Ch8S1 build-44 collection added four
+  // more families (snowman, cheer, habanero, glitchsprite; basic+infinite live,
+  // a 'frozen' tier upcoming). Same CUE4Parse limitation, same demotion.
+  const ICON_PENDING_FAMILIES = new Set(['nox', 'bookwyrm', 'triage', 'motorhead', 'knight', 'burdee', 'commando', 'assassin', 'forageable', 'infinity', 'snowman', 'cheer', 'habanero', 'glitchsprite']);
 
   const [[ref]] = await pool.execute(
     'SELECT synced_at, state_json FROM epic_sprite_accounts WHERE display_name=? AND state_json IS NOT NULL LIMIT 1',

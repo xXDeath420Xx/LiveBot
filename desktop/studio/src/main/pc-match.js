@@ -12,8 +12,9 @@
  *   parse(text, lists)            { action, safety, targets } | { incomplete: true } | { ambiguous: [names] } | null
  *                                 The whole transcript must fit one pattern: literal words exactly (after normalise;
  *                                 minimize/maximize count as minimise/maximise), each blank by voice-match similarity
- *                                 >= MIN_SIM against an entry's words. The best fit wins (mean blank score, then the
- *                                 pattern with more literal words, then the order in pc-commands.json).
+ *                                 >= MIN_SIM against an entry's words. The best fit wins (mean blank score, then a
+ *                                 website nickname fit over a list-blank fit, then the pattern with more literal words, then the
+ *                                 order in pc-commands.json).
  *                                   {window}  "this" / "this window" / "it" = 'foreground'; windows of one program
  *                                             within AMBIGUOUS of the best: the top of the z-order (lowest z) wins;
  *                                             windows of two different programs that close → { ambiguous }.
@@ -27,9 +28,25 @@
  *                                   {folder}  after "from" fills targets.from, after "to" targets.to, else targets.folder
  *                                   select    'named' when the pattern has {filename}, 'today' after "today's",
  *                                             else 'newest' when it has {kind}
+ *                                   {site}    voice browser: the heard words (numbers as digits, nothing trimmed), up to
+ *                                             MAX_SLOT_WORDS. A fit to one of lists.sites (website nicknames, >= MIN_SIM,
+ *                                             two names within AMBIGUOUS → { ambiguous }) scores its similarity and sets
+ *                                             targets.nickname = true; on an equal score a nickname fit beats a fit that
+ *                                             filled a list blank (app, window, folder, monitor, program: "go to kumabot"
+ *                                             opens the website even with an app of that name), never a phrase of literal
+ *                                             words ("go to the next tab" stays tab.next with a nickname "the next tab").
+ *                                             Otherwise a free blank at WEB_FREE_SCORE (0.75, below MIN_SIM: "go to
+ *                                             Discord" stays app.focus), refused when it starts with "the" / "my" (R6)
+ *                                             or ends with "on" (a pause before the platform: "go to karabi on" is held
+ *                                             as "go to {handle} on {platform}", never guessed as a site)
+ *                                   {handle}  free, the heard words, up to MAX_SLOT_WORDS, WEB_FREE_SCORE
+ *                                   {topic}   free, the heard words, up to MAX_WORDS, WEB_FREE_SCORE; never only "this",
+ *                                             "topic" or "this topic" (a pause after "google this": held, not searched)
+ *                                   {platform} web-address platform() of up to 2 words → its id ("twitter" → "x"), score 1
  *                                 No fit, but the transcript is the start of a pattern that stops before a blank or a
  *                                 word ("move the newest clip to", "... to my") → { incomplete: true }. A start that
- *                                 ends on a free file name is not one ("open Photoshop" is not "open {filename} from").
+ *                                 ends on a free blank ({filename} {site} {handle} {topic}) is not one ("open Photoshop"
+ *                                 is not "open {filename} from" nor "open {handle} on {platform}").
  *   collisions(phrases, lists, leadWord = 'computer')
  *                                 the stream phrases that would also parse as a PC command, and those whose first
  *                                 normalised word(s) are the lead word ("Computer lights on"): in both the stream
@@ -38,10 +55,12 @@
  *                                 the caller's "refused" (an attempt at a command) versus "noise" (chatter)
  *
  * Lists = { apps: [{ id, name, words }], windows: [{ id, title, process, words, folderWords?, z }], folders: [{ id, name, words }],
- *           monitors: [{ id, name, words }], programs: [{ process, words }] }   (words: spoken forms, normalised)
+ *           monitors: [{ id, name, words }], programs: [{ process, words }], sites: [{ name, words }] }
+ *         (words: spoken forms, normalised; sites are the owner's website nicknames)
  */
 
 const { normalise, similarity } = require('./voice-match');
+const { platform } = require('./web-address');   // web-address requires only voice-match: no cycle
 const COMMANDS = require('./pc-commands.json');
 
 const MIN_SIM = 0.8;
@@ -49,6 +68,7 @@ const AMBIGUOUS = 0.05;
 const MAX_SLOT_WORDS = 6;
 const MAX_WORDS = 40;
 const FREE_SCORE = 0.9;            // a {filename} fits anything, so a pattern with a list or a fixed word beats it
+const WEB_FREE_SCORE = 0.75;       // {site} {handle} {topic}: below MIN_SIM, so any list fit ("go to {app}") beats them
 const EPS = 1e-9;
 
 // Heard words are looked up in Maps (own keys only): 'constructor' or '__proto__' is never a spelling, a number or a kind (A5)
@@ -109,6 +129,10 @@ const FOREGROUND = new Set(['this', 'this window', 'it']);
 const KINDS = new Map(Object.entries({ clip: 'clip', clips: 'clip', video: 'clip', videos: 'clip', screenshot: 'screenshot', screenshots: 'screenshot',
     download: 'download', downloads: 'download', file: 'file', files: 'file' }));
 const SIDES = new Set(['left', 'right', 'top', 'bottom']);
+// {topic}: the words of "google this topic ..." alone are a pause, not a topic (final fix 10)
+const BARE_TOPIC = new Set(['this', 'topic', 'this topic']);
+// the list blanks: a website nickname beats a fit of one of these on an equal score, never a phrase of literal words
+const LIST_SLOTS = new Set(['app', 'window', 'folder', 'monitor', 'program']);
 
 /** The span without a leading "the"/"my" and a trailing noun ("my Clips folder" → "clips"); '' when nothing is left. */
 function trimSpan(span, tail) {
@@ -233,8 +257,29 @@ const SLOTS = {
     kind: { key: 'kind', max: 1, fill: (span) => (KINDS.has(span[0]) ? { value: KINDS.get(span[0]), score: 1 } : null) },
     side: { key: 'side', max: 2,
         fill: (span) => (SIDES.has(span[0]) && (span.length === 1 || span[1] === 'side' || span[1] === 'half') ? { value: span[0], score: 1 } : null) },
-    filename: { key: 'filename', max: MAX_SLOT_WORDS, fill: (span) => ({ value: span.join(' '), score: FREE_SCORE }) },
+    filename: { key: 'filename', max: MAX_SLOT_WORDS, free: true, fill: (span) => ({ value: span.join(' '), score: FREE_SCORE }) },
+    // voice browser: the heard words, numbers as digits; the runner's resolver turns them into a checked address
+    site: { key: 'site', max: MAX_SLOT_WORDS, free: true, fill: (span, L) => fillSite(span, L.sites) },
+    handle: { key: 'handle', max: MAX_SLOT_WORDS, free: true, fill: (span) => ({ value: span.join(' '), score: WEB_FREE_SCORE }) },
+    topic: { key: 'topic', max: MAX_WORDS, free: true, fill: (span) => (BARE_TOPIC.has(span.join(' ')) ? null : { value: span.join(' '), score: WEB_FREE_SCORE }) },
+    platform: { key: 'platform', max: 2, fill: (span) => { const id = platform(span.join(' ')); return id ? { value: id, score: 1 } : null; } },
 };
+
+/**
+ * {site}: one of the owner's website nicknames (as close as a list entry: >= MIN_SIM, two different names within
+ * AMBIGUOUS → { ambiguous }), flagged nickname; else free at WEB_FREE_SCORE. A free site never starts with "the" or "my"
+ * (R6: "go to the next scene" is a stream phrase, not a website); a nickname may ("the verge"). A free site never ends
+ * with "on" (final fix 10: "go to karabi on" is a held start).
+ */
+function fillSite(span, sites) {
+    const heard = span.join(' ');
+    const r = fromList(heard, sites, { key: (e) => e.name, value: () => heard, name: (e) => e.name });
+    if (r) return { ...r, nickname: true };
+    if (LEADING.has(span[0])) return null;
+    // "go to karabi on" and a pause: the start of "go to {handle} on {platform}", held for the rest (final fix 10)
+    if (span[span.length - 1] === 'on') return null;
+    return { value: heard, score: WEB_FREE_SCORE };
+}
 
 // ── the patterns ──
 function compile(action, pattern, order) {
@@ -273,7 +318,7 @@ function fitPattern(pat, words, lists) {
             if (ti === pat.tokens.length) {
                 const c = candidate(pat, fills);
                 if (better(c, best)) best = c;
-            } else if (pat.tokens[ti - 1]?.slot !== 'filename') {
+            } else if (!SLOTS[pat.tokens[ti - 1]?.slot]?.free) {
                 started = true;
             }
             return;
@@ -305,19 +350,27 @@ function candidate(pat, fills) {
     const targets = {};
     let ambiguous = null;
     let sum = 0;
+    let nickname = false;
+    let listFill = false;
     const labels = [];
     for (const f of fills) {
         sum += f.score;
+        if (f.nickname) nickname = true;
+        if (LIST_SLOTS.has(f.slot)) listFill = true;
         if (f.ambiguous) ambiguous = ambiguous || f.ambiguous; else targets[f.key] = f.value;
         if (f.label !== undefined && (f.slot === 'app' || f.slot === 'folder')) labels.push(f.label);
     }
     if (pat.select) targets.select = pat.select;
-    return { pat, targets, ambiguous, labels, score: fills.length ? sum / fills.length : 1 };
+    if (nickname && !ambiguous) targets.nickname = true;
+    return { pat, targets, ambiguous, labels, nickname, listFill, score: fills.length ? sum / fills.length : 1 };
 }
 
 function better(c, best) {
     if (!best) return true;
     if (Math.abs(c.score - best.score) > EPS) return c.score > best.score;
+    // a website nickname is the owner's explicit choice: it beats an app or a folder (any list blank) of the same score
+    // (§5.2); never a phrase of literal words: a nickname "the next tab" does not take "go to the next tab" (final fix 14)
+    if (c.nickname !== best.nickname && (c.nickname ? best : c).listFill) return c.nickname;
     if (c.pat.literals !== best.pat.literals) return c.pat.literals > best.pat.literals;
     return c.pat.order < best.pat.order;
 }
@@ -328,7 +381,7 @@ function parse(text, lists) {
     const words = tokens(normaliseNumbers(text));
     if (!words.length || words.length > MAX_WORDS) return null;
     const L = { apps: asList(lists?.apps), windows: asList(lists?.windows), folders: asList(lists?.folders),
-        monitors: asList(lists?.monitors), programs: asList(lists?.programs) };
+        monitors: asList(lists?.monitors), programs: asList(lists?.programs), sites: asList(lists?.sites) };
     const first = canon(words[0]);
     let best = null;
     let started = false;
@@ -361,4 +414,4 @@ function isCommandStart(text) {
     return !!first && FIRST_WORDS.has(canon(first));
 }
 
-module.exports = { normaliseNumbers, parse, collisions, isCommandStart, MIN_SIM, AMBIGUOUS };
+module.exports = { normaliseNumbers, parse, collisions, isCommandStart, MIN_SIM, AMBIGUOUS, WEB_FREE_SCORE };

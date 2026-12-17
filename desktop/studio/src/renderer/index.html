@@ -706,6 +706,28 @@
             </form>
             <p class="msg" id="pc-open-msg" role="status"></p>
           </details>
+          <details class="privacy" id="pc-site-fold">
+            <summary>Website nicknames</summary>
+            <p class="muted">Another name for a website, for example "kumabot" for orsokuma.com. Then "computer, go to kumabot" opens it in your browser. Type the address as orsokuma.com; it opens over https unless you type http:// yourself.</p>
+            <table class="table" id="pc-sites"><thead><tr><th>Nickname</th><th>Address</th><th></th></tr></thead><tbody></tbody></table>
+            <p class="empty" id="pc-sites-empty">No website nicknames yet.</p>
+            <form id="pc-site-form" class="row-form">
+              <label class="field"><span>Nickname</span><input id="pc-site-name" maxlength="40" spellcheck="false" placeholder="kumabot"></label>
+              <label class="field grow"><span>Address</span><input id="pc-site-url" maxlength="300" spellcheck="false" placeholder="orsokuma.com"></label>
+              <button class="btn" type="submit">Add</button>
+            </form>
+            <p class="msg" id="pc-sites-msg" role="status"></p>
+          </details>
+          <div class="form-grid" id="pc-web">
+            <label class="field"><span>Browser</span><select id="pc-browser"></select></label>
+            <p class="muted" id="pc-browser-none" hidden>No supported browser found</p>
+            <label class="check"><input type="checkbox" id="pc-web-ai"> Let the local AI guess website addresses</label>
+            <label class="field"><span>AI model</span><select id="pc-web-ai-model"></select></label>
+            <p class="muted" id="pc-web-ai-note" hidden>Ollama is not running</p>
+            <p class="muted" id="pc-web-ai-slow">Big models may not answer within 4 seconds, and then the next step is used; a small one such as qwen2.5:7b answers in time.</p>
+            <label class="check"><input type="checkbox" id="pc-web-first"> Jump to the first search result when nothing else matches</label>
+          </div>
+          <p class="msg" id="pc-web-msg" role="status"></p>
         </div>
       </div>
       <div class="card">

@@ -499,3 +499,4 @@ tests/emojihunt-find-channel.test.js
 tests/rpg-stat-generation.test.js
 tests/catbot-packs-open.test.js
 tests/emojihunt-clear-reactions.test.js
+tests/ban-purge-14d.test.js

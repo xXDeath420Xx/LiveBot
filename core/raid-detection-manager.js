@@ -1,5 +1,6 @@
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
+import { BAN_DELETE_SECONDS, purgeAfterBanInBackground } from './ban-purge.js';
 import { insertInfraction } from './infraction-cases.js';
 import { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle } from 'discord.js';
 import configCache from '../utils/configCache.js';
@@ -734,8 +735,9 @@ class RaidDetectionManager {
                 } else if (actionType === 'ban' && member.bannable) {
                     await member.ban({
                         reason: `Raid escalation by ${interaction.user.tag}`,
-                        deleteMessageSeconds: 86400
+                        deleteMessageSeconds: BAN_DELETE_SECONDS
                     });
+                    purgeAfterBanInBackground(interaction.guild, member.id);   // H-879
                     count++;
                 }
             } catch {

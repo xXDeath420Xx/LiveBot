@@ -189,7 +189,8 @@ test('promptWords: lead word, foreground app, other windows, folders, then apps 
     assert.equal(w[1], 'Spotify', 'foreground window 103');
     assert.deepEqual(w.slice(2, 5), ['Google Chrome', 'notepad', 'Desktop'], 'other windows by z-order, one per app, then folders');
     assert.ok(w.indexOf('Clips') > w.indexOf('Desktop') && w.indexOf('Clips') < w.indexOf('Discord'));
-    const apps = w.slice(w.indexOf('Clips') + 1);
+    const apps = w.slice(w.indexOf('Clips') + 1 + 6);   // after the folders: the six platform names (Twitch ... GitHub)
+    assert.deepEqual(w.slice(w.indexOf('Clips') + 1, w.indexOf('Clips') + 7), ['Twitch', 'YouTube', 'Kick', 'TikTok', 'Instagram', 'GitHub']);
     assert.deepEqual(apps, ['Discord', 'Broken App', 'Visual Studio Code'].filter((x) => apps.includes(x)).sort((a, b) => a.length - b.length || a.localeCompare(b)));
     assert.equal(new Set(w.map((x) => x.toLowerCase())).size, w.length);
 });
@@ -997,4 +998,14 @@ test('K fix round 1: Windows 11 tabbed Explorer titles ("Downloads and 2 more ta
     assert.equal(folderTitleName('C:\\Users\\x\\Game Saves and 3 more tabs - File Explorer'), 'Game Saves');
     assert.equal(folderTitleName('Ships and more tabs - File Explorer'), 'Ships and more tabs', 'only "and <n> more tab(s)"');
     assert.equal(folderTitleName('Downloads - File Explorer'), 'Downloads');
+});
+
+test('voice browser: lists().sites from the site nicknames, promptWords has them and the platform names', async () => {
+    const p = await ready({ getSettings: () => ({ pc: { leadWord: 'computer', nicknames: [], folders: [], sites: [{ name: 'KumaBot', url: 'https://orsokuma.com' }, { name: '!!!', url: 'https://a.com' }, { name: 'kumabot', url: 'https://b.com' }, { bad: 1 }] } }) });
+    assert.deepEqual(p.lists().sites, [{ name: 'KumaBot', words: ['kumabot'] }]);
+    const words = p.promptWords();
+    assert.ok(words.includes('KumaBot'));
+    for (const n of ['Twitch', 'YouTube', 'Kick', 'TikTok', 'Instagram', 'GitHub']) assert.ok(words.includes(n), n);
+    assert.ok(!words.includes('X'));
+    assert.deepEqual((await ready()).lists().sites, []);
 });

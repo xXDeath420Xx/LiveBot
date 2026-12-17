@@ -128,13 +128,23 @@ function setup(over = {}) {
         shows: 0,
         logs: [],
     };
+    // voice browser (Task 6): fakes for the resolver and the browser; what they were asked is in x.web.calls / x.browser.calls
+    x.web = { calls: [], resolve: (words) => { x.web.calls.push(['resolve', words]); return over.resolve ? over.resolve(words) : { ok: true, url: 'https://www.youtube.com', step: 2 }; } };
+    x.browser = {
+        calls: [], front: over.front ?? true,
+        open: async (url, o) => { x.browser.calls.push(['open', url, o]); },
+        tab: async (name) => { x.browser.calls.push(['tab', name]); return over.tab ? over.tab(name) : { ok: true }; },
+        isFront: () => x.browser.front,
+    };
     x.shell = over.shell || { openPath: async (p) => { x.opened.push(p); return ''; } };
     x.spawnImpl = over.spawnImpl || fakeSpawn();
     // file.openIn's long-name check (G7): these fake paths are already long names
     x.realpath = over.realpath || (async (p) => p);
     const logger = { info: (...a) => x.logs.push(a), warn: (...a) => x.logs.push(a), error: (...a) => x.logs.push(a) };
     x.runner = createPcRun({ win32: x.win32, audio: x.audio, files: x.files, lists: x.lists, shell: x.shell, spawnImpl: x.spawnImpl,
-        onHelp: () => { x.helps += 1; }, onShowStudio: () => { x.shows += 1; }, now: () => x.t, logger, getOpenWith: over.getOpenWith || (() => APPROVED), realpath: x.realpath, ...(over.env ? { env: over.env } : {}), ...(over.launch ? { launch: over.launch } : {}) });
+        onHelp: () => { x.helps += 1; }, onShowStudio: () => { x.shows += 1; }, now: () => x.t, logger, getOpenWith: over.getOpenWith || (() => APPROVED), realpath: x.realpath, ...(over.env ? { env: over.env } : {}), ...(over.launch ? { launch: over.launch } : {}),
+        ...('web' in over ? { web: over.web } : { web: x.web }), ...('browser' in over ? { browser: over.browser } : { browser: x.browser }),
+        ...(over.isLiveLocked ? { isLiveLocked: over.isLiveLocked } : {}) });
     // the confirm word was said (pc-voice passes { confirmed: true } only then); x.runRaw for anything else
     x.run = (action, targets = {}) => x.runner.run({ action, targets }, { confirmed: true });
     x.runRaw = (...a) => x.runner.run(...a);
@@ -190,14 +200,29 @@ const TABLE = {
     'pc.undo': [{}, (x) => assert.deepEqual(x.files.calls, [['undo']])],
     'pc.help': [{}, (x) => assert.equal(x.helps, 1)],
     'studio.show': [{}, (x) => assert.equal(x.shows, 1)],
+    // voice browser (Task 6): a fake resolver and browser
+    'web.go': [{ site: 'youtube' }, (x) => assert.deepEqual(x.browser.calls, [['open', 'https://www.youtube.com', { allowHttp: false }]])],
+    'web.goOn': [{ handle: 'karabi420', platform: 'twitch' }, (x) => assert.deepEqual(x.browser.calls, [['open', 'https://www.twitch.tv/karabi420', { allowHttp: false }]])],
+    'web.search': [{ topic: 'how to bake bread' }, (x) => assert.deepEqual(x.browser.calls, [['open', 'https://www.google.com/search?q=how%20to%20bake%20bread', { allowHttp: false }]])],
+    'web.wrong': [{}, (x) => assert.deepEqual(x.browser.calls, [['tab', 'closeTab'], ['open', 'https://www.google.com/search?q=youtube', { allowHttp: false }]])],
+    'tab.new': [{}, (x) => assert.deepEqual(x.browser.calls, [['tab', 'newTab']])],
+    'tab.close': [{}, (x) => assert.deepEqual(x.browser.calls, [['tab', 'closeTab']])],
+    'tab.reopen': [{}, (x) => assert.deepEqual(x.browser.calls, [['tab', 'reopenTab']])],
+    'tab.refresh': [{}, (x) => assert.deepEqual(x.browser.calls, [['tab', 'refresh']])],
+    'tab.next': [{}, (x) => assert.deepEqual(x.browser.calls, [['tab', 'nextTab']])],
+    'tab.previous': [{}, (x) => assert.deepEqual(x.browser.calls, [['tab', 'previousTab']])],
+    'web.back': [{}, (x) => assert.deepEqual(x.browser.calls, [['tab', 'back']])],
+    'web.forward': [{}, (x) => assert.deepEqual(x.browser.calls, [['tab', 'forward']])],
 };
 
 test('every action id in pc-commands.json has a handler that asks the right module with the right arguments', async () => {
     const ids = COMMANDS.actions.map((a) => a.id);
-    assert.equal(ids.length, 35);
-    assert.deepEqual(Object.keys(TABLE).sort(), [...ids].sort(), 'the table covers exactly the command list');
+    assert.equal(ids.length, 47);
+    assert.deepEqual(Object.keys(TABLE).sort(), ids.slice().sort(), 'the table covers exactly the command list');
     for (const id of ids) {
         const x = setup();
+        if (id === 'web.wrong') await x.run('web.go', { site: 'youtube' });   // wrong site needs a site just opened
+        x.browser.calls.length = 0;
         const [targets, check] = TABLE[id];
         const r = await x.run(id, targets);
         assert.notEqual(r.code, 'bad_params', `${id} has a handler`);
@@ -1360,4 +1385,169 @@ test('R20b: the app refusing (protected) stays protected; any other failure, or 
     const r = await t.run('app.open', { app: 'a-notepad' }).finally(() => clearInterval(alive));
     assert.deepEqual(r, { ok: false, code: 'failed', error: 'the program did not start' });
     assert.ok(Date.now() - started >= 4900, 'waited the 5 s');
+});
+
+// ---- voice browser (Task 6) ----
+const SAFE_BROWSER = ['web.go', 'web.goOn', 'web.search', 'web.wrong', 'tab.new', 'tab.close', 'tab.reopen', 'tab.refresh', 'tab.next', 'tab.previous', 'web.back', 'web.forward'];
+
+test('browser actions are all safe: they run without "confirm"', async () => {
+    for (const id of SAFE_BROWSER) {
+        const x = setup();
+        if (id === 'web.wrong') await x.runRaw({ action: 'web.go', targets: { site: 'youtube' } });
+        const r = await x.runRaw({ action: id, targets: { site: 'youtube', handle: 'karabi420', platform: 'twitch', topic: 'bread' } });
+        assert.equal(r.ok, true, `${id}: ${JSON.stringify(r)}`);
+    }
+});
+
+test('web.go opens the resolved address and answers with the step; a nickname step 1 may be http', async () => {
+    const x = setup();
+    assert.deepEqual(await x.run('web.go', { site: 'youtube' }), { ok: true, step: 2, url: 'https://www.youtube.com' });
+    assert.deepEqual(x.web.calls, [['resolve', 'youtube']]);
+    const y = setup({ resolve: () => ({ ok: true, url: 'http://nas.local', step: 1 }) });
+    assert.deepEqual(await y.run('web.go', { site: 'nas' }), { ok: true, step: 1, url: 'http://nas.local' });
+    assert.deepEqual(y.browser.calls, [['open', 'http://nas.local', { allowHttp: true }]]);
+});
+
+test('web.go: live-locked resolver answer is refused not_allowed and nothing is opened', async () => {
+    const x = setup({ resolve: () => ({ ok: false, code: 'live' }), isLiveLocked: () => true });
+    assert.deepEqual(await x.run('web.go', { site: 'something unknown' }),
+        { ok: false, code: 'not_allowed', error: 'Only your nicknames and known sites open while live' });
+    assert.deepEqual(x.browser.calls, []);
+    const y = setup({ resolve: () => ({ ok: false, code: 'bad_params' }) });
+    assert.equal((await y.run('web.go', { site: 'x' })).code, 'bad_params');
+    assert.equal((await setup().run('web.go', {})).code, 'bad_params', 'no site said');
+});
+
+test('web.go: a resolver that wrongly answers step 3+ (or no step) while live-locked is refused, nothing opened; steps 0, 1 and 2 still open', async () => {
+    for (const step of [3, 4, 5, 6, undefined, '2']) {
+        const x = setup({ resolve: () => ({ ok: true, url: 'https://example.com', step }), isLiveLocked: () => true });
+        assert.deepEqual(await x.run('web.go', { site: 'unknown thing' }),
+            { ok: false, code: 'not_allowed', error: 'Only your nicknames and known sites open while live' }, String(step));
+        assert.deepEqual(x.browser.calls, []);
+    }
+    // final fix 2 (spec §5.7, R4/R11): step 0, an address said as an address, opens while live too
+    for (const step of [0, 1, 2]) {
+        const x = setup({ resolve: () => ({ ok: true, url: 'https://example.com', step }), isLiveLocked: () => true });
+        assert.deepEqual(await x.run('web.go', { site: 'kumabot' }), { ok: true, step, url: 'https://example.com' }, String(step));
+        assert.equal(x.browser.calls.length, 1);
+        assert.deepEqual(x.browser.calls[0], ['open', 'https://example.com', { allowHttp: step === 1 }], 'http only for a nickname');
+    }
+    const y = setup({ resolve: () => ({ ok: true, url: 'https://example.com', step: 4 }), isLiveLocked: () => { throw new Error('x'); } });
+    assert.equal((await y.run('web.go', { site: 'a' })).code, 'not_allowed', 'cannot tell: locked');
+});
+
+test('web.search: live locked is refused and nothing opens; otherwise Google', async () => {
+    const x = setup({ isLiveLocked: () => true });
+    assert.deepEqual(await x.run('web.search', { topic: 'bread' }), { ok: false, code: 'not_allowed', error: 'Searching is not available while live' });
+    assert.deepEqual(x.browser.calls, []);
+    const y = setup();
+    assert.deepEqual(await y.run('web.search', { topic: 'a & b' }), { ok: true, step: 6, url: 'https://www.google.com/search?q=a%20%26%20b' });
+    assert.deepEqual(y.browser.calls, [['open', 'https://www.google.com/search?q=a%20%26%20b', { allowHttp: false }]]);
+    assert.equal((await y.run('web.search', {})).code, 'bad_params');
+});
+
+test('web.goOn: a bad handle is bad_params and nothing opens; wrong site then searches "<handle> <platform>"', async () => {
+    const x = setup();
+    assert.equal((await x.run('web.goOn', { handle: '', platform: 'twitch' })).code, 'bad_params');
+    assert.equal((await x.run('web.goOn', { handle: 'a/../b', platform: 'twitch' })).code, 'bad_params');
+    assert.equal((await x.run('web.goOn', { handle: 'karabi420', platform: 'nope' })).code, 'bad_params');
+    assert.deepEqual(x.browser.calls, []);
+    assert.deepEqual(await x.run('web.goOn', { handle: 'karabi420', platform: 'twitch' }), { ok: true, step: 2, url: 'https://www.twitch.tv/karabi420' });
+    x.browser.calls.length = 0;
+    assert.deepEqual(await x.run('web.wrong'), { ok: true, step: 6, url: 'https://www.google.com/search?q=karabi420%20twitch' });
+    assert.deepEqual(x.browser.calls, [['tab', 'closeTab'], ['open', 'https://www.google.com/search?q=karabi420%20twitch', { allowHttp: false }]]);
+});
+
+test('web.wrong: closes the tab (browser in front), searches the same words, forgets; 121 s later or nothing before: not_found', async () => {
+    const x = setup();
+    await x.run('web.go', { site: 'kuma bot' });
+    x.t += 10000;
+    x.browser.calls.length = 0;
+    assert.equal((await x.run('web.wrong')).ok, true);
+    assert.deepEqual(x.browser.calls, [['tab', 'closeTab'], ['open', 'https://www.google.com/search?q=kuma%20bot', { allowHttp: false }]]);
+    x.browser.calls.length = 0;
+    assert.deepEqual(await x.run('web.wrong'), { ok: false, code: 'not_found', error: 'There is no site to correct' });
+    assert.deepEqual(x.browser.calls, [], 'forgotten after use');
+    await x.run('web.go', { site: 'kuma bot' });
+    x.t += 121000;
+    assert.equal((await x.run('web.wrong')).code, 'not_found');
+    assert.equal((await setup().run('web.wrong')).code, 'not_found', 'nothing before');
+});
+
+test('web.wrong: the browser not in front: no close, the search still opens; live locked is refused', async () => {
+    const x = setup({ front: false });
+    await x.run('web.go', { site: 'kuma bot' });
+    x.browser.calls.length = 0;
+    assert.equal((await x.run('web.wrong')).ok, true);
+    assert.deepEqual(x.browser.calls, [['open', 'https://www.google.com/search?q=kuma%20bot', { allowHttp: false }]]);
+    const y = setup({ isLiveLocked: () => true });
+    await y.run('web.go', { site: 'kuma bot' });
+    assert.equal((await y.run('web.wrong')).code, 'not_allowed');
+});
+
+test('web.wrong: a failed close does not stop the search, and is logged with its code (final fix 11)', async () => {
+    const x = setup({ tab: () => ({ ok: false, code: 'refused', error: 'Let go of the keys and try again' }) });
+    await x.run('web.go', { site: 'kuma bot' });
+    x.browser.calls.length = 0;
+    x.logs.length = 0;
+    assert.equal((await x.run('web.wrong')).ok, true);
+    assert.equal(x.browser.calls.length, 2);
+    assert.ok(x.logs.some((l) => /close refused/.test(l[0]) && l[1]?.code === 'refused'), JSON.stringify(x.logs));
+    assert.ok(!JSON.stringify(x.logs).includes('kuma'), 'the words are not logged');
+    // a close answering nothing at all is logged too
+    const y = setup({ tab: () => undefined });
+    await y.run('web.go', { site: 'kuma bot' });
+    y.logs.length = 0;
+    assert.equal((await y.run('web.wrong')).ok, true);
+    assert.ok(y.logs.some((l) => /close refused/.test(l[0])));
+});
+
+test('final fix 11: "wrong site" whose search fails to open keeps the words for another try', async () => {
+    const x = setup();
+    await x.run('web.go', { site: 'kuma bot' });
+    const open = x.browser.open;
+    x.browser.open = async () => { throw Object.assign(new Error('the browser did not start'), { code: 'failed' }); };
+    assert.equal((await x.run('web.wrong')).code, 'failed');
+    x.browser.open = open;
+    x.browser.calls.length = 0;
+    assert.equal((await x.run('web.wrong')).ok, true, 'the words were kept');
+    assert.deepEqual(x.browser.calls.at(-1), ['open', 'https://www.google.com/search?q=kuma%20bot', { allowHttp: false }]);
+    assert.equal((await x.run('web.wrong')).code, 'not_found', 'forgotten once the search opened');
+});
+
+test('final fix 5: browser results carry only step and url', async () => {
+    const x = setup({ resolve: () => ({ ok: true, url: 'https://orsokuma.com', step: 1, extra: 'no', words: 'kumabot' }) });
+    assert.deepEqual(Object.keys(await x.run('web.go', { site: 'kumabot' })).sort(), ['ok', 'step', 'url']);
+    assert.deepEqual(await x.run('tab.refresh'), { ok: true }, 'tab keys: nothing extra');
+});
+
+test('final fix 4: "go to my Downloads" (targets.to) opens the folder; targets.folder still wins', async () => {
+    const x = setup();
+    assert.deepEqual(await x.run('folder.open', { to: 'f-downloads' }), { ok: true });
+    assert.deepEqual(x.opened, ['C:\\Users\\x\\Downloads']);
+    assert.equal((await x.run('folder.open', {})).code, 'bad_params');
+    assert.equal((await x.run('folder.open', { to: 'f-nope' })).code, 'not_found');
+});
+
+test('tab commands pass through browser.tab; its refusal comes back as the refusal', async () => {
+    const x = setup({ tab: () => ({ ok: false, code: 'refused', error: 'The browser could not be brought in front' }) });
+    assert.deepEqual(await x.run('tab.refresh'), { ok: false, code: 'refused', error: 'The browser could not be brought in front' });
+    assert.deepEqual(x.browser.calls, [['tab', 'refresh']]);
+});
+
+test('no web or no browser: failed "Browser commands are not available"', async () => {
+    for (const over of [{ web: null }, { browser: null }]) {
+        const x = setup(over);
+        for (const id of SAFE_BROWSER) assert.deepEqual(await x.run(id, { site: 'a', topic: 'a', handle: 'abc', platform: 'twitch' }), { ok: false, code: 'failed', error: 'Browser commands are not available' }, id);
+    }
+});
+
+test('browser actions count in the rate limit; an open that throws keeps its code', async () => {
+    const x = setup();
+    for (let i = 0; i < 30; i++) { x.t += 1000; assert.equal((await x.run('tab.next')).ok, true); }
+    x.t += 1000;
+    assert.equal((await x.run('web.go', { site: 'youtube' })).code, 'rate');
+    const y = setup();
+    y.browser.open = async () => { throw Object.assign(new Error('Firefox is not installed'), { code: 'not_found' }); };
+    assert.deepEqual(await y.run('web.go', { site: 'youtube' }), { ok: false, code: 'not_found', error: 'Firefox is not installed' });
 });

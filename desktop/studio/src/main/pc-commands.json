@@ -76,6 +76,31 @@
         { "id": "pc.help", "safety": "safe", "say": "what can I say",
           "patterns": ["what can I say", "what can you do", "help", "show the commands", "list the commands"] },
         { "id": "studio.show", "safety": "safe", "say": "open the Studio",
-          "patterns": ["open the studio", "open studio", "show the studio", "start the studio", "launch the studio"] }
+          "patterns": ["open the studio", "open studio", "show the studio", "start the studio", "launch the studio"] },
+
+        { "id": "web.go", "safety": "safe", "say": "go to YouTube",
+          "patterns": ["go to {site}", "open {site} website", "open the website {site}", "go to the website {site}"] },
+        { "id": "web.goOn", "safety": "safe", "say": "go to karabi420 on Twitch",
+          "patterns": ["go to {handle} on {platform}", "open {handle} on {platform}"] },
+        { "id": "web.search", "safety": "safe", "say": "google how to bake bread",
+          "patterns": ["google {topic}", "google this {topic}", "google this topic {topic}", "search google for {topic}", "search for {topic}"] },
+        { "id": "web.wrong", "safety": "safe", "say": "wrong site",
+          "patterns": ["wrong site", "wrong website"] },
+        { "id": "tab.new", "safety": "safe", "say": "new tab",
+          "patterns": ["new tab", "open a new tab", "open a tab"] },
+        { "id": "tab.close", "safety": "safe", "say": "close the tab",
+          "patterns": ["close the tab", "close this tab", "close tab"] },
+        { "id": "tab.reopen", "safety": "safe", "say": "reopen the tab",
+          "patterns": ["reopen the tab", "reopen tab", "bring the tab back", "undo close tab"] },
+        { "id": "tab.refresh", "safety": "safe", "say": "refresh",
+          "patterns": ["refresh", "refresh the page", "reload", "reload the page", "refresh the tab"] },
+        { "id": "tab.next", "safety": "safe", "say": "next tab",
+          "patterns": ["next tab", "go to the next tab"] },
+        { "id": "tab.previous", "safety": "safe", "say": "previous tab",
+          "patterns": ["previous tab", "last tab", "go to the previous tab"] },
+        { "id": "web.back", "safety": "safe", "say": "go back",
+          "patterns": ["go back", "go back a page"] },
+        { "id": "web.forward", "safety": "safe", "say": "go forward",
+          "patterns": ["go forward"] }
     ]
 }

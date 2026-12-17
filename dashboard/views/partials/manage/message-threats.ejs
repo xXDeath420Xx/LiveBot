@@ -762,7 +762,7 @@
 
   function decide(ids, decision) {
     if (!ids.length) return;
-    if (decision === 'ban' && !confirm(`Ban ${ids.length} member(s) and delete their last hour of messages?`)) return;
+    if (decision === 'ban' && !confirm(`Ban ${ids.length} member(s) and delete their messages from the last 14 days?`)) return;
     act(() => post('/reviews/decide', { userIds: ids, decision }), (o) => {
       const parts = [`${o.done.length} ${decision === 'ban' ? 'banned' : 'dismissed'}`];
       if (o.failed.length) parts.push(`${o.failed.length} could not be banned: ${o.failed[0].why}`);

@@ -3,7 +3,7 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
 const CALLS = new Set([
-    'state:get', 'pair', 'unpair', 'link:start', 'link:open', 'link:cancel', 'obs:import', 'app:copy', 'setup:status', 'docks:prepare', 'docks:add', 'theme:install', 'scenes:create', 'scenes:pick', 'overlays:list', 'overlays:add', 'voice:settings', 'voice:devices', 'voice:refresh', 'voice:useMic', 'voice:retryWhisper', 'voice:train', 'voice:learn', 'voice:pc-set', 'voice:pc-pick-folder', 'voice:pc-help', 'vod:check', 'vod:keepOut', 'vod:record', 'vod:kick', 'server:set', 'engine:reconnect', 'obs:save', 'obs:reconnect',
+    'state:get', 'pair', 'unpair', 'link:start', 'link:open', 'link:cancel', 'obs:import', 'app:copy', 'setup:status', 'docks:prepare', 'docks:add', 'theme:install', 'scenes:create', 'scenes:pick', 'overlays:list', 'overlays:add', 'voice:settings', 'voice:devices', 'voice:refresh', 'voice:useMic', 'voice:retryWhisper', 'voice:train', 'voice:learn', 'voice:pc-set', 'voice:pc-pick-folder', 'voice:pc-help', 'voice:pc-browsers', 'voice:pc-ai-models', 'vod:check', 'vod:keepOut', 'vod:record', 'vod:kick', 'server:set', 'engine:reconnect', 'obs:save', 'obs:reconnect',
     'sound:settings', 'sound:devices', 'sound:test', 'sound:stop', 'sound:openFolder', 'sound:sync',
     'hotkeys:save', 'hotkeys:pause', 'hotkeys:run', 'automations:refresh',
     'vod:removeSource', 'lights:find', 'lights:off', 'lights:drivers', 'lights:add', 'lights:pair', 'lights:forget', 'lights:test', 'lights:cloud', 'lights:cloudTest', 'voice:clearLog', 'alertAudio:find', 'alertAudio:apply', 'alertAudio:undo', 'programs:pick', 'programs:save', 'programs:remove',

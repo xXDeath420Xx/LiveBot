@@ -10,7 +10,7 @@
  *     listStartApps()  -> Promise<[{ name, appId }]>   Windows' Start apps (Get-StartApps; ruling R37). Only the packaged apps
  *                         (Store apps: Notepad, Calculator, Terminal...) are kept: an appId that is an AUMID (isAumid:
  *                         family name _ publisher id ! app id). Desktop apps (a path-like appId) are already Start-menu links.
- *     lists()          -> { apps, windows, folders, monitors, programs }   (the shape pc-match.js documents; words are
+ *     lists()          -> { apps, windows, folders, monitors, programs, sites }   (the shape pc-match.js documents; words are
  *                         voice-match normalised). Synchronous: it reads what the last scan found and never touches the
  *                         disk. Before the first scan the apps are empty and a scan starts in the background (F5).
  *                         apps:     { id: 'a-<slug>', name, words }  one per .lnk (name = file name without .lnk; names with
@@ -74,6 +74,8 @@
  *                                   listed; a path whose earlier check is still hanging is not asked again meanwhile.
  *         monitors: { id, name, words } ids from win32; words = name, name without 'screen', 'screen <n>', 'monitor <n>'
  *         programs: { process, words } one per process of the open windows
+ *         sites:    { name, words: [normalise(name)] } the owner's website nicknames (settings pc.sites [{ name, url }]); no name with
+ *                                   nothing to say, the first of equal words wins; the address stays in settings (web-resolve reads it)
  *       When win32 cannot load (it throws) windows / monitors / programs are empty and the failure is logged once.
  *     refreshApps()    -> Promise<void>   rescan the Start menu now (the caller schedules it: at start, every 10 minutes),
  *                         and ask listStartApps() for the Store apps, both at once. The scan is asynchronous (F5:
@@ -84,7 +86,7 @@
  *     refreshFolders() -> Promise<void>   check the folders now (the one already running, if any); never rejects
  *     folders()        -> the folders entries above, from the cache (pc-files' getFolders)
  *     promptWords()    -> string[]   words to bias the recogniser: the lead word, the foreground window's app, other open
- *                         windows' apps, folder names, Start-menu app names (short first); no case-insensitive duplicates
+ *                         windows' apps, folder names, website nicknames and platform names, Start-menu app names (short first); no case-insensitive duplicates
  *     appTarget(id)    -> { target, args } | null     from the shortcut (null when it could not be read; null for Store apps)
  *     appLink(id)      -> string | null               the .lnk path (Task 10 opens it with shell.openPath); null for Store apps
  *     appAumid(id)     -> string | null               a Store app's AUMID (pc-run opens it via explorer shell:AppsFolder)
@@ -111,6 +113,8 @@ const childProcess = require('node:child_process');
 const { normalise } = require('./voice-match');
 const { systemRoot, windowsPath, powershellPath, NO_SYSTEM_ROOT } = require('./win-paths');
 
+// the platform names the browser commands say (web-address SITES.platforms); "X" is left out: one letter is no hint
+const PLATFORM_NAMES = Object.freeze(['Twitch', 'YouTube', 'Kick', 'TikTok', 'Instagram', 'GitHub']);
 const MAX_LINKS = 2000;
 const MAX_DEPTH = 8;
 const FOLDER_TTL_MS = 60000;
@@ -651,6 +655,19 @@ function createPcLists({ win32, fsImpl = fs, readShortcut, startMenuDirs = [], g
         });
     }
 
+    function siteEntries() {
+        const out = [];
+        const seen = new Set();
+        for (const n of Array.isArray(pc().sites) ? pc().sites : []) {
+            const name = typeof n?.name === 'string' ? n.name.trim() : '';
+            const w = normalise(name);
+            if (!w || seen.has(w)) continue;
+            seen.add(w);
+            out.push({ name, words: [w] });
+        }
+        return out;
+    }
+
     function lists() {
         const appList = appEntries();
         const wins = liveWindows().map((w) => {
@@ -667,7 +684,7 @@ function createPcLists({ win32, fsImpl = fs, readShortcut, startMenuDirs = [], g
             seenProc.add(p);
             programs.push({ process: p, words: w.words });
         }
-        return { apps: appList, windows: wins, folders: folderEntries(), monitors: monitorEntries(), programs };
+        return { apps: appList, windows: wins, folders: folderEntries(), monitors: monitorEntries(), programs, sites: siteEntries() };
     }
 
     function promptWords() {
@@ -680,6 +697,8 @@ function createPcLists({ win32, fsImpl = fs, readShortcut, startMenuDirs = [], g
         if (fgWin) out.push(appNameOf(fgWin.process));
         for (const w of wins) if (w !== fgWin) out.push(appNameOf(w.process));
         for (const f of folderEntries()) out.push(f.name);
+        for (const n of siteEntries()) out.push(n.name);
+        out.push(...PLATFORM_NAMES);
         out.push(...apps.map((a) => a.name).sort((a, b) => a.length - b.length || a.localeCompare(b)));
         const seen = new Set();
         return out.filter((w) => {

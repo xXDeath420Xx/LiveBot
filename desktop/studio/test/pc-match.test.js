@@ -45,9 +45,11 @@ const ACTION_IDS = ['app.open', 'app.close', 'app.focus', 'window.focus', 'windo
     'window.half', 'window.full', 'window.monitor', 'window.showDesktop', 'window.close', 'volume.masterSet', 'volume.masterUp',
     'volume.masterDown', 'volume.masterMute', 'volume.masterUnmute', 'volume.appSet', 'volume.appUp', 'volume.appDown',
     'volume.appMute', 'volume.appUnmute', 'mic.mute', 'mic.unmute', 'media.playPause', 'media.next', 'media.previous',
-    'folder.open', 'file.openIn', 'file.move', 'file.copy', 'pc.undo', 'pc.help', 'studio.show'];
+    'folder.open', 'file.openIn', 'file.move', 'file.copy', 'pc.undo', 'pc.help', 'studio.show',
+    'web.go', 'web.goOn', 'web.search', 'web.wrong', 'tab.new', 'tab.close', 'tab.reopen', 'tab.refresh', 'tab.next', 'tab.previous',
+    'web.back', 'web.forward'];
 const CONFIRM = new Set(['app.close', 'window.close', 'file.move', 'file.copy']);
-const SLOTS = new Set(['app', 'window', 'program', 'folder', 'monitor', 'number', 'kind', 'filename', 'side']);
+const SLOTS = new Set(['app', 'window', 'program', 'folder', 'monitor', 'number', 'kind', 'filename', 'side', 'site', 'handle', 'topic', 'platform']);
 
 test('apps, windows and volume', () => {
     assert.deepEqual(P('minimise Chrome'), { action: 'window.minimise', safety: 'safe', targets: { window: 'w-chrome-top' } });
@@ -364,4 +366,157 @@ test('studio.show: opening the Studio shows its window and never opens an app', 
     const named = { ...LISTS, apps: [...LISTS.apps, { id: 'a-studio', name: 'Studio', words: ['studio'] }] };
     assert.equal(parse('open the studio', named).action, 'studio.show');
     assert.equal(parse('open studio', named).action, 'studio.show');
+});
+
+// ── voice browser (Task 4): web and tab commands; spec §5.1 / §5.2, rulings R4, R6, R7 ──
+
+const { WEB_FREE_SCORE, MIN_SIM } = require('../src/main/pc-match');
+const WEB_IDS = ['web.go', 'web.goOn', 'web.search', 'web.wrong', 'tab.new', 'tab.close', 'tab.reopen', 'tab.refresh', 'tab.next',
+    'tab.previous', 'web.back', 'web.forward'];
+const withSites = (sites, base = LISTS) => ({ ...base, sites });
+
+test('web: WEB_FREE_SCORE is 0.75, below MIN_SIM, and every browser action is safe', () => {
+    assert.equal(WEB_FREE_SCORE, 0.75);
+    assert.ok(WEB_FREE_SCORE < MIN_SIM);
+    for (const id of WEB_IDS) assert.equal(COMMANDS.actions.find((a) => a.id === id)?.safety, 'safe', id);
+});
+
+test('web: every browser pattern, blanks filled, parses to its own action', () => {
+    const fill = { site: 'zoo planet', handle: 'karabi 420', platform: 'twitch', topic: 'how to bake bread' };
+    for (const a of COMMANDS.actions.filter((x) => WEB_IDS.includes(x.id))) {
+        for (const p of a.patterns) {
+            const say = p.replace(/\{([a-z]+)\}/g, (_, s) => fill[s]);
+            assert.equal(parse(say, LISTS)?.action, a.id, `"${say}" → ${a.id}`);
+        }
+    }
+});
+
+test('web.go: a free {site}; "go to Discord" / "disc ord" stay app.focus, "go to Downloads" stays folder.open (§5.2)', () => {
+    assert.deepEqual(P('go to youtube'), { action: 'web.go', safety: 'safe', targets: { site: 'youtube' } });
+    assert.deepEqual(P('go to discord'), { action: 'app.focus', safety: 'safe', targets: { app: 'a-discord' } });
+    assert.deepEqual(P('go to disc ord'), { action: 'app.focus', safety: 'safe', targets: { app: 'a-discord' } }, 'a near-miss of an app');
+    // "go to {folder}" fills targets.to (a {folder} after "to"), as it always has; pc-run's folder.open reads targets.folder,
+    // else targets.to (final fix 4: "go to my Downloads" opens the folder)
+    assert.deepEqual(P('go to downloads'), { action: 'folder.open', safety: 'safe', targets: { to: 'f-downloads' } });
+    assert.deepEqual(P('go to my downloads'), { action: 'folder.open', safety: 'safe', targets: { to: 'f-downloads' } });
+    assert.deepEqual(P('open youtube website').targets, { site: 'youtube' });
+    assert.deepEqual(P('open the website zoo planet').targets, { site: 'zoo planet' });
+    assert.deepEqual(P('go to the website zoo planet').targets, { site: 'zoo planet' });
+    assert.deepEqual(P('open discord website'), { action: 'web.go', safety: 'safe', targets: { site: 'discord' } }, '"website" names the web');
+    assert.deepEqual(P('go to karabi four twenty').targets, { site: 'karabi 4 20' }, 'numbers as digits, words as heard');
+});
+
+test('web.go (R4): "dot com" is part of the {site}, never a separate pattern and never web.goOn', () => {
+    assert.deepEqual(P('go to youtube dot com'), { action: 'web.go', safety: 'safe', targets: { site: 'youtube dot com' } });
+    assert.deepEqual(P('go to orsokuma dot com'), { action: 'web.go', safety: 'safe', targets: { site: 'orsokuma dot com' } });
+    assert.ok(!COMMANDS.actions.some((a) => a.patterns.some((p) => /dot com/.test(p))), 'no "dot com" pattern');
+});
+
+test('web.go (R6): a free {site} never starts with "the" or "my"; a nickname may', () => {
+    assert.notEqual(P('go to the next scene')?.action, 'web.go');
+    assert.equal(P('go to the next scene'), null);
+    assert.notEqual(P('go to my stuff')?.action, 'web.go');
+    assert.deepEqual(P('go to the'), { incomplete: true }, 'a pause after "the" is still a held start');
+    const lists = withSites([{ name: 'the verge', words: ['the verge'] }]);
+    assert.deepEqual(parse('go to the verge', lists), { action: 'web.go', safety: 'safe', targets: { site: 'the verge', nickname: true } });
+});
+
+test('web.go: a website nickname beats an app of the same score; a closer app still wins', () => {
+    const lists = withSites([{ name: 'discord', words: ['discord'] }]);
+    assert.deepEqual(parse('go to discord', lists), { action: 'web.go', safety: 'safe', targets: { site: 'discord', nickname: true } });
+    assert.deepEqual(parse('go to youtube', lists).targets, { site: 'youtube' }, 'not a nickname: no flag');
+    const loose = withSites([{ name: 'discordx', words: ['discordx'] }]);
+    assert.equal(parse('go to discord', loose).action, 'app.focus', 'the app fits closer than the nickname');
+    const kuma = withSites([{ name: 'kumabot', words: ['kumabot'] }]);
+    assert.deepEqual(parse('go to kumabot', kuma).targets, { site: 'kumabot', nickname: true });
+    assert.deepEqual(parse('go to kuma bot', kuma).targets, { site: 'kuma bot', nickname: true }, 'the heard words, run together for the fit');
+    const two = withSites([{ name: 'kuma bot', words: ['kuma bot'] }, { name: 'kumabot', words: ['kumabot'] }]);
+    assert.deepEqual(parse('go to kumabot', two), { ambiguous: ['kuma bot', 'kumabot'] });
+    assert.equal(parse('go to youtube', { ...LISTS, sites: 'nope' }).action, 'web.go', 'a bad sites list is an empty one');
+});
+
+test('web.go: "go to {site}" is never the rival of "go to {app}" (no false ambiguity)', () => {
+    assert.equal(P('go to discord').action, 'app.focus');
+    assert.equal(P('go to spotfy').action, 'app.focus', 'an app fit at 0.8+ beside a free {site} at 0.75');
+});
+
+test('web.goOn: "go to {handle} on {platform}" only with "on"; twitter is x', () => {
+    assert.deepEqual(P('go to karabi 420 on twitch'), { action: 'web.goOn', safety: 'safe', targets: { handle: 'karabi 420', platform: 'twitch' } });
+    assert.deepEqual(P('open karabi on twitter').targets, { handle: 'karabi', platform: 'x' });
+    assert.deepEqual(P('go to karabi on you tube').targets, { handle: 'karabi', platform: 'youtube' });
+    assert.equal(P('go to karabi on myspace').action, 'web.go', 'not a platform: the whole is a {site}');
+    assert.equal(P('go to twitch karabi').action, 'web.go', 'no "go to {platform} {handle}" pattern');
+});
+
+test('web.search: the Google forms; more literal words win ("this topic")', () => {
+    for (const say of ['google how to bake bread', 'google this topic how to bake bread', 'google this how to bake bread',
+        'search google for how to bake bread', 'search for how to bake bread']) {
+        assert.deepEqual(P(say), { action: 'web.search', safety: 'safe', targets: { topic: 'how to bake bread' } }, say);
+    }
+    const long = `google ${Array(30).fill('word').join(' ')}`;
+    assert.equal(P(long).targets.topic.split(' ').length, 30, 'a topic may be long');
+    assert.deepEqual(P('google'), { incomplete: true });
+    assert.deepEqual(P('search for'), { incomplete: true });
+});
+
+test('tab and page commands; existing phrases keep their actions', () => {
+    const cases = { refresh: 'tab.refresh', reload: 'tab.refresh', 'refresh the page': 'tab.refresh', 'go back': 'web.back',
+        'go back a page': 'web.back', 'go forward': 'web.forward', 'next tab': 'tab.next', 'go to the next tab': 'tab.next',
+        'previous tab': 'tab.previous', 'last tab': 'tab.previous', 'go to the previous tab': 'tab.previous', 'new tab': 'tab.new',
+        'open a new tab': 'tab.new', 'open a tab': 'tab.new', 'reopen the tab': 'tab.reopen', 'bring the tab back': 'tab.reopen',
+        'undo close tab': 'tab.reopen', 'wrong site': 'web.wrong', 'wrong website': 'web.wrong',
+        'go back a song': 'media.previous', 'last song': 'media.previous', 'next song': 'media.next', undo: 'pc.undo',
+        'go to the desktop': 'window.showDesktop' };
+    for (const [say, id] of Object.entries(cases)) assert.equal(P(say)?.action, id, say);
+    assert.deepEqual(P('close the tab'), { action: 'tab.close', safety: 'safe', targets: {} }, 'safe: "reopen the tab" undoes it');
+    assert.deepEqual(P('close this tab'), { action: 'tab.close', safety: 'safe', targets: {} });
+    assert.deepEqual(P('close discord'), { action: 'app.close', safety: 'confirm', targets: { app: 'a-discord' } });
+    assert.deepEqual(P('close this window'), { action: 'window.close', safety: 'confirm', targets: { window: 'foreground' } });
+});
+
+test('web (R7): no browser pattern starts with not / that\'s / look / back / forward', () => {
+    for (const say of ['not that site', "that's the wrong site", 'look up cats', 'back a page', 'forward a page']) assert.equal(P(say), null, say);
+    for (const say of ['not now', "that's it", 'look at chat', 'back off', 'forward it']) assert.equal(isCommandStart(say), false, say);
+    for (const say of ['google cats', 'search for cats', 'new tab', 'refresh', 'reload', 'reopen the tab', 'wrong site']) assert.equal(isCommandStart(say), true, say);
+});
+
+test('web: a transcript ending inside a free web blank is not a held start', () => {
+    assert.equal(P('open karabi'), null, '"open {handle} on {platform}" does not hold "open karabi"');
+    assert.equal(P('open zoo planet'), null, '"open {site} website" does not hold either');
+});
+
+test('final fix 10: a pause mid-command holds the start instead of guessing ("go to karabi on", "google this")', () => {
+    assert.deepEqual(P('go to karabi on'), { incomplete: true }, 'waits for the platform');
+    assert.deepEqual(P('open karabi on'), { incomplete: true });
+    assert.deepEqual(P('go to karabi 420 on'), { incomplete: true });
+    assert.deepEqual(P('google this'), { incomplete: true }, 'not a search for "this"');
+    assert.deepEqual(P('google this topic'), { incomplete: true }, 'not a search for "topic"');
+    assert.deepEqual(P('google topic'), null, 'no pattern holds after a bare "topic": refused, never a search');
+    // the rest said after the pause joins and is the command
+    assert.deepEqual(P('go to karabi on twitch'), { action: 'web.goOn', safety: 'safe', targets: { handle: 'karabi', platform: 'twitch' } });
+    assert.deepEqual(P('google this topic bread'), { action: 'web.search', safety: 'safe', targets: { topic: 'bread' } });
+    assert.deepEqual(P('google this bread'), { action: 'web.search', safety: 'safe', targets: { topic: 'bread' } });
+    // "on" inside a name is fine; a nickname ending in "on" still fits
+    assert.deepEqual(P('go to karabi on myspace').targets, { site: 'karabi on myspace' });
+    assert.deepEqual(parse('go to carry on', withSites([{ name: 'carry on', words: ['carry on'] }])).targets, { site: 'carry on', nickname: true });
+});
+
+test('final fix 14: a nickname beats only a list blank, never a phrase of literal words', () => {
+    const lists = withSites([{ name: 'the next tab', words: ['the next tab'] }, { name: 'discord', words: ['discord'] }]);
+    assert.equal(parse('go to the next tab', lists).action, 'tab.next', 'the tab command, not the nickname');
+    assert.deepEqual(parse('go to discord', lists), { action: 'web.go', safety: 'safe', targets: { site: 'discord', nickname: true } }, 'still beats the app');
+    const folder = withSites([{ name: 'downloads', words: ['downloads'] }]);
+    assert.deepEqual(parse('go to downloads', folder), { action: 'web.go', safety: 'safe', targets: { site: 'downloads', nickname: true } }, 'and a folder');
+    const desk = withSites([{ name: 'the desktop', words: ['the desktop'] }]);
+    assert.equal(parse('go to the desktop', desk).action, 'window.showDesktop');
+});
+
+test('final fix 20: the {platform} blank hands web-address platform() a string', () => {
+    const src = require('node:fs').readFileSync(require.resolve('../src/main/pc-match'), 'utf8');
+    assert.match(src, /platform\(span\.join\(' '\)\)/);
+    assert.doesNotMatch(src, /platform\(span\)/);
+});
+
+test('web: collisions() lists stream phrases that parse as a browser command; owner-shaped ones stay clear', () => {
+    assert.deepEqual(collisions(['Go to Zoo Planet', 'Go to the next scene', 'Pokeycheck', 'Refresh'], LISTS), ['Go to Zoo Planet', 'Refresh']);
 });

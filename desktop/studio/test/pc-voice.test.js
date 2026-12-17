@@ -1262,3 +1262,24 @@ test('2.14: a precheck that throws asks for "confirm" as before (the run decides
     assert.equal((await x.say('Computer, close Discord.')).outcome, 'pc-confirm');
     assert.equal((await x.say('Confirm.')).outcome, 'pc-done');
 });
+
+test("final fix 5: a browser command's step and opened address go into its pc-done line; nothing else from the run", async () => {
+    const x = setupPc({ run: (intent) => (intent.action === 'web.go'
+        ? { ok: true, step: 3, url: 'https://certifriedmultitool.com', words: 'certified multi tool', title: 'Some window' }
+        : { ok: true, moved: 2, via: 'vm' }) });
+    const r = await x.say('Computer, go to certified multi tool.');
+    assert.equal(r.outcome, 'pc-done');
+    assert.equal(r.step, 3);
+    assert.equal(r.url, 'https://certifriedmultitool.com');
+    assert.equal(r.words, undefined);
+    assert.equal(r.title, undefined);
+    const other = await x.say('Computer, minimise Chrome.');
+    assert.equal(other.outcome, 'pc-done');
+    for (const k of ['step', 'url', 'moved', 'via']) assert.equal(other[k], undefined, k);
+    // only a whole-number step and a string url are carried
+    const odd = setupPc({ run: () => ({ ok: true, step: '3', url: 42 }) });
+    const o = await odd.say('Computer, go to certified multi tool.');
+    assert.equal(o.step, undefined);
+    assert.equal(o.url, undefined);
+});
+

@@ -202,6 +202,7 @@
 .st-app th.fam{text-align:left;padding:10px 14px 10px 18px;border-bottom:1px solid var(--cf-border);white-space:nowrap;vertical-align:middle}
 .st-app .famname{font-weight:600;font-size:15px;display:block}
 .st-app .famcount{font-size:12px;color:var(--cf-text-3)}
+.st-app .famnum{font-size:11px;font-weight:700;color:var(--cf-text-3);font-variant-numeric:tabular-nums;opacity:.6;margin-right:3px}
 .st-app .famcount.full{color:var(--sp-owned)}
 .st-app .famcount-vaulted{font-size:11px;color:var(--cf-danger);font-weight:600;display:inline-block;padding:2px 8px;border-radius:999px;background:color-mix(in srgb, var(--cf-danger) 12%, transparent);margin-top:2px}
 .st-app td{padding:8px;border-bottom:1px solid var(--cf-border);text-align:center;vertical-align:top}

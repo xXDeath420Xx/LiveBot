@@ -90,7 +90,10 @@
  *                       it when it starts within PC_JOIN_MS after this one's end, otherwise it is dropped
  *         pc-confirm    a confirm-class action (anything not 'safe': close, move, copy): asked with the confirm sound
  *                       and held PC_CONFIRM_MS from now
- *         pc-done       run() said ok (done sound)
+ *         pc-done       run() said ok (done sound). A browser command's run answers { step, url } (which lookup step
+ *                       answered and the address opened, §5.3): those two, and only those, are carried in the line as
+ *                       step (a whole number) and url (a string), for the local voice log; voice-server-log empties PC
+ *                       lines, so the server never gets them
  *         pc-refused    {ambiguous}, an attempt that fits no pattern (its first word starts a pattern), run() said
  *                       no, threw or rejected (refused sound)
  *         pc-cancelled  "cancel" / "no cancel" while a confirm is pending or a start is held (no sound)
@@ -224,7 +227,12 @@ function createPcVoice({ getSettings = () => ({}), getLists = () => ({}), parse,
         if (res?.ok) {
             sound('done');
             log('info', 'done', { action: intent.action });
-            return { outcome: 'pc-done', ...what, result: 'ok' };
+            // the browser commands' step and address (§5.3: the local voice log records both); nothing else from the run
+            const web = {
+                ...(Number.isInteger(res.step) ? { step: res.step } : {}),
+                ...(typeof res.url === 'string' && res.url ? { url: res.url } : {}),
+            };
+            return { outcome: 'pc-done', ...what, result: 'ok', ...web };
         }
         sound('refused');
         const code = (res && typeof res.code === 'string' && res.code) || 'error';

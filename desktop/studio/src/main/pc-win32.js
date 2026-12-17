@@ -40,6 +40,18 @@
  *                   still counts it as taken (UIPI does not show in its return value). showDesktop is no key at
  *                   all: WM_COMMAND 419 ("minimise all") posted to the taskbar (FindWindowW('Shell_TrayWnd')), so a
  *                   game that blocks the Windows key never gets a stray "D" (final review I8); false without a taskbar
+ *   combo(name) -> the eight browser tab keys, one SendInput each (modifiers down, key down, key up, modifiers up in
+ *                   reverse; true only when SendInput took every record, C4): newTab Ctrl+T, closeTab Ctrl+W, reopenTab
+ *                   Ctrl+Shift+T, refresh F5, nextTab Ctrl+PageDown, previousTab Ctrl+PageUp, back Alt+Left, forward
+ *                   Alt+Right (arrows and PageUp/PageDown carry KEYEVENTF_EXTENDEDKEY). Any other name: false, nothing
+ *                   sent. It goes to whatever window is in front, so the caller (web-browser.js) brings the browser to the
+ *                   front and checks it first; like key(), UIPI can drop it silently while SendInput still counts it.
+ *                   A modifier held by the person (keysHeld) would change the combo (Shift + Ctrl+W closes the window;
+ *                   Alt+Shift switches the keyboard language): false, nothing sent. When SendInput takes some records
+ *                   but not all, a modifier may be left down: key-ups for the key and every modifier of the combo are sent
+ *                   at once (their answer ignored) and the answer is false.
+ *   keysHeld() -> true while Shift, Ctrl, Alt or a Windows key is down (GetAsyncKeyState). web-browser.js asks it before
+ *                   it moves the focus, so a held key refuses a tab command before anything changes.
  *   A window that has gone, or is not responding (IsHungAppWindow), is left alone: show/place/focus/close answer false,
  *   so Studio never waits on a hung window.
  *   Window ids are compared as numbers (C5): '01006' is window 1006; all zeros, or a number past a 64-bit handle, is none.
@@ -79,6 +91,20 @@ const MAX_HANDLE = (1n << 63n) - 1n;   // intptr_t on 64-bit Windows
 const WM_COMMAND = 0x0111;
 const TRAY_MIN_ALL = 419;   // the taskbar's "minimise all windows" command (0x01A3)
 const MEDIA_KEYS = { playPause: 0xB3, next: 0xB0, previous: 0xB1, volumeUp: 0xAF, volumeDown: 0xAE, volumeMute: 0xAD };
+const VK_CONTROL = 0x11, VK_SHIFT = 0x10, VK_MENU = 0x12, VK_LWIN = 0x5B, VK_RWIN = 0x5C;
+const HELD_KEYS = Object.freeze([VK_SHIFT, VK_CONTROL, VK_MENU, VK_LWIN, VK_RWIN]);   // keysHeld(): any of these down
+const VK_PRIOR = 0x21, VK_NEXT = 0x22, VK_LEFT = 0x25, VK_RIGHT = 0x27, VK_F5 = 0x74;
+// The browser tab keys (combo): modifiers, the key, and whether it is an extended key.
+const COMBOS = Object.freeze({
+    newTab: { mods: [VK_CONTROL], vk: 0x54, ext: false },
+    closeTab: { mods: [VK_CONTROL], vk: 0x57, ext: false },
+    reopenTab: { mods: [VK_CONTROL, VK_SHIFT], vk: 0x54, ext: false },
+    refresh: { mods: [], vk: VK_F5, ext: false },
+    nextTab: { mods: [VK_CONTROL], vk: VK_NEXT, ext: true },
+    previousTab: { mods: [VK_CONTROL], vk: VK_PRIOR, ext: true },
+    back: { mods: [VK_MENU], vk: VK_LEFT, ext: true },
+    forward: { mods: [VK_MENU], vk: VK_RIGHT, ext: true },
+});
 const ID_RE = /^\d{1,20}$/;
 
 /**
@@ -175,6 +201,7 @@ function bind(koffi) {
         SendInput: u('uint32_t __stdcall SendInput(uint32_t count, void *inputs, int size)'),
         SetForegroundWindow: u('int __stdcall SetForegroundWindow(intptr_t hwnd)'),
         GetForegroundWindow: u('intptr_t __stdcall GetForegroundWindow()'),
+        GetAsyncKeyState: u('int16_t __stdcall GetAsyncKeyState(int vKey)'),
         PostMessageW: u('int __stdcall PostMessageW(intptr_t hwnd, uint32_t msg, uintptr_t wParam, intptr_t lParam)'),
         FindWindowW: u('intptr_t __stdcall FindWindowW(const char16_t *cls, const char16_t *name)'),
         GetClassNameW: u('int __stdcall GetClassNameW(intptr_t hwnd, _Out_ void *buf, int maxCount)'),
@@ -388,7 +415,8 @@ function createWin32({ koffi = null, arch = process.arch, sleep = realSleep, foc
         });
         return buf;
     }
-    const send = (a, list) => Number(a.SendInput(list.length, inputs(list), layout.size)) === list.length;
+    const sendCount = (a, list) => Number(a.SendInput(list.length, inputs(list), layout.size));
+    const send = (a, list) => sendCount(a, list) === list.length;
 
     async function focus(id) {
         const a = lib();
@@ -442,7 +470,31 @@ function createWin32({ koffi = null, arch = process.arch, sleep = realSleep, foc
         return send(a, [{ vk, flags: KEYEVENTF_EXTENDEDKEY }, { vk, flags: KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP }]);
     }
 
-    return { windows, foreground, show, place, focus, close, className, monitors, key };
+    // GetAsyncKeyState answers a SHORT whose high bit is set while the key is down
+    const held = (a) => HELD_KEYS.some((vk) => (Number(a.GetAsyncKeyState(vk)) & 0x8000) !== 0);
+    function keysHeld() {
+        return held(lib());
+    }
+
+    function combo(name) {
+        if (typeof name !== 'string' || !Object.prototype.hasOwnProperty.call(COMBOS, name)) return false;
+        const a = lib();
+        if (held(a)) return false;   // a held modifier would make it another combo: nothing sent
+        const { mods, vk, ext } = COMBOS[name];
+        const e = ext ? KEYEVENTF_EXTENDEDKEY : 0;
+        const list = [
+            ...mods.map((m) => ({ vk: m, flags: 0 })),
+            { vk, flags: e }, { vk, flags: e | KEYEVENTF_KEYUP },
+            ...[...mods].reverse().map((m) => ({ vk: m, flags: KEYEVENTF_KEYUP })),
+        ];
+        const taken = sendCount(a, list);
+        if (taken === list.length) return true;
+        // part taken: a modifier (or the key) may be down now; release them all, whatever Windows answers
+        if (taken > 0) sendCount(a, [{ vk, flags: e | KEYEVENTF_KEYUP }, ...mods.map((m) => ({ vk: m, flags: KEYEVENTF_KEYUP }))]);
+        return false;
+    }
+
+    return { windows, foreground, show, place, focus, close, className, monitors, key, combo, keysHeld };
 }
 
-module.exports = { FOCUS_POLL_MS, FOCUS_WAIT_MS, createWin32, snapRect, halfRect, fullRect, moveRect, windowKey, MEDIA_KEYS };
+module.exports = { FOCUS_POLL_MS, FOCUS_WAIT_MS, createWin32, snapRect, halfRect, fullRect, moveRect, windowKey, MEDIA_KEYS, COMBOS };
