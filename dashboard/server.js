@@ -10521,6 +10521,8 @@ function start(botClient) {
                 exceptions: parseEntries(req.body.exceptions, MAX_EXCEPTIONS),
                 flagChannelId: /^\d{15,25}$/.test(req.body.flag_channel_id || '') ? req.body.flag_channel_id : null,
                 pingRoleIds: [].concat(req.body.ping_role_ids || []).filter(id => /^\d{15,25}$/.test(id)),
+                autoWarn: req.body.auto_warn === 'on',
+                warnMessage: String(req.body.warn_message || ''),
             }, req.user.id);
             // A native failure leaves the bot's list saved, but the owner still has to know the rule did not update.
             if (!out.ok || out.nativeError) return res.redirect(`/manage/${guildId}?page=automod&error=update_rule`);

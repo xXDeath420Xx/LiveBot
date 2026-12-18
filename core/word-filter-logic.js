@@ -22,6 +22,9 @@ export const MAX_EXCEPTIONS = 100;    // Discord: allow_list on a KEYWORD rule
 export const MAX_ENTRY_LENGTH = 60;   // Discord: per keyword
 export const NATIVE_RULE_NAME = 'Filtered words';
 export const NATIVE_BLOCK_MESSAGE = 'That message was blocked: it contains a word this server does not allow. The moderators have been told.';
+// Discord: custom_message on a block action. The server's own warning (dashboard) is held to it, so the same
+// words reach the member whether Discord blocked the message or the bot deleted it.
+export const MAX_WARN_MESSAGE = 150;
 const MAX_TEXT = 4000;
 
 const SPREAD_CHAR = '[a-z0-9@$!|]';
@@ -43,6 +46,15 @@ const NATIVE_REGEX = new Map([
     [rot13('avtt*'), '(?i)\\bn+[\\W_]*[i1!|l]+[\\W_]*[g9]+[\\W_]*[g9]+[\\W_]*[ae34@uo0]'],
     [rot13('snttbg*'), '(?i)\\bf+[\\W_]*[a4@]+[\\W_]*[g9]+[\\W_]*[g9]+[\\W_]*[o0]+[\\W_]*t'],
 ]);
+
+/**
+ * The server's warning text: one line, at most MAX_WARN_MESSAGE characters, '' when blank. Mentions are
+ * defused (it is posted in a channel with the member's mention in front of it).
+ */
+export function cleanWarnMessage(raw) {
+    const line = String(raw ?? '').replace(/\s+/g, ' ').trim().replace(/@(everyone|here)/gi, '@\u200b$1');
+    return [...line].slice(0, MAX_WARN_MESSAGE).join('').trim();
+}
 
 /** One entry per line or comma: lower case, trimmed, no duplicates, nothing Discord would refuse. */
 export function parseEntries(raw, max = MAX_ENTRIES) {
@@ -109,7 +121,7 @@ export function findEntry(text, filter) {
 }
 
 /** The discord.js options for the native rule. It only blocks: the card in core/word-filter.js is the alert. */
-export function nativeRuleSpec({ words, exceptions, flagChannelId, enabled }) {
+export function nativeRuleSpec({ words, exceptions, flagChannelId, enabled, warnMessage = '' }) {
     return {
         name: NATIVE_RULE_NAME,
         eventType: 1,
@@ -120,10 +132,10 @@ export function nativeRuleSpec({ words, exceptions, flagChannelId, enabled }) {
             regexPatterns: words.filter(w => NATIVE_REGEX.has(w)).map(w => NATIVE_REGEX.get(w)),
             allowList: exceptions.slice(0, MAX_EXCEPTIONS),
         },
-        actions: [{ type: 1, metadata: { customMessage: NATIVE_BLOCK_MESSAGE } }],
+        actions: [{ type: 1, metadata: { customMessage: cleanWarnMessage(warnMessage) || NATIVE_BLOCK_MESSAGE } }],
         exemptChannels: flagChannelId ? [flagChannelId] : [],
         reason: 'Filtered words saved on the dashboard',
     };
 }
 
-export default { parseEntries, compileFilter, matchForms, findEntry, nativeRuleSpec };
+export default { parseEntries, cleanWarnMessage, compileFilter, matchForms, findEntry, nativeRuleSpec };
