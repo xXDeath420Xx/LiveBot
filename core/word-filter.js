@@ -10,6 +10,11 @@
  *   bot           events/messageCreate.js and messageUpdate.js: checkMessage. Reads what the native rule cannot:
  *                 lookalike letters, markdown tricks, forwarded messages.
  *
+ * With "Warn automatically" on, the first hit of an incident also records a Warn (logInfraction, so it reaches the
+ * mod log and the escalation rules) and shows the member the server's warning: Discord shows it on a blocked
+ * message (the native rule's custom message), and the bot posts it in the channel, removed after WARN_NOTICE_MS,
+ * when the bot deleted the message. The card says so, and keeps its buttons for anything more.
+ *
  * A member firing off messages gets one card and one ping: further hits within COALESCE_MS update it. It runs
  * ahead of the spam filters, so a repeated slur is deleted and flagged, not auto-timed-out behind the mods' backs.
  * Detections go in phishing_detections (source 'word_filter'); action_taken is the card's state, and moving it
@@ -24,13 +29,16 @@ import { themeColor } from './guild-theme.js';
 import { isTicketChannel } from './ticket-channels.js';
 import { isIgnoredChannel, protectionHold } from './protection-exempt.js';
 import { actOrReport, reportManualAction } from './manual-action.js';
-import { compileFilter, findEntry, nativeRuleSpec } from './word-filter-logic.js';
+import { logInfraction, sendModerationDm } from './moderation-manager.js';
+import { cleanWarnMessage, compileFilter, findEntry, nativeRuleSpec, NATIVE_BLOCK_MESSAGE } from './word-filter-logic.js';
 
 const SOURCE = 'Filtered words';
 const RULE_TTL_MS = 60_000;
 const COALESCE_MS = 5 * 60_000;
 const REFRESH_MS = 3_000;
 const SAMPLES = 3;
+const WARN_NOTICE_MS = 20_000;
+const AUTO_WARN_REASON = 'Used a filtered word (automatic warning)';
 
 const ruleCache = new Map();   // guildId -> { at, rule }
 const openCards = new Map();   // `${guildId}:${userId}` -> the card being added to
@@ -47,6 +55,8 @@ function toRule(row) {
         flagChannelId: config.flag_channel_id || null,
         pingRoleIds: Array.isArray(config.ping_role_ids) ? config.ping_role_ids : [],
         nativeRuleId: config.native_rule_id || null,
+        autoWarn: !!config.auto_warn,
+        warnMessage: cleanWarnMessage(config.warn_message),
         filter: compileFilter(words, exceptions),
     };
 }
@@ -96,6 +106,7 @@ export function cardEmbed(guild, card) {
             { name: 'Messages', value: String(card.hits), inline: true },
             { name: 'Record', value: card.record, inline: false },
         )
+        .addFields(card.autoWarn ? [{ name: 'Warned automatically', value: card.autoWarn.slice(0, 1024), inline: false }] : [])
         .setTimestamp();
     if (card.detectionId) embed.setFooter({ text: `Detection #${card.detectionId} | User ID: ${user.id}` });
     return embed;
@@ -114,6 +125,10 @@ async function postCard(guild, rule, card) {
         [guild.id, card.user.id, card.channel?.id ?? '0', String(card.entry).slice(0, 255), card.messageId ?? null, card.samples[0].slice(0, 4000),
             JSON.stringify({ removed: card.removed, by: card.blocked ? 'discord' : 'bot' })]);
     card.detectionId = res.insertId;
+    if (rule.autoWarn) card.autoWarn = await autoWarn(guild, rule, card).catch((err) => {
+        logger.warn(`[WordFilter] Automatic warning failed in ${guild.id}: ${err.message}`);
+        return 'Failed: see the bot log';
+    });
     card.record = await recordLine(guild.id, card.user.id).catch(() => 'Unavailable');
 
     const channel = rule.flagChannelId ? guild.channels.cache.get(rule.flagChannelId) : null;
@@ -132,6 +147,26 @@ async function postCard(guild, rule, card) {
             problem: 'I removed a message but could not post the card for the moderators. Check the channel chosen under AutoMod → Filtered words.',
         });
     }
+}
+
+/**
+ * The automatic warning, once per incident: a Warn on the member's record, the server's message where they
+ * will see it, and the moderation DM if the server sends one for warnings. @returns {Promise<string>} the card line
+ */
+async function autoWarn(guild, rule, card) {
+    const text = rule.warnMessage || NATIVE_BLOCK_MESSAGE;
+    const me = guild.client?.user;
+    const recorded = me ? await logInfraction({ guild, user: me, client: guild.client }, card.user, 'Warn', AUTO_WARN_REASON) : false;
+    let shown = card.blocked ? 'Discord showed them the warning' : 'not shown';
+    if (!card.blocked && card.channel?.isTextBased?.()) {
+        const notice = await card.channel.send({ content: `<@${card.user.id}> ${text}`, allowedMentions: { users: [card.user.id], parse: [] } }).catch(() => null);
+        if (notice) {
+            shown = 'warning posted in the channel';
+            setTimeout(() => notice.delete().catch(() => {}), WARN_NOTICE_MS).unref?.();
+        }
+    }
+    const dm = await sendModerationDm(guild, card.user, 'warn', { reason: text, moderator: me });
+    return [recorded ? 'Warn recorded' : 'Warn NOT recorded', shown, dm.sent ? 'DM sent' : null].filter(Boolean).join(', ');
 }
 
 function refreshLater(guild, key, card) {
@@ -241,8 +276,8 @@ export async function handleBlockedMessage(execution) {
 export async function getSettings(guildId) {
     const rule = await loadRule(guildId);
     return rule
-        ? { enabled: rule.enabled, words: rule.words, exceptions: rule.exceptions, flagChannelId: rule.flagChannelId, pingRoleIds: rule.pingRoleIds }
-        : { enabled: false, words: [], exceptions: [], flagChannelId: null, pingRoleIds: [] };
+        ? { enabled: rule.enabled, words: rule.words, exceptions: rule.exceptions, flagChannelId: rule.flagChannelId, pingRoleIds: rule.pingRoleIds, autoWarn: rule.autoWarn, warnMessage: rule.warnMessage }
+        : { enabled: false, words: [], exceptions: [], flagChannelId: null, pingRoleIds: [], autoWarn: false, warnMessage: '' };
 }
 
 async function syncNativeRule(guild, rule, settings) {
@@ -266,7 +301,8 @@ async function syncNativeRule(guild, rule, settings) {
  * Dashboard save. The bot's list is saved even when Discord refuses the native rule; the caller is told.
  * @returns {Promise<{ ok:boolean, error?:string, nativeError?:string }>}
  */
-export async function saveSettings(guild, { enabled, words, exceptions, flagChannelId, pingRoleIds }, by = null) {
+export async function saveSettings(guild, { enabled, words, exceptions, flagChannelId, pingRoleIds, autoWarn = false, warnMessage = '' }, by = null) {
+    warnMessage = cleanWarnMessage(warnMessage);
     if (flagChannelId && !guild.channels.cache.get(flagChannelId)?.isTextBased?.()) return { ok: false, error: 'bad_channel' };
     if (enabled && !flagChannelId) return { ok: false, error: 'no_channel' };
     const roles = pingRoleIds.filter(id => guild.roles.cache.has(id));
@@ -276,12 +312,15 @@ export async function saveSettings(guild, { enabled, words, exceptions, flagChan
     let nativeRuleId = rule?.nativeRuleId ?? null;
     let nativeError;
     try {
-        nativeRuleId = (await syncNativeRule(guild, rule, { enabled, words, exceptions, flagChannelId })).id ?? nativeRuleId;
+        nativeRuleId = (await syncNativeRule(guild, rule, { enabled, words, exceptions, flagChannelId, warnMessage })).id ?? nativeRuleId;
     } catch (err) {
         nativeError = err.message;
         logger.warn(`[WordFilter] Native rule not saved in ${guild.id}: ${err.message}`);
     }
-    const config = JSON.stringify({ words, allow: exceptions, flag_channel_id: flagChannelId, ping_role_ids: roles, native_rule_id: nativeRuleId });
+    const config = JSON.stringify({
+        words, allow: exceptions, flag_channel_id: flagChannelId, ping_role_ids: roles, native_rule_id: nativeRuleId,
+        auto_warn: !!autoWarn, warn_message: warnMessage,
+    });
     if (rule) await pool.execute('UPDATE automod_rules SET is_enabled = ?, config = ? WHERE id = ? AND guild_id = ?', [enabled ? 1 : 0, config, rule.id, guild.id]);
     else await pool.execute("INSERT INTO automod_rules (guild_id, filter_type, is_enabled, config, action) VALUES (?, 'word_filter', ?, ?, 'delete')", [guild.id, enabled ? 1 : 0, config]);
     ruleCache.delete(guild.id);

@@ -101,6 +101,22 @@ const amRoleColor = (r) => (r && r.hexColor && r.hexColor !== '#000000') ? r.hex
             </div>
             <div class="cf-row">
                 <div class="cf-row-text">
+                    <label class="cf-row-label" for="am-wf-autowarn">Warn automatically</label>
+                    <p class="cf-row-desc" id="am-wf-autowarn-desc">Records a warning on the member's record and shows them the message below. Once per incident; the moderators' card still has Mute, Kick and Ban.</p>
+                </div>
+                <div class="cf-row-control">
+                    <input class="cf-switch" type="checkbox" role="switch" id="am-wf-autowarn" name="auto_warn" aria-describedby="am-wf-autowarn-desc" <%= wf.auto_warn ? 'checked' : '' %>>
+                </div>
+            </div>
+            <div class="cf-row cf-row--stack">
+                <div class="cf-row-text">
+                    <label class="cf-row-label" for="am-wf-warnmsg">Warning message</label>
+                    <p class="cf-row-desc" id="am-wf-warnmsg-desc">What the member sees when a message is blocked. Up to 150 characters (Discord's limit). Blank uses a standard message.</p>
+                </div>
+                <input type="text" id="am-wf-warnmsg" name="warn_message" class="form-control" maxlength="150" aria-describedby="am-wf-warnmsg-desc" value="<%= wf.warn_message || '' %>">
+            </div>
+            <div class="cf-row">
+                <div class="cf-row-text">
                     <label class="cf-row-label" for="am-wf-channel">Moderator channel</label>
                     <p class="cf-row-desc" id="am-wf-channel-desc">Where flagged messages are posted; needed to switch the filter on. Messages in this channel are not filtered.</p>
                 </div>

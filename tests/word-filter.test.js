@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { compileFilter, findEntry, matchForms, nativeRuleSpec, parseEntries } from '../core/word-filter-logic.js';
+import { cleanWarnMessage, compileFilter, findEntry, matchForms, MAX_WARN_MESSAGE, NATIVE_BLOCK_MESSAGE, nativeRuleSpec, parseEntries } from '../core/word-filter-logic.js';
 
 /*
  * Filtered words: the matching rules. Slurs are stored ROT13, as in core/hate-terms.js, so this file is not
@@ -127,4 +127,18 @@ test('the native rule only blocks, and carries a regex only for words in the lis
     assert.deepEqual(spec.exemptChannels, ['123']);
     assert.equal(spec.triggerMetadata.regexPatterns.length, 1);
     assert.equal(nativeRuleSpec({ words: ['other'], exceptions: [], flagChannelId: null, enabled: true }).triggerMetadata.regexPatterns.length, 0);
+});
+
+test('the server warning is one line, defused, and held to Discord\'s 150 characters', () => {
+    assert.equal(cleanWarnMessage('  please   dont\n use those words  '), 'please dont use those words');
+    assert.equal(cleanWarnMessage(null), '');
+    assert.ok(!/@everyone/.test(cleanWarnMessage('hey @everyone')));
+    assert.equal([...cleanWarnMessage('x'.repeat(400))].length, MAX_WARN_MESSAGE);
+});
+
+test('the native rule shows the server warning, or the standard message when there is none', () => {
+    const msg = "please dont mention or use those words/person in the server, this is a safe space for all and we dont want to offend anyone";
+    const withMsg = nativeRuleSpec({ words: ['other'], exceptions: [], flagChannelId: null, enabled: true, warnMessage: msg });
+    assert.equal(withMsg.actions[0].metadata.customMessage, msg);
+    assert.equal(nativeRuleSpec({ words: ['other'], exceptions: [], flagChannelId: null, enabled: true }).actions[0].metadata.customMessage, NATIVE_BLOCK_MESSAGE);
 });
