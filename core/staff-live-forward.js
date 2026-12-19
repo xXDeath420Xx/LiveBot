@@ -1,29 +1,32 @@
 /**
- * Staff live-link forwarder.
+ * Staff live links in the watched channels (e.g. #self-promo and the staff signup channels).
  *
- * When a Mod/Admin/Owner drops a stream link in a watched channel (e.g. the
- * everyone #self-promo or the staff signup channels), promote it to THAT tier's
- * live channel with the tier's Live Notis ping, then delete the original — so a
- * staff member's "going live" post lands where it belongs instead of the wrong
- * channel. Runs before the self-promo auto-tracker so staff links aren't also
- * turned into self-promo subscriptions.
+ * Staff streams are announced by tracking (their subscriptions post in their tier's live channel with the tier's
+ * Live Notis ping, once per stream). A pasted link is never reposted, so a stream gets one post and one ping:
+ *   - a link to the poster's OWN tracked stream is removed, with a short note that it posts automatically;
+ *   - any other link (someone else's stream, or one we can't tie to them) is left where it is, untouched.
+ * Either way the message is consumed, so the self-promo auto-tracker does not turn staff links into self-promo
+ * subscriptions (it would credit the poster with whatever channel they shared).
+ *
+ * Until H-885 (2026-12-18) staff links were moved to the tier channel with the tier ping. Tracked staff then got two
+ * posts per stream, and links to other people's shows went out as "<staff> is now LIVE" with a ping
+ * (TeddGaming #admin-live: PorkChopSuey sharing JustJerseyyy / DDsCircus / FENTANYLPHIL streams).
  *
  * Config (per guild):
  *   staff_live_forward(guild_id, enabled, watch_channel_ids JSON)
  *   staff_live_forward_roles(guild_id, role_id, live_channel_id, ping_role_id, priority)
- * A member's highest-priority matching role decides the destination + ping.
+ * Having one of the tier roles is what makes a member "staff" here.
  */
 import { registerInvalidator, publishInvalidate } from './cache-bus.js';
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
+import { resolveYouTubeVideoChannelId } from '../utils/platforms/youtube-resolve.js';
+import { channelUcFor } from '../utils/platforms/youtube.js';
 
 // Broad stream-link detector — includes Rumble VIDEO links (rumble.com/v…),
 // which the channel-only stream-url-parser deliberately doesn't match.
-const STREAM_LINK = /https?:\/\/(?:www\.)?(twitch\.tv|kick\.com|youtube\.com|youtu\.be|rumble\.com|tiktok\.com|facebook\.com|fb\.gg)\/\S+/i;
-const PLATFORM_LABEL = [
-  [/twitch\.tv/i, 'Twitch'], [/kick\.com/i, 'Kick'], [/youtu\.?be/i, 'YouTube'],
-  [/rumble\.com/i, 'Rumble'], [/tiktok\.com/i, 'TikTok'], [/facebook\.com|fb\.gg/i, 'Facebook'],
-];
+const STREAM_LINK = /https?:\/\/(?:www\.|m\.)?(twitch\.tv|kick\.com|youtube\.com|youtu\.be|rumble\.com|tiktok\.com|facebook\.com|fb\.gg)\/\S+/i;
+const NOTICE_MS = 15_000;
 
 const CACHE = new Map(); // guildId -> { enabled, watch:Set, roles:[...], ts }
 const TTL = 60_000;
@@ -54,30 +57,77 @@ async function loadConfig(guildId) {
 /** Invalidate the cache for a guild after a config change. */
 function invalidateStaffForwardCacheInProcess(guildId) { CACHE.delete(guildId); }
 
-// "inked_babe27" / "inked-babe27" → "Inked_babe" (strip trailing digits,
-// separators→_, capitalize). Prefer the streamer's own handle over the Discord name.
-function cleanName(u) {
-  let s = String(u || '').replace(/\d+$/, '').replace(/[-.\s]+/g, '_').replace(/_+$/, '');
-  return s ? s.charAt(0).toUpperCase() + s.slice(1) : String(u || '');
+/**
+ * The stream a message links to: { platform, handle?, videoId? }, or null when there is no stream link.
+ * twitch.tv/<login> and kick.com/<slug> give a handle; YouTube gives the @handle or /channel/UC… id when the link
+ * names the channel, otherwise the video id (watch?v=, /live/, /shorts/, youtu.be/).
+ */
+export function parseStreamLink(content) {
+  const m = String(content || '').match(STREAM_LINK);
+  if (!m) return null;
+  let url;
+  try { url = new URL(m[0]); } catch { return null; }
+  const host = url.hostname.replace(/^(www|m)\./, '').toLowerCase();
+  const parts = url.pathname.split('/').filter(Boolean);
+  if (host === 'twitch.tv') return parts[0] && parts[0] !== 'videos' ? { platform: 'twitch', handle: parts[0].toLowerCase() } : { platform: 'twitch' };
+  if (host === 'kick.com') return parts[0] ? { platform: 'kick', handle: parts[0].toLowerCase() } : { platform: 'kick' };
+  if (host === 'youtu.be') return parts[0] ? { platform: 'youtube', videoId: parts[0] } : { platform: 'youtube' };
+  if (host === 'youtube.com') {
+    const v = url.searchParams.get('v');
+    if (v) return { platform: 'youtube', videoId: v };
+    if (['live', 'shorts', 'embed'].includes(parts[0]) && parts[1]) return { platform: 'youtube', videoId: parts[1] };
+    if (parts[0]?.startsWith('@')) return { platform: 'youtube', handle: parts[0].slice(1).toLowerCase() };
+    if (parts[0] === 'channel' && parts[1]) return { platform: 'youtube', handle: parts[1] };
+    return { platform: 'youtube' };
+  }
+  return { platform: host.split('.')[0] };
 }
 
-async function resolveStreamerName(userId, member) {
-  try {
-    const [rows] = await pool.execute(
-      'SELECT username, platform FROM streamers WHERE discord_user_id=? LIMIT 10', [userId]);
-    if (rows.length) {
-      // Prefer a non-YouTube handle (YouTube "usernames" are often channel IDs / odd casing).
-      const pick = rows.find(r => r.platform !== 'youtube') || rows[0];
-      return cleanName(pick.username);
-    }
-  } catch (e) {
-    logger.warn('[StaffLiveForward] name resolve failed', { error: e.message, userId });
-  }
-  return member?.displayName || member?.user?.username || 'A streamer';
+/** Does this tracked streamer row ({ platform, username, platform_user_id }) name the link's channel? Handles only. */
+export function sameHandle(link, row) {
+  if (!link?.handle || link.platform !== row.platform) return false;
+  const h = link.handle.toLowerCase();
+  return [row.username, row.platform_user_id].some((v) => v && String(v).replace(/^@/, '').toLowerCase() === h);
 }
 
 /**
- * @returns {Promise<boolean>} true if the message was consumed (forwarded).
+ * The poster's tracked subscription in this guild that the link is for, or null.
+ * A YouTube video link is tied to a channel only when the poster has a tracked YouTube channel (2 quota units).
+ */
+export async function ownTrackedStream(link, rows, { videoChannel = resolveYouTubeVideoChannelId, handleChannel = channelUcFor } = {}) {
+  if (!link) return null;
+  const same = rows.filter((r) => r.platform === link.platform);
+  if (!same.length) return null;
+  const byHandle = same.find((r) => sameHandle(link, r));
+  if (byHandle) return byHandle;
+  if (link.platform !== 'youtube' || !link.videoId) return null;
+  const uc = await videoChannel(link.videoId).catch(() => null);
+  if (!uc) return null;
+  for (const r of same) {
+    const mine = await handleChannel(r.platform_user_id || r.username).catch(() => null);
+    if (mine && mine === uc) return r;
+  }
+  return null;
+}
+
+async function trackedStreamsOf(userId, guildId) {
+  const [rows] = await pool.execute(
+    `SELECT st.platform, st.username, st.platform_user_id, s.announcement_channel_id
+       FROM subscriptions s JOIN streamers st ON st.streamer_id = s.streamer_id
+      WHERE s.guild_id = ? AND st.discord_user_id = ? AND (s.paused IS NULL OR s.paused = 0)`,
+    [guildId, userId]);
+  return rows;
+}
+
+/** Tell the poster their stream is announced automatically; the note removes itself. */
+async function noticeTracked(message, channelId) {
+  const text = `<@${message.author.id}> you're tracked, so your stream posts in <#${channelId}> on its own when you go live. No need to post the link.`;
+  const note = await message.channel.send({ content: text, allowedMentions: { users: [message.author.id] } }).catch(() => null);
+  if (note) setTimeout(() => note.delete().catch(() => {}), NOTICE_MS).unref?.();
+}
+
+/**
+ * @returns {Promise<boolean>} true if the message was handled here (staff link in a watched channel).
  */
 export async function handleStaffLiveForward(message) {
   try {
@@ -90,28 +140,20 @@ export async function handleStaffLiveForward(message) {
 
     const member = message.member || await message.guild.members.fetch(message.author.id).catch(() => null);
     if (!member) return false;
-    const match = cfg.roles.find(r => member.roles.cache.has(r.role_id));
-    if (!match) return false; // not staff → let normal self-promo handle it
+    if (!cfg.roles.some((r) => member.roles.cache.has(r.role_id))) return false; // not staff → normal self-promo
 
-    const dest = await message.client.channels.fetch(match.live_channel_id).catch(() => null);
-    if (!dest?.isTextBased()) {
-      logger.debug('[StaffLiveForward] destination channel missing', { guildId: message.guild.id, channel: match.live_channel_id });
-      return false;
+    const own = await ownTrackedStream(parseStreamLink(content), await trackedStreamsOf(message.author.id, message.guild.id));
+    if (own) {
+      await message.delete().catch(() => { /* original may already be gone */ });
+      await noticeTracked(message, own.announcement_channel_id);
+      logger.info('[StaffLiveForward] own tracked stream link removed (posted by tracking)', {
+        guildId: message.guild.id, user: message.author.id, platform: own.platform, streamer: own.username,
+      });
+    } else {
+      logger.info('[StaffLiveForward] staff link left in place (not their tracked stream)', {
+        guildId: message.guild.id, user: message.author.id, channel: message.channel.id,
+      });
     }
-
-    const name = await resolveStreamerName(message.author.id, member);
-    const platform = (PLATFORM_LABEL.find(([re]) => re.test(content)) || [])[1];
-
-    await dest.send({
-      content: `<@&${match.ping_role_id}> 🔴 **${name}** is now LIVE${platform ? ` on ${platform}` : ''}!\n${content}`,
-      allowedMentions: { parse: [], roles: [match.ping_role_id] },
-    });
-    await message.delete().catch(() => { /* original may already be gone */ });
-
-    logger.info('[StaffLiveForward] forwarded staff live link', {
-      guildId: message.guild.id, user: message.author.id, name,
-      from: message.channel.id, to: match.live_channel_id,
-    });
     return true;
   } catch (e) {
     logger.error('[StaffLiveForward] handler error', { error: e.message });

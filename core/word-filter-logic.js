@@ -6,7 +6,9 @@
  *   word*    words starting with it
  *   *word    words ending with it
  *   *word*   anywhere
- * Exceptions are the same syntax with the wildcards ignored: the text they name is taken out before matching.
+ * Exceptions are the same syntax, read the way Discord reads its allow list: `niggle` spares that word only,
+ * `niggl*` every word starting with it. What they name is taken out before matching. (Until H-882 the
+ * wildcards were ignored and an exception was cut out as plain text, so `niggle` also hid "nigglet".)
  *
  * Every entry is tried against the text after folding (utils/text-fold.js: Unicode lookalikes, zalgo,
  * invisible characters, leetspeak), with Discord markdown removed and spaced-out letters closed up, and it
@@ -41,10 +43,16 @@ const esc = (c) => c.replace(/[.*+?^${}()|[\]\\/-]/g, '\\$&');
 /*
  * Native regexes for the two words people split with separators most ("xx yy"), which keywords cannot
  * express. Each is switched on by its entry being in the list, so removing the word removes the regex.
+ *
+ * ASCII classes only: Discord compiles these with Unicode on, where \W and \b are huge, and it refuses the
+ * whole rule with AUTO_MODERATION_REGEX_COMPILED_TOO_BIG (seen 2026-12-18 on the second one). [^a-z0-9]
+ * is the same separator set for these letters, and (?:^|[^a-z0-9]) stands in for \b.
  */
+const SEP = '[^a-z0-9]*';
+const START = '(?:^|[^a-z0-9])';
 const NATIVE_REGEX = new Map([
-    [rot13('avtt*'), '(?i)\\bn+[\\W_]*[i1!|l]+[\\W_]*[g9]+[\\W_]*[g9]+[\\W_]*[ae34@uo0]'],
-    [rot13('snttbg*'), '(?i)\\bf+[\\W_]*[a4@]+[\\W_]*[g9]+[\\W_]*[g9]+[\\W_]*[o0]+[\\W_]*t'],
+    [rot13('avtt*'), `(?i)${START}n+${SEP}[i1!|l]+${SEP}[g9]+${SEP}[g9]+${SEP}[ae34@uo0]`],
+    [rot13('snttbg*'), `(?i)${START}f+${SEP}[a4@]+${SEP}[g9]+${SEP}[g9]+${SEP}[o0]+${SEP}t`],
 ]);
 
 /**
@@ -86,11 +94,18 @@ function compileEntry(entry) {
     return { entry, plain: boundedRegex(plain, start, end), skeleton: boundedRegex(skeleton(stem), start, end) };
 }
 
+/** An exception as a global regex over the folded text, bounded like an entry. */
+function compileException(exception) {
+    const stem = foldLeet(exception.replace(/^\*+|\*+$/g, ''));
+    if (!stem) return null;
+    const re = boundedRegex(stem, !exception.startsWith('*'), !exception.endsWith('*'));
+    return new RegExp(re.source, 'g');
+}
+
 export function compileFilter(words = [], exceptions = []) {
-    const stems = exceptions.map(a => foldLeet(a.replace(/\*/g, ''))).filter(Boolean);
     return {
         entries: words.map(compileEntry).filter(Boolean),
-        allow: stems,
+        allow: exceptions.map(compileException).filter(Boolean),
         allowSkeleton: exceptions.map(a => skeleton(a.replace(/\*/g, ''))).filter(Boolean),
     };
 }
@@ -112,7 +127,7 @@ const without = (form, stems) => stems.reduce((text, stem) => text.split(stem).j
 export function findEntry(text, filter) {
     if (!filter?.entries?.length) return null;
     const forms = matchForms(text);
-    const leet = forms.leet.map(form => without(form, filter.allow));
+    const leet = forms.leet.map(form => filter.allow.reduce((text, re) => text.replace(re, ' '), form));
     const skel = without(forms.skeleton, filter.allowSkeleton);
     for (const e of filter.entries) {
         if (leet.some(form => e.plain.test(form)) || e.skeleton.test(skel)) return e.entry;
