@@ -219,3 +219,14 @@ test('remote mode: a process that runs its own sessions only adds the OTHER proc
         } finally { await consumer.stop(); }
     } finally { await bridge.close(); }
 });
+
+test('every global ban manager method the dashboard calls is allowed over the bridge', async () => {
+    const fs = await import('node:fs');
+    const files = ['dashboard/routes/super-admin.js', 'dashboard/routes/features/global-ban.js', 'dashboard/server.js'];
+    const src = files.map((p) => fs.readFileSync(p, 'utf8')).join('\n');
+    // The variables these files hold the global ban manager in.
+    const called = new Set([...src.matchAll(/\b(?:globalBanManager|manager)\??\.([a-zA-Z]+)\(/g)].map((m) => m[1]));
+    const banMethods = [...called].filter((m) => /Username|Appeal|Network|BanCache|reportUser/.test(m));
+    assert.ok(banMethods.length >= 7, `found ${banMethods.join(', ')}`);
+    for (const m of banMethods) assert.ok(MANAGER_METHODS.globalBanManager.includes(m), `globalBanManager.${m} is called by the dashboard but not allowed over the bridge`);
+});

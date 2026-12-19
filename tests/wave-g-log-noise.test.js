@@ -45,7 +45,6 @@ const QUIETED = [
     ['core/auto-meme-manager.js', '[AutoMemeManager] Channel ${config.channel_id} not found'],
     ['core/game-patch-watcher-manager.js', '[GamePatchWatcher] channel ${row.channel_id} missing'],
     ['core/buymeacoffee-manager.js', 'Channel ${target.channel_id} not found for guild'],
-    ['core/staff-live-forward.js', '[StaffLiveForward] destination channel missing'],
     ['core/voice-camp-manager.js', '[VoiceCamp] Camp channel'],
     ['core/scheduled-announcements-manager.js', '[ScheduledAnnouncementsManager] Channel ${announcement.channel_id} not found, disabling'],
     ['core/free-games-manager.js', '[FreeGamesManager] Channel ${subscription.discord_channel_id} is gone'],

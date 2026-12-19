@@ -99,6 +99,21 @@ test('stretching is one letter at a time, not a free pass for a shorter word', (
     miss(NWORD.replace('gg', 'g'));
 });
 
+test('an exception reads its wildcards like Discord: a whole word unless it ends in *', () => {
+    const n = rot('avttyr');   // the innocent word
+    const slur = rot('avttyrg');
+    const exact = compileFilter([STEM], [n]);
+    assert.equal(findEntry(`a small ${n}`, exact), null);
+    assert.equal(findEntry(`a small ${n}s`, exact), STEM, 'plural is not the named word');
+    assert.equal(findEntry(`you ${slur}`, exact), STEM, 'a longer slur is not hidden by the exception');
+    assert.equal(findEntry(`you n1${slur.slice(2)}`, exact), STEM);
+    const prefix = compileFilter([STEM], [`${n.slice(0, -1)}*`]);
+    assert.equal(findEntry(`stop ${n}ing`, prefix), null, 'an explicit wildcard spares what it says');
+    const phrase = compileFilter([rot('puvax')], ['chink in the armor']);
+    assert.equal(findEntry('a chink in the armor', phrase), null);
+    assert.equal(findEntry('you chink in here', phrase), rot('puvax'));
+});
+
 test('an exception only covers what it names', () => {
     hit(`small niggle but you are a ${NWORD}`);
     hit(`a chink in the armor you ${rot('puvax')}`, rot('puvax'));
@@ -141,4 +156,17 @@ test('the native rule shows the server warning, or the standard message when the
     const withMsg = nativeRuleSpec({ words: ['other'], exceptions: [], flagChannelId: null, enabled: true, warnMessage: msg });
     assert.equal(withMsg.actions[0].metadata.customMessage, msg);
     assert.equal(nativeRuleSpec({ words: ['other'], exceptions: [], flagChannelId: null, enabled: true }).actions[0].metadata.customMessage, NATIVE_BLOCK_MESSAGE);
+});
+
+test('native regexes stay ASCII (Discord refuses Unicode \\W / \\b as too big to compile) and still read split words', () => {
+    const spec = nativeRuleSpec({ words: [STEM, rot('snttbg*')], exceptions: [], flagChannelId: null, enabled: true });
+    assert.equal(spec.triggerMetadata.regexPatterns.length, 2);
+    for (const p of spec.triggerMetadata.regexPatterns) {
+        assert.ok(!/\\[wWbBdDsS]/.test(p), `ASCII classes only: ${p}`);
+        const re = new RegExp(p.replace(/^\(\?i\)/, ''), 'i');
+        assert.ok(!re.test('a perfectly normal sentence'), p);
+    }
+    const [n, f] = spec.triggerMetadata.regexPatterns.map(p => new RegExp(p.replace(/^\(\?i\)/, ''), 'i'));
+    assert.ok(n.test(rot('ur fnvq a v t t n')) && n.test(rot('a.v.t.t.r.e')));
+    assert.ok(f.test(rot('lbh s-n-t-t-b-g')) && !f.test(rot('bs n tbbq gvzr')));
 });

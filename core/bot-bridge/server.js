@@ -64,7 +64,10 @@ export function toWire(value) {
 // Manager methods the dashboard calls (measured with grep over dashboard/, 2026-11-21). Anything else is refused.
 export const MANAGER_METHODS = {
     fourthwallManager: ['connectShop', 'disconnectShop', 'setRouting', 'getGuildConfig', 'setGuildConfig', 'handleEvent'],
-    globalBanManager: ['loadBanCache', 'submitAppeal', 'reportUser'],
+    // resolveUsername / reviewAppeal / getNetworkCheck / getNetworkStats were missing (H-884): the super-admin
+    // "Add entry" and report approval threw "manager.resolveUsername is not a function", and appeal review and the
+    // per-server check / network panels got no manager. tests/bot-bridge.test.js now reads the dashboard's calls.
+    globalBanManager: ['loadBanCache', 'submitAppeal', 'reportUser', 'resolveUsername', 'reviewAppeal', 'getNetworkCheck', 'getNetworkStats'],
     pollsManager: ['createPoll', 'editPoll', 'endPoll'],
     giveawayManager: ['createGiveaway', 'endGiveaway'],
     reactionRoleManager: ['createReactionPanel'],
