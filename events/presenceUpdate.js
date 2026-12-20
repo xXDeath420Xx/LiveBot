@@ -9,6 +9,7 @@ import { findBlockedStreamer, isDiscordUserBlocked } from '../core/streamer-bloc
 import { normalizeAutoTrackConfig, streamingActivity, parseYouTubeStreamUrl, twitchSkipScope } from '../core/auto-track-rules.js';
 import { autoTrackYouTube, sweepLinkedKick, grantStreamerRoleIfEnabled } from '../core/auto-track-platforms.js';
 import { requestAnnounceNow } from '../core/feeds/announce-now.js';
+import { syncPresenceLiveRole } from '../core/presence-live-role.js';
 
 // Track recently auto-registered streamers to avoid spamming DB lookups
 const recentlyChecked = new Map(); // `${guildId}:${userId}` -> timestamp
@@ -176,6 +177,9 @@ export default {
             if (!newPresence.user || newPresence.user.bot) return;
 
             if (newPresence.client.isDefaultBot && await shouldIgnoreGuild(newPresence.guild.id)) return;
+
+            // ── Streaming role (guilds.presence_live_role_id): role only, nothing posted ──
+            await syncPresenceLiveRole(newPresence);
 
             // ── Auto-register Twitch streamers by role ────────────────────
             await autoRegisterStreamer(oldPresence, newPresence);

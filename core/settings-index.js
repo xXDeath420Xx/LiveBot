@@ -25,7 +25,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-const MAX_PER_PAGE = 80;
+const MAX_PER_PAGE = 120; // the Streams page reached 80 with the Streaming role (2026-12-20)
 const ENTITIES = { '&amp;': '&', '&lt;': '<', '&gt;': '>', '&quot;': '"', '&#39;': "'", '&#039;': "'", '&nbsp;': ' ', '&middot;': '·', '&mdash;': '—', '&ndash;': '–', '&hellip;': '…' };
 
 /** Visible text of a markup fragment: tags and EJS removed, entities decoded, spaces collapsed. */
