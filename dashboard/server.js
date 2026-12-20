@@ -4289,6 +4289,8 @@ function start(botClient) {
             const settings = {
                 ...guildSettings,
                 live_role_id: guildConfig.live_role_id,
+                // The Streaming role (migration 546); the Streams page form reads it back, so saving keeps it.
+                presence_live_role_id: guildConfig.presence_live_role_id || null,
                 announcement_channel_id: guildConfig.announcement_channel_id,
                 announcement_message: guildConfig.announcement_message,
                 use_webhook_persona: guildConfig.use_webhook_persona,
@@ -9715,6 +9717,7 @@ function start(botClient) {
             const annRoleOk = (id) => /^\d{17,20}$/.test(String(id || '')) && String(id) !== guildId && (!annGuild || annGuild.roles.cache.has(String(id)));
             const announcement_channel_id = annChannelOk(req.body.announcement_channel_id) ? String(req.body.announcement_channel_id) : null;
             const live_role_id = annRoleOk(req.body.live_role_id) ? String(req.body.live_role_id) : null;
+            const presence_live_role_id = annRoleOk(req.body.presence_live_role_id) ? String(req.body.presence_live_role_id) : null;
             const announcement_message = typeof req.body.announcement_message === 'string'
                 ? req.body.announcement_message.trim().slice(0, 2000) : '';
             const annMsgCheck = validateAnnounceTemplate(announcement_message);
@@ -9751,6 +9754,12 @@ function start(botClient) {
                     use_webhook_persona = VALUES(use_webhook_persona),
                     stream_ignored_roles = VALUES(stream_ignored_roles)
             `, [guildId, announcement_channel_id || null, live_role_id || null, announcement_message || null, webhookPersona, ignoredRolesJson]);
+            // The Streaming role (migration 546, core/presence-live-role.js). Only written when the form sent the field.
+            if ('presence_live_role_id' in req.body) {
+                await pool.execute('UPDATE guilds SET presence_live_role_id = ? WHERE guild_id = ?', [presence_live_role_id, guildId]);
+                const { invalidatePresenceLiveRole } = await import('../core/presence-live-role.js');
+                invalidatePresenceLiveRole(guildId);
+            }
 
             // If a channel was just set (wasn't configured before), cross-pollinate existing streamers
             if (announcement_channel_id && !hadChannel) {

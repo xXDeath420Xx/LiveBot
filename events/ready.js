@@ -3,6 +3,7 @@ import logger from '../utils/logger.js';
 import { startTheaterUpdater } from '../core/theater-panel.js';
 import pool from '../utils/db.js';
 import { scanForActiveStreamers, startLinkedKickSweeps } from './presenceUpdate.js';
+import { startPresenceLiveRoleReconciler } from '../core/presence-live-role.js';
 import { seedMessageCache } from '../utils/message-cache.js';
 import { setPrimaryClient } from '../utils/cookie-health-monitor.js';
 import { startMusicHealthMonitor } from '../core/music-health-monitor.js';
@@ -236,6 +237,8 @@ export default {
       });
       // The startup scan above also sweeps linked Kick channels (track_kick mappings); repeat that every 6 hours.
       startLinkedKickSweeps(client);
+      // The Streaming role (core/presence-live-role.js): a whole-server check now and every 10 minutes.
+      startPresenceLiveRoleReconciler(client);
     }, 10000);
   }
 };

@@ -11,6 +11,7 @@
 const announcementSettings = settings || {};
 const defaultChannelId = announcementSettings.announcement_channel_id || '';
 const defaultLiveRoleId = announcementSettings.live_role_id || '';
+const presenceLiveRoleId = announcementSettings.presence_live_role_id || '';
 // The box used to be pre-filled with this text, so most servers saved it without choosing it; the bot
 // treats it as "not set" (utils/announcer.js), and so does this page.
 const defaultMessage = (announcementSettings.announcement_message || '').trim() === '{streamer} is now live on {platform}! {url}'
@@ -484,6 +485,17 @@ const stCanGive = Object.fromEntries(stRoles.map(r => [r.id, r.assignable]));
                         <div class="cf-row-control">
                             <select id="f-streaming-live_role_id" class="form-select" name="live_role_id" aria-describedby="f-streaming-live_role_id-desc">
                                 <%- stRoleOpts(defaultLiveRoleId || null, { empty: 'No role', gate: true }) %>
+                            </select>
+                        </div>
+                    </div>
+                    <div class="cf-row">
+                        <div class="cf-row-text">
+                            <label class="cf-row-label" for="f-streaming-presence_live_role_id">Streaming role</label>
+                            <p class="cf-row-desc" id="f-streaming-presence_live_role_id-desc">Given to any member whose Discord status shows Streaming, tracked here or not, and taken back when it ends. Nothing is posted. Use a different role from the Live role above.</p>
+                        </div>
+                        <div class="cf-row-control">
+                            <select id="f-streaming-presence_live_role_id" class="form-select" name="presence_live_role_id" aria-describedby="f-streaming-presence_live_role_id-desc">
+                                <%- stRoleOpts(presenceLiveRoleId || null, { empty: 'Off', gate: true }) %>
                             </select>
                         </div>
                     </div>
