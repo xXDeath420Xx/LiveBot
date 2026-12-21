@@ -1,7 +1,7 @@
 <%#
   GET /privacy/viewer (dashboard/routes/privacy-viewer.js, H-772). Locals: user, accounts [{ platform, login, name }],
   providers { twitch, kick } (sign-in configured), counts [{ table, total }] | null, message, error, deleted [{ table, n }] | null,
-  csrfToken (global middleware).
+  optOut 'none' | 'chat' | 'all' | 'mixed' | null (core/viewer-optouts.js), csrfToken (global middleware).
 %>
 <!DOCTYPE html>
 <html lang="en" data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>">
@@ -20,6 +20,12 @@
         .pv-table td.num { text-align: right; font-variant-numeric: tabular-nums; }
         .pv-confirm { display: flex; flex-wrap: wrap; gap: var(--cf-3); align-items: flex-end; }
         .pv-confirm label { display: block; font-size: var(--cf-text-sm); color: var(--cf-text-2); margin-bottom: var(--cf-1); }
+        .pv-choices { display: grid; gap: var(--cf-3); margin: var(--cf-3) 0; padding: 0; border: 0; }
+        .pv-choice { display: grid; grid-template-columns: auto 1fr; gap: var(--cf-1) var(--cf-3); align-items: start; padding: var(--cf-3) var(--cf-4); border: 1px solid var(--cf-border); border-radius: var(--cf-radius); background: var(--cf-bg); cursor: pointer; }
+        .pv-choice:has(input:checked) { border-color: var(--cf-accent-line); }
+        .pv-choice input { margin-top: 0.3em; }
+        .pv-choice strong { display: block; }
+        .pv-choice span { grid-column: 2; color: var(--cf-text-2); font-size: var(--cf-text-sm); }
         .pv-confirm input { min-height: 40px; padding: 0 var(--cf-3); border: 1px solid var(--cf-border-strong, var(--cf-border)); border-radius: var(--cf-radius); background: var(--cf-bg); color: var(--cf-text); font: inherit; }
     </style>
 </head>
@@ -113,9 +119,28 @@
             <p class="pv-note">Up to 1,000 rows per table, newest first. Streamers&rsquo; own copies (their Twitch or Kick dashboards, recordings, screenshots) are not held by CertiFried.</p>
         </section>
 
+        <% if (locals.optOut) { const _now = locals.optOut; %>
+        <section class="pv-box" aria-labelledby="pv-opt-h" id="opt-out">
+            <h2 id="pv-opt-h">Stop collection from now on</h2>
+            <p>Choose what CertiFried keeps about <%= _accounts.length > 1 ? 'these accounts' : 'this account' %> in every streamer&rsquo;s channel from now on. This does not delete what is already held; Delete my data, below, does that.</p>
+            <% if (_now === 'mixed') { %><p class="pv-note">Your signed-in accounts have different choices. Saving sets the same choice for all of them.</p><% } %>
+            <form method="post" action="/privacy/viewer/opt-out">
+                <input type="hidden" name="_csrf" value="<%= locals.csrfToken || '' %>">
+                <fieldset class="pv-choices">
+                    <legend class="sr-only">What CertiFried keeps</legend>
+                    <label class="pv-choice"><input type="radio" name="level" value="none" <%= _now === 'none' ? 'checked' : '' %>><strong>Keep as normal</strong><span>The stream bot keeps your events, chat (where a streamer keeps chat) and viewer record for their usual time.</span></label>
+                    <label class="pv-choice"><input type="radio" name="level" value="chat" <%= _now === 'chat' ? 'checked' : '' %>><strong>Don&rsquo;t keep my chat</strong><span>Your chat messages are not stored, not copied to a streamer&rsquo;s Discord by the chat relay and not passed to a streamer&rsquo;s own apps, and what you type with a sub, Bits or a redemption is not kept. Your points, watch time and the bot&rsquo;s commands keep working.</span></label>
+                    <label class="pv-choice"><input type="radio" name="level" value="all" <%= _now === 'all' ? 'checked' : '' %>><strong>Don&rsquo;t keep anything about me</strong><span>Everything above, and no viewer record (no points, watch time or rank), no stream statistics that name you, and the bot ignores your commands and games. Your follows, subs and Bits still show to the streamer, as Anonymous. Someone else&rsquo;s event that names you is stored with your name removed.</span></label>
+                </fieldset>
+                <button type="submit" class="btn btn-primary">Save my choice</button>
+            </form>
+            <p class="pv-note">Moderation still applies to everyone: a channel&rsquo;s filters, timeouts and bans work as before, and moderation records are kept. To leave you out, CertiFried keeps your account ID, login and this choice, nothing else; deleting your data does not undo it. Change it here at any time.</p>
+        </section>
+        <% } %>
+
         <section class="pv-box" aria-labelledby="pv-del-h">
             <h2 id="pv-del-h">Delete my data</h2>
-            <p>This deletes the events where you are the viewer, your viewer records (watch time, messages, points and their history), the values streamers&rsquo; commands saved for you and your song likes, and removes your name and what you typed from your song requests (the streamer keeps a nameless line in their queue history). Where someone else&rsquo;s event names you (a chat reply to you or a mention, a gift sub you received, a raid into your channel) or a song request names you as the person who handled it, your name and ID are removed and the rest stays. For Twitch it also deletes the old list of channels your account followed, if CertiFried has one. It cannot be undone. A stream bot keeps working: new events from you after this are stored again for their normal time (90 days for events).</p>
+            <p>This deletes the events where you are the viewer, your viewer records (watch time, messages, points and their history), the values streamers&rsquo; commands saved for you and your song likes, and removes your name and what you typed from your song requests (the streamer keeps a nameless line in their queue history). Where someone else&rsquo;s event names you (a chat reply to you or a mention, a gift sub you received, a raid into your channel) or a song request names you as the person who handled it, your name and ID are removed and the rest stays. For Twitch it also deletes the old list of channels your account followed, if CertiFried has one. It cannot be undone. A stream bot keeps working: new events from you after this are stored again for their normal time (90 days for events), unless you choose above that they are not kept.</p>
             <form method="post" action="/privacy/viewer/delete" class="pv-confirm">
                 <input type="hidden" name="_csrf" value="<%= locals.csrfToken || '' %>">
                 <div><label for="pv-confirm">Type DELETE to confirm</label><input type="text" id="pv-confirm" name="confirm" autocomplete="off" spellcheck="false" required pattern="DELETE"></div>

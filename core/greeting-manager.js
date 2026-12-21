@@ -62,6 +62,45 @@ async function sendWelcomeDm(member, config) {
   }
 }
 
+/**
+ * When the welcome DM goes (welcome_settings.dm_welcome_when, migration 549): 'join' (the default), or
+ * 'rules', which waits while the member is still on Discord's rules screen and sends it once they accept
+ * (handleRulesAccepted). A server without the rules screen has nothing to wait for, so 'rules' sends on join.
+ */
+export function welcomeDmWhen(config) {
+  return String(config?.dm_welcome_when || '').toLowerCase() === 'rules' ? 'rules' : 'join';
+}
+
+// guildId-memberId -> when the after-the-rules DM went. Discord can send the same member update twice.
+const rulesDmSent = new Map();
+const RULES_DM_DEDUP_MS = 10 * 60000;
+
+/**
+ * The member has just accepted the server's rules screening (events/guildMemberUpdate.js, after their
+ * autoroles). Sends the welcome DM when the server set it to go after the rules. Never throws.
+ * @param {import('discord.js').GuildMember} member
+ * @returns {Promise<boolean>} whether a DM was attempted
+ */
+export async function handleRulesAccepted(member) {
+  try {
+    if (member.user?.bot) return false;
+    const [rows] = await pool.execute('SELECT * FROM welcome_settings WHERE guild_id = ?', [member.guild.id]);
+    const config = rows[0];
+    if (!config || !Number(config.dm_welcome_enabled) || welcomeDmWhen(config) !== 'rules') return false;
+    const key = `${member.guild.id}-${member.id}`;
+    const now = Date.now();
+    const last = rulesDmSent.get(key);
+    if (last && now - last < RULES_DM_DEDUP_MS) return false;
+    rulesDmSent.set(key, now);
+    if (rulesDmSent.size > 5000) for (const [k, at] of rulesDmSent) if (now - at > RULES_DM_DEDUP_MS) rulesDmSent.delete(k);
+    await sendWelcomeDm(member, config);
+    return true;
+  } catch (error) {
+    logger.warn(`[GreetingManager] After-the-rules welcome DM for ${member.user?.tag} failed: ${error.message}`, { guildId: member.guild?.id, category: 'greeting' });
+    return false;
+  }
+}
+
 // Discord-style random quirky join phrases. {user} is replaced with the member mention.
 const QUIRKY_JOINS = [
   "{user} just showed up!",
@@ -252,8 +291,9 @@ export async function handleGuildMemberAdd(member) {
 
     const config = rows[0];
 
-    // The DM does not depend on a welcome channel being set.
-    if (Number(config.dm_welcome_enabled)) await sendWelcomeDm(member, config);
+    // The DM does not depend on a welcome channel being set. Set to go after the rules, it waits while the
+    // member is still on the rules screen: handleRulesAccepted sends it when they accept.
+    if (Number(config.dm_welcome_enabled) && !(welcomeDmWhen(config) === 'rules' && member.pending)) await sendWelcomeDm(member, config);
 
     if (!config.channel_id) {
       logger.debug(`[GreetingManager] No welcome channel for guild ${guildId}`);

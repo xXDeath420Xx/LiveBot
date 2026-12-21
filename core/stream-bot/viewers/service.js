@@ -31,6 +31,7 @@
 import { withDefaults, watchAward, rankFor, rankCrossed, currencyCommand, formatWatch, formatPoints, SAMPLE_MINUTES } from './settings.js';
 import { TIP_SOURCES } from '../events.js';
 import { noRewards, YT_POINTS_REPLY } from '../youtube/policy.js';
+import { tracks as viewerTracked } from '../../viewer-optouts.js';
 
 export const ACTIVE_MINUTES = 10;
 const MAX_CHATTER_PAGES = 25;
@@ -314,7 +315,7 @@ export function createViewerService({
                 users = activeUsers(profileId, ch.platform);   // Kick and YouTube: who chatted in the last 10 minutes
                 row.source = 'active';
             }
-            users = users.filter((u) => u?.id && String(u.id) !== String(ch.platform_user_id) && !ignored(s, u.login));
+            users = users.filter((u) => u?.id && String(u.id) !== String(ch.platform_user_id) && !ignored(s, u.login) && viewerTracked(ch.platform, u.id));
             const c = await credit(profileId, s, ch, users, SAMPLE_MINUTES);
             row.counted = c.credited;
             row.points = c.points;

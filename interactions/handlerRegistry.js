@@ -10,6 +10,7 @@ import { handleShowcaseUploadButton } from './buttons/showcase_upload.js';
 import { handleSelfPromoJoinModal } from './modals/selfpromo_join_modal.js';
 import { handleSelfPromoFriend, handleSelfPromoFriendModal } from './buttons/selfpromo_friend.js';
 import { handleTicketCreate } from './buttons/ticket_create.js';
+import { handleVoiceKnockButton } from './buttons/voice_knock.js';
 import { handleTicketClose } from './buttons/ticket_close.js';
 import { handleTicketFeedback, handleTicketFeedbackModal } from './buttons/ticket_feedback.js';
 import { handleTicketControlButton } from './buttons/ticket_controls.js';
@@ -165,6 +166,9 @@ export const buttonHandlers = {
   // Account-age join gate. `jgate_apply` is pressed in a DM, where there is no guild at all, so the
   // guild id rides in the customId — see interactions/buttons/join_gate.js.
   'jgate_apply:': handleJoinGateApply,
+  // Knock to join card (core/voice-knock.js): Come in / Not now. Channel and knocker ride in the customId.
+  'vknock_in:': handleVoiceKnockButton,
+  'vknock_no:': handleVoiceKnockButton,
   'jgate_ok:': handleJoinGateDecision,
   'jgate_no:': handleJoinGateDecision,
   // `/protection joingate spammer-scan` confirm / cancel (core/spammer-guard.js keeps the list).

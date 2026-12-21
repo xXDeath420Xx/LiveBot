@@ -15,7 +15,10 @@ const RECONCILE_EVERY_MS = 10 * 60_000;
 const SNOWFLAKE = /^\d{17,20}$/;
 const roleCache = new Map(); // guildId -> { roleId, ts }
 const warned = new Set();     // `${guildId}:${roleId}` that could not be given, warned once per process
-const fetchedMembers = new Set();
+// guildId -> ids holding the role, from the last whole-server pass plus our own changes since. Custom bots cache at
+// most 200 members and 200 presences per server (core/bot-manager.js), so in a bigger server a presence update often
+// arrives with no member, and role.members misses people: this list answers "do they hold it?" for those.
+const holdersByGuild = new Map();
 
 /** True when the presence has a Streaming activity (Twitch, YouTube or anything else Discord shows as streaming). */
 export function isPresenceStreaming(presence) {
@@ -38,6 +41,26 @@ export function reconcilePlan({ holders, streaming, bots = new Set() }) {
     const add = [...streaming].filter(id => !holders.has(id) && !bots.has(id));
     const remove = [...holders].filter(id => !streaming.has(id) || bots.has(id));
     return { add, remove };
+}
+
+/**
+ * Whether a member holds the role: from the cached member when there is one, else from the last pass's list.
+ * undefined when neither knows (no pass has run yet in that server).
+ */
+export function knownHasRole({ member, roleId, holders, userId }) {
+    if (member) return member.roles.cache.has(roleId);
+    if (holders) return holders.has(userId);
+    return undefined;
+}
+
+/** Ids streaming in one raw GUILD_MEMBERS_CHUNK payload (the presences the gateway sent with it). */
+export function streamingIdsFromChunk(data) {
+    const ids = [];
+    for (const p of data?.presences ?? []) {
+        const id = p?.user?.id;
+        if (id && isPresenceStreaming(p)) ids.push(id);
+    }
+    return ids;
 }
 
 export async function getPresenceLiveRole(guildId, { db = pool, now = Date.now() } = {}) {
@@ -72,32 +95,49 @@ function warnOnce(guild, roleId, why) {
     logger.warn(`[StreamingRole] ${why} in ${guild.name} (${guild.id}); the Streaming role is not being managed there`, { guildId: guild.id, roleId, category: 'streams' });
 }
 
-async function apply(member, role, action, reason) {
-    if (action === 'add') await member.roles.add(role, reason);
-    else if (action === 'remove') await member.roles.remove(role, reason);
+// By id, so a member the cache dropped can still be changed.
+async function apply(guild, userId, role, action, reason) {
+    if (action === 'add') await guild.members.addRole({ user: userId, role, reason });
+    else if (action === 'remove') await guild.members.removeRole({ user: userId, role, reason });
+    const holders = holdersByGuild.get(guild.id);
+    if (holders) { if (action === 'add') holders.add(userId); else holders.delete(userId); }
 }
 
 /** One member's presence changed. Never throws. */
 export async function syncPresenceLiveRole(newPresence) {
     try {
         const guild = newPresence?.guild;
-        const member = newPresence?.member;
-        if (!guild || !member) return;
+        const userId = newPresence?.userId;
+        if (!guild || !userId) return;
         const roleId = await getPresenceLiveRole(guild.id);
         if (!roleId) return;
         const role = guild.roles.cache.get(roleId);
         if (!role) return warnOnce(guild, roleId, 'The role no longer exists');
         if (!canGive(guild, role)) return warnOnce(guild, roleId, 'The bot cannot give this role (Manage Roles, or the role sits above the bot)');
-        const action = presenceRoleAction({ streaming: isPresenceStreaming(newPresence), hasRole: member.roles.cache.has(roleId), isBot: member.user.bot });
+        const streaming = isPresenceStreaming(newPresence);
+        let member = newPresence.member;
+        let hasRole = knownHasRole({ member, roleId, holders: holdersByGuild.get(guild.id), userId });
+        if (hasRole === undefined) {
+            if (!streaming) return; // nothing known yet; the next pass removes it if they hold it
+            member = await guild.members.fetch(userId).catch(() => null);
+            if (!member) return;
+            hasRole = member.roles.cache.has(roleId);
+        }
+        const isBot = !!(member?.user ?? newPresence.user)?.bot;
+        const action = presenceRoleAction({ streaming, hasRole, isBot });
         if (!action) return;
-        await apply(member, role, action, action === 'add' ? 'Streaming role: started streaming' : 'Streaming role: stopped streaming');
-        logger.debug(`[StreamingRole] ${action} ${member.user.tag} in ${guild.id}`, { guildId: guild.id, category: 'streams' });
+        await apply(guild, userId, role, action, action === 'add' ? 'Streaming role: started streaming' : 'Streaming role: stopped streaming');
+        logger.debug(`[StreamingRole] ${action} ${userId} in ${guild.id}`, { guildId: guild.id, category: 'streams' });
     } catch (error) {
         logger.warn('[StreamingRole] Could not update a member', { error: error.message, guildId: newPresence?.guild?.id, category: 'streams' });
     }
 }
 
-/** A whole-server pass. Returns { added, removed } or null when the feature is off there. Never throws. */
+/**
+ * A whole-server pass. Returns { added, removed } or null when the feature is off there. Never throws.
+ * Members and presences come from one fresh member request, not from the caches, which are capped at 200
+ * per server: the holders from the members it returns, the streamers from the raw presences sent with it.
+ */
 export async function reconcileGuildPresenceLiveRole(guild) {
     try {
         const roleId = await getPresenceLiveRole(guild.id);
@@ -105,23 +145,32 @@ export async function reconcileGuildPresenceLiveRole(guild) {
         const role = guild.roles.cache.get(roleId);
         if (!role) { warnOnce(guild, roleId, 'The role no longer exists'); return null; }
         if (!canGive(guild, role)) { warnOnce(guild, roleId, 'The bot cannot give this role (Manage Roles, or the role sits above the bot)'); return null; }
-        if (!fetchedMembers.has(guild.id)) {
-            await guild.members.fetch();
-            fetchedMembers.add(guild.id);
-        }
-        const holders = new Set(role.members.keys());
+
+        const nonce = `slr${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
         const streaming = new Set();
-        for (const [userId, presence] of guild.presences.cache) if (isPresenceStreaming(presence)) streaming.add(userId);
-        const bots = new Set([...holders, ...streaming].filter(id => guild.members.cache.get(id)?.user.bot));
+        const onRaw = (packet) => {
+            if (packet?.t !== 'GUILD_MEMBERS_CHUNK' || packet.d?.nonce !== nonce) return;
+            for (const id of streamingIdsFromChunk(packet.d)) streaming.add(id);
+        };
+        guild.client.on('raw', onRaw);
+        let members;
+        try {
+            members = await guild.members.fetch({ withPresences: true, nonce });
+        } finally {
+            guild.client.off('raw', onRaw);
+        }
+
+        const holders = new Set(members.filter(m => m.roles.cache.has(roleId)).keys());
+        const bots = new Set(members.filter(m => m.user.bot).keys());
+        holdersByGuild.set(guild.id, holders);
         const { add, remove } = reconcilePlan({ holders, streaming, bots });
         let added = 0, removed = 0;
         for (const id of add) {
-            const m = guild.members.cache.get(id);
-            if (m) { await apply(m, role, 'add', 'Streaming role: streaming (check)').then(() => added++, () => {}); }
+            if (!members.has(id)) continue; // left the server
+            await apply(guild, id, role, 'add', 'Streaming role: streaming (check)').then(() => added++, () => {});
         }
         for (const id of remove) {
-            const m = guild.members.cache.get(id);
-            if (m) { await apply(m, role, 'remove', 'Streaming role: not streaming (check)').then(() => removed++, () => {}); }
+            await apply(guild, id, role, 'remove', 'Streaming role: not streaming (check)').then(() => removed++, () => {});
         }
         if (added || removed) logger.info(`[StreamingRole] Check in ${guild.name}: +${added} -${removed}`, { guildId: guild.id, category: 'streams' });
         return { added, removed };

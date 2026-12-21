@@ -255,7 +255,7 @@ test('the legal documents cover the stream bot, Studio and song requests, keep t
     const privacy = render('privacy-tailwind', { user: null });
     const eula = render('eula-tailwind', { user: null });
     for (const [name, html] of [['terms', terms], ['privacy', privacy], ['eula', eula]]) {
-        assert.match(html, /Last updated (November (19|20|21|22|23)|December (1|8|10)), 2026/, `${name}: last updated`);   // terms: November 20 (YouTube, H-741); privacy and /legal/data: December 10 (the chat bot list; line-up)
+        assert.match(html, /Last updated (November (19|20|21|22|23)|December (1|8|10|20)), 2026/, `${name}: last updated`);   // terms: November 20 (YouTube, H-741); privacy and /legal/data: December 20 (viewer opt-out)
         assert.ok(html.includes('id="changelog"'), `${name}: changelog`);
         assert.ok(!/\bMIT\b/.test(html), `${name}: no MIT wording`);
     }

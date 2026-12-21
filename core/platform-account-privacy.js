@@ -47,6 +47,8 @@ export const PLATFORM_TABLES = Object.freeze([
     { table: 'kbd_banlist', column: 'platform_user_id', platform: 'any', platformColumn: 'platform', kind: 'safety' },
     { table: 'kbd_unbanlist', column: 'platform_user_id', platform: 'any', platformColumn: 'platform', kind: 'safety' },
     { table: 'kbd_link_offenses', column: 'platform_user_id', platform: 'any', platformColumn: 'platform', kind: 'safety' },
+    // /privacy/viewer "Stop collection from now on" (core/viewer-optouts.js, migration 548): kept so the choice keeps working.
+    { table: 'viewer_privacy_optouts', column: 'platform_user_id', platform: 'any', platformColumn: 'platform', kind: 'keep', note: 'Your choice to stop future collection. It is kept after a delete so the stream bot keeps leaving you out; change it on /privacy/viewer.' },
     // Tokes chat bot: per-viewer records.
     { table: 'tokes_profiles', column: 'platform_user_id', platform: 'any', platformColumn: 'platform', kind: 'delete' },
     { table: 'tokes_spark_claims', column: 'platform_user_id', platform: 'any', platformColumn: 'platform', kind: 'delete' },

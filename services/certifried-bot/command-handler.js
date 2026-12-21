@@ -16,6 +16,7 @@ import { trustedFor, gateFor } from '../../core/stream-bot/moderation/chat-hooks
 import { resolveChannel } from './defender/channel-tokens.js';
 import { deleteMessage as kickDeleteMessage } from './defender/kick-moderation.js';
 import { enforcer } from './defender/index.js';
+import { levelOf as viewerOptOut } from '../../core/viewer-optouts.js';  // core/viewer-optouts.js: viewers who chose on /privacy/viewer
 import { resolveDefenderCommand, meetsMinRole, resolvePermissionContext } from './defender/commands/index.js';
 import { isGameSwitchedOff } from './game-switches.js';
 import { isOwnBotSync, ownBotReply } from '../../core/stream-bot/channel-basics/bot-accounts.js';
@@ -305,6 +306,10 @@ export async function handleMessage(context) {
         });
         if (actioned) return; // message removed; stop processing
     }
+
+    // core/viewer-optouts.js: a viewer who opted out of everything on /privacy/viewer. The moderation above has run; nothing
+    // below keeps anything about them (welcome rows, giveaway entries, Tokes profiles and game stats), so the bot ignores them.
+    if (viewerOptOut(platform, userId) === 'all') return;
 
     // First-time chatter welcome: configurable via features_enabled.welcome_message.
     // Fires once per user per channel (backed by tokes_channel_stats), runs for

@@ -175,11 +175,23 @@ const wlSample = JSON.stringify({
                 <div class="cf-rows-head" id="wl-dm-head">Direct message</div>
                 <div class="cf-row cf-row--switch">
                     <div class="cf-row-text">
-                        <label class="cf-row-label" for="dm_welcome_enabled">Send a DM on join</label>
+                        <label class="cf-row-label" for="dm_welcome_enabled">Send a welcome DM</label>
                         <p class="cf-row-desc" id="dm_welcome_enabled-desc">Also sends the new member a private message. It goes out even when no welcome channel is set. Members who do not accept DMs from server members do not get it.</p>
                     </div>
                     <div class="cf-row-control">
                         <input type="checkbox" class="cf-switch" role="switch" id="dm_welcome_enabled" name="dm_welcome_enabled" aria-describedby="dm_welcome_enabled-desc" <%= Number(ws.dm_welcome_enabled) ? 'checked' : '' %>>
+                    </div>
+                </div>
+                <div class="cf-row cf-row--sub">
+                    <div class="cf-row-text">
+                        <label class="cf-row-label" for="f-welcome-dm_welcome_when">When to send it</label>
+                        <p class="cf-row-desc" id="f-welcome-dm_welcome_when-desc">If new members have to accept your rules before they can chat (Discord's rules screening), "After they accept the rules" waits until they have. Use it to point them to your roles channel. Without the rules screen it goes on join either way.</p>
+                    </div>
+                    <div class="cf-row-control">
+                        <select id="f-welcome-dm_welcome_when" class="form-select" name="dm_welcome_when" aria-describedby="f-welcome-dm_welcome_when-desc">
+                            <option value="join" <%= ws.dm_welcome_when === 'rules' ? '' : 'selected' %>>When they join</option>
+                            <option value="rules" <%= ws.dm_welcome_when === 'rules' ? 'selected' : '' %>>After they accept the rules</option>
+                        </select>
                     </div>
                 </div>
                 <div class="cf-row cf-row--stack cf-row--sub">

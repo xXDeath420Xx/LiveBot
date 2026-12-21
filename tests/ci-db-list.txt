@@ -153,3 +153,4 @@ tests/stream-bot-lineup-privacy.test.js
 tests/migration-531-smoke-grandfather-db.test.js
 tests/lfg-panel.test.js
 tests/staff-live-forward.test.js
+tests/welcome-dm-after-rules.test.js

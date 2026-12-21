@@ -21,6 +21,7 @@
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
 import { isChatBot } from '../utils/twitch-chat-bots.js';
+import { levelOf as viewerOptOut } from './viewer-optouts.js';  // core/viewer-optouts.js: viewers who chose on /privacy/viewer
 
 const LOG = '[AnalyticsIngest]';
 
@@ -324,6 +325,9 @@ export function redemptionParams(broadcasterId, data) {
 /** channel.channel_points_custom_reward_redemption.add. */
 export function ingestRedemption(broadcasterId, data) {
     if (!broadcasterId || !data) return;
+    const optOut = viewerOptOut('twitch', data.user_id);
+    if (optOut === 'all') return;
+    if (optOut === 'chat') data = { ...data, user_input: null };   // what they typed is not kept
     safeInsert(
         `INSERT INTO twitch_redemption_events
          (broadcaster_id, reward_id, reward_title, reward_cost, redeemer_user_login,
@@ -338,6 +342,9 @@ export function ingestResubMessage(broadcasterId, data) {
     if (!broadcasterId || !data) return;
     const b = bucketFor(broadcasterId);
     if (b) b.sub_count++;      // a resub still counts as a sub for the per-minute rollup
+    const optOut = viewerOptOut('twitch', data.user_id);
+    if (optOut === 'all') return;
+    if (optOut === 'chat') data = { ...data, message: null };
     safeInsert(
         `INSERT INTO twitch_resub_messages
          (broadcaster_id, user_login, user_id, tier, cumulative_months, streak_months,
@@ -352,6 +359,7 @@ export function ingestResubMessage(broadcasterId, data) {
 /** channel.subscription.end (churn). */
 export function ingestSubEnd(broadcasterId, data) {
     if (!broadcasterId || !data) return;
+    if (viewerOptOut('twitch', data.user_id) === 'all') return;
     safeInsert(
         `INSERT INTO twitch_sub_endings
          (broadcaster_id, user_login, user_id, tier, is_gift, occurred_at)
@@ -364,6 +372,7 @@ export function ingestSubEnd(broadcasterId, data) {
 /** channel.vip.add / .remove + channel.moderator.add / .remove. */
 export function ingestRoleChange(broadcasterId, role, action, data) {
     if (!broadcasterId || !data) return;
+    if (viewerOptOut('twitch', data.user_id) === 'all') return;
     safeInsert(
         `INSERT INTO twitch_vip_mod_changes
          (broadcaster_id, role, action, target_user_login, target_user_id, occurred_at)

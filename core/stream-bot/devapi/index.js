@@ -151,7 +151,10 @@ export async function attachDevApi(box) {
     const publish = feed.publish.bind(feed);
     feed.publish = (profileId, ev) => {
         publish(profileId, ev);
-        try { hub.publish(profileId, ev); } catch { /* best effort */ }
+        // core/viewer-optouts.js: an opted-out viewer's chat does not go to the streamer's apps, nor the text of their other events.
+        if (ev?.metadata?.privacy && ev.type === 'chat') return;
+        const out = ev?.metadata?.privacy ? { ...ev, message: null } : ev;
+        try { hub.publish(profileId, out); } catch { /* best effort */ }
     };
     return { keys, hub };
 }

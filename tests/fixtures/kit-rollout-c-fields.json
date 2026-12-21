@@ -550,6 +550,9 @@
         "enabled_sent",
         "ignore_roles",
         "is_enabled",
+        "knock_enabled",
+        "knock_sent",
+        "knock_speak",
         "naming_template",
         "original_creator_channel_id",
         "require_roles",
@@ -561,6 +564,7 @@
       "actions": [
         "/manage/222222222222222222/update-autopublisher",
         "/manage/222222222222222222/update-autoroles",
+        "/manage/222222222222222222/update-knock",
         "/manage/222222222222222222/update-tempchannels"
       ],
       "handlers": [],
@@ -871,6 +875,7 @@
     "2026-11-19 custom-command storage (H-648): custom-commands gained the Storage reference card (#ccxStorage, #ccxStorageTitle) listing the {db:...}/{sdb:...} tokens.",
     "2026-11-19 dashboard accuracy pass: tickets Default panel gained the Log channel select (#ticketLogChannel, field log_channel_id): the column /support ticket setup sets and closed-ticket logs fall back to; POST update-tickets now writes only the columns sent (dashboard/services/ticket-config-save.js).",
     "2026-11-19 final-a (H-681): utilities temporary voice channels gained an on/off switch (#tempChannelsEnabled, field enabled, with #tempChannelsEnabled-desc) and the hidden enabled_sent marker; POST update-tempchannels turns them off when the switch is unticked (core/temp-channel-config.js, the same state /admin temp-channel disable changes).",
-    "2026-11-19 final-b (H-714): tickets gained the alert channel: the Default panel form posts alert_channel_id (#ticketAlertChannel, #ticketAlertChannel-desc; ticket_config.alert_channel_id, migration 452) and the panel dialog has #alert_channel_id (ticket_panels.alert_channel_id), so the New Ticket Opened post can be turned on."
+    "2026-11-19 final-b (H-714): tickets gained the alert channel: the Default panel form posts alert_channel_id (#ticketAlertChannel, #ticketAlertChannel-desc; ticket_config.alert_channel_id, migration 452) and the panel dialog has #alert_channel_id (ticket_panels.alert_channel_id), so the New Ticket Opened post can be turned on.",
+    "2026-12-20 voice knock: utilities gained the Knock to join section (#cfk-knock-title, #cfk-knock-enabled, #cfk-knock-speak with -desc ids): form POST update-knock with knock_sent, knock_enabled, knock_speak (voice_knock_config, migration 547, core/voice-knock-config.js)."
   ]
 }

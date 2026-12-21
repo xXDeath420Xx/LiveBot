@@ -16,6 +16,7 @@
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
 import { sqlNotBot } from '../utils/twitch-chat-bots.js';
+import { levelOf as viewerOptOut } from './viewer-optouts.js';  // core/viewer-optouts.js: viewers who chose on /privacy/viewer
 import { runBackfill } from './twitch-backfill.js';
 import encryption from '../utils/encryption.js';
 import { getBroadcasterAccessToken } from './twitch-broadcaster-auth.js';
@@ -233,10 +234,14 @@ async function runFollowerChurn() {
                 if (!cursor || !(r.data?.data || []).length) { complete = true; break; }
             }
 
+            // core/viewer-optouts.js: followers who opted out of everything are not kept (the total still counts them).
+            const followerTotal = current.size;
+            for (const id of [...current.keys()]) if (viewerOptOut('twitch', id) === 'all') current.delete(id);
+
             // Diff vs previous snapshot.
             const [[prev]] = await pool.query(
                 `SELECT follower_ids_json, snapshot_at FROM twitch_follower_snapshot WHERE broadcaster_id = ?`, [bid]);
-            const prevSet = new Set(JSON.parse(prev?.follower_ids_json || '[]'));
+            const prevSet = new Set(JSON.parse(prev?.follower_ids_json || '[]').filter((id) => viewerOptOut('twitch', id) !== 'all'));
 
             // New followers (adds) — in current but not prev. On first run, prevSet is empty
             // so EVERY current follower would log as 'add'; skip in that case to avoid noise.
@@ -283,7 +288,7 @@ async function runFollowerChurn() {
                      follower_ids_json = VALUES(follower_ids_json),
                      total_count = VALUES(total_count),
                      snapshot_at = VALUES(snapshot_at)`,
-                [bid, JSON.stringify(currentIds), currentIds.length, observedAtSql]);
+                [bid, JSON.stringify(currentIds), followerTotal, observedAtSql]);
         } catch (e) {
             logger.warn(`${LOG} churn for ${cfg.broadcaster_twitch_username} failed: ${e.message}`);
         }

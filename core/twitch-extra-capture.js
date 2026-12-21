@@ -11,6 +11,7 @@ import { getAccessToken } from '../utils/platforms/twitch-api.js';
 import { getTierBAuth } from './twitch-write.js';
 import { ingestCheer } from './twitch-analytics-ingest.js';
 import { isChatBot } from '../utils/twitch-chat-bots.js';
+import { levelOf as viewerOptOut } from './viewer-optouts.js';  // core/viewer-optouts.js: viewers who chose on /privacy/viewer
 
 const LOG = '[TwitchExtraCapture]';
 const HELIX = 'https://api.twitch.tv/helix';
@@ -120,6 +121,9 @@ export async function handleBitsUse(event) {
     const bits = Math.max(0, Number(event.bits) || 0);
     // channel.cheer already counts plain cheers into the minute buckets; only add the rest.
     if (type !== 'cheer') ingestCheer(event.broadcaster_user_id, event.user_login, bits);
+    const optOut = viewerOptOut('twitch', event.user_id);
+    if (optOut === 'all') return;                                   // the per-minute Bits total above still counts them
+    if (optOut === 'chat') event = { ...event, message: null };
     await safe('bits use insert', () => pool.execute(
         `INSERT INTO twitch_bits_usage
          (broadcaster_id, user_id, user_login, bits, usage_type, power_up_type, message_text, occurred_at)
@@ -231,6 +235,9 @@ export function automaticRedemptionParams(event) {
 }
 
 export async function handleAutomaticRedemption(event) {
+    const optOut = viewerOptOut('twitch', event?.user_id);
+    if (optOut === 'all') return;
+    if (optOut === 'chat') event = { ...event, message: null };
     await safe('automatic redemption insert', () => pool.execute(
         `INSERT INTO twitch_redemption_events
          (broadcaster_id, reward_id, reward_title, reward_cost, redeemer_user_login, redeemer_user_id, redeemer_user_name,
@@ -278,6 +285,7 @@ const chatterTally = new Map();
 
 export function countChatterMessage(broadcasterId, userId, login) {
     if (!broadcasterId || !userId) return;
+    if (viewerOptOut('twitch', userId) === 'all') return;
     const key = `${broadcasterId}\u0000${userId}`;
     const cur = chatterTally.get(key);
     if (cur) { cur.n++; cur.login = login || cur.login; }
