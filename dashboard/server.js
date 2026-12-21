@@ -5679,6 +5679,8 @@ function start(botClient) {
                 autoPublisherConfig: autoPublisherConfig,
                 autorolesConfig: autorolesConfig,
                 tempChannelConfig: tempChannelConfig,
+                // Knock to join (Utilities page; core/voice-knock-config.js).
+                knockConfig: await import('../core/voice-knock-config.js').then(m => m.getKnockConfig(guildId)).catch(() => ({ enabled: false, speak: true })),
                 customCommands: await (async () => {
                     try {
                         const [rows] = await pool.execute('SELECT * FROM custom_commands WHERE guild_id = ? ORDER BY command_name', [guildId]);
@@ -9874,6 +9876,7 @@ function start(botClient) {
                 ['goodbye_message', textOf(goodbye_message)],
                 ['dm_welcome_enabled', req.body.dm_welcome_enabled ? 1 : 0],
                 ['dm_welcome_message', textOf(req.body.dm_welcome_message)],
+                ['dm_welcome_when', req.body.dm_welcome_when === 'rules' ? 'rules' : 'join'],
                 ['message_type', styleOf(req.body.message_type)],
                 ['embed_color', colourOf(req.body.embed_color)],
                 ['goodbye_message_type', styleOf(req.body.goodbye_message_type)],
@@ -11892,6 +11895,21 @@ function start(botClient) {
         } catch (error) {
             logger.error('[POST /manage/:guildId/twitch-schedules/delete Error]', error);
             res.redirect(`/manage/${req.params.guildId}?page=twitch-schedules&error=delete`);
+        }
+    });
+
+    // Knock to join (core/voice-knock.js): on/off and "say knocks out loud". Unticked switches send nothing, so the
+    // hidden knock_sent marker is what says this form was posted.
+    app.post('/manage/:guildId/update-knock', checkAuth, checkGuildAdmin, async (req, res) => {
+        const guildId = req.params.guildId;
+        try {
+            if (req.body?.knock_sent === undefined) return res.redirect(`/manage/${guildId}?page=utilities&error=update`);
+            const { saveKnockConfig, knockFormValues } = await import('../core/voice-knock-config.js');
+            await saveKnockConfig(guildId, knockFormValues(req.body));
+            res.redirect(`/manage/${guildId}?page=utilities&success=true`);
+        } catch (error) {
+            logger.error('[POST /manage/:guildId/update-knock Error]', error);
+            res.redirect(`/manage/${guildId}?page=utilities&error=update`);
         }
     });
 

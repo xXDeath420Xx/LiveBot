@@ -1207,7 +1207,7 @@
                     'twitch-schedules': { partial: 'streaming', tab: 'schedules', data: streamingData },
                     'schedule-calendar': { partial: 'schedule-calendar', data: { guild, syncs: typeof twitchScheduleSyncs !== 'undefined' ? twitchScheduleSyncs : [] } },
                     'announcements': { partial: 'streaming', tab: 'appearance', data: streamingData },
-                    'utilities': { partial: 'utilities', data: { guild, settings, autoPublisher: autoPublisherConfig, autoroles: autorolesConfig, tempChannels: tempChannelConfig, roles, channels, categories } },
+                    'utilities': { partial: 'utilities', data: { guild, settings, autoPublisher: autoPublisherConfig, autoroles: autorolesConfig, tempChannels: tempChannelConfig, knock: (typeof knockConfig !== 'undefined' ? knockConfig : null), roles, channels, categories } },
                     'custom-commands': { partial: 'custom-commands', data: { guild, commands: customCommands, roles } },
                     'announce': { partial: 'announce', data: { guild, channels, roles } },
                     'custom-embeds': { partial: 'custom-embeds', data: { guild, customEmbeds: typeof customEmbeds !== 'undefined' ? customEmbeds : [], channels, roles } },

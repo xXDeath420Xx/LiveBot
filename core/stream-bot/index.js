@@ -44,6 +44,7 @@ import { createIo } from './live.js';
 import { createTipFeeds } from './tip-feeds.js';
 import { createSoundLibrary } from './sounds.js';
 import { createStudioServices } from './studio.js';
+import * as viewerOptOuts from '../viewer-optouts.js';
 import { createGrantAuth } from './twitch-auth.js';
 import { createHelix } from './helix.js';
 import { createKickApi } from './kick-api.js';
@@ -107,7 +108,7 @@ async function build() {
     };
     const engine = createEngine({ store, render, io, logger });
     const ingest = createIngest({ store, engine, feed, hub, logger, ignoreLogins, onChatLine: noteChatLine,
-        isOwnBot: (p, id, line) => ownBotSync(p, id, line) });
+        isOwnBot: (p, id, line) => ownBotSync(p, id, line), optouts: viewerOptOuts });
     const sounds = createSoundLibrary({ store });
     const studio = createStudioServices({ store, engine, ingest, sounds, logger });
     // Studio's music.* requests (music.overlay: the "CertiFried Music" source URL) go to song requests; the rest as before.
@@ -251,6 +252,8 @@ async function build() {
     try {
         const { attachModeration } = await import('./moderation/index.js');
         box.moderation = await attachModeration(box);
+        // A viewer who opted out of everything (core/viewer-optouts.js): their chat skips the feed, but not the moderation check.
+        ingest.setPrivateChat?.((profileId, ev) => box.moderation.checkPrivateChat(profileId, ev));
     } catch (err) {
         logger.warn?.(`[StreamBot] wave B moderation did not load: ${err?.message}`);
     }

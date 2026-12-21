@@ -187,6 +187,7 @@ export function createRelay({
             if (!pub || pub.test) return 0;
             if (pub.type === 'mod.delete' || pub.type === 'mod.ban' || pub.type === 'mod.timeout' || pub.type === 'mod.clear') { onRemoval(pid, pub); return 0; }
             if (pub.type !== 'chat' || !SOURCES.has(pub.platform)) return 0;
+            if (pub.metadata?.privacy) return 0;   // the viewer opted out of their chat being kept (core/viewer-optouts.js)
             try { return await onChat(pid, pub); } catch (err) { log('debug', 'relay failed', { error: err?.message }); return 0; }
         },
         /** A message in a Discord channel (the bot's messageCreate). Only the relay's chosen channel, never bot authors. */

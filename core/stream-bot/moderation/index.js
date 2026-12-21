@@ -259,7 +259,7 @@ export async function attachModeration(box, o = {}) {
         if (pub.type === 'chat' && pub.platform && pub.message) {
             const line = { platform: pub.platform, channelId: pub.channelId, messageId: pub.metadata?.messageId || null, user: pub.user, text: pub.message, at: Date.now() };
             recent.add(profile.id, line);
-            if (settings.history.on && tablesReady) mstore.addChat(profile.id, line).catch((err) => log('debug', 'chat history write failed', { error: err?.message }));
+            if (settings.history.on && tablesReady && !pub.metadata?.privacy) mstore.addChat(profile.id, line).catch((err) => log('debug', 'chat history write failed', { error: err?.message }));
             const cmd = parseModCommand(pub.message);
             if (cmd) await runCommand(profile, settings, pub, cmd);
             else await sweeperFor(profile).onChat(profile, line);
@@ -375,6 +375,8 @@ export async function attachModeration(box, o = {}) {
         },
         stop() { if (lockTimer) clearInterval(lockTimer); if (minuteTimer) clearInterval(minuteTimer); lockTimer = null; minuteTimer = null; },
     };
+    // ingest.js: the chat line of a viewer who opted out of everything gets the filters and mod commands, nothing else.
+    service.checkPrivateChat = (profileId, ev) => onPublish(profileId, ev);
     return service;
 }
 

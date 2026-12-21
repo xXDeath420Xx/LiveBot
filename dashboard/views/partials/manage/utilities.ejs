@@ -1,7 +1,7 @@
 <%#
   Server utilities: auto publisher (POST update-autopublisher), autoroles (POST update-autoroles) and
-  temporary voice channels (POST update-tempchannels; its switch turns them off, core/temp-channel-config.js), one
-  form each. Built on the settings-row kit
+  temporary voice channels (POST update-tempchannels; its switch turns them off, core/temp-channel-config.js) and
+  Knock to join (POST update-knock, core/voice-knock-config.js), one form each. Built on the settings-row kit
   (cf-settings.css); field names and ids are unchanged.
 %>
 <%
@@ -36,6 +36,10 @@ const arLegacy = (typeof welcomeSettings !== 'undefined' && welcomeSettings && w
 const arMembers = Number(guild && guild.memberCount) || 0;
 const tc = tempChannels || null;
 const tcOn = !!(tc && tc.creator_channel_id);
+// Knock to join (voice_knock_config, core/voice-knock-config.js): off unless saved on; speak defaults to on.
+const kc = (typeof knock !== 'undefined' && knock) || null;
+const knockOn = !!(kc && kc.enabled);
+const knockSpeak = kc ? kc.speak !== false : true;
 %>
 <div class="page-section">
     <div class="page-section-header">
@@ -343,6 +347,41 @@ const tcOn = !!(tc && tc.creator_channel_id);
                     if (sw && creator) creator.addEventListener('change', function () { if (creator.value) sw.checked = true; });
                 })();
                 </script>
+            </div>
+        </section>
+
+        <section class="cf-section" aria-labelledby="cfk-knock-title">
+            <header class="cf-section-head">
+                <div>
+                    <h2 class="cf-section-title" id="cfk-knock-title">Knock to join</h2>
+                    <p class="cf-section-desc">When someone types "Knock knock" in a voice channel's chat before joining, the bot lets the people in the call know and pings them. Anyone in the call (in a temporary channel, its owner) answers Come in or Not now, and the knocker is told.</p>
+                </div>
+            </header>
+            <div class="cf-rows">
+                <form action="/manage/<%= guild.id %>/update-knock" method="POST">
+                <input type="hidden" name="knock_sent" value="1">
+                <div class="cf-row cf-row--switch">
+                    <div class="cf-row-text">
+                        <label class="cf-row-label" for="cfk-knock-enabled">Knock to join</label>
+                        <p class="cf-row-desc" id="cfk-knock-enabled-desc"><%= knockOn ? 'On. Knocks in voice channel chats are answered.' : 'Off. Turn this on and save to answer knocks.' %></p>
+                    </div>
+                    <div class="cf-row-control">
+                        <input class="cf-switch" type="checkbox" role="switch" id="cfk-knock-enabled" name="knock_enabled" aria-describedby="cfk-knock-enabled-desc" <%= knockOn ? 'checked' : '' %>>
+                    </div>
+                </div>
+                <div class="cf-row cf-row--switch">
+                    <div class="cf-row-text">
+                        <label class="cf-row-label" for="cfk-knock-speak">Say knocks out loud</label>
+                        <p class="cf-row-desc" id="cfk-knock-speak-desc">The bot says "Name is knocking." in the call. Never over music, and never by leaving another call.</p>
+                    </div>
+                    <div class="cf-row-control">
+                        <input class="cf-switch" type="checkbox" role="switch" id="cfk-knock-speak" name="knock_speak" aria-describedby="cfk-knock-speak-desc" <%= knockSpeak ? 'checked' : '' %>>
+                    </div>
+                </div>
+                <div class="cf-section-foot">
+                    <button type="submit" class="btn btn-primary">Save</button>
+                </div>
+                </form>
             </div>
         </section>
 </div>

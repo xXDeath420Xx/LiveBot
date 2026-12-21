@@ -20,6 +20,7 @@ import logger from '../utils/logger.js';
 import botManager from '../core/bot-manager.js';
 import { getAccessToken } from '../utils/platforms/twitch-api.js';
 import { drainBuckets, drainMentions, mentionTargets } from '../core/twitch-analytics-ingest.js';
+import { levelOf as viewerOptOut } from '../core/viewer-optouts.js';  // core/viewer-optouts.js: viewers who chose on /privacy/viewer
 
 const LOG = '[TwitchAnalyticsAgg]';
 const HARASSMENT_COOLDOWN_MINUTES = 30;
@@ -360,6 +361,7 @@ async function pollChatters(streamStates) {
             // Twitch paginates; usually one page covers most streams, but loop for safety.
             const logins = [];
             const identities = []; // Wave 369 — capture full {id, login, name} for twitch_chatter_sightings.
+            let skippedOptOuts = 0; // opted-out viewers: counted in total_count, not named
             let cursor = null;
             do {
                 const url = `https://api.twitch.tv/helix/chat/chatters?broadcaster_id=${encodeURIComponent(bid)}&moderator_id=${encodeURIComponent(bid)}&first=1000${cursor ? `&after=${encodeURIComponent(cursor)}` : ''}`;
@@ -371,6 +373,7 @@ async function pollChatters(streamStates) {
                     timeout: 10000,
                 });
                 for (const c of res.data?.data || []) {
+                    if (c.user_id && viewerOptOut('twitch', c.user_id) === 'all') { skippedOptOuts++; continue; }
                     if (c.user_login) logins.push(c.user_login.toLowerCase());
                     if (c.user_id) identities.push({ id: String(c.user_id), login: c.user_login, name: c.user_name });
                 }
@@ -384,7 +387,7 @@ async function pollChatters(streamStates) {
                  VALUES (?, ?, ?, ?)
                  ON DUPLICATE KEY UPDATE total_count = VALUES(total_count),
                                          chatter_logins_json = VALUES(chatter_logins_json)`,
-                [bid, nowSql, logins.length, JSON.stringify(logins)]);
+                [bid, nowSql, logins.length + skippedOptOuts, JSON.stringify(logins)]);
 
             // Wave 369 — upsert chatter identities into the aggregate sightings table so we
             // can run queries like "top chatters all-time" and "new vs repeat chatter" without

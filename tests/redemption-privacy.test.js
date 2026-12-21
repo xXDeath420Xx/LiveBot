@@ -67,6 +67,6 @@ test('/privacy and /legal/data name the Twitch account ID; 365 days unchanged', 
     const rowText = privacy.slice(i, i + 300);
     assert.ok(rowText.includes('Twitch account ID, login and display name'));
     assert.ok(rowText.includes('<td>365 days</td>'));
-    assert.ok(privacy.includes('Last updated December 10, 2026'));   // December 10: the chat bot list (Task 6b)
+    assert.ok(privacy.includes('Last updated December 20, 2026'));   // December 20: viewer opt-out (was December 10: the chat bot list)
     assert.ok(privacy.includes('December 8, 2026 (channel point counts):'));
 });

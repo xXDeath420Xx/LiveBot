@@ -23,6 +23,8 @@ guardRest(REST);
 await (await import('../../core/rest-delete-hook.js')).installRestDeleteHook({ log: logger });
 
 await startCacheBus({ log: logger });
+// Viewer opt-outs (core/viewer-optouts.js): the stream bot and EventSub run here and leave those viewers out.
+await (await import('../../core/viewer-optouts.js')).startViewerOptOuts();
 
 // The command collection the bot process loads at startup (the /commands page and per-guild command settings read
 // client.commands): load the same files here, once, shared by every bridge client.

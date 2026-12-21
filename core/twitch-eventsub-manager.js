@@ -54,6 +54,7 @@ import {
     ingestRoleChange,
 } from './twitch-analytics-ingest.js';
 import * as extra from './twitch-extra-capture.js';
+import { levelOf as viewerOptOut } from './viewer-optouts.js';  // core/viewer-optouts.js: viewers who chose on /privacy/viewer
 import { MODERATE_V2_SCOPES, handleModerate } from './twitch-moderate.js';
 import { pruneStaleLedger, syncKeptLedger } from './eventsub-ledger-prune.js';
 
@@ -861,6 +862,8 @@ async function handleUnban(event) {
     return 'unban_ingested';
 }
 async function handleChatNotification(event) {
+    const optOut = viewerOptOut('twitch', event?.chatter_user_id);
+    if (optOut === 'all') return 'chat_notification_opted_out';
     try {
         await pool.execute(
             `INSERT INTO twitch_chat_notifications
@@ -869,8 +872,8 @@ async function handleChatNotification(event) {
             [String(event.broadcaster_user_id), event.notice_type || 'unknown',
              event.chatter_user_id || null, event.chatter_user_login || null,
              (event.system_message || '').slice(0, 2000),
-             (event.message?.text || '').slice(0, 2000),
-             JSON.stringify(event).slice(0, 20000)],
+             optOut ? '' : (event.message?.text || '').slice(0, 2000),
+             optOut ? null : JSON.stringify(event).slice(0, 20000)],
         );
     } catch (e) { logger.warn(`${LOG} chat notification insert failed: ${e.message}`); }
     return 'chat_notification_ingested';
@@ -1007,6 +1010,7 @@ async function checkChatterWatch(event) {
 async function sampleChatMessage(event) {
     const bid = String(event.broadcaster_user_id || '');
     if (!bid) return;
+    if (viewerOptOut('twitch', event.chatter_user_id)) return;   // opted out of their chat being kept
     // Opt-in gate: only sample when the guild has flipped the toggle. Avoid the per-message
     // DB roundtrip for the config check — cache the boolean per-broadcaster for 5 minutes.
     const now = Date.now();

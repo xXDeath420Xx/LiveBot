@@ -244,6 +244,7 @@ export const TABLE_MAP = Object.freeze({
     kbd_link_offenses: M('platform', ['platform_user_id']),
     kbd_managers: M('platform', ['tokes_user_id']),
     tokes_profiles: M('platform', ['platform_user_id']),
+    viewer_privacy_optouts: M('platform', ['platform_user_id']),   // kept: the viewer's own opt-out (core/viewer-optouts.js)
     tokes_channel_stats: M('platform', ['platform_user_id']),
     tokes_giveaway_entries: M('platform', ['platform_user_id']),
     tokes_session_participants: M('platform', ['platform_user_id']),

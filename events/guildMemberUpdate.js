@@ -1,7 +1,7 @@
 import { Events, EmbedBuilder } from 'discord.js';
 import logger from '../utils/logger.js';
 import { logMemberNicknameUpdate, logMemberRoleUpdate, sendLogEmbed, saveAuditLog } from '../core/log-manager.js';
-import { assignAutoroles } from '../core/greeting-manager.js';
+import { assignAutoroles, handleRulesAccepted } from '../core/greeting-manager.js';
 import { onRolesAdded as checkAutoroleRequirement } from '../core/autoroles.js';
 import { shouldIgnoreGuild } from '../utils/custom-bot-check.js';
 import { snapshotMember as snapshotStickyRoles } from '../core/sticky-roles-manager.js';
@@ -106,6 +106,9 @@ export default {
 
         // Assign autoroles now that they've accepted the rules
         await assignAutoroles(newMember, { source: 'screening' });
+
+        // A welcome DM set to go after the rules goes now, after their roles (core/greeting-manager.js). Never throws.
+        await handleRulesAccepted(newMember);
       }
 
       // Mute role (Moderation page): given while the member is timed out, by anyone, and taken away

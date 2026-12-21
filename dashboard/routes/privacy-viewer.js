@@ -7,6 +7,8 @@
  *   GET  /privacy/viewer/export              JSON download (signed in; rate limited)
  *   POST /privacy/viewer/delete              { confirm: 'DELETE' } (signed in; CSRF; rate limited)
  *   POST /privacy/viewer/sign-out            forget the signed-in accounts (CSRF)
+ *   POST /privacy/viewer/opt-out             { level: 'none' | 'chat' | 'all' } (signed in; CSRF; rate limited): stop future
+ *                                            collection for the signed-in accounts (core/viewer-optouts.js, migration 548)
  *   GET  /privacy/viewer/:provider           start the Twitch or Kick sign-in (rate limited); ?return=/prize/<token> comes back to a
  *                                            giveaway prize page (Wave H) instead of this page
  *   GET  /privacy/viewer/:provider/callback  finish it; the account is kept in this browser's session for 30 minutes
@@ -38,6 +40,10 @@ const MESSAGES = Object.freeze({
     scopes: 'That sign-in asked for more than your identity, so it was refused. Try again.',
     unavailable: 'That sign-in is not set up on this server yet. Email support@certifriedmultitool.com instead.',
     deleted: 'Done. Your data is deleted.',
+    optout_none: 'Saved. CertiFried keeps your data as normal again.',
+    optout_chat: 'Saved. From now on CertiFried does not keep your chat.',
+    optout_all: 'Saved. From now on CertiFried does not keep anything about you.',
+    optout_failed: 'Your choice was not saved. Try again in a minute.',
     confirm: 'Type DELETE in the box to confirm.',
 });
 
@@ -58,16 +64,26 @@ export function sessionAccounts(session, now = Date.now()) {
  * Google's third-party connections page, or, when the channel is also linked to CertiFried, from Connections (removing
  * CertiFried on Google's page would unlink the stream bot too).
  */
-export function createPrivacyViewerRouter({ signIn, privacy, follows = null, platform = null, youtubeLinked = null, now = () => Date.now(), limits = true } = {}) {
+export function createPrivacyViewerRouter({ signIn, privacy, follows = null, platform = null, youtubeLinked = null, optouts = null, now = () => Date.now(), limits = true } = {}) {
     const router = express.Router();
     const lim = (windowMs, max) => (limits ? rateLimit({ windowMs, max, standardHeaders: true, legacyHeaders: false, message: 'Too many tries. Wait a few minutes.' }) : (req, res, next) => next());
     const startLimiter = lim(10 * 60_000, 20);
     const exportLimiter = lim(60 * 60_000, 6);
     const deleteLimiter = lim(60 * 60_000, 6);
+    const optOutLimiter = lim(60 * 60_000, 20);
     const form = express.urlencoded({ extended: false, limit: '4kb' });
 
     const accountsOf = (req) => sessionAccounts(req.session, now());
     const plain = (accounts) => accounts.map(({ platform, id }) => ({ platform, id }));
+    const withLogin = (accounts) => accounts.map(({ platform, id, login }) => ({ platform, id, login: login || null }));
+
+    /** The opt-out of the signed-in accounts: 'none' | 'chat' | 'all', or 'mixed' when they differ; null when unavailable. */
+    async function optOutOf(accounts) {
+        if (!optouts || !accounts.length) return null;
+        const map = await optouts.getFor(plain(accounts));
+        const levels = [...new Set(accounts.map((a) => map[`${a.platform}:${a.id}`] || 'none'))];
+        return levels.length === 1 ? levels[0] : 'mixed';
+    }
 
     async function gather(accounts) {
         const out = await privacy.exportForAccounts(plain(accounts));
@@ -76,6 +92,13 @@ export function createPrivacyViewerRouter({ signIn, privacy, follows = null, pla
         if (follows && twitchIds.length) {
             const rows = await follows.followsExport(twitchIds);
             if (rows.length) tables.twitch_user_follows = { total: rows.length, rows, note: 'Historical: the channels you followed, read once on 2026-10-28; no longer collected' };
+        }
+        // Twitch and Kick opt-outs come with the platform export (core/platform-account-privacy.js); YouTube ones from here.
+        const youtube = accounts.filter((a) => a.platform === 'youtube');
+        if (optouts && youtube.length) {
+            const map = await optouts.getFor(plain(youtube));
+            const rows = Object.entries(map).map(([k, level]) => ({ platform: k.split(':')[0], platform_user_id: k.slice(k.indexOf(':') + 1), level }));
+            if (rows.length) tables.viewer_privacy_optouts = { total: rows.length, rows, note: 'Your choice to stop future collection. It is kept after a delete so the stream bot keeps leaving you out; change it on /privacy/viewer.' };
         }
         if (platform) {
             const p = await platform.platformExport(plain(accounts));
@@ -111,7 +134,7 @@ export function createPrivacyViewerRouter({ signIn, privacy, follows = null, pla
             user: req.user || null,
             accounts: accounts.map(({ platform, login, name }) => ({ platform, login, name })),
             providers: { twitch: signIn.configured('twitch'), kick: signIn.configured('kick'), youtube: signIn.configured('youtube') },
-            counts: null, message: null, error: null, deleted: null, youtubeAccess: null, ...locals,
+            counts: null, message: null, error: null, deleted: null, youtubeAccess: null, optOut: null, ...locals,
         });
     }
 
@@ -120,16 +143,18 @@ export function createPrivacyViewerRouter({ signIn, privacy, follows = null, pla
         const flash = req.session?.privacyViewerFlash || null;
         if (req.session) delete req.session.privacyViewerFlash;
         let counts = null;
+        let optOut = null;
         if (accounts.length) {
             try {
                 const g = await gather(accounts);
-                counts = Object.entries(g.tables).map(([table, t]) => ({ table, total: t.total }));
+                counts = Object.entries(g.tables).filter(([table]) => !table.startsWith('viewer_privacy_optouts')).map(([table, t]) => ({ table, total: t.total }));
+                optOut = await optOutOf(accounts);
             } catch (err) {
                 logger.warn(`${LOG} counting failed`, { error: err?.message });
                 return render(req, res, { error: 'Your data could not be read just now. Try again in a minute.' });
             }
         }
-        return render(req, res, { counts, youtubeAccess: await youtubeAccess(accounts), message: flash?.message || null, error: flash?.error || null, deleted: flash?.deleted || null });
+        return render(req, res, { counts, optOut, youtubeAccess: await youtubeAccess(accounts), message: flash?.message || null, error: flash?.error || null, deleted: flash?.deleted || null });
     });
 
     router.get('/privacy/viewer/export', exportLimiter, async (req, res) => {
@@ -182,6 +207,22 @@ export function createPrivacyViewerRouter({ signIn, privacy, follows = null, pla
         }
     });
 
+    router.post('/privacy/viewer/opt-out', optOutLimiter, form, async (req, res) => {
+        const accounts = accountsOf(req);
+        if (!accounts.length || !optouts) return res.redirect(303, '/privacy/viewer');
+        const choice = String(req.body?.level || '');
+        if (!['none', 'chat', 'all'].includes(choice)) return res.redirect(303, '/privacy/viewer');
+        try {
+            await optouts.setFor(withLogin(accounts), choice === 'none' ? null : choice);
+            logger.info(`${LOG} opt-out`, { platforms: accounts.map((a) => a.platform), level: choice });
+            req.session.privacyViewerFlash = { message: MESSAGES[`optout_${choice}`] };
+        } catch (err) {
+            logger.error(`${LOG} opt-out failed`, { error: err?.message });
+            req.session.privacyViewerFlash = { error: MESSAGES.optout_failed };
+        }
+        return res.redirect(303, '/privacy/viewer');
+    });
+
     router.post('/privacy/viewer/sign-out', form, (req, res) => {
         if (req.session) delete req.session.privacyViewer;
         return res.redirect(303, '/privacy/viewer');
@@ -231,6 +272,7 @@ export async function createLiveRouter() {
         import('../../core/twitch-follows-archive.js'),
     ]);
     const platformPrivacy = await import('../../core/platform-account-privacy.js');
+    const optouts = await import('../../core/viewer-optouts.js');
     const signIn = createViewerSignIn({
         baseUrl: (process.env.DASHBOARD_URL || 'https://certifriedmultitool.com').replace(/\/+$/, ''),
         creds: {
@@ -258,7 +300,7 @@ export async function createLiveRouter() {
         platformExport: (accounts) => platformPrivacy.platformExport(pool, accounts, { rowLimit: 1000 }),
         platformDelete: (accounts) => platformPrivacy.platformDelete(pool, accounts),
     };
-    return createPrivacyViewerRouter({ signIn, privacy, follows, platform, youtubeLinked });
+    return createPrivacyViewerRouter({ signIn, privacy, follows, platform, youtubeLinked, optouts });
 }
 
 /** Mounted by dashboard/server.js: builds the live router on the first /privacy/viewer request. */

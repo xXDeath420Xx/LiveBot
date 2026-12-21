@@ -1721,6 +1721,8 @@ async function start() {
     // Cache bus (reliability phase 2, core/cache-bus.js): invalidations from the dashboard and other processes reach
     // this one over Redis. Never throws; without Redis caches stay process-local as before.
     import('./core/cache-bus.js').then((m) => m.startCacheBus({ log: logger })).catch(() => {});
+    // Viewer opt-outs (core/viewer-optouts.js): who chose on /privacy/viewer that their chat, or anything about them, is not kept.
+    import('./core/viewer-optouts.js').then((m) => m.startViewerOptOuts()).catch(() => {});
     logger.info('[UptimeTracker] Uptime tracking initialized');
 
     // Set up bot manager loaders

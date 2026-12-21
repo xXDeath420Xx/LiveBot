@@ -13,6 +13,7 @@ import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
 import { getAccessToken } from '../utils/platforms/twitch-api.js';
 import { isChatBot } from '../utils/twitch-chat-bots.js';
+import { levelOf as viewerOptOut } from './viewer-optouts.js';  // core/viewer-optouts.js: viewers who chose on /privacy/viewer
 import { knownBotStatus, knownBotFirstListed, knownBotListUrl } from './twitch-known-bots.js';
 import { LINK, assessViewerLink, viewerDips } from './twitch-integrity-viewer-link.js';
 
@@ -225,7 +226,7 @@ export async function accountAges(logins, { maxAgeDays = THRESHOLDS.accountCache
                     const r = await axios.get(`https://api.twitch.tv/helix/users?${params}`, { headers, timeout: 15_000 });
                     const found = new Map((r.data?.data || []).map(u => [String(u.login).toLowerCase(), u]));
                     const now = new Date();
-                    const rows = batch.map(l => {
+                    const rows = batch.filter(l => !(found.get(l)?.id && viewerOptOut('twitch', found.get(l).id) === 'all')).map(l => {
                         const u = found.get(l);
                         return [l, u?.id || null, u?.created_at ? new Date(u.created_at) : null, u ? 1 : 0, now,
                                 u ? (/user-default-pictures/.test(u.profile_image_url || '') ? 1 : 0) : null,
