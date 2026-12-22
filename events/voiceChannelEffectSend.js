@@ -11,7 +11,8 @@ export default {
             const guild = voiceEffect.guild;
             if (!guild) return;
 
-            if (voiceEffect.client.isDefaultBot && await shouldIgnoreGuild(guild.id)) return;
+            // VoiceChannelEffect is not a discord.js Base, so it has no .client: the guild's is the bot's.
+            if (guild.client?.isDefaultBot && await shouldIgnoreGuild(guild.id)) return;
 
             logger.info(`[VoiceEffect] Effect sent in voice channel`, {
                 guildId: guild.id,

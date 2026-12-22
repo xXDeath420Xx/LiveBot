@@ -221,7 +221,7 @@ describe('Twitch panel: unchanged', () => {
         assert.equal(await p.page.evaluate(() => document.body.textContent.includes('Your data')), false);
     });
 
-    test('a fresh panel build is byte-identical to dist/panel/ and to the files in dist/greenhouse-panel.zip', () => {
+    test('a fresh panel build is byte-identical to dist/panel/ and to the files in dist/greenhouse-panel.zip', { skip: !fs.existsSync(path.join(DIST, 'greenhouse-panel.zip')) && 'needs dist/greenhouse-panel.zip (a build output, not in git)' }, () => {
         const fresh = h.panel.outDir; // built by the harness from the current source
         assert.deepEqual(fs.readdirSync(fresh).sort(), [...PANEL_FILES]);
         const unzipped = fs.mkdtempSync(path.join(os.tmpdir(), 'gh641-zip-'));

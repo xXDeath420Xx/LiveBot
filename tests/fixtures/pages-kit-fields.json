@@ -384,6 +384,10 @@
     "f-welcome-message-desc",
     "f-welcome-message_type",
     "f-welcome-message_type-desc",
+    "f-welcome-role_reminder_days",
+    "f-welcome-role_reminder_days-desc",
+    "f-welcome-role_reminder_message",
+    "f-welcome-role_reminder_message-desc",
     "goodbye_enabled",
     "goodbye_enabled-desc",
     "wl-ban-title",
@@ -423,7 +427,9 @@
     "goodbye_message",
     "goodbye_message_type",
     "message",
-    "message_type"
+    "message_type",
+    "role_reminder_days",
+    "role_reminder_message"
    ]
   },
   "logging": {

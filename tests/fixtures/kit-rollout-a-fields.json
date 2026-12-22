@@ -1845,6 +1845,8 @@
         "data-bulk",
         "data-bulk-report",
         "data-bulk-status",
+        "data-onb-panel",
+        "data-onb-status",
         "data-panel",
         "data-panel-body",
         "data-status",

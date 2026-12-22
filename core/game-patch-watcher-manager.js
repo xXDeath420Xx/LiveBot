@@ -24,6 +24,34 @@ import { presetColor } from './game-news-presets.js';
 
 const PROVIDERS = {};
 
+/**
+ * Minutes a watcher waits before its next check (migration 550): its own interval, doubled for each failure
+ * in a row up to 32x, never more than a day. A feed that broke is tried less and less often instead of
+ * logging the same error every interval forever; one good poll resets it.
+ */
+export const BACKOFF_MINUTES_SQL = 'LEAST(check_interval_minutes * POW(2, LEAST(consecutive_failures, 5)), GREATEST(check_interval_minutes, 1440))';
+
+/** Minutes to wait, as BACKOFF_MINUTES_SQL computes it (for the dashboard and tests). */
+export function backoffMinutes(intervalMinutes, failures) {
+  const base = Math.max(1, Number(intervalMinutes) || 60);
+  return Math.min(base * 2 ** Math.min(Math.max(0, Number(failures) || 0), 5), Math.max(base, 1440));
+}
+
+// Most feeds are fetched with a browser's User-Agent (some, like minecraft.net, never answer anything else).
+// A few refuse exactly that (IGN answers 403 to a "browser" that is plainly not one), so a 401/403 is tried
+// once more saying honestly what we are: a feed reader.
+const BROWSER_UA = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Safari/537.36';
+export const READER_UA = 'CertiFriedBot/1.0 (+https://certifriedmultitool.com; RSS reader)';
+const FEED_ACCEPT = 'application/rss+xml, application/atom+xml, application/xml, text/xml;q=0.9, */*;q=0.8';
+
+export async function fetchFeed(url, { fetchImpl = fetch } = {}) {
+  let res = await fetchImpl(url, { headers: { 'User-Agent': BROWSER_UA, Accept: FEED_ACCEPT } });
+  if (res.status === 401 || res.status === 403) {
+    res = await fetchImpl(url, { headers: { 'User-Agent': READER_UA, Accept: FEED_ACCEPT } });
+  }
+  return res;
+}
+
 /** Accepts "#RRGGBB", "RRGGBB" or a plain integer. Returns null for anything unusable. */
 function parseColor(v) {
   if (v === null || v === undefined || v === '') return null;
@@ -42,7 +70,7 @@ class GamePatchWatcherManager {
       SELECT * FROM game_patch_watchers
        WHERE is_enabled = 1
          AND (last_checked_at IS NULL
-              OR last_checked_at <= DATE_SUB(NOW(), INTERVAL check_interval_minutes MINUTE))
+              OR last_checked_at <= DATE_SUB(NOW(), INTERVAL ${BACKOFF_MINUTES_SQL} MINUTE))
     `);
     for (const row of rows) {
       // Only the client actually serving this guild should poll/post.
@@ -52,12 +80,15 @@ class GamePatchWatcherManager {
       try {
         await this.pollOne(row);
       } catch (err) {
-        logger.error(`[GamePatchWatcher] poll failed for row ${row.id} (${row.game_label}): ${err.message}`, { stack: err.stack });
+        // The first failure is an error; the same feed failing again is a warning (it is on the dashboard,
+        // and BACKOFF_MINUTES_SQL already spaces the retries out).
+        const failures = Number(row.consecutive_failures || 0) + 1;
+        const log = failures === 1 ? logger.error.bind(logger) : logger.warn.bind(logger);
+        log(`[GamePatchWatcher] poll failed for row ${row.id} (${row.game_label}), ${failures} in a row: ${err.message}`, failures === 1 ? { stack: err.stack } : {});
         // Surface the failure on the dashboard instead of burying it in the log. Stamp
-        // last_checked_at too, so a permanently broken feed backs off to its own interval
-        // rather than being retried on every single cron cycle.
+        // last_checked_at too, so a broken feed waits its (growing) interval before the next try.
         await pool.execute(
-          'UPDATE game_patch_watchers SET last_error = ?, last_checked_at = NOW() WHERE id = ?',
+          'UPDATE game_patch_watchers SET last_error = ?, last_checked_at = NOW(), consecutive_failures = LEAST(consecutive_failures + 1, 1000) WHERE id = ?',
           [String(err.message).slice(0, 500), row.id]
         ).catch(() => {});
       }
@@ -81,7 +112,7 @@ class GamePatchWatcherManager {
     if (lastSeen.length === 0) {
       const primed = items.map(it => it.id);
       await pool.execute(
-        'UPDATE game_patch_watchers SET last_seen_ids = ?, last_checked_at = NOW(), last_error = NULL WHERE id = ?',
+        'UPDATE game_patch_watchers SET last_seen_ids = ?, last_checked_at = NOW(), last_error = NULL, consecutive_failures = 0 WHERE id = ?',
         [JSON.stringify(primed), row.id]
       );
       logger.info(`[GamePatchWatcher] primed "${row.game_label}" with ${primed.length} current items - next poll will detect new ones only`);
@@ -93,7 +124,7 @@ class GamePatchWatcherManager {
 
     if (newItems.length === 0) {
       await pool.execute(
-        'UPDATE game_patch_watchers SET last_checked_at = NOW(), last_error = NULL WHERE id = ?',
+        'UPDATE game_patch_watchers SET last_checked_at = NOW(), last_error = NULL, consecutive_failures = 0 WHERE id = ?',
         [row.id]
       );
       return;
@@ -107,7 +138,7 @@ class GamePatchWatcherManager {
 
     const merged = [...newItems.map(i => i.id), ...lastSeen].slice(0, 200);
     await pool.execute(
-      'UPDATE game_patch_watchers SET last_seen_ids = ?, last_checked_at = NOW(), last_posted_at = NOW(), last_error = NULL WHERE id = ?',
+      'UPDATE game_patch_watchers SET last_seen_ids = ?, last_checked_at = NOW(), last_posted_at = NOW(), last_error = NULL, consecutive_failures = 0 WHERE id = ?',
       [JSON.stringify(merged), row.id]
     );
     logger.info(`[GamePatchWatcher] posted ${newItems.length} new item(s) for "${row.game_label}"`);
@@ -222,12 +253,7 @@ PROVIDERS['rss'] = async function fetchRss(cfg, _row) {
   const url = cfg.url;
   if (!url) return [];
 
-  const res = await fetch(url, {
-    headers: {
-      'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Safari/537.36',
-      Accept: 'application/rss+xml, application/atom+xml, application/xml, text/xml;q=0.9, */*;q=0.8',
-    },
-  });
+  const res = await fetchFeed(url);
   if (!res.ok) throw new Error(`feed returned HTTP ${res.status}`);
   const xml = await decodeFeed(res);
 

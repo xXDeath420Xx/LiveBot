@@ -257,7 +257,12 @@ export function createVaultRelay({
         }
         job.base = c.base;
         if (!c.jobs.length) { chains.delete(job.uploadId); remember(job.uploadId, c.base); }
-        else if (!behind.length) promote(c);
+        else if (!behind.length) {
+            promote(c);
+            // The next one is first in line now: a full fetchMs for the receiver to come back for it.
+            const next = c.jobs[0];
+            if (result?.status === 200 && next.state === 'queued' && next.fetchTimer) { clearTimeout(next.fetchTimer); armFetch(next); }
+        }
         return behind;
     }
 
@@ -294,15 +299,20 @@ export function createVaultRelay({
     }
 
     /**
-     * A chunk's wait for the receiver to take and fetch it: fetchMs, re-armed while the chunks in front of it in the same
-     * upload keep moving bytes (it is queued behind them, not lost). A parked chunk whose gap was never filled ends 409.
+     * A chunk's wait for the receiver to take and fetch it: fetchMs, re-armed while a chunk in front of it in the same
+     * upload is in the receiver's hands (handed out, its body moving, or being written and acked; each of those has its
+     * own time limit, and if it fails the chunks behind it end 409) or moved a body byte within fetchMs. It is queued
+     * behind them, not lost. When the one in front lands, it gets a fresh fetchMs (unchain). A parked chunk whose gap
+     * was never filled ends 409.
      */
     function armFetch(job) {
         job.fetchTimer = later(T.fetchMs, () => {
             job.fetchTimer = null;
             if (job.finished) return;
             const c = chains.get(job.uploadId);
-            if (job.state !== 'parked' && c && c.jobs[0] !== job && now() - c.progressAt < T.fetchMs) { armFetch(job); return; }
+            const ahead = c ? c.jobs.slice(0, Math.max(0, c.jobs.indexOf(job))) : [];
+            const frontTaken = ahead.some((j) => !j.finished && (j.state === 'sent' || j.state === 'fetching' || j.state === 'acking'));
+            if (job.state !== 'parked' && c && c.jobs[0] !== job && (frontTaken || now() - c.progressAt < T.fetchMs)) { armFetch(job); return; }
             finish(job, job.state === 'parked' ? { status: 409, body: { offset: c ? c.base : job.offset } } : OFFLINE);
         });
     }

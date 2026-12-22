@@ -167,3 +167,15 @@ test('seed: a failed insert rolls back and reports, without throwing', async () 
     assert.ok(log.includes('ROLLBACK'));
     assert.ok(log.some(s => /RELEASE_LOCK/.test(s)));
 });
+
+test('seed: a lock another process holds is skipped at once, not waited on', async () => {
+    const src = (await import('node:fs')).readFileSync(new URL('../core/cah-deck-importer.js', import.meta.url), 'utf8');
+    assert.match(src, /GET_LOCK\('cf_cah_seed_family_pack', 0\)/);
+    const { db } = fakeDb();
+    const conn = await db.getConnection();
+    const real = conn.query;
+    conn.query = async (sql, p) => (/GET_LOCK/.test(sql) ? [[{ got: 0 }]] : real(sql, p));
+    const r = await seedFamilyPack({ db });
+    assert.equal(r.ok, true);
+    assert.equal(r.seeded, false);
+});

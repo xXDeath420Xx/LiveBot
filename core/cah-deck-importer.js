@@ -328,9 +328,11 @@ export async function seedFamilyPack({ db = pool, pack = null } = {}) {
     const conn = await db.getConnection();
     let locked = false;
     try {
-        const [[lock]] = await conn.query(`SELECT GET_LOCK('cf_cah_seed_family_pack', 30) AS got`);
+        // Every process boots at once on a deploy. One takes the lock and seeds (or finds the deck); the others skip at
+        // once instead of queueing on it (they showed up as 1-30 s GET_LOCK waits in the slow-query log).
+        const [[lock]] = await conn.query(`SELECT GET_LOCK('cf_cah_seed_family_pack', 0) AS got`);
         locked = Number(lock?.got) === 1;
-        if (!locked) return { ok: false, reason: 'seed_error', error: 'seed lock busy' };
+        if (!locked) return { ok: true, seeded: false, skipped: 'another process is seeding' };
         const [existing] = await conn.execute(`SELECT id FROM cah_decks WHERE source = 'builtin' AND name = ? LIMIT 1`, [deck.name]);
         if (existing.length > 0) return { ok: true, deckId: existing[0].id, seeded: false };
 

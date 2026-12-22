@@ -379,6 +379,8 @@ function coerce(field, raw) {
         case 'message':
             // The same limits the page sets as maxlength. 'message' is text the bot posts, so
             // Discord's 2000-character message limit unless the spec gives a lower maxLength.
+            // `list: true`: "rock, pop" is saved as ["rock","pop"] (the column holds a JSON array).
+            if (field.list) return listToJson(raw);
             if (raw === null || raw === undefined) return null;
             // `json: true`: the text must be JSON (an object or array) or empty. The runtime ignores anything else
             // without a word, so refusing it here is the only way the admin finds out.
@@ -404,11 +406,30 @@ export function isJsonObjectText(text) {
  * A config as the page shows it: number fields with a `scale` multiplied into page units (a stored
  * 0.05 chance becomes 5 %). coerce() divides them back on save.
  */
+/** A `list` field's value as stored: a JSON array of up to 50 trimmed, non-empty strings. */
+export function listToJson(raw) {
+    const parts = Array.isArray(raw) ? raw : String(raw ?? '').split(',');
+    return JSON.stringify([...new Set(parts.map((s) => String(s).trim().slice(0, 100)).filter(Boolean))].slice(0, 50));
+}
+
+/** A stored `list` value (JSON array text, an array, or older plain text) as the page shows it: "a, b". */
+export function listForPage(v) {
+    if (v === null || v === undefined || v === '') return '';
+    if (Array.isArray(v)) return v.join(', ');
+    try { const a = JSON.parse(String(v)); if (Array.isArray(a)) return a.join(', '); } catch {}
+    return String(v);
+}
+
 export function forPage(key, config) {
     const spec = FEATURE_SPECS[key];
     if (!spec || !config) return config;
     let out = config;
     for (const f of spec.fields) {
+        if (f.list && f.key in config) {
+            if (out === config) out = { ...config };
+            out[f.key] = listForPage(config[f.key]);
+            continue;
+        }
         if (f.type !== 'number' || !f.scale || config[f.key] === null || config[f.key] === undefined || config[f.key] === '') continue;
         const n = Number(config[f.key]);
         if (!Number.isFinite(n)) continue;

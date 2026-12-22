@@ -154,3 +154,8 @@ tests/migration-531-smoke-grandfather-db.test.js
 tests/lfg-panel.test.js
 tests/staff-live-forward.test.js
 tests/welcome-dm-after-rules.test.js
+tests/avatar-protection.test.js
+tests/image-fingerprint.test.js
+tests/cfx/v2/drop-migration.test.js
+tests/theme-render.test.js
+tests/cfx/v2/frontend-privacy.test.js

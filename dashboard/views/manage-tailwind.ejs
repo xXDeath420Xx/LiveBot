@@ -1349,6 +1349,9 @@
             <%# Bot permissions the enabled features need but lost (core/perm-drift.js, daily). %>
             <%- include('partials/manage/_perm-drift-banner', { guild, permDrift: locals.permDrift || null }) %>
 
+            <%# Feeds and timed posts failing right now (core/feed-problems.js). %>
+            <%- include('partials/manage/_feed-problems-banner', { guild, feedProblems: locals.feedProblems || [] }) %>
+
             <%# Last 7 days: messages, joins and leaves (services/manage-sections.js LOADERS.overview). %>
             <%- include('partials/manage/_overview-activity', { guild, activity: locals.overviewActivity || null }) %>
 

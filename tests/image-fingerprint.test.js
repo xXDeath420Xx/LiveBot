@@ -13,6 +13,8 @@ import {
 } from '../core/image-fingerprint.js';
 
 const SCAM = ['docs/scam.jpg', 'docs/image.jpg', 'docs/image2.jpg'];
+// The blocked set is real scam screenshots, kept out of git: without them (CI) these tests skip, the rest still run.
+const NEEDS_SCAM = { skip: !SCAM.every((f) => fs.existsSync(f)) && 'needs docs/scam.jpg and the other blocked images (kept out of git)' };
 
 // Ordinary images that must never be mistaken for the blocked set: server graphics, unrelated
 // screenshots (the same GENRE as the scam images, which are themselves screenshots), and game art.
@@ -35,7 +37,7 @@ const entriesFrom = async files => {
   return out;
 };
 
-test('re-posts of a blocked image are still caught', async () => {
+test('re-posts of a blocked image are still caught', NEEDS_SCAM, async () => {
   const entries = await entriesFrom(SCAM);
   const src = fs.readFileSync('docs/scam.jpg');
   const meta = await sharp(src).metadata();
@@ -64,7 +66,7 @@ test('re-posts of a blocked image are still caught', async () => {
   }
 });
 
-test('ordinary images are never matched', async () => {
+test('ordinary images are never matched', NEEDS_SCAM, async () => {
   const entries = await entriesFrom(SCAM);
   for (const f of ORDINARY) {
     const hit = matchEntry(await fingerprint(fs.readFileSync(f)), entries);
@@ -72,7 +74,7 @@ test('ordinary images are never matched', async () => {
   }
 });
 
-test('colour has to agree, not just the greyscale hash', async () => {
+test('colour has to agree, not just the greyscale hash', NEEDS_SCAM, async () => {
   // A strong tint leaves layout (and therefore dHash) intact while changing what a viewer sees, so
   // it reaches the colour gate and nothing else. If colour were redundant with dHash this would be
   // unreachable — the tinted image passes dHash at distance 3 and is rejected on colour alone.
@@ -83,7 +85,7 @@ test('colour has to agree, not just the greyscale hash', async () => {
   assert.ok(colourDistance(base.colourSig, tinted.colourSig) > COLOUR_MATCH, 'colour should notice a heavy tint');
 });
 
-test('dHash keeps a wide margin against unrelated screenshots', async () => {
+test('dHash keeps a wide margin against unrelated screenshots', NEEDS_SCAM, async () => {
   // Colour is NOT a strong second signal within this threat class: the scam images are light-UI
   // screenshots, and two unrelated light-UI screenshots sit as close as 3.5 apart on colour — well
   // inside COLOUR_MATCH. What actually separates them is dHash, so that margin is asserted here
@@ -122,7 +124,7 @@ test('a degenerate entry can never match, even a byte-identical post', async () 
   assert.equal(matchEntry(other, [entry]), null);
 });
 
-test('colour signature survives a hex round-trip', async () => {
+test('colour signature survives a hex round-trip', NEEDS_SCAM, async () => {
   const fp = await fingerprint(fs.readFileSync('docs/scam.jpg'));
   const back = sigFromHex(sigToHex(fp.colourSig));
   assert.equal(sigToHex(back).length, 96);

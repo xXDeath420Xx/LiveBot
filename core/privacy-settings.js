@@ -14,6 +14,14 @@
 
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
+import { registerInvalidator, publishInvalidate } from './cache-bus.js';
+
+/**
+ * Cache-bus name for a message-logging change, args [userId, optedOut]. A change made in one process (the website's
+ * /privacy/me in the dashboard, /privacy in a bot worker) updates the opted-out set in every other process at once,
+ * and utils/message-cache.js drops that member's messages still waiting to be written.
+ */
+export const MESSAGE_LOGGING_BUS = 'core/privacy-settings.js#messageLogging';
 
 const REFRESH_MS = 5 * 60 * 1000;
 const RETRY_AFTER_FAILURE_MS = 30 * 1000;
@@ -89,11 +97,18 @@ export async function setPrivacySettings(userId, patch) {
     );
 
     if ('opt_out_message_logging' in patch) {
-        if (patch.opt_out_message_logging) messageOptOuts.add(String(userId));
-        else messageOptOuts.delete(String(userId));
+        applyMessageLogging(String(userId), !!patch.opt_out_message_logging);
+        publishInvalidate(MESSAGE_LOGGING_BUS, [String(userId), !!patch.opt_out_message_logging]);
     }
     return getPrivacySettings(userId);
 }
+
+function applyMessageLogging(userId, optedOut) {
+    if (!/^\d{1,25}$/.test(String(userId || ''))) return;
+    if (optedOut) messageOptOuts.add(String(userId));
+    else messageOptOuts.delete(String(userId));
+}
+registerInvalidator(MESSAGE_LOGGING_BUS, applyMessageLogging);
 
 /**
  * SQL fragment for leaderboard queries: excludes members who opted out. `column` must be a

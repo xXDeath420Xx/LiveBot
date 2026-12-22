@@ -1,0 +1,114 @@
+<%#
+  GET /privacy/me (dashboard/routes/privacy-me.js). Locals: user, signedIn, status { messageLogging 'keep'|'stop',
+  leaderboards 'show'|'hide', lastExport, lastDelete (seconds ago or null) } | null, kept [string], message, error,
+  deletedRows (number | null), csrfToken (global middleware).
+%>
+<!DOCTYPE html>
+<html lang="en" data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>">
+<head>
+<%- include('partials/site-head', { title: 'Your Discord data · CertiFried', description: 'Signed in with Discord? Choose what the CertiFried bot keeps about you, download a copy of your data, or delete it.', path: '/privacy/me' }) %>
+    <style>
+        .pm-box { margin: 0 0 var(--cf-6); padding: var(--cf-4) var(--cf-5); border: 1px solid var(--cf-border); border-radius: var(--cf-radius-lg); background: var(--cf-surface); }
+        .pm-box h2 { margin-top: 0; }
+        .pm-actions { display: flex; flex-wrap: wrap; gap: var(--cf-3); align-items: center; margin-top: var(--cf-3); }
+        .pm-note { color: var(--cf-text-2); font-size: var(--cf-text-sm); }
+        .pm-status { margin: 0 0 var(--cf-6); padding: var(--cf-3) var(--cf-4); border: 1px solid var(--cf-border); border-left: 3px solid var(--cf-accent-line); border-radius: var(--cf-radius); background: var(--cf-surface); color: var(--cf-text); }
+        .pm-status.is-error { border-left-color: var(--cf-danger, var(--cf-accent-line)); }
+        .pm-choices { display: grid; gap: var(--cf-3); margin: var(--cf-3) 0 var(--cf-4); padding: 0; border: 0; }
+        .pm-choices legend { font-weight: 600; margin-bottom: var(--cf-2); }
+        .pm-choice { display: grid; grid-template-columns: auto 1fr; gap: var(--cf-1) var(--cf-3); align-items: start; padding: var(--cf-3) var(--cf-4); border: 1px solid var(--cf-border); border-radius: var(--cf-radius); background: var(--cf-bg); cursor: pointer; }
+        .pm-choice:has(input:checked) { border-color: var(--cf-accent-line); }
+        .pm-choice input { margin-top: 0.3em; }
+        .pm-choice strong { display: block; }
+        .pm-choice span { grid-column: 2; color: var(--cf-text-2); font-size: var(--cf-text-sm); }
+        .pm-facts { display: grid; grid-template-columns: max-content 1fr; gap: var(--cf-1) var(--cf-4); margin: var(--cf-3) 0 0; font-size: var(--cf-text-sm); }
+        .pm-facts dt { color: var(--cf-text-2); }
+        .pm-facts dd { margin: 0; }
+        .pm-confirm { display: flex; flex-wrap: wrap; gap: var(--cf-3); align-items: flex-end; }
+        .pm-confirm label { display: block; font-size: var(--cf-text-sm); color: var(--cf-text-2); margin-bottom: var(--cf-1); }
+        .pm-confirm input { min-height: 40px; padding: 0 var(--cf-3); border: 1px solid var(--cf-border-strong, var(--cf-border)); border-radius: var(--cf-radius); background: var(--cf-bg); color: var(--cf-text); font: inherit; }
+    </style>
+</head>
+<body class="cfs-body">
+<%- include('partials/site-header', { active: '', user: locals.user || null, returnTo: '/privacy/me' }) %>
+<%
+  const _s = locals.status;
+  const _ago = (sec) => {
+      if (sec === null || sec === undefined) return 'Never';
+      const n = Number(sec);
+      if (n < 3600) return `${Math.max(1, Math.round(n / 60))} min ago`;
+      if (n < 172800) return `${Math.round(n / 3600)} h ago`;
+      return `${Math.round(n / 86400)} days ago`;
+  };
+%>
+    <main id="main-content" tabindex="-1" class="cfs-main cfs-main--narrow">
+        <div class="cfs-pagehead">
+            <h1>Your Discord data</h1>
+            <p class="cfs-lede">What the CertiFried bot keeps about your Discord account, in every server it is in: choose what it keeps from now on, download a copy, or delete it. This is the same as <code>/privacy</code> with the bot, here in your browser.</p>
+        </div>
+
+        <% if (locals.error) { %><div class="pm-status is-error" role="alert"><%= locals.error %></div><% } %>
+        <% if (locals.message) { %><div class="pm-status" role="status"><%= locals.message %><% if (typeof locals.deletedRows === 'number') { %> <%= locals.deletedRows ? `${locals.deletedRows} row(s) removed or anonymised.` : 'There was nothing to delete.' %><% } %></div><% } %>
+
+        <% if (!locals.signedIn) { %>
+        <section class="pm-box" aria-labelledby="pm-sign-h">
+            <h2 id="pm-sign-h">Sign in with Discord</h2>
+            <p>Sign in with the Discord account the data is about. Watched a stream and have no CertiFried account? Use <a href="/privacy/viewer">your viewer data</a> instead: it works with a Twitch, Kick or YouTube sign-in.</p>
+            <div class="pm-actions"><a class="btn btn-primary" href="/auth/discord?returnTo=<%= encodeURIComponent('/privacy/me') %>">Sign in with Discord</a></div>
+        </section>
+        <% } else if (_s) { %>
+        <section class="pm-box" aria-labelledby="pm-opt-h" id="opt-out">
+            <h2 id="pm-opt-h">What the bot keeps from now on</h2>
+            <form method="post" action="/privacy/me/settings">
+                <input type="hidden" name="_csrf" value="<%= locals.csrfToken || '' %>">
+                <fieldset class="pm-choices">
+                    <legend>Copies of your messages</legend>
+                    <label class="pm-choice"><input type="radio" name="message_logging" value="keep" <%= _s.messageLogging === 'keep' ? 'checked' : '' %>><strong>Keep as normal</strong><span>Servers that use delete and edit logs keep a short-lived copy of your recent messages (at most 90 days) so their moderators can see what was removed.</span></label>
+                    <label class="pm-choice"><input type="radio" name="message_logging" value="stop" <%= _s.messageLogging === 'stop' ? 'checked' : '' %>><strong>Don&rsquo;t keep copies of my messages</strong><span>The bot stores no copies of your messages or images, and deletes the ones it has. A server&rsquo;s delete log can still show a message the bot saw while online, but nothing is kept.</span></label>
+                </fieldset>
+                <fieldset class="pm-choices">
+                    <legend>Leaderboards</legend>
+                    <label class="pm-choice"><input type="radio" name="leaderboards" value="show" <%= _s.leaderboards === 'show' ? 'checked' : '' %>><strong>Show me</strong><span>You appear on level, economy and emoji leaderboards in servers that use them.</span></label>
+                    <label class="pm-choice"><input type="radio" name="leaderboards" value="hide" <%= _s.leaderboards === 'hide' ? 'checked' : '' %>><strong>Hide me</strong><span>You are left out of public leaderboards. Your progress is still counted.</span></label>
+                </fieldset>
+                <button type="submit" class="btn btn-primary">Save my choices</button>
+            </form>
+            <p class="pm-note">Moderation applies to everyone: a server&rsquo;s filters, warnings and bans work as before, and moderation records are kept. Voice transcription and the chat reader have their own switch: <code>/voice privacy opt-out</code>.</p>
+        </section>
+
+        <section class="pm-box" aria-labelledby="pm-exp-h">
+            <h2 id="pm-exp-h">Download my data</h2>
+            <p>A JSON file of every row the bot holds about you, in every server. Once a day.</p>
+            <div class="pm-actions"><a class="btn btn-primary" href="/privacy/me/export" download>Download my data (JSON)</a></div>
+            <dl class="pm-facts"><dt>Last download</dt><dd><%= _ago(_s.lastExport) %></dd><dt>Last deletion</dt><dd><%= _ago(_s.lastDelete) %></dd></dl>
+        </section>
+
+        <section class="pm-box" aria-labelledby="pm-del-h">
+            <h2 id="pm-del-h">Delete my data</h2>
+            <p>This deletes your data from the bot in every server, and removes your name from records that also belong to someone else. It cannot be undone. New activity is recorded again as you use the bot, unless you choose above that your messages are not kept.</p>
+            <% if (Array.isArray(locals.kept) && locals.kept.length) { %>
+            <p class="pm-note">Kept, because servers and other people rely on them:</p>
+            <ul class="pm-note"><% locals.kept.forEach((k) => { %><li><%= k %></li><% }) %></ul>
+            <% } %>
+            <form method="post" action="/privacy/me/delete" class="pm-confirm">
+                <input type="hidden" name="_csrf" value="<%= locals.csrfToken || '' %>">
+                <div><label for="pm-confirm">Type DELETE to confirm</label><input type="text" id="pm-confirm" name="confirm" autocomplete="off" spellcheck="false" required pattern="DELETE"></div>
+                <button type="submit" class="btn btn-danger">Delete my data</button>
+            </form>
+        </section>
+        <% } %>
+
+        <section class="cfs-section" aria-labelledby="pm-more-h">
+            <h2 id="pm-more-h">More</h2>
+            <div class="cfs-prose">
+                <ul>
+                    <li>The <a href="/privacy">Privacy Policy</a> and <a href="/legal/data">Data we collect</a> explain what is kept and for how long.</li>
+                    <li>Data about your Twitch, Kick or YouTube account as a viewer in someone&rsquo;s stream: <a href="/privacy/viewer">your viewer data</a>.</li>
+                    <li>Questions: <a href="mailto:support@certifriedmultitool.com">support@certifriedmultitool.com</a>.</li>
+                </ul>
+            </div>
+        </section>
+    </main>
+<%- include('partials/site-footer') %>
+</body>
+</html>

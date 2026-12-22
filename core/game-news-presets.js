@@ -189,7 +189,8 @@ export const GAME_NEWS_PRESETS = [
   { key: 'rock-paper-shotgun', label: 'Rock Paper Shotgun', platform: 'Industry', provider: 'rss', color: 0xE8542F,
     config: { url: 'https://www.rockpapershotgun.com/feed' } },
   { key: 'ign', label: 'IGN', platform: 'Industry', provider: 'rss', color: 0xBF1313,
-    config: { url: 'https://feeds.ign.com/ign/games-all' } },
+    // feeds.ign.com/ign/games-all now redirects here (2026-12).
+    config: { url: 'https://www.ign.com/rss/articles/feed?tags=games' } },
   { key: 'gamespot', label: 'GameSpot', platform: 'Industry', provider: 'rss', color: 0xF3C300,
     config: { url: 'https://www.gamespot.com/feeds/game-news/' } },
   { key: 'pcgamesn', label: 'PCGamesN', platform: 'Industry', provider: 'rss', color: 0x00B4D8,

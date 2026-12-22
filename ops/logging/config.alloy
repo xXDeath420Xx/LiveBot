@@ -274,6 +274,16 @@ loki.process "level" {
       source   = "level"
       template = `{{ $l := ToLower .Value }}{{ $l = regexReplaceAll "^(uncaught\\w*|unhandled\\w*|\\w*error|err|fatal|crit|critical|alert|emergency|panic|ftl)$" $l "error" }}{{ $l = regexReplaceAll "^(warn|warning|wrn)$" $l "warn" }}{{ if or (eq $l "error") (eq $l "warn") }}{{ $l }}{{ end }}`
     }
+    // go-librespot (spotify-*) logs every dropped Spotify connection at level=error, then reconnects by itself
+    // (2026-12: ~150 a week, nearly all of spotify-owner's errors). Those are warnings. A real playback failure
+    // ("output device failed") and anything else stays an error.
+    stage.match {
+      selector = "{app=~\"spotify-.*\"} |~ \"did not receive last pong|failed receiving (packet|dealer message)|websocket connection errored|failed put state because\""
+      stage.template {
+        source   = "level"
+        template = "warn"
+      }
+    }
     stage.labels {
       values = { level = "" }
     }

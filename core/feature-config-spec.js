@@ -75,6 +75,7 @@ import { LANGS, LANGUAGE_META, voiceLangs } from './translate/langs.js';
  * @property {number} [min] @property {number} [max]         For `number`
  * @property {boolean} [wired]  Default true. False = stored but not yet enforced.
  * @property {boolean} [json]  `multiline`: the value must be JSON (an object or array) or empty; anything else is refused on save.
+ * @property {boolean} [list]  `text`: typed comma-separated, stored as a JSON array of strings (for JSON-array columns).
  */
 
 /**
@@ -414,9 +415,9 @@ export const FEATURE_SPECS = {
             { key: 'voice_channel_id', label: 'Voice channel', type: 'channel', channelKind: 'voice', hint: 'Used when the person starting the DJ is not in a voice channel.' },
             { key: 'mood', label: 'Mood', type: 'text', placeholder: 'chill', hint: 'Such as chill, hype or focus.' },
             { key: 'activity_type', label: 'Activity', type: 'text', placeholder: 'gaming', hint: 'Such as gaming, studying or a party.' },
-            { key: 'genres', label: 'Genres', type: 'text', hint: 'Comma-separated.' },
-            { key: 'artists', label: 'Seed artists', type: 'text', hint: 'Comma-separated.' },
-            { key: 'songs', label: 'Seed songs', type: 'text', hint: 'Comma-separated.' },
+            { key: 'genres', list: true, label: 'Genres', type: 'text', hint: 'Comma-separated.' },
+            { key: 'artists', list: true, label: 'Seed artists', type: 'text', hint: 'Comma-separated.' },
+            { key: 'songs', list: true, label: 'Seed songs', type: 'text', hint: 'Comma-separated.' },
             { key: 'year_range_start', label: 'Earliest year', type: 'number', min: 1900, max: 2100 },
             { key: 'year_range_end', label: 'Latest year', type: 'number', min: 1900, max: 2100 },
             { key: 'ai_prompt', label: 'Extra instructions for the DJ', type: 'multiline' },

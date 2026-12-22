@@ -192,6 +192,13 @@ const rrBotName = (guild && guild.members && guild.members.me && (guild.members.
                             <span><%= rrTypeLabel(panel.interaction_type) %><%= panel.panel_mode === 'unique' ? ', one role at a time' : '' %></span>
                             <% if (unposted) { %><span class="cf-pill is-warn">Not posted</span><% } else { %><span class="cf-pill is-ok">Posted</span><% } %>
                         </p>
+                        <%# Migration 552 (core/onboarding-sync.js): the same roles as questions in Discord's Onboarding. %>
+                        <p class="cf-section-desc rr-onb">
+                            <label><input type="checkbox" class="form-check-input" data-onb-panel="<%= panel.id %>" <%= Number(panel.onboarding_sync) === 1 ? 'checked' : '' %>>
+                                Also show in Discord Onboarding</label>
+                            <span class="form-text">New members pick these roles while joining; everyone can change them in Channels &amp; Roles. Rules and verification panels are never shown.</span>
+                            <span class="rr-onb-status" data-onb-status="<%= panel.id %>" role="status" aria-live="polite"></span>
+                        </p>
                     </div>
                     <div class="cf-section-actions">
                         <%# Unposted means NULL (after a Repost) or the 'PENDING' sentinel (fresh panel).
@@ -782,6 +789,23 @@ function rrStatus(el, message, ok = true) {
     el.classList.toggle('is-ok', ok && !!message);
     if (message && ok) setTimeout(() => { if (el.textContent === message) el.textContent = ''; }, 4000);
 }
+
+// "Also show in Discord Onboarding" (migration 552): saves and syncs at once; a refusal puts the box back.
+document.querySelectorAll('[data-onb-panel]').forEach((box) => box.addEventListener('change', async () => {
+    const id = box.dataset.onbPanel;
+    const st = document.querySelector(`[data-onb-status="${id}"]`);
+    box.disabled = true;
+    rrStatus(st, 'Saving…');
+    try {
+        const r = await rrRequest(`/api/guilds/${RR_GUILD_ID}/reaction-roles/panels/${id}/onboarding`, { method: 'POST', body: JSON.stringify({ on: box.checked }) });
+        if (st) { st.textContent = r.message; st.classList.toggle('is-bad', r.ok === false); st.classList.toggle('is-ok', r.ok !== false); }
+    } catch (e) {
+        box.checked = !box.checked;
+        rrStatus(st, e.message, false);
+    } finally {
+        box.disabled = false;
+    }
+}));
 
 // What happened to the message members actually see. Silence here is how a panel ends up
 // looking correct on the dashboard and stale in Discord.

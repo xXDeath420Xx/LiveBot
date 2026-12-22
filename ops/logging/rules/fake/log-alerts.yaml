@@ -157,7 +157,7 @@ groups:
           severity: warning
         annotations:
           summary: "{{ $labels.probe }} is down"
-          description: "probe.sh found {{ $labels.probe }} down in {{ $value }} of the last ~10 runs. Grafana: search [Probe] down: {{ $labels.probe }} for the detail. pc-*: the PC is off/asleep or its tunnel task stopped; server2-*/music-tunnel: server2's ssh tunnel; ci-main: CI is red on main (deploy.sh train will not promote); systemd:*: systemctl status <unit>."
+          description: "probe.sh found {{ $labels.probe }} down in {{ $value }} of the last ~10 runs. Grafana: search [Probe] down: {{ $labels.probe }} for the detail. pc-*: the PC is off/asleep or its tunnel task stopped; server2-*/music-tunnel: server2's ssh tunnel; db-replica: the server2 standby is not replicating (cf-db-replica-tunnel on server1, cf-replica on server2); ci-main: CI is red on main (deploy.sh train will not promote); systemd:*: systemctl status <unit>."
 
       - alert: ProbeSilent
         # probe.sh itself stopped (cron, disk) or Alloy stopped shipping its file
