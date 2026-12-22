@@ -4,8 +4,16 @@ import { ensureAuth, ensureGuildPerms } from '../api.js';
 import logger from '../../../utils/logger.js';
 import { preparePanelSave, isPanelColumnsUnknown } from '../../../core/reaction-role-embed.js';
 import { postStoredPanel } from '../../../core/reaction-role-manager.js';
+import { scheduleOnboardingSync } from '../../../core/onboarding-sync.js';
 
 const router = express.Router();
+
+// Panels shown in Discord Onboarding follow every change made here too (core/onboarding-sync.js).
+router.use((req, res, next) => {
+    const guildId = (String(req.originalUrl).match(/\/(\d{15,25})\/reaction-roles/) || [])[1];
+    if (req.method !== 'GET' && guildId) res.on('finish', () => { if (res.statusCode < 400) scheduleOnboardingSync(guildId); });
+    next();
+});
 
 // POST /api/guilds/:guildId/reaction-roles - Create new reaction role panel
 router.post('/:guildId/reaction-roles', ensureAuth, ensureGuildPerms, async (req, res) => {

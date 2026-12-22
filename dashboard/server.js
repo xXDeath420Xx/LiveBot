@@ -9844,7 +9844,7 @@ function start(botClient) {
             // A {choice:a|b|...} or {random:1-9} list with no closing brace is posted raw, every option at once.
             // That happens when a long list is pasted: the box stops at 2000 characters and cuts the closing }
             // off (MetalGurl2K's Utopia, 2026-11-21). Refuse it, so the owner sees it before a new member does.
-            for (const f of ['message', 'dm_welcome_message', 'goodbye_message', 'ban_message']) {
+            for (const f of ['message', 'dm_welcome_message', 'goodbye_message', 'ban_message', 'role_reminder_message']) {
                 const v = String(req.body[f] ?? '');
                 if (/\{(choice|random):[^}]*$/.test(v) || v.length > 2000) {
                     logger.warn(`[POST /manage/:guildId/update-welcome] ${f} refused: unclosed {choice:}/{random:} or over 2000 characters (${v.length})`);
@@ -9877,6 +9877,9 @@ function start(botClient) {
                 ['dm_welcome_enabled', req.body.dm_welcome_enabled ? 1 : 0],
                 ['dm_welcome_message', textOf(req.body.dm_welcome_message)],
                 ['dm_welcome_when', req.body.dm_welcome_when === 'rules' ? 'rules' : 'join'],
+                // "Pick your roles" reminder (migration 551, core/role-reminder.js): 0 = off
+                ['role_reminder_days', [0, 1, 2, 3, 5, 7, 14].includes(Number(req.body.role_reminder_days)) ? Number(req.body.role_reminder_days) : 0],
+                ['role_reminder_message', textOf(req.body.role_reminder_message)],
                 ['message_type', styleOf(req.body.message_type)],
                 ['embed_color', colourOf(req.body.embed_color)],
                 ['goodbye_message_type', styleOf(req.body.goodbye_message_type)],
@@ -13479,6 +13482,8 @@ function start(botClient) {
             );
 
             logger.info(`[Reaction Roles] Panel deleted for guild ${guildId}: ${panelId}`);
+            // Its onboarding questions go too (core/onboarding-sync.js).
+            import('../core/onboarding-sync.js').then((m) => m.scheduleOnboardingSync(guildId)).catch(() => {});
             res.redirect(`/manage/${guildId}?page=reaction-roles&success=panel_deleted`);
         } catch (error) {
             logger.error('[POST /manage/:guildId/delete-rr-panel Error]', error);
@@ -14651,6 +14656,12 @@ function start(botClient) {
         app.use('/', privacyViewerRouter);
     }).catch(err => {
         logger.error('Failed to load the viewer privacy routes:', err);
+    });
+    // The bot's /privacy on the website for someone signed in with Discord (/privacy/me, dashboard/routes/privacy-me.js).
+    import('./routes/privacy-me.js').then(({ default: privacyMeRouter }) => {
+        app.use('/', privacyMeRouter);
+    }).catch(err => {
+        logger.error('Failed to load the /privacy/me routes:', err);
     });
 
     // Windrose game server panel (/windrose). Talks to windrose-agent on

@@ -8,6 +8,7 @@ import pool from '../../utils/db.js';
 import logger from '../../utils/logger.js';
 import { safeJsonArray } from '../../utils/safeJson.js';
 import { loadModmailSection } from './modmail-section.js';
+import { listFeedProblems } from '../../core/feed-problems.js';
 
 async function rows(sql, params) {
     const [r] = await pool.execute(sql, params);
@@ -505,8 +506,11 @@ LOADERS.overview = async function overview(guildId) {
         const state = d?.config ? (typeof d.config === 'string' ? JSON.parse(d.config) : d.config) : null;
         if (state && Array.isArray(state.problems)) permDrift = { checkedAt: state.checkedAt || null, problems: state.problems.slice(0, 20), total: state.problems.length };
     } catch { permDrift = null; }
+    // Feeds that stopped working (core/feed-problems.js): the banner under the permission one.
+    const feedProblems = await listFeedProblems(guildId).catch(() => []);
     return {
         permDrift,
+        feedProblems,
         overviewActivity: {
             days: series,
             activeMembers: Number(active?.n) || 0,

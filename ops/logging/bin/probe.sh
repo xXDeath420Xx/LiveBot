@@ -16,6 +16,8 @@
 #   systemd            no failed system units (one line per failed unit: systemd:<unit>)
 #   prometheus         127.0.0.1:9090/-/healthy
 #   alertmanager       127.0.0.1:9093/-/healthy (host Alertmanager, Prometheus alerts)
+#   db-replica         the server2 standby is connected to the primary (Slaves_connected >= 1), read with the app's
+#                      own DB login from its .env through a temporary 0600 defaults file (never on the command line)
 # Test hooks: PROBE_LOG=/path, PROBE_ONLY="name ..." (run only these), PROBE_PORT_<NAME>=port overrides.
 set -u
 LOG=${PROBE_LOG:-/home/death/logging/state/probe.log}
@@ -78,6 +80,22 @@ if want systemd; then
   failed=$(systemctl list-units --state=failed --no-legend --plain 2>/dev/null | awk '{print $1}')
   if [ -z "$failed" ]; then emit ok systemd "no failed units"
   else for u in $failed; do emit down "systemd:$u" "unit is in failed state (systemctl status $u)"; done; fi
+fi
+
+if want db-replica; then
+  ENVF=${PROBE_CF_ENV:-/home/death/CertiFriedUtility/.env}
+  if [ -r "$ENVF" ] && command -v mysql >/dev/null 2>&1; then
+    cnf=$(mktemp); chmod 600 "$cnf"
+    envget() { grep -E "^$1=" "$ENVF" | head -1 | cut -d= -f2- | sed -e 's/^["'"'"']//' -e 's/["'"'"']$//' | tr -d '\r'; }
+    printf '[client]\nhost=%s\nuser=%s\npassword=%s\n' "$(envget DB_HOST)" "$(envget DB_USER)" "$(envget DB_PASSWORD)" > "$cnf"
+    n=$(timeout 10 mysql --defaults-extra-file="$cnf" -N -B -e "SHOW GLOBAL STATUS LIKE 'Slaves_connected'" 2>/dev/null | awk '{print $2}')
+    rm -f "$cnf"
+    case "$n" in
+      ''|*[!0-9]*) emit down db-replica "could not read replication status from the primary" ;;
+      0) emit down db-replica "no standby connected to the primary (server2 cf-replica or its tunnel is down)" ;;
+      *) emit ok db-replica "$n standby connected" ;;
+    esac
+  fi
 fi
 
 if want prometheus; then c=$(http_code "http://127.0.0.1:$(port PROMETHEUS 9090)/-/healthy")

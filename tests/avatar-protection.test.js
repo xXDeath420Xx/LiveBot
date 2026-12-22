@@ -35,13 +35,30 @@ const AVATARS = [
     'docs/join-screen.png', 'docs/Unsolicited.png', 'docs/scam.jpg', 'docs/image2.jpg', 'docs/schedule4.png',
 ].filter(f => fs.existsSync(new URL(f, ROOT)));
 
+// Most of those pictures are kept out of git, so a checkout (CI) has one or none. Tests that only need SOME detailed,
+// asymmetric picture use generated ones there: seeded shapes, the same every run.
+function generated(seed) {
+    let s = (seed * 2654435761) >>> 0;
+    const r = () => ((s = (Math.imul(s, 1664525) + 1013904223) >>> 0) / 4294967296);
+    const shapes = [];
+    for (let i = 0; i < 48; i++) {
+        const c = `rgb(${Math.floor(r() * 256)},${Math.floor(r() * 256)},${Math.floor(r() * 256)})`;
+        const x = Math.floor(r() * 512), y = Math.floor(r() * 512), w = 20 + Math.floor(r() * 180), h = 20 + Math.floor(r() * 180);
+        shapes.push(r() < 0.5 ? `<rect x="${x}" y="${y}" width="${w}" height="${h}" fill="${c}" transform="rotate(${Math.floor(r() * 90)} ${x} ${y})"/>`
+            : `<ellipse cx="${x}" cy="${y}" rx="${w / 2}" ry="${h / 2}" fill="${c}"/>`);
+    }
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512"><rect width="512" height="512" fill="rgb(${seed * 37 % 256},90,140)"/>${shapes.join('')}</svg>`;
+    return sharp(Buffer.from(svg)).png().toBuffer();
+}
+const pic = async (i) => (AVATARS[i] ? read(AVATARS[i]) : generated(i + 1));
+
 const square = async (buf, size = 512) => sharp(buf).resize(size, size, { fit: 'cover' }).png().toBuffer();
 const fpOf = async (buf) => avatarFingerprint(buf);
 const usableFp = (fp) => usableFingerprint(fp);
 const sha = (fp) => canonicalHash(fp.canonical);
 
 test('fingerprint variants survive a round trip through their stored form', async () => {
-    const fp = await fpOf(await square(read(AVATARS[0])));
+    const fp = await fpOf(await square((await pic(0))));
     assert.equal(fp.variants.length, 7);
     const s = fpToString(fp.variants);
     const back = fpFromString(s);
@@ -56,7 +73,7 @@ test('fingerprint variants survive a round trip through their stored form', asyn
     assert.equal(bitsOf(variantFromBits(bits, new Uint8Array(48))), bits.filter(Boolean).length);
 });
 
-test('a re-uploaded avatar scores at the act threshold; edited copies reach review', async () => {
+test('a re-uploaded avatar scores at the act threshold; edited copies reach review', { skip: AVATARS.length < 8 && 'needs the real test pictures (docs/*.png, kept out of git)' }, async () => {
     assert.ok(AVATARS.length >= 8, 'test pictures present');
     // The first four are avatar-like pictures (a face / a mascot); text-heavy banners lose more to a zoom.
     for (const file of AVATARS.slice(0, 4)) {
@@ -152,8 +169,8 @@ test('the ticket-scam black and transparent avatars match exactly through re-enc
         'dark grey #333': await make({ r: 51, g: 51, b: 51, alpha: 1 }).png().toBuffer(),
         'white': await make({ r: 255, g: 255, b: 255, alpha: 1 }).png().toBuffer(),
         'half transparent': await make({ r: 0, g: 0, b: 0, alpha: 0.5 }).png().toBuffer(),
-        'black with a logo': await make(black).composite([{ input: await sharp(read(AVATARS[0])).resize(200, 200).png().toBuffer(), gravity: 'center' }]).png().toBuffer(),
-        'real picture': await square(read(AVATARS[1])),
+        'black with a logo': await make(black).composite([{ input: await sharp((await pic(0))).resize(200, 200).png().toBuffer(), gravity: 'center' }]).png().toBuffer(),
+        'real picture': await square((await pic(1))),
     };
     for (const [name, buf] of Object.entries(notScam)) {
         assert.equal(exactScamMatch(sha(await fpOf(buf))), null, `${name} is not a scam avatar`);
@@ -190,9 +207,9 @@ test('thresholds: clamped to 0.70-1.00, review never above act; decide bands', (
 });
 
 test('"not a match" suppresses that avatar against that image, and the protected member is never matched', async () => {
-    const a = await fpOf(await square(read(AVATARS[0])));
-    const b = await fpOf(await square(read(AVATARS[1])));
-    const reup = await fpOf(await sharp(await square(read(AVATARS[0]))).resize(256, 256).webp({ quality: 80 }).toBuffer());
+    const a = await fpOf(await square((await pic(0))));
+    const b = await fpOf(await square((await pic(1))));
+    const reup = await fpOf(await sharp(await square((await pic(0)))).resize(256, 256).webp({ quality: 80 }).toBuffer());
     const entries = [
         { id: 1, variants: a.variants, protectedUserId: 'staff1', suppressed: [] },
         { id: 2, variants: b.variants, protectedUserId: null, suppressed: [] },
@@ -208,10 +225,10 @@ test('"not a match" suppresses that avatar against that image, and the protected
     assert.equal(isSuppressed(reup.variants, entries[0].suppressed), true);
     assert.equal(bestMatch(reup.variants, entries, { review: 0.8, memberId: 'someone' }), null, 'suppressed against image 1');
     // ...but only that pair: the same image still catches a different copy (mirrored), and other images are untouched
-    const mirrored = await fpOf(await sharp(await square(read(AVATARS[0]))).flop().toBuffer());
+    const mirrored = await fpOf(await sharp(await square((await pic(0)))).flop().toBuffer());
     assert.equal(isSuppressed(mirrored.variants, entries[0].suppressed), false);
     assert.equal(bestMatch(mirrored.variants, entries, { review: 0.8 })?.entry.id, 1);
-    const reupB = await fpOf(await sharp(await square(read(AVATARS[1]))).webp({ quality: 70 }).toBuffer());
+    const reupB = await fpOf(await sharp(await square((await pic(1)))).webp({ quality: 70 }).toBuffer());
     assert.equal(bestMatch(reupB.variants, entries, { review: 0.8 })?.entry.id, 2);
 
     // capped, oldest first

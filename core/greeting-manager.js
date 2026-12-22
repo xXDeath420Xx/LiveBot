@@ -13,6 +13,7 @@ import { paletteOf, drawFromBag } from '../utils/welcome-card-palettes.js';
 import { readableName } from '../utils/channel-name-style.js';
 import { logFeatureEvent, userLabel } from './feature-log.js';
 import { renderTemplate } from './template-resolver.js';
+import { scheduleRoleReminder } from './role-reminder.js';
 import { assignAutoroles as giveAutoroles } from './autoroles.js';
 
 // Discord's limits for a message body and an embed description.
@@ -294,6 +295,8 @@ export async function handleGuildMemberAdd(member) {
     // The DM does not depend on a welcome channel being set. Set to go after the rules, it waits while the
     // member is still on the rules screen: handleRulesAccepted sends it when they accept.
     if (Number(config.dm_welcome_enabled) && !(welcomeDmWhen(config) === 'rules' && member.pending)) await sendWelcomeDm(member, config);
+    // The "pick your roles" reminder (core/role-reminder.js): due some days from now, sent only if they still have none.
+    await scheduleRoleReminder(member, config);
 
     if (!config.channel_id) {
       logger.debug(`[GreetingManager] No welcome channel for guild ${guildId}`);

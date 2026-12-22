@@ -81,6 +81,7 @@ export const TABLE_MAP = Object.freeze({
     message_highlights: D(['author_id'], { label: 'Highlight copies of your messages', other: ['pinned_by_user_id'], why: 'pinned_by_user_id is the member who highlighted it (staff-like action)' }),
     mentors: D(['user_id']),
     member_activity_totals: D(['user_id'], { label: 'All-time message and voice totals' }),
+    welcome_role_reminders: D(['user_id'], { label: 'A pending reminder to pick your roles in a server' }),
     music_quiz_scores: D(['user_id']),
     owo_lottery_round: N(['last_winner'], 'retired, empty (superseded by critter_*)'),
     owo_marriage: D(['user1', 'user2']), owo_propose: D(['sender', 'receiver']), owo_transaction: D(['sender']),

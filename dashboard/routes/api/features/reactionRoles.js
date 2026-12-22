@@ -14,8 +14,48 @@ import {
 } from '../../../../core/timezone-roles.js';
 import { parseMappingList, capacityFor, MAX_LABEL_LENGTH } from '../../../../core/reaction-role-bulk.js';
 import { preparePanelSave, isPanelColumnsUnknown } from '../../../../core/reaction-role-embed.js';
+import { scheduleOnboardingSync, syncGuildOnboarding } from '../../../../core/onboarding-sync.js';
 
 const router = express.Router({ mergeParams: true });
+
+// Panels shown in Discord Onboarding follow every change made here (core/onboarding-sync.js, debounced per server).
+const guildOf = (req) => req.params.guildId || (String(req.originalUrl).match(/\/guilds\/(\d{15,25})\//) || [])[1];
+router.use((req, res, next) => {
+    if (req.method !== 'GET' && !/\/onboarding$/.test(req.path)) {
+        res.on('finish', () => { if (res.statusCode < 400) scheduleOnboardingSync(guildOf(req)); });
+    }
+    next();
+});
+
+// GET /onboarding-status: which panels are shown in onboarding and how the last sync went.
+router.get('/onboarding-status', async (req, res) => {
+    try {
+        const guildId = guildOf(req);
+        const [[state]] = await pool.query('SELECT synced_at, ok, message FROM onboarding_sync_state WHERE guild_id = ?', [guildId]).catch(() => [[null]]);
+        res.json({ state: state ? { syncedAt: state.synced_at, ok: !!state.ok, message: state.message } : null });
+    } catch (err) {
+        res.status(500).json({ error: 'Could not read the onboarding status' });
+    }
+});
+
+// POST /panels/:panelId/onboarding { on }: show this panel as onboarding questions, or stop. Syncs at once.
+router.post('/panels/:panelId/onboarding', async (req, res) => {
+    const guildId = guildOf(req);
+    const on = req.body?.on === true || req.body?.on === 1 || req.body?.on === '1';
+    try {
+        const [r] = await pool.execute('UPDATE reaction_role_panels SET onboarding_sync = ? WHERE id = ? AND guild_id = ?', [on ? 1 : 0, req.params.panelId, guildId]);
+        if (!r.affectedRows) return res.status(404).json({ error: 'Panel not found' });
+        const result = await syncGuildOnboarding(guildId);
+        const off = result.ok && result.enabled === false ? ' Onboarding itself is off in this server: switch it on in Server Settings > Onboarding.' : '';
+        const message = result.ok
+            ? (on ? `Shown in onboarding and in Channels & Roles.${off}` : 'Removed from onboarding. The panel itself still works.')
+            : `Saved, but ${result.message}.`;
+        res.json({ ok: result.ok, on, message });
+    } catch (err) {
+        logger.error('[API reaction-roles onboarding] failed', { guildId, panelId: req.params.panelId, error: err.message });
+        res.status(500).json({ error: 'Could not change onboarding for this panel' });
+    }
+});
 
 /**
  * GET /api/guilds/:guildId/reaction-roles/panels

@@ -203,6 +203,26 @@ const wlSample = JSON.stringify({
                         <textarea id="f-welcome-dm_welcome_message" class="form-control" name="dm_welcome_message" rows="3" maxlength="2000" aria-describedby="f-welcome-dm_welcome_message-desc" placeholder="Welcome to {server}, {user.display}!"><%= ws.dm_welcome_message || '' %></textarea>
                     </div>
                 </div>
+                <div class="cf-row">
+                    <div class="cf-row-text">
+                        <label class="cf-row-label" for="f-welcome-role_reminder_days">Remind members who haven't picked roles</label>
+                        <p class="cf-row-desc" id="f-welcome-role_reminder_days-desc">Sends one DM that many days after someone joins, only if they are still here and still have no role they picked themselves (autoroles, boosts and bot roles don't count). Members who were already here when you turn this on are never reminded. Works with or without the welcome DM.</p>
+                    </div>
+                    <div class="cf-row-control">
+                        <select id="f-welcome-role_reminder_days" class="form-select" name="role_reminder_days" aria-describedby="f-welcome-role_reminder_days-desc">
+                            <% [[0, 'Off'], [1, 'After 1 day'], [2, 'After 2 days'], [3, 'After 3 days'], [5, 'After 5 days'], [7, 'After a week'], [14, 'After two weeks']].forEach(([d, label]) => { %><option value="<%= d %>" <%= Number(ws.role_reminder_days || 0) === d ? 'selected' : '' %>><%= label %></option><% }) %>
+                        </select>
+                    </div>
+                </div>
+                <div class="cf-row cf-row--stack cf-row--sub">
+                    <div class="cf-row-text">
+                        <label class="cf-row-label" for="f-welcome-role_reminder_message">Reminder text</label>
+                        <p class="cf-row-desc" id="f-welcome-role_reminder_message-desc">Plain text, the same placeholders as the welcome DM. Name your roles channel with <code>&lt;#channel-id&gt;</code> so they can tap straight to it. Empty uses a friendly default.</p>
+                    </div>
+                    <div class="cf-row-control">
+                        <textarea id="f-welcome-role_reminder_message" class="form-control" name="role_reminder_message" rows="3" maxlength="2000" aria-describedby="f-welcome-role_reminder_message-desc" placeholder="Hi {user.display}! You haven't picked any roles in {server} yet. Pick a few whenever you like."><%= ws.role_reminder_message || '' %></textarea>
+                    </div>
+                </div>
                 <div class="cf-row cf-row--stack cf-row--sub">
                     <div class="cf-row-text">
                         <span class="cf-row-label" id="wl-pv-dm-title">DM preview</span>

@@ -56,6 +56,8 @@ import { startVaultCleanup, stopVaultCleanup } from './jobs/vault-cleanup.js';
 import { startAnnouncementUpdater, stopAnnouncementUpdater } from './jobs/announcement-updater.js';
 import { startTeamSyncScheduler, stopTeamSyncScheduler } from './jobs/team-sync-scheduler.js';
 import { startBirthdayScheduler, stopBirthdayScheduler } from './jobs/birthday-scheduler.js';
+import { startRoleReminderScheduler, stopRoleReminderScheduler } from './jobs/role-reminder-scheduler.js';
+import { startOnboardingReconcile, stopOnboardingReconcile } from './core/onboarding-sync.js';
 import { startTwitchScheduleScheduler, stopTwitchScheduleScheduler } from './jobs/twitch-schedule-scheduler.js';
 import { startFreeGamesScheduler, stopFreeGamesScheduler } from './jobs/free-games-scheduler.js';
 import { startSteamWatchScheduler, stopSteamWatchScheduler } from './jobs/steam-watch-scheduler.js';
@@ -1226,6 +1228,8 @@ async function startSchedulersAndDashboard(client) {
   // Start birthday scheduler
   startBirthdayScheduler(client.birthdayManager);
   logger.info('[Core] Birthday scheduler initialized');
+  startRoleReminderScheduler();
+  startOnboardingReconcile();
 
   // Start reminder scheduler
   initReminderScheduler(client);
@@ -2055,6 +2059,8 @@ async function shutdown() {
 
     // Stop birthday scheduler
     stopBirthdayScheduler();
+    stopRoleReminderScheduler();
+    stopOnboardingReconcile();
     logger.info('[Scheduler] Birthday scheduler stopped');
 
     // Stop reminder scheduler on default client

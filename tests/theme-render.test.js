@@ -198,6 +198,9 @@ test('Greenhouse website: the route themes <html>; its Auto-light set equals cf-
     assert.match(read('frontend/greenhouse/src/web-entry.js'), /import '\.\/web-theme\.js';/);
 });
 
+// The Greenhouse page renders from frontend/greenhouse/dist, a build output that is not in git (CI has none).
+const GREENHOUSE_BUILT = fs.existsSync(new URL('../frontend/greenhouse/dist', import.meta.url));
+
 // ── render ──────────────────────────────────────────────────────────────────────────────────
 
 const SAMPLE = [
@@ -209,7 +212,7 @@ const SAMPLE = [
     'error', 'greenhouse',
     // pages built as strings through the shared frame (views/site-frame.ejs)
     'sprites-login', 'sprites-account', 'scams', 'countdown', 'transcript', 'fourtwenty-obs-builder',
-];
+].filter((id) => id !== 'greenhouse' || GREENHOUSE_BUILT);
 
 test('representative pages in Dark, Light and Sand: no contrast violation, no wrong-family box, no flash', { skip: process.env.THEME_RENDER_SKIP === '1', timeout: 900000 }, async () => {
     const { audit } = await import('../scripts/theme-audit/run.mjs');

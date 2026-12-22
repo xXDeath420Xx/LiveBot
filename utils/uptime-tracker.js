@@ -1,5 +1,6 @@
 import pool from './db.js';
 import logger from './logger.js';
+import { isOrphanedHandshakeTimeout } from './uncaught-filter.js';
 
 class UptimeTracker {
   constructor(processName = 'CertiFried Utility Bot') {
@@ -300,6 +301,9 @@ class UptimeTracker {
 
     // Log crashes - but don't exit, let the main handler decide
     process.on('uncaughtException', async (error) => {
+      // index.js ignores these two and keeps running, so they are not crashes (H-871).
+      if (isOrphanedHandshakeTimeout(error)) return;
+      if (error instanceof RangeError && error.message === 'Maximum call stack size exceeded') return;
       logger.error(`[UptimeTracker] Uncaught exception:`, { error: error.message });
       try {
         await this.logCrash(`Uncaught exception: ${error.message}`);

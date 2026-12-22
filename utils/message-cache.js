@@ -2,7 +2,8 @@ import { queryWithRetry as realQueryWithRetry } from './db.js';
 import realPool from './db.js';
 import logger from './logger.js';
 import { ChannelType } from 'discord.js';
-import { isMessageLoggingOptedOut as realIsOptedOut } from '../core/privacy-settings.js';
+import { isMessageLoggingOptedOut as realIsOptedOut, MESSAGE_LOGGING_BUS } from '../core/privacy-settings.js';
+import { registerInvalidator } from '../core/cache-bus.js';
 import { captureAttachments } from '../core/evidence-capture.js';
 import { shouldIgnoreGuild } from './custom-bot-check.js';
 import { summarizeEmbeds, serializeEmbedSummary } from './embed-summary.js';
@@ -165,6 +166,12 @@ export const FLUSH_ROWS = 200;
 export const BUFFER_MAX = 5000;
 
 const pending = new Map();          // message_id -> row, in arrival order (a later copy of the same message replaces it)
+// Someone opted out of message logging in another process (the website, another bot worker): drop their messages that
+// this process still holds to write. core/privacy-settings.js publishes it.
+registerInvalidator(MESSAGE_LOGGING_BUS, (userId, optedOut) => {
+    if (!optedOut) return;
+    for (const [id, row] of pending) if (row.author_id === String(userId)) pending.delete(id);
+});
 let inFlight = null;                // the batch being written: { ids:Set<string>, done:Promise<void> }
 let timer = null;
 let stopped = false;

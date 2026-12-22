@@ -485,11 +485,13 @@ test('received_bytes moved under a chunk (the compare-and-set fails): write_fail
 });
 
 test('a queued chunk outlives fetchMs while the chunk in front of it keeps moving bytes, then goes out', async () => {
-    const t = await setup({ timeouts: { fetchMs: 250, idleMs: 400, ackMs: 400 } });
+    // Timeouts with room for a loaded CI runner (2026-12-21: at 250 ms the queued chunk ran out between the ack and
+    // the next poll); the body still takes well over fetchMs.
+    const t = await setup({ timeouts: { fetchMs: 600, idleMs: 1200, ackMs: 1200 } });
     try {
         await t.rx.next(0);
         const a = crypto.randomBytes(12 * 4096), b = crypto.randomBytes(4096);
-        const { src } = dribble(a, 4096, 60);   // ~720 ms of body, far more than fetchMs
+        const { src } = dribble(a, 4096, 120);   // ~1.4 s of body, far more than fetchMs
         const putA = t.dash.relayChunk(U1, { offset: 0, sha256: sha(a), length: a.length, stream: src });
         const j1 = await t.rx.next(2);
         const putB = t.chunk(U1, b, a.length);
@@ -499,6 +501,29 @@ test('a queued chunk outlives fetchMs while the chunk in front of it keeps movin
         assert.equal((await t.rx.ack(j1.jobId, { ok: true, partLength: a.length })).status, 200);
         const j2 = await t.rx.next(2);
         assert.equal(j2.offset, a.length);
+        assert.ok((await t.rx.body(j2.jobId)).buf.equals(b));
+        assert.equal((await t.rx.ack(j2.jobId, { ok: true, partLength: a.length + b.length })).status, 200);
+        assert.deepEqual([await putA, await putB], [{ status: 200, offset: a.length }, { status: 200, offset: a.length + b.length }]);
+    } finally { t.close(); }
+});
+
+test('a queued chunk waits out the write and ack of the chunk in front of it, however long the receiver takes', async () => {
+    // 2026-12-21: the queued chunk's wait only stayed alive while the front chunk's body moved bytes, so a receiver slow
+    // to ack (a big part on a busy disk; a loaded CI runner) left it to run out as offline right behind a healthy chunk.
+    const t = await setup({ timeouts: { fetchMs: 400, idleMs: 5000, ackMs: 5000 } });
+    try {
+        await t.rx.next(0);
+        const a = crypto.randomBytes(4096), b = crypto.randomBytes(4096);
+        const putA = t.chunk(U1, a, 0);
+        const j1 = await t.rx.next(2);
+        const putB = t.chunk(U1, b, a.length);
+        await until(() => t.relay.state().queued === 1);
+        assert.ok((await t.rx.body(j1.jobId)).buf.equals(a));
+        await new Promise((r) => setTimeout(r, 1300));   // over three fetchMs with no byte moving: the receiver is writing
+        assert.equal(t.relay.state().jobs, 2, 'the queued one is still there while the one in front is written');
+        assert.equal((await t.rx.ack(j1.jobId, { ok: true, partLength: a.length })).status, 200);
+        const j2 = await t.rx.next(2);
+        assert.equal(j2?.offset, a.length, 'handed out once the one in front landed');
         assert.ok((await t.rx.body(j2.jobId)).buf.equals(b));
         assert.equal((await t.rx.ack(j2.jobId, { ok: true, partLength: a.length + b.length })).status, 200);
         assert.deepEqual([await putA, await putB], [{ status: 200, offset: a.length }, { status: 200, offset: a.length + b.length }]);

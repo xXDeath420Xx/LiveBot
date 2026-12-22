@@ -129,7 +129,7 @@ describe('438 drops when every check passes', () => {
 });
 
 describe('the real archive (read only)', () => {
-    test('is a valid gzip mysqldump holding every cfx_ table and view that exists now', async () => {
+    test('is a valid gzip mysqldump holding every cfx_ table and view that exists now', { skip: !fs.existsSync(ARCHIVE) && 'needs backups/cfx-v1-archive (production data, kept out of git)' }, async () => {
         assert.equal(PREFIX, 'cfx_');
         assert.ok(fs.statSync(ARCHIVE).size > 0);
         const archived = await archivedObjects(ARCHIVE);

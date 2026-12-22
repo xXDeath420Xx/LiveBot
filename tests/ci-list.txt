@@ -503,3 +503,8 @@ tests/ban-purge-14d.test.js
 tests/presence-live-role.test.js
 tests/voice-knock.test.js
 tests/viewer-optouts.test.js
+tests/fix-batch-a.test.js
+tests/privacy-me.test.js
+tests/role-reminder.test.js
+tests/feed-problems.test.js
+tests/onboarding-sync.test.js

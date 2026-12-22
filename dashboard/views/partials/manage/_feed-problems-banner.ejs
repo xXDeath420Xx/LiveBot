@@ -1,0 +1,22 @@
+<%#
+  Server overview: feeds and timed posts that are failing right now (core/feed-problems.js, loaded by
+  services/manage-sections.js LOADERS.overview as feedProblems). Nothing renders when everything works.
+  Each source clears its own error on its next good run, so this empties itself once the cause is fixed.
+%>
+<% const fp = Array.isArray(locals.feedProblems) ? locals.feedProblems : []; %>
+<% if (fp.length) { const shown = fp.slice(0, 8); %>
+<div class="cf-notice is-warn cf-drift cf-feed-problems" role="status" aria-label="Feeds that stopped working">
+    <i class="fas fa-rss" aria-hidden="true"></i>
+    <div class="cf-notice-body">
+        <span class="cf-notice-title"><%= fp.length === 1 ? 'A feed stopped working' : 'Some feeds stopped working' %> (<%= fp.length %>)</span>
+        <ul class="cf-drift-list">
+            <% shown.forEach((p) => { %>
+            <li><strong><%= p.kind %>:</strong> <%= p.label %>. <%= p.error %><% if (p.suspended) { %> (paused by the bot for now)<% } else if (p.fails > 1) { %> (<%= p.fails %> checks in a row)<% } %>
+                <span class="cf-drift-fix"><% if (p.href) { %><a href="<%= p.href %>">Open its settings</a><% } else if (p.fix) { %><%= p.fix %><% } %></span></li>
+            <% }); %>
+        </ul>
+        <% if (fp.length > shown.length) { %><p><%= fp.length - shown.length %> more not shown.</p><% } %>
+        <p class="cf-drift-meta">These clear themselves on the next good check once the cause is fixed: a renamed or deleted channel, a feed address that moved, or a missing bot permission.</p>
+    </div>
+</div>
+<% } %>
