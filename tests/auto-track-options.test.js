@@ -59,6 +59,21 @@ test('the Streamer role: given by default, never when the mapping turns it off',
     assert.equal(rules.shouldGrantStreamerRole({ grant_streamer_role: 1 }, null, false), false, 'no such role');
 });
 
+test('the Streamer role is never a separator, a live role, a "Non Streamer" or a ping role', () => {
+    // Real names from servers that use auto-track (2026-12-22). JLD gave its "<--Streamer Roles-->" divider to a member.
+    const pick = (...names) => rules.findStreamerRole(names.map((name, i) => ({ id: String(i), name, managed: false })))?.name ?? null;
+    assert.equal(pick('<--Streamer Roles-->'), null, 'JLD divider');
+    assert.equal(pick('✴ ⊶▬▬⊶▬Streamer Roles▬⊷▬▬⊷ ✴', '🔴Twitch Streamer'), '🔴Twitch Streamer', 'Stab Crazies: divider listed first');
+    assert.equal(pick('Non Streamer', 'Streamer'), 'Streamer', 'never the opposite role');
+    assert.equal(pick('StreamerAnnouncement'), null, 'a ping role');
+    assert.equal(pick('Live Streamer', 'Streamer'), 'Streamer', 'a live-now role is not given for good');
+    assert.equal(pick('🔴 Live Streamer'), null);
+    assert.equal(pick('🎮 Streamer'), '🎮 Streamer', 'emoji around the name are fine');
+    assert.equal(pick('Streamers'), 'Streamers');
+    assert.equal(pick('Kick Streamer'), 'Kick Streamer');
+    assert.equal(pick('Twitch Streamer', 'Streamer'), 'Streamer', 'plain "Streamer" wins over a platform one');
+});
+
 test('streaming status: Twitch login read as before', () => {
     assert.equal(rules.twitchLoginFromUrl('https://www.twitch.tv/SomeOne'), 'someone');
     assert.equal(rules.twitchLoginFromUrl('https://twitch.tv/someone/videos?x=1'), 'someone');

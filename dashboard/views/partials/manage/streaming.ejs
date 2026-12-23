@@ -809,7 +809,7 @@ const stCanGive = Object.fromEntries(stRoles.map(r => [r.id, r.assignable]));
                             <label class="cf-choice"><input type="checkbox" name="track_youtube"><span>Also YouTube</span></label>
                             <label class="cf-choice"><input type="checkbox" name="track_kick"><span>Also linked Kick channels</span></label>
                         </div>
-                        <span class="cf-field-hint">"Streamer" role: the first time a member is tracked they get the server's role whose name contains "Streamer". Turn it off when that role is one members pick themselves.</span>
+                        <span class="cf-field-hint">"Streamer" role: the first time a member is tracked they get the server's role named "Streamer" (or "Twitch Streamer"); dividers and roles like "Live Streamer" are never given. Turn it off when that role is one members pick themselves.</span>
                     </div>
                     <div class="cf-section-foot">
                         <button type="submit" class="btn btn-primary">Add mapping</button>

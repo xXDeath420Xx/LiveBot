@@ -150,6 +150,22 @@
         f.select();
         (navigator.clipboard ? navigator.clipboard.writeText(f.value) : Promise.reject()).then(function () { notice('Copied.'); }, function () { notice('Select the link and copy it.'); });
     });
+    // OBS without CertiFried Studio: the streamer confirms the music source is off their Twitch VOD track.
+    function manualVod(on) {
+        var track = $('sbm-mv-track') ? Number($('sbm-mv-track').value) : 0;
+        var confirmed = !!($('sbm-mv-confirm') && $('sbm-mv-confirm').checked);
+        if (on && !confirmed) return notice('Tick the box once the CertiFried Music source is off that track.', 'bad');
+        send('POST', '/stream/bot/api/music/manual-vod', { on: on, track: track, confirm: confirmed }).then(function (r) {
+            if (!r.ok) return notice(errorText(r, 'That was not saved.'), 'bad');
+            notice(on ? 'Saved. Songs can play without CertiFried Studio now.' : 'Turned off. Songs wait for CertiFried Studio again.');
+            window.setTimeout(function () { window.location.reload(); }, 1200);
+        });
+    }
+    var mvSave = $('sbm-mv-save');
+    if (mvSave) mvSave.addEventListener('click', function () { manualVod(true); });
+    var mvOff = $('sbm-mv-off');
+    if (mvOff) mvOff.addEventListener('click', function () { manualVod(false); });
+
     var rotate = $('sbm-rotate');
     if (rotate) rotate.addEventListener('click', function () {
         if (!window.confirm('Make a new player link? The old one stops working, so OBS needs the new one (Studio updates it when it next connects).')) return;

@@ -440,7 +440,7 @@ async function autoRegisterTwitch(oldPresence, newPresence) {
         // this server's bot, up to 3 min later (core/feeds/announce-now.js; incident 2026-11-29, lunamaria369 in TMC).
         requestAnnounceNow(streamerId, [guildId]);
 
-        // Give the server's "Streamer" role (first unmanaged role whose name contains "Streamer"), unless the
+        // Give the server's "Streamer" role (findStreamerRole: a role named "Streamer", never a divider), unless the
         // mapping turned that off (grant_streamer_role = 0, migration 517). Never throws.
         await grantStreamerRoleIfEnabled(newPresence.guild, member, matchingConfig, 'Twitch');
 
