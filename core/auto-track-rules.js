@@ -4,7 +4,7 @@
  * Auto-track subscribes a member's stream when they go live, as a fallback for members nobody added by hand
  * (events/presenceUpdate.js). Migration 517 added three per-mapping options:
  *   grant_streamer_role  1 (default, every existing row) = the first auto-track also gives the member the server's
- *                        role whose name contains "Streamer", as before. 0 = leave roles alone (a server whose
+ *                        role named "Streamer" (see findStreamerRole). 0 = leave roles alone (a server whose
  *                        "Streamer" role is a self-assign identity role).
  *   track_youtube        0 (default) = Twitch only, as before. 1 = a Discord "Streaming" status pointing at YouTube
  *                        subscribes that member's YouTube channel too (live checks: utils/platforms/youtube.js).
@@ -109,10 +109,27 @@ export function matchAutoTrackConfig(configs, platform, hasRole) {
     return null;
 }
 
-/** The role the first auto-track gives: the first unmanaged role whose name contains "Streamer". */
+// A role counts as the server's Streamer role only when, emoji and symbols aside, its name IS "Streamer(s)", optionally
+// after a platform. "Contains Streamer" handed out JLD's "<--Streamer Roles-->" divider (2026-12-22) and could equally
+// have picked "Non Streamer", "Live Streamer" (a while-live role) or "StreamerAnnouncement" (a ping role).
+const STREAMER_ROLE_NAME = /^(?:(?:Twitch|Kick|YouTube) )?Streamers?$/;
+const streamerRoleWords = (name) => name.replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+
+/**
+ * The role the first auto-track gives: an unmanaged role named "Streamer" (or "Streamers"), or else one named for a
+ * platform ("Twitch Streamer"). Emoji and symbols around the name don't matter; dividers and other roles that merely
+ * contain the word never match. Case-sensitive, as before.
+ */
 export function findStreamerRole(roles) {
-    for (const r of roles || []) if (typeof r?.name === 'string' && r.name.includes('Streamer') && !r.managed) return r;
-    return null;
+    let platformRole = null;
+    for (const r of roles || []) {
+        if (typeof r?.name !== 'string' || r.managed) continue;
+        const words = streamerRoleWords(r.name);
+        if (!STREAMER_ROLE_NAME.test(words)) continue;
+        if (/^Streamers?$/.test(words)) return r;
+        platformRole ??= r;
+    }
+    return platformRole;
 }
 
 /** Whether to give the Streamer role: the option is on and the member does not have it yet. */

@@ -15,6 +15,8 @@
  *         POST /stream/bot/api/music/playlists/new            { name } an empty playlist;  DELETE /playlists/:id
  *         GET  /stream/bot/api/music/playlists/:id/items;     DELETE /stream/bot/api/music/playlist-items/:id
  *         POST /stream/bot/api/music/overlay-key              a new player link (the old one stops working)
+ *         POST /stream/bot/api/music/manual-vod               { on, track, confirm } OBS without Studio: the streamer confirms the
+ *                                                             music source is off their Twitch VOD track (used while no Studio is connected)
  *         POST /stream/bot/api/music/commands                 { enabled } create the chat commands as automations
  *         GET  /stream/bot/api/music/history?before=          request history
  *         POST /stream/bot/api/music/spotify/web/disconnect   forget the Spotify Web API link ("pick up where I left off")
@@ -97,7 +99,9 @@ export function vodView(status) {
     const on = g.vodSafe === true;
     return {
         on,
-        line: on ? `VOD protection: on (music kept off Twitch VOD track ${g.vodTrack || '?'})` : `VOD protection: off. ${g.reason || 'CertiFried Studio has not confirmed it yet.'}`,
+        line: on ? (g.manual ? `VOD protection: on (you confirmed the music is kept off Twitch VOD track ${g.vodTrack})` : `VOD protection: on (music kept off Twitch VOD track ${g.vodTrack || '?'})`)
+            : `VOD protection: off. ${g.reason || 'CertiFried Studio has not confirmed it yet.'}`,
+        manual: on && g.manual === true,
         overlay: status.overlays > 0,
         held: status.held || null,
         studio: !!status.studioOnline,
@@ -133,19 +137,20 @@ router.get('/stream/bot/music', needPage, pageRoute(async (req, res) => {
     if (!sb.music) {
         return res.render('stream-bot/music', { user: req.user, ready: false, profile, state: null, settings: null, bans: [], playlists: [], history: [], plays: [], overlayUrl: null,
             commands: COMMANDS, commandsMade: 0, defaults: DEFAULT_MESSAGES, messageVars: MESSAGE_VARS, approvalModes: APPROVAL_MODES, sources: SOURCES, sourceLabels: SOURCE_LABEL,
-            limits: LIMITS, spotifyLinked: false, spotify: null, spotifyWeb: null, musicData: '{}' });
+            limits: LIMITS, spotifyLinked: false, spotify: null, spotifyWeb: null, manualVod: null, musicData: '{}' });
     }
     const music = sb.music.service, mstore = sb.music.mstore;
-    const [state, settings, bans, playlists, history, plays, autos, key, linked, spotify, spotifyWeb] = await Promise.all([
+    const [state, settings, bans, playlists, history, plays, autos, key, linked, spotify, spotifyWeb, manualVod] = await Promise.all([
         stateFor(music, mstore, profile.id), music.settingsOf(profile.id), mstore.listBans(profile.id), mstore.listPlaylists(profile.id),
         mstore.history(profile.id, { limit: 50 }), mstore.recentPlays(profile.id, 20), sb.store.listAutomations(profile.id), music.overlayKey(profile.id),
         spotifyLinked(req.user.id), music.spotifyStatus(profile), music.spotifyWebStatus ? music.spotifyWebStatus(profile.id) : null,
+        music.manualVodOf ? music.manualVodOf(profile.id) : null,
     ]);
     const commandsMade = autos.filter((a) => a.name.startsWith(NAME_PREFIX)).length;
     res.render('stream-bot/music', {
         user: req.user, ready: true, profile, state, settings, bans, playlists, history: history.map(requestView), plays, overlayUrl: `${DASHBOARD_URL}/stream/bot/overlay/music/${key}`,
         commands: COMMANDS, commandsMade, defaults: DEFAULT_MESSAGES, messageVars: MESSAGE_VARS, approvalModes: APPROVAL_MODES, sources: SOURCES, sourceLabels: SOURCE_LABEL,
-        limits: LIMITS, spotifyLinked: linked, spotify, spotifyWeb,
+        limits: LIMITS, spotifyLinked: linked, spotify, spotifyWeb, manualVod,
         musicData: JSON.stringify({ state }).replace(/</g, '\\u003c'),
     });
 }));
@@ -299,6 +304,18 @@ router.post('/stream/bot/api/music/spotify/web/disconnect', needApi, apiRoute(as
     const removed = music.spotifyWeb ? await music.spotifyWeb.unlink(profile.id) : false;
     music.spotifyWebChanged(profile.id);
     res.json({ ok: true, removed });
+}));
+
+router.post('/stream/bot/api/music/manual-vod', needApi, apiRoute(async (req, res) => {
+    const { music, mstore, profile } = await load(req).catch((e) => (e.notReady ? {} : Promise.reject(e)));
+    if (!music) return notReady(res);
+    const b = req.body || {};
+    const yes = (v) => v === true || v === 'true';
+    const on = yes(b.on);
+    if (on && !yes(b.confirm)) return res.status(400).json({ ok: false, error: 'Tick the box once the CertiFried Music source is off that track.' });
+    const r = await music.setManualVod(profile.id, { on, track: b.track });
+    if (!r.ok) return res.status(400).json({ ok: false, error: r.error });
+    res.json({ ok: true, manualVod: r.manualVod, ...(await stateFor(music, mstore, profile.id)) });
 }));
 
 router.post('/stream/bot/api/music/overlay-key', needApi, apiRoute(async (req, res) => {

@@ -162,3 +162,26 @@ test('the Music tab, the overlay CSRF exemption and the route mount are in place
     assert.match(server, /'\/stream\/bot\/overlay\/music\/',/);
     assert.match(server, /import\('\.\/routes\/stream-bot-music\.js'\)/);
 });
+
+test('OBS without Studio: the Music page shows the steps and the confirmation controls; Studio connected hides them', () => {
+    const base = locals().state;
+    const none = render('stream-bot/music', locals({ state: { ...base, vod: { on: false, line: 'VOD protection: off. CertiFried Studio is not connected.', overlay: true, held: null, studio: false } } }));
+    assert.match(none, /Using OBS without CertiFried Studio/);
+    assert.match(none, /turn on Twitch VOD Track/);
+    assert.match(none, /Control audio via OBS/);
+    assert.match(none, /<select id="sbm-mv-track">/);
+    assert.match(none, /<option value="2" selected>2<\/option>/, 'track 2 suggested');
+    assert.match(none, /id="sbm-mv-confirm">/);
+    assert.match(none, /id="sbm-mv-save">Confirm</);
+    assert.doesNotMatch(none, /id="sbm-mv-off"/);
+    const own = render('stream-bot/music', locals({ manualVod: { track: 3, at: '2026-12-21T23:30:00.000Z' },
+        state: { ...base, vod: { on: true, manual: true, line: 'VOD protection: on (you confirmed the music is kept off Twitch VOD track 3)', overlay: true, held: null, studio: false } } }));
+    assert.ok(own.includes('VOD protection: on (you confirmed the music is kept off Twitch VOD track 3)'));
+    assert.match(own, /<option value="3" selected>3<\/option>/);
+    assert.match(own, /id="sbm-mv-confirm" checked>/);
+    assert.match(own, /id="sbm-mv-save">Update</);
+    assert.match(own, /id="sbm-mv-off">Turn off</);
+    const studio = render('stream-bot/music', locals());
+    assert.doesNotMatch(studio, /Using OBS without CertiFried Studio/);
+    assert.doesNotMatch(studio, /sbm-mv-/);
+});

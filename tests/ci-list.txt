@@ -190,6 +190,7 @@ tests/stream-bot-lineup-discord.test.js
 tests/stream-bot-community-lineup-script.test.js
 tests/stream-bot-music-audio.test.js
 tests/stream-bot-music-autoplay.test.js
+tests/stream-bot-music-manual-vod.test.js
 tests/stream-bot-music-page.test.js
 tests/stream-bot-music-pacer.test.js
 tests/stream-bot-music-upnext.test.js

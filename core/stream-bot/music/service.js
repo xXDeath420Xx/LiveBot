@@ -7,8 +7,14 @@
  *     overlayKey(profileId, { rotate }) → key            the browser-source key (made on first use; rotate = new key)
  *     profileForKey(key) → { profileId, keyHash } | null
  *     onStudioRequest(conn, method, params)               'music.overlay' → { url } for Studio's "CertiFried Music" source
- *     gateOf(profileId) → { vodSafe, vodTrack, reason }    studioMusicStatus() (core/stream-bot/studio.js) + the VOD track
+ *     gateOf(profileId) → { vodSafe, vodTrack, reason, studio, manual }   studioMusicStatus() (core/stream-bot/studio.js) + the
+ *                                                         VOD track; with no Studio connected, the streamer's own confirmation
+ *     gateFor(profileId) → the same, after reading the settings (so that confirmation is current)
  *     prepare(profileId) → { ok, vodTrack, reason }        the music.prepare action, answered by Studio before each song
+ *     setManualVod(profileId, { on, track }) / manualVodOf(profileId)   2026-12-21: OBS without CertiFried Studio. The streamer
+ *                                                         confirms on the Music page that the "CertiFried Music" source is off
+ *                                                         their Twitch VOD track (1 to 6). Used only while no Studio is connected;
+ *                                                         a connected Studio's own check always decides.
  *     submit(profile, { input, viewer, roles, via }) → { outcome: 'queued'|'pending'|'refused'|'added_many', key, vars, requests }
  *     approve / deny / denyAll / remove / removeById / bans / playlists / status / history / templateValues
  *     clearQueue(profileId, by) → { count, dropped }       every waiting request (queued and pending approval) is marked
@@ -46,6 +52,15 @@ export const SOURCE_OF = (parsed) => (parsed.kind === 'spotify' ? 'spotify' : pa
     : parsed.platform === 'youtube' ? 'youtube' : parsed.platform === 'soundcloud' ? 'soundcloud' : 'links');
 export const SOURCE_NAME = { spotify: 'Spotify', youtube: 'YouTube', soundcloud: 'SoundCloud', links: 'that site', search: 'search', playlists: 'playlists' };
 
+/** The Twitch VOD track a streamer can name when they confirm VOD protection themselves (OBS has six audio tracks). */
+export const VOD_TRACKS = Object.freeze([1, 2, 3, 4, 5, 6]);
+/** The stored confirmation (music settings `manualVod`) → { track, at } or null. */
+export function manualOf(raw) {
+    const m = raw && typeof raw === 'object' ? raw.manualVod : null;
+    const track = Number(m?.track);
+    return m && VOD_TRACKS.includes(track) ? { track, at: typeof m.at === 'string' ? m.at : null } : null;
+}
+
 export const isModRoles = (roles) => (roles || []).some((r) => r === 'broadcaster' || r === 'moderator');
 
 export function createMusicService({ db, store, mstore, resolver, hub = null, ingest = null, encryption = null, signer, logger = null, now = () => Date.now(), sleep = (ms) => new Promise((r) => setTimeout(r, ms)), musicStatus = studioMusicStatus, direct = null,
@@ -53,22 +68,42 @@ export function createMusicService({ db, store, mstore, resolver, hub = null, in
     const log = (level, msg, meta) => { try { logger?.[level]?.(`[StreamMusic] ${msg}`, meta); } catch { /* ignore */ } };
     const keyCache = new Map();       // keyHash -> { at, profileId }
     const nowPlayingVars = new Map(); // profileId -> template values
+    const manualVod = new Map();      // profileId -> { track, at } | null, the streamer's own VOD confirmation as last read
 
     const profileOf = (id) => store.getProfile(id);
-    async function rawMusic(profileId) { return (await store.getSettingsKey(profileId, 'music').catch(() => null)) || {}; }
+    async function rawMusic(profileId) {
+        const raw = (await Promise.resolve().then(() => store.getSettingsKey(profileId, 'music')).catch(() => null)) || {};
+        manualVod.set(Number(profileId), manualOf(raw));
+        return raw;
+    }
     async function settingsOf(profileId) { return withDefaults(await rawMusic(profileId)); }
 
     /** VOD protection as Studio last reported it (state.music), with the track the VOD records. */
     function gateOf(profileId) {
         const st = musicStatus(hub, profileId);
+        if (!st.deviceId) {
+            // No Studio connected: the streamer's own confirmation from the Music page, if they gave one.
+            const own = manualVod.get(Number(profileId));
+            if (own) return { vodSafe: true, vodTrack: own.track, liveTrack: null, sourceReady: null, reason: null, studio: false, manual: true };
+        }
         const dev = (hub?.connected?.(profileId) || []).find((d) => d.deviceId === st.deviceId);
         const m = dev?.state?.music || null;
         return { vodSafe: st.vodSafe === true, vodTrack: m?.vodTrack ?? null, liveTrack: m?.liveTrack ?? null, sourceReady: m?.sourceReady ?? null,
-            reason: st.vodSafe ? null : (st.reason || 'Music is not VOD-safe yet.'), studio: !!st.deviceId };
+            reason: st.vodSafe ? null : (st.reason || 'Music is not VOD-safe yet.'), studio: !!st.deviceId, manual: false };
+    }
+    /** gateOf after reading the settings, so the streamer's own confirmation is the current one (the player and status use this). */
+    async function gateFor(profileId) {
+        await rawMusic(profileId);
+        return gateOf(profileId);
     }
 
     /** Studio checks OBS once more right before a song: the music.prepare action, acked { vodSafe: true, vodTrack }. */
     async function prepare(profileId) {
+        // OBS without Studio: nothing to ask, the streamer confirmed the tracks on the Music page. A connected Studio is always asked.
+        if (!musicStatus(hub, profileId).deviceId) {
+            const own = manualOf(await rawMusic(profileId));
+            if (own) return { ok: true, vodTrack: own.track, manual: true };
+        }
         if (!hub?.dispatch) return { ok: false, reason: 'CertiFried Studio is not connected.' };
         const d = await hub.dispatch({ profileId, runId: null, target: 'studio', capability: 'obs', actionType: 'music.prepare', params: {}, queueSeconds: 0 });
         if (d.status === 'none' || !d.id) return { ok: false, reason: 'CertiFried Studio is not connected.' };
@@ -141,7 +176,7 @@ export function createMusicService({ db, store, mstore, resolver, hub = null, in
     }
     function spotifyWebChanged(profileId) { player.spotifyChanged(profileId); }
 
-    const player = createPlayer({ mstore, resolver, signer, now, logger, settingsOf, profileOf, gateOf, prepare, direct, directFor, emit: songChanged, continuation: cont, radio: rad });
+    const player = createPlayer({ mstore, resolver, signer, now, logger, settingsOf, profileOf, gateOf: gateFor, prepare, direct, directFor, emit: songChanged, continuation: cont, radio: rad });
 
     // Studio's state reports are not pushed to this module: look at the gate every few seconds where an overlay is
     // open, so a held song starts (or a playing one pauses) without waiting for a command.
@@ -182,15 +217,37 @@ export function createMusicService({ db, store, mstore, resolver, hub = null, in
         const ids = new Set(playlists.map((p) => p.id));
         if (v.value.fallbackPlaylistId && !ids.has(v.value.fallbackPlaylistId)) v.value.fallbackPlaylistId = null;
         if (v.value.defaultPlaylistId && !ids.has(v.value.defaultPlaylistId)) v.value.defaultPlaylistId = null;
-        await store.setSettingsKey(profileId, 'music', { ...v.value, ...(raw.overlay ? { overlay: raw.overlay } : {}) });
+        await store.setSettingsKey(profileId, 'music', { ...v.value, ...kept(raw) });
         player.setVolume(profileId, v.value.volume);
         player.setCard(profileId, v.value.card);
         return v;
     }
     async function applyPreset(profileId, preset = OWNER_PRESET) {
         const raw = await rawMusic(profileId);
-        await store.setSettingsKey(profileId, 'music', { ...withDefaults({ ...raw, ...preset }), ...(raw.overlay ? { overlay: raw.overlay } : {}) });
+        await store.setSettingsKey(profileId, 'music', { ...withDefaults({ ...raw, ...preset }), ...kept(raw) });
     }
+    /** What a settings save keeps from the stored value: the player link and the streamer's own VOD confirmation. */
+    function kept(raw) {
+        return { ...(raw.overlay ? { overlay: raw.overlay } : {}), ...(manualOf(raw) ? { manualVod: raw.manualVod } : {}) };
+    }
+
+    /** The Music page's "I set the tracks myself" for OBS without Studio: on with the Twitch VOD track (1 to 6), or off. */
+    async function setManualVod(profileId, { on, track } = {}) {
+        // Read without rawMusic's fallback: a failed read must not turn into a save that wipes the other settings.
+        const raw = (await store.getSettingsKey(profileId, 'music')) || {};
+        const next = { ...raw };
+        if (on) {
+            const t = Number(track);
+            if (!VOD_TRACKS.includes(t)) return { ok: false, error: 'Pick the audio track your Twitch VOD records, 1 to 6.' };
+            next.manualVod = { track: t, at: new Date(now()).toISOString() };
+        } else delete next.manualVod;
+        await store.setSettingsKey(profileId, 'music', next);
+        manualVod.set(Number(profileId), manualOf(next));
+        log('info', `profile ${profileId}: own VOD confirmation ${on ? `on (track ${next.manualVod.track})` : 'off'}`);
+        if (player._states.has(profileId)) player.gateChanged(profileId).catch(() => {});
+        return { ok: true, manualVod: manualOf(next) };
+    }
+    async function manualVodOf(profileId) { return manualOf(await rawMusic(profileId)); }
 
     async function overlayKey(profileId, { rotate = false } = {}) {
         const raw = await rawMusic(profileId);
@@ -408,7 +465,7 @@ export function createMusicService({ db, store, mstore, resolver, hub = null, in
 
     async function status(profileId) {
         const st = await player.status(profileId);
-        const gate = gateOf(profileId);
+        const gate = await gateFor(profileId);
         const studios = (hub?.connected(profileId) || []).filter((d) => d.kind === 'studio');
         return { ...st, vod: gate, studioOnline: studios.length > 0 };
     }
@@ -488,7 +545,7 @@ export function createMusicService({ db, store, mstore, resolver, hub = null, in
 
     return {
         upcoming, upNext, autoplayKey, onQueueChanged, queueChanged, saveSessions, restoreSessions,
-        player, settingsOf, saveSettings, applyPreset, overlayKey, profileForKey, onStudioRequest, gateOf, submit, approve, deny, denyAll,
+        player, settingsOf, saveSettings, applyPreset, overlayKey, profileForKey, onStudioRequest, gateOf, gateFor, setManualVod, manualVodOf, submit, approve, deny, denyAll,
         removeRequest, decideById, clearQueue, banLink, importPlaylist, status, replyText, templateValues, boot, close, prepare, spotifyStatus, direct, mstore, resolver, signer, store,
         spotifyWeb: accounts, spotifyWebStatus, spotifyWebChanged, radio: rad,
         sourceLabels: SOURCE_LABEL,

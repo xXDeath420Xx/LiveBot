@@ -51,7 +51,26 @@
         </div>
         <% if (!state.vod.on) { %>
         <div class="cf-row"><div class="cf-row-text"><p class="cf-row-label">Requests are paused</p>
-            <p class="cf-row-desc">Songs only start while CertiFried Studio confirms the music source is kept off your Twitch VOD track and the player is open in OBS. Chat is told requests are paused until then.</p></div></div>
+            <p class="cf-row-desc">Songs only start while the player is open in OBS and the music source is confirmed to be off your Twitch VOD track: by CertiFried Studio, or by you below if you use OBS without Studio. Chat is told requests are paused until then.</p></div></div>
+        <% } %>
+        <% if (!state.vod.studio) { const _mv = (typeof manualVod !== 'undefined' && manualVod) || null; const _mvTrack = _mv ? _mv.track : 2; %>
+        <div class="cf-row" id="sbm-manual">
+            <div class="cf-row-text"><p class="cf-row-label">Using OBS without CertiFried Studio</p>
+                <p class="cf-row-desc">Studio normally checks that the music stays off your Twitch VOD. Without Studio, set it up in OBS yourself and confirm it here.</p>
+                <ol class="cf-list-body">
+                    <li>In OBS, open Settings, then Output. Set Output Mode to Advanced, open the Streaming tab, turn on Twitch VOD Track and note the track it uses.</li>
+                    <li>Open the properties of the "CertiFried Music" browser source and turn on "Control audio via OBS".</li>
+                    <li>In the Audio Mixer, open Advanced Audio Properties. On the CertiFried Music row, untick the VOD track and keep track 1 ticked.</li>
+                </ol>
+                <p class="cf-row-desc">If the music source is still on the VOD track, the music ends up in your VODs. While CertiFried Studio is connected, its own check is used instead of this.</p></div>
+            <div class="cf-row-control sb-checks">
+                <label for="sbm-mv-track">Twitch VOD track</label>
+                <select id="sbm-mv-track"><% [1, 2, 3, 4, 5, 6].forEach((t) => { %><option value="<%= t %>"<%= _mvTrack === t ? ' selected' : '' %>><%= t %></option><% }) %></select>
+                <label><input type="checkbox" id="sbm-mv-confirm"<%= _mv ? ' checked' : '' %>> The CertiFried Music source is off this track</label>
+                <button type="button" class="btn btn-primary btn-sm" id="sbm-mv-save"><%= _mv ? 'Update' : 'Confirm' %></button>
+                <% if (_mv) { %><button type="button" class="btn btn-secondary btn-sm" id="sbm-mv-off">Turn off</button><% } %>
+            </div>
+        </div>
         <% } %>
         <details class="cf-expand">
             <summary>What VOD protection covers</summary>

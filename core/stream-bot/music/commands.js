@@ -186,8 +186,8 @@ export function createCommands(svc) {
                 return say('unbanned', { song: bans[i].title || bans[i].artist, artist: bans[i].artist || '' });
             }
             case 'devices': {
-                const g = svc.gateOf(profileId);
-                const vod = g.vodSafe ? `VOD protection is on${g.vodTrack ? ` (kept off Twitch VOD track ${g.vodTrack})` : ''}.` : 'VOD protection is off, so song requests are paused.';
+                const g = svc.gateFor ? await svc.gateFor(profileId) : svc.gateOf(profileId);
+                const vod = g.vodSafe ? `VOD protection is on${g.vodTrack ? ` (kept off Twitch VOD track ${g.vodTrack}${g.manual ? ', set up by the streamer' : ''})` : ''}.` : 'VOD protection is off, so song requests are paused.';
                 return say('devices', { source: 'CertiFried Music', vod });
             }
             case 'change_device': return say('change_device');
