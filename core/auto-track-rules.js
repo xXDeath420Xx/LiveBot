@@ -172,7 +172,19 @@ export function autoTrackOptionUpdates(body = {}) {
         columns.push(`${key} = ?`);
         values.push(flag(body[key], key === 'grant_streamer_role' ? 1 : 0));
     }
+    // Migration 553: the role pinged when a member this mapping subscribed goes live (core/auto-track-ping.js).
+    if (body.ping_role_id !== undefined) {
+        columns.push('ping_role_id = ?');
+        values.push(normalizePingRole(body.ping_role_id));
+    }
     return { columns, values };
+}
+
+/** A ping role as the dashboard sends it: a role id or 'everyone'; null for none or anything else. */
+export function normalizePingRole(value) {
+    if (value === undefined || value === null) return null;
+    const v = String(value).trim();
+    return /^(\d{17,20}|everyone)$/.test(v) ? v : null;
 }
 
 /**

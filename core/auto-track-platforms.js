@@ -9,13 +9,15 @@
  *            mapping is saved or turned on, at startup and every six hours. Live checks: utils/platforms/kick.js.
  *
  * Both are fallbacks, like Twitch auto-track: a member who already has a subscription on that platform in the server,
- * or a team subscription there, is left alone, and the server's blocked streamers list is respected. Neither copies
+ * or a team subscription there, or was set up there by hand on any platform (utils/hand-added-subscription.js), is
+ * left alone, and the server's blocked streamers list is respected. Neither copies
  * the subscription to other servers (Twitch auto-track's cross-pollination is unchanged and Twitch only).
  */
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
 import { findBlockedStreamer, isStreamerIdBlocked, isDiscordUserBlocked } from './streamer-blocklist.js';
 import { shouldIgnoreGuild } from '../utils/custom-bot-check.js';
+import { memberHasHandAddedSubscription } from '../utils/hand-added-subscription.js';
 import {
     normalizeAutoTrackConfig, matchAutoTrackConfig, findStreamerRole, shouldGrantStreamerRole, pickKickCandidates, rotate,
 } from './auto-track-rules.js';
@@ -50,7 +52,11 @@ export async function grantStreamerRoleIfEnabled(guild, member, config, platform
     }
 }
 
-/** True when the member has a subscription on `platform`, or a team subscription, in the server. */
+/**
+ * True when the member has a subscription on `platform`, or a team subscription, in the server, or was set up
+ * there by hand on any platform (utils/hand-added-subscription.js: staff picked their channel, so auto-track adds
+ * no second announcement of them).
+ */
 async function memberAlreadyTracked(guildId, userId, platform) {
     const [rows] = await pool.execute(
         `SELECT sub.subscription_id FROM subscriptions sub
@@ -59,7 +65,7 @@ async function memberAlreadyTracked(guildId, userId, platform) {
          LIMIT 1`,
         [guildId, userId, platform]
     );
-    return rows.length > 0;
+    return rows.length > 0 || memberHasHandAddedSubscription(guildId, userId);
 }
 
 /** The subscription auto-track creates, with the mapping's channel, live role and stream-end setting. */
@@ -164,9 +170,12 @@ export async function sweepLinkedKick(client, guildId, configs) {
             "SELECT streamer_id, username, discord_user_id FROM streamers WHERE platform = 'kick' AND discord_user_id IS NOT NULL"
         );
         if (!rows.length) return 0;
+        // Skipped: members with Kick or a team here, and members set up here by hand on any platform
+        // (utils/hand-added-subscription.js, the same rule in bulk).
         const [skip] = await pool.execute(
             `SELECT DISTINCT s.discord_user_id FROM subscriptions sub JOIN streamers s ON sub.streamer_id = s.streamer_id
-             WHERE sub.guild_id = ? AND s.discord_user_id IS NOT NULL AND (s.platform = 'kick' OR sub.team_subscription_id IS NOT NULL)`,
+             WHERE sub.guild_id = ? AND s.discord_user_id IS NOT NULL AND (s.platform = 'kick' OR sub.team_subscription_id IS NOT NULL
+                OR (sub.tracking_origin <> 'member' AND sub.departed_at IS NULL))`,
             [guildId]
         );
         const [subscribed] = await pool.execute('SELECT DISTINCT streamer_id FROM subscriptions WHERE guild_id = ?', [guildId]);

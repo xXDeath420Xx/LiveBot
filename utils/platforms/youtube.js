@@ -242,12 +242,132 @@ export function parseLiveStartTime(html, now = Date.now()) {
     return new Date(ms).toISOString();
 }
 
+/*
+ * The live check over plain HTTPS (2026-12-23). The browser check launched a fresh Chromium per channel check, about
+ * 7,700 a day (~800 MB each while it ran), and every live stream it caught that day was found from the page text and
+ * the Data API, never from anything only a browser sees. YouTube serves /live without JavaScript: a channel that is
+ * live gets the watch page of its stream (from this server, a cut-down one behind "confirm you're not a bot", which
+ * still names the video and says "watching now"), and one that is not gets its channel page. The same markers and
+ * the same Data API confirmation decide as before (decideFromLivePage). Only a failed request falls back to the browser.
+ */
+const PAGE_HEADERS = {
+    'user-agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36',
+    'accept-language': 'en-US,en;q=0.9',
+    // Past the EU consent interstitial, which would otherwise replace the page.
+    cookie: 'SOCS=CAI; CONSENT=YES+1',
+};
+
+function decodeEntities(s) {
+    return String(s).replace(/&amp;/g, '&').replace(/&quot;/g, '"').replace(/&#39;|&#x27;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>');
+}
+
+/** Title, thumbnail and avatar from a /live page's HTML (each null when absent). */
+export function pageMeta(html) {
+    const h = String(html || '');
+    const og = (prop) => { const m = h.match(new RegExp(`<meta property="og:${prop}" content="([^"]*)"`)); return m && m[1] ? decodeEntities(m[1]) : null; };
+    const overlay = h.match(/"playerOverlayVideoDetailsRenderer":\{"title":\{"simpleText":"((?:[^"\\]|\\.)*)"/);
+    const titleTag = h.match(/<title>([^<]*)<\/title>/);
+    const fromTag = titleTag ? decodeEntities(titleTag[1]).replace(/\s*-\s*YouTube\s*$/, '').trim() : '';
+    let title = og('title') || (overlay ? JSON.parse(`"${overlay[1]}"`) : null) || fromTag || null;
+    // The channel page's own avatar, else (on a live stream's watch page) the video owner's.
+    const avatar = h.match(/"avatar":\{"thumbnails":\[\{"url":"(https:\/\/yt3\.[^"]+)"/)
+        || h.match(/"videoOwnerRenderer":\{"thumbnail":\{"thumbnails":\[\{"url":"(https:\/\/yt3\.[^"]+)"/);
+    return { title, thumbnailUrl: og('image'), profileImageUrl: avatar ? avatar[1] : null };
+}
+
 /**
- * Check YouTube channel for live stream using Playwright browser automation
+ * A channel's /live page over HTTPS: { html } for the first of the @handle and /channel/ forms that exists, null when
+ * neither does (404). Throws on anything else (network, timeout, 429, 5xx), which sends the caller to the browser.
+ */
+export async function fetchLivePage(channelId, { fetchImpl = globalThis.fetch, timeoutMs = 15_000 } = {}) {
+    const id = encodeURIComponent(channelId);
+    for (const url of [`https://www.youtube.com/@${id}/live`, `https://www.youtube.com/channel/${id}/live`]) {
+        const res = await fetchImpl(url, { headers: PAGE_HEADERS, redirect: 'follow', signal: AbortSignal.timeout(timeoutMs) });
+        if (res.status === 404) continue;
+        if (!res.ok) throw new Error(`HTTP ${res.status} for ${url}`);
+        return { html: await res.text(), url };
+    }
+    return null;
+}
+
+/**
+ * The live decision from a /live page's HTML: the browser check's page-text rules, unchanged. Live markers plus an
+ * active-stream marker, then the Data API says which video is live and whether it is this channel's; without an API
+ * answer only the page's own video may be announced.
+ */
+export async function decideFromLivePage(channelId, html, { confirm = confirmLiveFromPage } = {}) {
+    const { title, thumbnailUrl, profileImageUrl } = pageMeta(html);
+    const notLive = { isLive: false, profileImageUrl };
+    const hasIsLive = html.includes('"isLive":true') || html.includes('"isLiveContent":true');
+    const hasWatchUrl = /\/watch\?v=[a-zA-Z0-9_-]{11}/.test(html);
+    if (!hasIsLive || !hasWatchUrl) return notLive;
+    const active = html.includes('watching now') || html.includes('viewers watching') || html.includes('Started streaming')
+        || html.includes('BADGE_STYLE_TYPE_LIVE_NOW');
+    if (!active) {
+        logger.info(`[YouTube Check] ${channelId}: live markers but no active stream indicators (cached/ended stream)`);
+        return notLive;
+    }
+    const confirmed = await confirm(channelId, html);
+    if (confirmed) {
+        logger.info(`[YouTube Check] Channel ${channelId} is LIVE (confirmed by the Data API, video ${confirmed.videoId}): ${confirmed.title}`);
+        return { ...confirmed, profileImageUrl, startedAt: confirmed.startedAt || parseLiveStartTime(html) };
+    }
+    if (confirmed === null) {
+        logger.info(`[YouTube Check] Channel ${channelId} is not live (Data API: no live video of this channel on the page)`);
+        return notLive;
+    }
+    const ownVideoId = pageVideoId(html);
+    if (!ownVideoId) {
+        logger.info(`[YouTube Check] Channel ${channelId}: page looks live but names no video of its own and the Data API did not answer; not announcing`);
+        return notLive;
+    }
+    logger.info(`[YouTube Check] Channel ${channelId} is LIVE: ${title}`);
+    return {
+        isLive: true,
+        platform: 'youtube',
+        username: channelId,
+        url: `https://www.youtube.com/@${channelId}`,
+        title,
+        thumbnailUrl,
+        game: null,
+        viewers: 'N/A',
+        profileImageUrl,
+        startedAt: parseLiveStartTime(html),
+        videoId: ownVideoId,
+    };
+}
+
+/** Check a YouTube channel for a live stream: plain HTTPS first, the browser only when YouTube could not be reached. */
+async function checkYouTube(channelId, { fetchImpl = globalThis.fetch, browserCheck = checkYouTubeWithBrowser } = {}) {
+    let page;
+    try {
+        page = await fetchLivePage(channelId, { fetchImpl });
+    } catch (error) {
+        const message = error instanceof Error ? error.message : 'Unknown error';
+        logger.warn(`[YouTube Check] ${channelId}: HTTPS check failed (${message}); falling back to the browser`);
+        return browserCheck(channelId);
+    }
+    if (!page) {
+        logger.info(`[YouTube Check] ${channelId}: no such channel (both URL forms 404)`);
+        return { isLive: false, profileImageUrl: null };
+    }
+    try {
+        return await decideFromLivePage(channelId, page.html);
+    } catch (error) {
+        const message = error instanceof Error ? error.message : 'Unknown error';
+        logger.error(`[Check YouTube Error] for channel ID "${channelId}": ${message}`);
+        return { isLive: 'unknown', profileImageUrl: null };
+    }
+}
+export { checkYouTube as _checkYouTubeForTests };
+
+/**
+ * The old check: the channel's /live page in a headless browser. Now only the fallback for when YouTube cannot be
+ * reached over plain HTTPS (see checkYouTube).
  * @param {string} channelId - The YouTube channel ID
  * @returns {Promise<object>} - Object with isLive status and stream details
  */
-async function checkYouTube(channelId) {
+async function checkYouTubeWithBrowser(channelId) {
     logger.info(`[YouTube Check] Starting for channel ID/username: ${channelId}`);
     const defaultResponse = { isLive: false, profileImageUrl: null };
     let browser = null;

@@ -1566,6 +1566,7 @@
         "mod_role_id",
         "mode",
         "override_nickname",
+        "ping_role_id",
         "platform",
         "presence_live_role_id",
         "priority",

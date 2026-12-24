@@ -15,6 +15,7 @@ import { recordObservation, closeStaleSessions } from './stream-session-recorder
 import { recordLiveRoleGrant, forgetLiveRoleGrant, cleanupLeftoverLiveRoles } from './live-role-grants.js';
 import { attachGoLiveFilters, goLivePasses } from './stream-alert-filters.js';
 import { dropBlockedSubscriptions } from './streamer-blocklist.js';
+import { loadAutoTrackPings, applyAutoTrackPings } from './auto-track-ping.js';
 import { subscriptionsByOwner, onlyGuilds } from './feeds/fanout.js';
 import { recordGoLive, noteLiveDetected, liveDetection, goLivePosted, isLateRepost, goLiveCatchUp, COOLDOWN_NOTE, CATCHUP_NOTE } from './feeds/latency-ledger.js';
 import { createReannounceCooldowns, RESTART_BYPASS_WINDOW_MS } from './feeds/reannounce-cooldown.js';
@@ -835,7 +836,7 @@ async function loadStreamContext(owner, { onlyStreamerIds = null } = {}) {
                     COALESCE(sub.announcement_channel_id, gc.announcement_channel_id) AS sub_channel_id,
                     sub.announcement_channel_id AS explicit_channel_id,
                     sub.live_role_id AS sub_role_id, sub.override_nickname, sub.override_avatar_url, sub.post_as_streamer,
-                    sub.team_subscription_id, sub.delete_on_end, sub.edit_on_end, sub.custom_message, sub.ping_role_id,
+                    sub.team_subscription_id, sub.delete_on_end, sub.edit_on_end, sub.custom_message, sub.ping_role_id, sub.tracking_origin,
                     s.streamer_id, s.discord_user_id, s.username, s.platform, s.profile_image_url, s.platform_user_id
              FROM subscriptions sub
              JOIN streamers s ON sub.streamer_id = s.streamer_id
@@ -878,6 +879,9 @@ async function loadStreamContext(owner, { onlyStreamerIds = null } = {}) {
         `, subGuildIds ? [subGuildIds] : []);
 
         logger.debug(`[Stream Manager] Loaded ${subscriptions.length} subscriptions, ${teams.length} teams, ${guildSettings.length} guilds`, { category: "streams" });
+
+        // Automatic subscriptions with no ping of their own ping their auto-track mapping's role (migration 553).
+        applyAutoTrackPings(subscriptions, await loadAutoTrackPings(connection, subGuildIds));
 
         const teamsMap = new Map(teams.map(t => [t.id, t]));
         const guildsMap = new Map(guildSettings.map(g => {
