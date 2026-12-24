@@ -13,6 +13,7 @@ import logger from './logger.js';
 import { getStreamEndDefaults } from '../core/stream-end-defaults.js';
 import { isStreamerIdBlocked } from '../core/streamer-blocklist.js';
 import { teamChannelMap, isTeamChannel } from './team-channel-guard.js';
+import { memberHasHandAddedSubscription } from './hand-added-subscription.js';
 
 /** Team announcement channels of these guilds (utils/team-channel-guard.js). */
 async function teamChannelsFor(guildIds) {
@@ -127,9 +128,15 @@ export async function crossPollinateStreamer(streamerId, discordUserId, originGu
                     logger.debug(`[CrossPollinate] Skipping ${guildConfig.guild_id}: streamer ${streamerId} is on its blocked streamers list`, { category: 'streams' });
                     continue;
                 }
+                // Set up there by hand already: another account of theirs would be a second announcement.
+                if (await memberHasHandAddedSubscription(guildConfig.guild_id, discordUserId)) {
+                    logger.debug(`[CrossPollinate] Skipping ${guildConfig.guild_id}: ${discordUserId} already has a subscription set up by hand there`, { category: 'streams' });
+                    continue;
+                }
                 const streamEnd = await getStreamEndDefaults(guildConfig.guild_id);
                 await pool.execute(
-                    'INSERT INTO subscriptions (guild_id, streamer_id, announcement_channel_id, delete_on_end, edit_on_end) VALUES (?, ?, ?, ?, ?)',
+                    // 'member': made because the member is in that server, so it is automatic tracking, not a hand-routed setup.
+                    "INSERT INTO subscriptions (guild_id, streamer_id, announcement_channel_id, delete_on_end, edit_on_end, tracking_origin) VALUES (?, ?, ?, ?, ?, 'member')",
                     [guildConfig.guild_id, streamerId, guildConfig.announcement_channel_id, streamEnd.delete_on_end, streamEnd.edit_on_end]
                 );
 
@@ -271,6 +278,13 @@ export async function crossPollinateGuild(guildId, channelId) {
                 continue;
             }
 
+            // Set up here by hand already (their own channel): none of their other accounts are added, or the same
+            // person is announced twice, the second time in this server's default channel.
+            if (await memberHasHandAddedSubscription(guildId, discordUserId)) {
+                logger.debug(`[CrossPollinate:Guild] Skipping ${discordUserId} — already has a subscription set up by hand here`, { category: 'streams' });
+                continue;
+            }
+
             // Create subscriptions for each of this user's streamer entries
             for (const streamer of userStreamers) {
                 const [existing] = await pool.execute(
@@ -282,7 +296,8 @@ export async function crossPollinateGuild(guildId, channelId) {
                     if (await isStreamerIdBlocked(guildId, streamer.streamer_id)) continue; // blocked streamers list
                     const streamEnd = await getStreamEndDefaults(guildId);
                     await pool.execute(
-                        'INSERT INTO subscriptions (guild_id, streamer_id, announcement_channel_id, delete_on_end, edit_on_end) VALUES (?, ?, ?, ?, ?)',
+                        // 'member': added because they are in this server; a later pass must not read it as hand-routed.
+                        "INSERT INTO subscriptions (guild_id, streamer_id, announcement_channel_id, delete_on_end, edit_on_end, tracking_origin) VALUES (?, ?, ?, ?, ?, 'member')",
                         [guildId, streamer.streamer_id, channelId, streamEnd.delete_on_end, streamEnd.edit_on_end]
                     );
 

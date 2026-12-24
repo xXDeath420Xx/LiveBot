@@ -4,6 +4,7 @@ import logger from '../utils/logger.js';
 import { shouldIgnoreGuild } from '../utils/custom-bot-check.js';
 import pool from '../utils/db.js';
 import { crossPollinateStreamer } from '../utils/streamer-cross-pollinate.js';
+import { memberHasHandAddedSubscription } from '../utils/hand-added-subscription.js';
 import { syncLinkedPlatforms } from '../core/streamer-sync.js';
 import { findBlockedStreamer, isDiscordUserBlocked } from '../core/streamer-blocklist.js';
 import { normalizeAutoTrackConfig, streamingActivity, parseYouTubeStreamUrl, twitchSkipScope } from '../core/auto-track-rules.js';
@@ -370,6 +371,12 @@ async function autoRegisterTwitch(oldPresence, newPresence) {
         );
         if (subsByUser.length > 0) {
             logger.debug(`[AutoTrack] Skipping ${userId} — already has subscription in guild ${guildId} (by user ID)`, { category: 'streams' });
+            return;
+        }
+        // Set up here by hand on another platform (e.g. their TikTok routed to a channel of staff's choice): their
+        // Twitch in the mapping's channel would be a second announcement of the same person.
+        if (await memberHasHandAddedSubscription(guildId, userId)) {
+            logger.debug(`[AutoTrack] Skipping ${userId} — already has a subscription set up by hand in guild ${guildId}`, { category: 'streams' });
             return;
         }
 

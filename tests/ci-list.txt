@@ -213,7 +213,9 @@ tests/ticket-parity.test.js
 tests/ticket-parity-flow.test.js
 tests/auto-publisher-channels.test.js
 tests/auto-track-options.test.js
+tests/auto-track-ping.test.js
 tests/auto-track-review.test.js
+tests/hand-added-subscription.test.js
 tests/tidy.test.js
 tests/timed-moderation.test.js
 tests/todo-limits.test.js
@@ -333,6 +335,7 @@ tests/utf8mb4-migration.test.js
 tests/integration-fixes-2026-11-22.test.js
 tests/youtube-title-live-channel.test.js
 tests/youtube-live-video-pick.test.js
+tests/youtube-https-live-check.test.js
 tests/stream-end-vod.test.js
 tests/fortnite-news-fallback.test.js
 tests/gemini-client.test.js

@@ -26,6 +26,8 @@ let nextId = 1000;
 const flat = (q) => String(q).replace(/\s+/g, ' ').trim();
 const streamer = (id) => db.streamers.find(s => s.streamer_id === id);
 const subsWithStreamer = (guildId) => db.subs.filter(s => s.guild_id === guildId).map(s => ({ sub: s, st: streamer(s.streamer_id) || {} }));
+// tracking_origin defaults to 'unknown' in the real table, as here.
+const handAdded = (sub) => (sub.tracking_origin ?? 'unknown') !== 'member' && !sub.team_subscription_id && !sub.departed_at;
 
 function answer(q, p = []) {
     const s = flat(q);
@@ -39,6 +41,10 @@ function answer(q, p = []) {
         return [db.streamers.filter(r => r.platform === p[0] && r.username.toLowerCase() === p[1])];
     }
     if (/^INSERT INTO community_twitch_links/.test(s) || /^UPDATE streamers/.test(s)) return [{ affectedRows: 1 }];
+    // utils/hand-added-subscription.js: set up by hand = not automatic ('member'), not a team's, not removed
+    if (/^SELECT sub\.subscription_id FROM subscriptions sub JOIN streamers s .* s\.discord_user_id = \? AND sub\.tracking_origin <> 'member'/.test(s)) {
+        return [subsWithStreamer(p[0]).filter(({ sub, st }) => st.discord_user_id === p[1] && handAdded(sub)).map(({ sub }) => sub)];
+    }
     if (/^SELECT sub\.subscription_id FROM subscriptions sub JOIN streamers s .* s\.discord_user_id = \?/.test(s)) {
         const onlyTwitch = s.includes("s.platform = 'twitch' OR sub.team_subscription_id IS NOT NULL");
         return [subsWithStreamer(p[0]).filter(({ sub, st }) => st.discord_user_id === p[1]
@@ -70,18 +76,20 @@ function answer(q, p = []) {
         return [db.subs.filter(r => r.guild_id === p[0] && r.streamer_id === p[1])];
     }
     if (/^INSERT INTO subscriptions \(guild_id, streamer_id, announcement_channel_id, live_role_id, delete_on_end, edit_on_end, team_subscription_id, tracking_origin\)/.test(s)) {
-        db.subs.push({ subscription_id: nextId++, guild_id: p[0], streamer_id: p[1], announcement_channel_id: p[2], live_role_id: p[3], delete_on_end: p[4], edit_on_end: p[5], team_subscription_id: p[6], via: 'self-promo' });
+        db.subs.push({ subscription_id: nextId++, guild_id: p[0], streamer_id: p[1], announcement_channel_id: p[2], live_role_id: p[3], delete_on_end: p[4], edit_on_end: p[5], team_subscription_id: p[6], tracking_origin: p[7], via: 'self-promo' });
         return [{ insertId: nextId }];
     }
     if (/^INSERT INTO subscriptions \(guild_id, streamer_id, announcement_channel_id, live_role_id, delete_on_end, edit_on_end, tracking_origin\)/.test(s)) {
         if (db.dupOnce.delete(p[1])) { const e = new Error('Duplicate entry'); e.code = 'ER_DUP_ENTRY'; throw e; }
-        db.subs.push({ subscription_id: nextId++, guild_id: p[0], streamer_id: p[1], announcement_channel_id: p[2], live_role_id: p[3], delete_on_end: p[4], edit_on_end: p[5], team_subscription_id: null, via: 'auto-track' });
+        db.subs.push({ subscription_id: nextId++, guild_id: p[0], streamer_id: p[1], announcement_channel_id: p[2], live_role_id: p[3], delete_on_end: p[4], edit_on_end: p[5], team_subscription_id: null, tracking_origin: 'member', via: 'auto-track' });
         return [{ insertId: nextId }];
     }
     // Kick sweep
     if (/^SELECT streamer_id, username, discord_user_id FROM streamers WHERE platform = 'kick'/.test(s)) return [db.streamers.filter(r => r.platform === 'kick' && r.discord_user_id)];
     if (/^SELECT DISTINCT s\.discord_user_id FROM subscriptions sub JOIN streamers s/.test(s)) {
-        return [subsWithStreamer(p[0]).filter(({ sub, st }) => st.discord_user_id && (st.platform === 'kick' || sub.team_subscription_id)).map(({ st }) => ({ discord_user_id: st.discord_user_id }))];
+        const alsoHandAdded = s.includes("sub.tracking_origin <> 'member' AND sub.departed_at IS NULL");
+        return [subsWithStreamer(p[0]).filter(({ sub, st }) => st.discord_user_id && (st.platform === 'kick' || sub.team_subscription_id
+            || (alsoHandAdded && (sub.tracking_origin ?? 'unknown') !== 'member' && !sub.departed_at))).map(({ st }) => ({ discord_user_id: st.discord_user_id }))];
     }
     if (/^SELECT DISTINCT streamer_id FROM subscriptions WHERE guild_id = \?/.test(s)) return [db.subs.filter(r => r.guild_id === p[0]).map(r => ({ streamer_id: r.streamer_id }))];
     if (/^SELECT platform, platform_user_id, username FROM streamers WHERE streamer_id = \?/.test(s)) return [db.streamers.filter(r => r.streamer_id === Number(p[0]))];
@@ -149,7 +157,7 @@ test('Twitch: a Kick-tracking mapping is not blocked by the member\'s auto-track
     db.autoTrack.push({ auto_id: 1, guild_id: G_TW, role_id: null, announcement_channel_id: CH, live_role_id: LIVE, delete_on_end: 1, edit_on_end: 0, min_level: 0, enabled: 1, track_kick: 1 });
     db.streamers.push({ streamer_id: 1, platform: 'twitch', platform_user_id: 't1', username: 'twone', discord_user_id: U(1) });
     db.streamers.push({ streamer_id: 2, platform: 'kick', platform_user_id: 'k1', username: 'kone', discord_user_id: U(1) });
-    db.subs.push({ subscription_id: 1, guild_id: G_TW, streamer_id: 2, team_subscription_id: null });   // from the Kick sweep
+    db.subs.push({ subscription_id: 1, guild_id: G_TW, streamer_id: 2, team_subscription_id: null, tracking_origin: 'member' });   // from the Kick sweep
     await twitchGoLive(fakeGuild(G_TW, [m]), m, 'twone');
     const tw = twitchSubsOf(G_TW, U(1));
     assert.equal(tw.length, 1, 'Twitch subscribed despite the Kick subscription');
@@ -164,6 +172,47 @@ test('Twitch: a mapping without YouTube/Kick keeps "any subscription blocks" (ot
     db.subs.push({ subscription_id: 2, guild_id: G_TW2, streamer_id: 4, team_subscription_id: null });
     await twitchGoLive(fakeGuild(G_TW2, [m]), m, 'twtwo');
     assert.equal(twitchSubsOf(G_TW2, U(2)).length, 0);
+});
+
+test('Twitch: a member staff set up by hand on another platform is not announced a second time', async () => {
+    // Their TikTok goes to a channel staff picked; a Kick-tracking mapping only counts Twitch for "already tracked",
+    // so without the hand-added check their Twitch would land in the mapping's channel as a second announcement.
+    const G_HR = '910000000000000009', PICKED = '940000000000000009';
+    const m = fakeMember(U(70));
+    db.autoTrack.push({ auto_id: 70, guild_id: G_HR, role_id: null, announcement_channel_id: CH, live_role_id: null, delete_on_end: 1, edit_on_end: 0, min_level: 0, enabled: 1, track_kick: 1 });
+    db.streamers.push({ streamer_id: 70, platform: 'twitch', platform_user_id: 't70', username: 'tw70', discord_user_id: U(70) });
+    db.streamers.push({ streamer_id: 71, platform: 'tiktok', platform_user_id: 'tt71', username: 'tt71', discord_user_id: U(70) });
+    db.subs.push({ subscription_id: 70, guild_id: G_HR, streamer_id: 71, announcement_channel_id: PICKED, team_subscription_id: null, tracking_origin: 'external' });
+    await twitchGoLive(fakeGuild(G_HR, [m]), m, 'tw70');
+    assert.equal(twitchSubsOf(G_HR, U(70)).length, 0, 'left as staff set it up');
+
+    // Removed by staff (departed): it announces nothing, so it does not hold auto-track back. (Another member:
+    // presenceUpdate checks each member once per 30 minutes.)
+    const gone = fakeMember(U(72));
+    db.streamers.push({ streamer_id: 72, platform: 'twitch', platform_user_id: 't72', username: 'tw72', discord_user_id: U(72) });
+    db.streamers.push({ streamer_id: 73, platform: 'tiktok', platform_user_id: 'tt73', username: 'tt73', discord_user_id: U(72) });
+    db.subs.push({ subscription_id: 72, guild_id: G_HR, streamer_id: 73, announcement_channel_id: PICKED, team_subscription_id: null, tracking_origin: 'external', departed_at: '2026-12-01 00:00:00' });
+    await twitchGoLive(fakeGuild(G_HR, [gone]), gone, 'tw72');
+    assert.equal(twitchSubsOf(G_HR, U(72)).length, 1);
+});
+
+test('Kick sweep: a member set up by hand on any platform is skipped; one only auto-tracked still gets Kick', async () => {
+    const G_HR2 = '910000000000000010';
+    const cfg = { guild_id: G_HR2, role_id: null, announcement_channel_id: CH, track_kick: 1, grant_streamer_role: 0 };
+    const hand = fakeMember(U(80)), auto = fakeMember(U(81));
+    db.streamers.push(
+        { streamer_id: 80, platform: 'twitch', platform_user_id: 't80', username: 'tw80', discord_user_id: U(80) },
+        { streamer_id: 81, platform: 'kick', platform_user_id: 'k81', username: 'k81', discord_user_id: U(80) },
+        { streamer_id: 82, platform: 'twitch', platform_user_id: 't82', username: 'tw82', discord_user_id: U(81) },
+        { streamer_id: 83, platform: 'kick', platform_user_id: 'k83', username: 'k83', discord_user_id: U(81) },
+    );
+    db.subs.push(
+        { subscription_id: 80, guild_id: G_HR2, streamer_id: 80, team_subscription_id: null },                            // hand-added (origin 'unknown')
+        { subscription_id: 82, guild_id: G_HR2, streamer_id: 82, team_subscription_id: null, tracking_origin: 'member' },  // auto-tracked
+    );
+    const created = await sweepLinkedKick(clientFor([fakeGuild(G_HR2, [hand, auto])]), G_HR2, [cfg]);
+    assert.equal(created, 1);
+    assert.deepEqual(db.subs.filter(s => s.guild_id === G_HR2 && s.via === 'auto-track').map(s => s.streamer_id), [83]);
 });
 
 test('Twitch: a member blocked by Discord account is not auto-tracked', async () => {

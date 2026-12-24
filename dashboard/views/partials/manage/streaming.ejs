@@ -736,6 +736,16 @@ const stCanGive = Object.fromEntries(stRoles.map(r => [r.id, r.assignable]));
                                 </select>
                             </div>
                             <div class="cf-field">
+                                <label for="at-<%= config.auto_id %>-ping">Ping role</label>
+                                <select id="at-<%= config.auto_id %>-ping" class="form-select">
+                                    <option value="" <%= !config.ping_role_id ? 'selected' : '' %>>No ping</option>
+                                    <option value="everyone" <%= config.ping_role_id === 'everyone' ? 'selected' : '' %>>@everyone</option>
+                                    <% atRoles.forEach(role => { %>
+                                        <option value="<%= role.id %>" data-kind="role" data-color="<%= stRoleColor[role.id] || '' %>" <%= config.ping_role_id === role.id ? 'selected' : '' %>><%= role.name %></option>
+                                    <% }); %>
+                                </select>
+                            </div>
+                            <div class="cf-field">
                                 <label for="at-streamend-<%= config.auto_id %>">When the stream ends</label>
                                 <select id="at-streamend-<%= config.auto_id %>" class="form-select">
                                     <option value="delete" <%= streamEndVal === 'delete' ? 'selected' : '' %>>Delete the announcement</option>
@@ -787,6 +797,16 @@ const stCanGive = Object.fromEntries(stRoles.map(r => [r.id, r.assignable]));
                                     <option value="">Server default</option>
                                     <% atRoles.forEach(role => { %>
                                         <option value="<%= role.id %>" data-kind="role" data-color="<%= stRoleColor[role.id] || '' %>"<%= stCanGive[role.id] === false ? ' disabled' : '' %>><%= role.name %><%= stCanGive[role.id] === false ? ' (above the bot)' : '' %></option>
+                                    <% }); %>
+                                </select>
+                            </div>
+                            <div class="cf-field">
+                                <label for="f-streaming-autotrack-ping">Ping role</label>
+                                <select id="f-streaming-autotrack-ping" name="ping_role_id" class="form-select">
+                                    <option value="">No ping</option>
+                                    <option value="everyone">@everyone</option>
+                                    <% atRoles.forEach(role => { %>
+                                        <option value="<%= role.id %>" data-kind="role" data-color="<%= stRoleColor[role.id] || '' %>"><%= role.name %></option>
                                     <% }); %>
                                 </select>
                             </div>
@@ -2847,6 +2867,7 @@ document.getElementById('at-add-form')?.addEventListener('submit', async (e) => 
         role_id: e.target.role_id.value || null,
         announcement_channel_id: e.target.announcement_channel_id.value,
         live_role_id: e.target.live_role_id.value || null,
+        ping_role_id: e.target.ping_role_id?.value || null,
         delete_on_end: streamEnd.delete_on_end,
         edit_on_end: streamEnd.edit_on_end,
         min_level: Number(e.target.min_level.value) || 0,
@@ -2897,6 +2918,8 @@ async function atEdit(autoId) {
             const box = document.getElementById(`${id}-${autoId}`);
             if (box) body[key] = box.checked;
         }
+        const ping = document.getElementById(`at-${autoId}-ping`);
+        if (ping) body.ping_role_id = ping.value || null;
         const res = await fetch(`/api/guilds/${atGuildId}/auto-track/configs/${autoId}`, {
             method: 'PATCH',
             headers: { 'Content-Type': 'application/json' },
