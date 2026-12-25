@@ -74,6 +74,8 @@ test('giveaways: rules, tickets, closing, a weighted draw, redraws and history',
     const d1 = await G.draw(CH, o.id);
     assert.equal(d1.ok, true);
     assert.equal(d1.winner.name, 'Hazel');
+    // the redraw is stamped after the last win even if the clock says otherwise (two draws in one millisecond used to tie)
+    await pool.execute("UPDATE tokes_giveaway_entries SET won_at = NOW(3) + INTERVAL 2 SECOND WHERE giveaway_id = ? AND username = 'Hazel'", [o.id]);
     r = 0.99;
     const d2 = await G.draw(CH, o.id);
     assert.equal(d2.winner.name, 'Wren', 'a redraw skips the winner');

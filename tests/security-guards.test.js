@@ -120,8 +120,12 @@ test('high-risk: priority cards, routed through the existing log categories', ()
     assert.match(ev, /title: 'New webhook'/);
     assert.match(ev, /title: trusted \? 'Trusted bot added' : 'New bot added'/);
     assert.match(ev, /await handleAuditEntry\(auditLogEntry, guild\)/);
-    assert.match(ev, /nuke\.trackKick\(guild, auditLogEntry\.target, auditLogEntry\.executor\)/);
-    assert.match(ev, /nuke\.trackWebhookCreate\(guild, auditLogEntry\.target, auditLogEntry\.executor\)/);
+    // the executor is fetched when the entry's is not cached, then passed to each tracker (anti-purge, migration 555)
+    assert.match(ev, /const executor = auditLogEntry\.executor\s*\|\| \(auditLogEntry\.executorId \? await guild\.client\.users\.fetch\(auditLogEntry\.executorId\)/);
+    assert.match(ev, /nuke\.trackKick\(guild, auditLogEntry\.target, executor\)/);
+    assert.match(ev, /nuke\.trackWebhookCreate\(guild, auditLogEntry\.target, executor\)/);
+    assert.match(ev, /AuditLogEvent\.MessageBulkDelete\) \{\s*await nuke\.trackMessageDeletes\(guild, executor, auditLogEntry\.extra\?\.count\)/);
+    assert.match(ev, /AuditLogEvent\.MessageDelete\) \{[\s\S]{0,400}?await nuke\.trackMessageDeletes\(guild, executor, 1\)/);
 });
 
 // ── weekly dependency audit ──────────────────────────────────────────────────

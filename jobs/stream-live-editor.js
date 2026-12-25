@@ -13,6 +13,7 @@ import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
 import botManager from '../core/bot-manager.js';
 import { getAccessToken } from '../utils/platforms/twitch-api.js';
+import { blockedLiveRows } from '../core/streamer-blocklist.js';
 
 const LOG = '[StreamLiveEditor]';
 let task = null;
@@ -51,12 +52,17 @@ function fmtUptime(ms) {
 }
 
 async function runCycle() {
-    const [rows] = await pool.execute(
-        `SELECT id, guild_id, platform, username, stream_started_at, channel_id, message_id,
-                last_viewer_count, peak_viewer_count
-           FROM live_announcements
-          WHERE platform = 'twitch' AND stream_started_at IS NOT NULL AND offline_check_count = 0
+    const [found] = await pool.execute(
+        `SELECT la.id, la.guild_id, la.platform, la.username, la.stream_started_at, la.channel_id, la.message_id,
+                la.last_viewer_count, la.peak_viewer_count, st.platform_user_id
+           FROM live_announcements la
+           LEFT JOIN streamers st ON st.streamer_id = la.streamer_id
+          WHERE la.platform = 'twitch' AND la.stream_started_at IS NOT NULL AND la.offline_check_count = 0
           LIMIT 500`);
+    // A streamer blocked after the post went up (core/streamer-blocklist.js): leave the post for the
+    // stream manager's orphan sweep to take down, never refresh it.
+    const blocked = new Set(await blockedLiveRows(found));
+    const rows = blocked.size ? found.filter(r => !blocked.has(r)) : found;
     if (!rows.length) return;
 
     const logins = [...new Set(rows.map(r => String(r.username).toLowerCase()))];

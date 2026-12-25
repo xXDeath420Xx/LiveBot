@@ -6,7 +6,7 @@ import { accessibleAttachment, welcomeCardAltText } from '../utils/accessible-at
 import { themeColor } from './guild-theme.js';
 import { isFeatureOn } from './feature-config.js';
 import { capacityFor } from './reaction-role-bulk.js';
-import { buildPanelEmbed, applyPanelEmbedExtras, cleanPanelEmbedFields, nonDefaultEmbedFields, writablePanelEmbedFields } from './reaction-role-embed.js';
+import { buildPanelEmbed, applyPanelEmbedExtras, cleanPanelEmbedFields, nonDefaultEmbedFields, writablePanelEmbedFields, keepLiveExtras } from './reaction-role-embed.js';
 
 export { buildPanelEmbed } from './reaction-role-embed.js';
 
@@ -1008,7 +1008,8 @@ export async function refreshPanelMessage({ guildId, panelId, botClient }) {
 
         const guild = botClient?.guilds?.cache?.get(guildId);
         const { embeds, components, reactionEmojis } = await buildPanelMessage({ panel, mappings, guild });
-        await message.edit({ embeds, components });
+        // Fields and extra embeds a takeover script posted are not in the row: keep them.
+        await message.edit({ embeds: keepLiveExtras(embeds, message.embeds), components });
 
         // Reaction panels also need any newly added emoji present on the message.
         for (const emoji of reactionEmojis) {
@@ -1031,9 +1032,11 @@ export async function refreshPanelMessage({ guildId, panelId, botClient }) {
  * The DB write happens right after the send — a posted message the row doesn't know about is
  * a panel nobody can manage.
  *
+ * @param {object[]} [keepFrom]  embeds of the message this one replaces (Repost); its fields and extra
+ *                              embeds, which the row cannot store, are carried over
  * @returns {Promise<{ok: true, message: object} | {ok: false, error: string}>}
  */
-export async function postPanelMessage({ panel, mappings, botClient }) {
+export async function postPanelMessage({ panel, mappings, botClient, keepFrom }) {
     if (!mappings?.length) {
         return { ok: false, error: 'No role mappings found. Add at least one role mapping before posting.' };
     }
@@ -1047,7 +1050,7 @@ export async function postPanelMessage({ panel, mappings, botClient }) {
     const guild = botClient.guilds.cache.get(panel.guild_id);
     const { embeds, components, reactionEmojis } = await buildPanelMessage({ panel, mappings, guild });
 
-    const message = await channel.send({ embeds, components });
+    const message = await channel.send({ embeds: keepFrom ? keepLiveExtras(embeds, keepFrom) : embeds, components });
 
     try {
         await pool.execute('UPDATE reaction_role_panels SET message_id = ? WHERE id = ?', [message.id, panel.id]);

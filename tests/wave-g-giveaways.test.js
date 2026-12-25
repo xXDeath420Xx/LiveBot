@@ -24,7 +24,12 @@ function memPool() {
             if (/^INSERT IGNORE INTO tokes_giveaway_entries .* SELECT id, \?, \?, 1, \? FROM tokes_giveaways/.test(s)) return add(p[3], p[0], p[1], 1, p[2], true);
             if (/^INSERT IGNORE INTO tokes_giveaway_entries .* VALUES/.test(s)) return add(p[0], p[1], p[2], p[3], p[4], false);
             if (/^SELECT id, platform_user_id, username, tickets, won_at FROM tokes_giveaway_entries WHERE giveaway_id = \?$/.test(s)) return [entries.filter((e) => e.giveaway_id === Number(p[0]))];
-            if (/^UPDATE tokes_giveaway_entries SET won_at = NOW\(3\) WHERE id = \?/.test(s)) { const e = entries.find((x) => x.id === p[0] && !x.won_at); if (e) e.won_at = new Date(); return [{ affectedRows: e ? 1 : 0 }]; }
+            if (/^UPDATE tokes_giveaway_entries SET won_at = GREATEST\(NOW\(3\)/.test(s)) {
+                const e = entries.find((x) => x.id === p[1] && !x.won_at);
+                const last = Math.max(0, ...entries.filter((x) => x.giveaway_id === p[0] && x.won_at).map((x) => +x.won_at));
+                if (e) e.won_at = new Date(Math.max(Date.now(), last ? last + 1 : 0));
+                return [{ affectedRows: e ? 1 : 0 }];
+            }
             if (/^UPDATE tokes_giveaway_entries SET won_at = NOW\(3\) WHERE giveaway_id = \? AND platform_user_id = \?/.test(s)) { const e = entries.find((x) => x.giveaway_id === p[0] && x.platform_user_id === p[1] && !x.won_at); if (e) e.won_at = new Date(); return [{ affectedRows: e ? 1 : 0 }]; }
             if (/^UPDATE tokes_giveaways SET status = 'drawn', winner_username = \?, closed_at = NOW\(\) WHERE id = \? AND status = 'active'/.test(s)) { const x = g(p[1]); if (x?.status !== 'active') return [{ affectedRows: 0 }]; x.status = 'drawn'; x.winner_username = p[0]; return [{ affectedRows: 1 }]; }
             if (/^UPDATE tokes_giveaways SET status = 'drawn'/.test(s)) { const x = g(p[1]); x.status = 'drawn'; x.winner_username = p[0]; return [{ affectedRows: 1 }]; }

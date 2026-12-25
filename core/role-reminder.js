@@ -10,6 +10,7 @@
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
 import { renderTemplate } from './template-resolver.js';
+import { nameTextMentions } from './embed-user-names.js';
 import { getAutoroleConfig } from './autoroles.js';
 
 export const REMINDER_DAY_CHOICES = Object.freeze([0, 1, 2, 3, 5, 7, 14]);
@@ -90,7 +91,8 @@ export async function runRoleReminders({ db = pool, botManager = globalThis.botM
             const text = renderTemplate(row.role_reminder_message || DEFAULT_ROLE_REMINDER, { member, guild, legacyUser: 'tag' }).slice(0, 2000).trim();
             if (!text) { await finish(db, row, 'skipped', 'empty'); out.skipped++; continue; }
             try {
-                await member.send({ content: text, allowedMentions: { parse: [] } });
+                // Pings are suppressed, so name anyone mentioned: a bare <@id> can draw as @unknown-user.
+                await member.send({ content: await nameTextMentions(text, guild), allowedMentions: { parse: [] } });
                 await finish(db, row, 'sent', null);
                 out.sent++;
             } catch (err) {

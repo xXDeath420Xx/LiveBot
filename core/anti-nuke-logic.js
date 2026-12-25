@@ -1,7 +1,8 @@
 /*
  * Anti-nuke rules (2026-11-22). Pure: core/anti-nuke-manager.js does the Discord and database side.
  *
- *   thresholdsFrom(config)   the per-server limits (anti_nuke_config; migration 496 added max_webhook_creates)
+ *   thresholdsFrom(config)   the per-server limits (anti_nuke_config; migration 496 added max_webhook_creates,
+ *                            555 max_message_deletes: anti-purge, counted in messages)
  *   exemptReason(...)        why an actor is never counted: the server owner, the bot owner, one of our bots,
  *                            the server's anti-nuke trusted list
  *   planStrip(...)           which of the actor's roles carry dangerous permissions and what the bot can do about
@@ -27,12 +28,14 @@ export const DANGEROUS_PERMISSIONS = Object.freeze({
 });
 export const DANGEROUS_MASK = Object.values(DANGEROUS_PERMISSIONS).reduce((a, b) => a | b, 0n);
 
-export const DEFAULT_LIMITS = Object.freeze({ channelDeletes: 3, roleDeletes: 3, bans: 3, webhookCreates: 5 });
+export const DEFAULT_LIMITS = Object.freeze({ channelDeletes: 3, roleDeletes: 3, bans: 3, webhookCreates: 5, messageDeletes: 100 });
+// Messages are counted one by one (a bulk delete of 100 counts 100), so their limit has its own range.
+export const MESSAGE_DELETE_LIMITS = Object.freeze({ min: 10, max: 10000 });
 export const WINDOW_MS = 5 * 60 * 1000;
 
-const limit = (v, fallback) => {
+const limit = (v, fallback, min = 1, max = 100) => {
     const n = Number(v);
-    return Number.isInteger(n) && n >= 1 && n <= 100 ? n : fallback;
+    return Number.isInteger(n) && n >= min && n <= max ? n : fallback;
 };
 
 /** The limits for a stored config row (a missing or broken value takes the default). */
@@ -42,6 +45,7 @@ export function thresholdsFrom(config = {}) {
         roleDeletes: limit(config?.max_role_deletes, DEFAULT_LIMITS.roleDeletes),
         bans: limit(config?.max_kick_bans, DEFAULT_LIMITS.bans),
         webhookCreates: limit(config?.max_webhook_creates, DEFAULT_LIMITS.webhookCreates),
+        messageDeletes: limit(config?.max_message_deletes, DEFAULT_LIMITS.messageDeletes, MESSAGE_DELETE_LIMITS.min, MESSAGE_DELETE_LIMITS.max),
     };
 }
 
@@ -52,6 +56,7 @@ export function effectiveConfig(row, { ownerId = null, botOwnerId = null } = {})
         return {
             enabled: 1, max_channel_deletes: DEFAULT_LIMITS.channelDeletes, max_role_deletes: DEFAULT_LIMITS.roleDeletes,
             max_kick_bans: DEFAULT_LIMITS.bans, max_webhook_creates: DEFAULT_LIMITS.webhookCreates,
+            max_message_deletes: DEFAULT_LIMITS.messageDeletes,
             action_on_trigger: 'strip', alert_channel_id: null, lockdown_on_trigger: 0, notify_owner: 1, implicit: true,
         };
     }
@@ -115,6 +120,6 @@ export const ACTION_TEXT = Object.freeze({
 });
 
 export default {
-    DANGEROUS_PERMISSIONS, DANGEROUS_MASK, DEFAULT_LIMITS, WINDOW_MS, thresholdsFrom, effectiveConfig, exemptReason,
+    DANGEROUS_PERMISSIONS, DANGEROUS_MASK, DEFAULT_LIMITS, MESSAGE_DELETE_LIMITS, WINDOW_MS, thresholdsFrom, effectiveConfig, exemptReason,
     dangerousIn, planStrip, withoutDangerous, ACTION_TEXT,
 };

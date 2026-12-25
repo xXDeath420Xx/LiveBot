@@ -124,6 +124,18 @@
         });
     });
 
+    var shuffleBtn = $('sbm-shuffle-btn');
+    if (shuffleBtn) shuffleBtn.addEventListener('click', function () {
+        var on = shuffleBtn.getAttribute('aria-pressed') !== 'true';
+        send('POST', '/stream/bot/api/music/shuffle', { on: on }).then(function (r) {
+            if (!r.ok) return setStatus($('sbm-status'), errorText(r, 'That did not work.'), 'bad');
+            shuffleBtn.setAttribute('aria-pressed', r.data.shuffle ? 'true' : 'false');
+            shuffleBtn.textContent = 'Shuffle: ' + (r.data.shuffle ? 'on' : 'off');
+            if ($('sbm-shuffle')) $('sbm-shuffle').checked = !!r.data.shuffle;
+            setStatus($('sbm-status'), r.data.shuffle ? 'Playlists shuffle from the next song.' : 'Playlists play in order from the next song.', 'ok');
+        });
+    });
+
     function formPost(form, url, body, statusNode, okText) {
         setStatus(statusNode, 'Working…');
         return send('POST', url, body).then(function (r) {
@@ -198,6 +210,7 @@
             sources: checks('sources'), maxPerUser: f.maxPerUser.value, maxQueue: f.maxQueue.value, limitBypass: checks('limitBypass'),
             maxDurationSec: f.maxDurationSec.value, allowDuplicates: f.allowDuplicates.checked, voteSkip: f.voteSkip.value, skipOwn: f.skipOwn.checked,
             removeOwn: f.removeOwn.checked, volume: f.volume.value, fallbackPlaylistId: f.fallbackPlaylistId.value || null, defaultPlaylistId: f.defaultPlaylistId.value || null,
+            saveTo: f.saveTo ? (f.saveTo.value || null) : null, saveRequests: f.saveRequests ? f.saveRequests.checked : false, inOrder: f.shuffle ? !f.shuffle.checked : false,
             card: f.card.checked, mention: f.mention.checked, spotifyDirect: f.spotifyDirect.checked,
             radio: f.radio ? f.radio.checked : true, spotifyContinue: f.spotifyContinue ? f.spotifyContinue.checked : true, messages: messages,
         };
@@ -273,6 +286,14 @@
             if (!r.ok) return setStatus($('sbm-import-status'), errorText(r, 'The playlist was not imported.'), 'bad');
             setStatus($('sbm-import-status'), r.data.added + ' songs imported into ' + r.data.name + (r.data.full ? ' (it is full)' : '') + '.', 'ok');
             setTimeout(function () { window.location.reload(); }, 1200);
+        });
+    });
+    Array.prototype.forEach.call(document.querySelectorAll('[data-play-playlist]'), function (b) {
+        b.addEventListener('click', function () {
+            send('POST', '/stream/bot/api/music/control', { action: 'playlist', id: b.getAttribute('data-play-playlist') }).then(function (r) {
+                if (!r.ok || r.data.result !== 'ok') return notice(errorText(r, 'That playlist could not be played.'), 'bad');
+                notice('Playing ' + b.getAttribute('data-name') + '. Requests still go first.');
+            });
         });
     });
     Array.prototype.forEach.call(document.querySelectorAll('[data-delete-playlist]'), function (b) {

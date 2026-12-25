@@ -26,6 +26,8 @@
  *       (a pause from the streamer — .pause — holds through player reconnects and VOD protection returning; only
  *        .resume, a skip or the page itself starting playback ends it)
  *     .history(profileId)     → items that played, newest first
+ *     .listAt(profileId, listId, pos) / .playingFromList(profileId) → { listId, item } | null   shuffle turned off mid-list:
+ *                                  in-order play carries on after the song playing, not from the top
  *     .status(profileId)      → { running, overlays, gate, current, held }
  *     .upstreamFor(profileId, playId) → the audio address behind a signed link (current or just-finished play only)
  *     .votes(profileId)       → the vote-skip set for the current play
@@ -36,6 +38,9 @@
  *                                  songs waiting go too, with any prefetched audio of them (the song playing keeps playing).
  *                                  That Spotify list is not started again until something new is played on Spotify (or
  *                                  !spotifyContinue); the radio still finds new songs when everything has run out.
+ *
+ * A playlist plays shuffled, or with the setting inOrder first to last and round again; s.listPos remembers where each
+ * list got to ({ position, id } of the last song taken from it), so playing a list again carries on there (kept over a restart).
  *
  * What plays next (pickNext): the oldest queued request → the active playlist → the fallback playlist → "pick up where I
  * left off on Spotify" (continuation, continue.js; setting spotifyContinue, the streamer linked Spotify) → the radio
@@ -254,8 +259,15 @@ export function createPlayer({
         if (listId) {
             const list = await mstore.getPlaylist(profileId, listId);
             if (!list) { if (s.activePlaylistId === listId) s.activePlaylistId = null; } else {
-                const recent = s.history.slice(0, 15).map((h) => h.trackKey).concat(skipKeys);
-                const it = await mstore.randomItem(profileId, listId, recent);
+                let it;
+                if (settings.inOrder && mstore.nextInOrder) {
+                    s.listPos ||= {};
+                    it = await mstore.nextInOrder(profileId, listId, s.listPos[listId] || null);
+                    if (it) s.listPos[listId] = { position: it.position, id: it.id };
+                } else {
+                    const recent = s.history.slice(0, 15).map((h) => h.trackKey).concat(skipKeys);
+                    it = await mstore.randomItem(profileId, listId, recent);
+                }
                 if (it) return { request: null, item: { source: it.source, title: it.title, artist: it.artist, url: it.url, trackKey: it.trackKey, durationMs: it.durationMs, explicit: it.explicit, thumbnail: it.thumbnail }, requester: null, playlist: list.name };
             }
         }
@@ -655,6 +667,7 @@ export function createPlayer({
                 spotify: s.spotify ? { label: s.spotify.label, anchor: s.spotify.anchor, items: s.spotify.items.slice(s.spotify.pos, s.spotify.pos + L.snapshotSongs).map(slim) } : null,
                 spotifyDoneAnchor: s.spotifyDoneAnchor ?? null,
                 radioBuf: (s.radioBuf || []).slice(0, 10).map(slim),
+                listPos: s.listPos && Object.keys(s.listPos).length ? s.listPos : null,
             };
         },
         /**
@@ -670,6 +683,7 @@ export function createPlayer({
             s.spotify = snap.spotify?.items?.length ? { items: snap.spotify.items, pos: 0, label: snap.spotify.label || 'Spotify', anchor: snap.spotify.anchor || null, at: now() } : null;
             s.spotifyDoneAnchor = snap.spotifyDoneAnchor ?? null;
             s.radioBuf = Array.isArray(snap.radioBuf) ? snap.radioBuf : [];
+            if (snap.listPos && typeof snap.listPos === 'object') s.listPos = { ...snap.listPos };
             const c = snap.current;
             s.resumeChoice = c?.item?.trackKey ? {
                 request: c.requestId ? { id: c.requestId } : null, item: c.item, requester: c.requester ?? null, playlist: c.playlist ?? null,
@@ -695,6 +709,18 @@ export function createPlayer({
             return out.slice(0, max);
         },
         history: (profileId) => [...(states.get(profileId)?.history || [])],
+        /** The playlist song playing now (not a request), with the list it came from; null otherwise. */
+        playingFromList(profileId, fallbackId = null) {
+            const s = states.get(profileId);
+            const cur = s?.current;
+            const listId = s?.activePlaylistId || fallbackId;
+            return cur && !cur.requestId && cur.playlist && listId ? { listId, item: cur.item } : null;
+        },
+        listAt(profileId, listId, pos) {
+            const s = st(profileId);
+            s.listPos ||= {};
+            s.listPos[listId] = { position: pos.position, id: pos.id };
+        },
         votes: (profileId) => st(profileId).votes,
         async status(profileId) {
             const s = st(profileId);

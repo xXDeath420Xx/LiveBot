@@ -11,6 +11,7 @@ import { drainInstallDmBackfillQueue } from '../utils/owner-install-notifier.js'
 import { startHolidayPinUpdater } from '../core/holiday-manager.js';
 import { seedClient as seedInviteCache } from '../core/invite-cache.js';
 import { shouldIgnoreGuild } from '../utils/custom-bot-check.js';
+import { resumePendingBackfills } from '../core/join-backfill-resume.js';
 import { runCaseNumberBackfill } from '../core/infraction-cases.js';
 
 const DELETE_DELAY_MS = 1200; // ~1.2s between individual deletes to respect rate limits
@@ -203,6 +204,14 @@ export default {
     seedInviteCache(client, { skip: client.isDefaultBot ? shouldIgnoreGuild : null }).catch(err => {
       logger.warn(`[InviteCache] seed failed: ${err.message}`);
     });
+
+    // Rejoin-limit and alt-detection backfills switched on where no bot of the dashboard's process served the server
+    // (core/join-backfill-resume.js). A minute after connecting, one at a time; the default bot skips custom-bot servers.
+    setTimeout(() => {
+      resumePendingBackfills(client, { skip: client.isDefaultBot ? shouldIgnoreGuild : null }).catch(err => {
+        logger.warn(`[JoinGate] pending backfills failed: ${err.message}`);
+      });
+    }, 60_000).unref?.();
 
     if (client.isDefaultBot) {
       setPrimaryClient(client);

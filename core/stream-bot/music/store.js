@@ -198,6 +198,19 @@ export function createMusicStore({ db, prefix = 'stream_bot_', playLogTable = 'm
         async playlistHas(profileId, playlistId, trackKey) {
             return (await q(`SELECT 1 FROM ${T('music_playlist_items')} WHERE profile_id = ? AND playlist_id = ? AND track_key = ? LIMIT 1`, [profileId, playlistId, trackKey])).length > 0;
         },
+        /** The song after `after` ({ position, id }) in playlist order; the first song when there is none (or no `after`). */
+        async nextInOrder(profileId, playlistId, after = null) {
+            const base = `SELECT * FROM ${T('music_playlist_items')} WHERE profile_id = ? AND playlist_id = ?`;
+            const p = Number(after?.position), i = Number(after?.id);
+            let r = Number.isFinite(p) && Number.isFinite(i)
+                ? (await q(`${base} AND (position > ? OR (position = ? AND id > ?)) ORDER BY position, id LIMIT 1`, [profileId, playlistId, p, p, i]))[0] : null;
+            if (!r) r = (await q(`${base} ORDER BY position, id LIMIT 1`, [profileId, playlistId]))[0];
+            return itemRow(r);
+        },
+        /** A playlist's song with this key, or null. */
+        async itemByKey(profileId, playlistId, trackKey) {
+            return itemRow((await q(`SELECT * FROM ${T('music_playlist_items')} WHERE profile_id = ? AND playlist_id = ? AND track_key = ? LIMIT 1`, [profileId, playlistId, trackKey]))[0]);
+        },
         /** One random song of a playlist, avoiding the keys just played when it can. */
         async randomItem(profileId, playlistId, avoidKeys = []) {
             const avoid = avoidKeys.filter(Boolean).slice(0, 50);

@@ -13,6 +13,7 @@ import { paletteOf, drawFromBag } from '../utils/welcome-card-palettes.js';
 import { readableName } from '../utils/channel-name-style.js';
 import { logFeatureEvent, userLabel } from './feature-log.js';
 import { renderTemplate } from './template-resolver.js';
+import { nameEmbedMentions, nameTextMentions } from './embed-user-names.js';
 import { scheduleRoleReminder } from './role-reminder.js';
 import { assignAutoroles as giveAutoroles } from './autoroles.js';
 
@@ -52,7 +53,7 @@ async function sendWelcomeDm(member, config) {
   }), 2000).trim();
   if (!text) return;
   try {
-    await member.send({ content: text, allowedMentions: { parse: [] } });
+    await member.send({ content: await nameTextMentions(text, member.guild), allowedMentions: { parse: [] } });
     logger.info(`[GreetingManager] Sent the welcome DM to ${member.user.tag}`, { guildId: member.guild.id, category: 'greeting' });
   } catch (error) {
     if (error.code === 50007) {
@@ -646,6 +647,7 @@ export async function handleGuildMemberRemove(member) {
         .setDescription(clip(messageContent, 4096))
         .setFooter({ text: `${readableName(member.guild.name)} • ${member.guild.memberCount} members` })
         .setTimestamp();
+      await nameEmbedMentions(embed, member.guild);
       payload = { embeds: [embed] };
     } else {
       payload = clip(messageContent, 2000);
@@ -728,9 +730,10 @@ export async function announceBan(ban, { entry = null } = {}) {
         .setDescription(clip(text, 4096))
         .setFooter({ text: readableName(guild.name) })
         .setTimestamp();
+      await nameEmbedMentions(embed, guild);
       payload = { embeds: [embed], allowedMentions: { parse: [] } };
     } else {
-      payload = { content: clip(text, 2000), allowedMentions: { parse: [] } };
+      payload = { content: await nameTextMentions(clip(text, 2000), guild), allowedMentions: { parse: [] } };
     }
     const sent = await channel.send(payload);
     recordBotMessage({ guildId: guild.id, channelId: channel.id, messageId: sent?.id, templateKey: 'welcome.banned', feature: 'welcome' });

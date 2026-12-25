@@ -22,6 +22,9 @@ import {
  *   role deletions      events/guildRoleDelete.js     max_role_deletes (default 3)
  *   bans and kicks      events/guildBanAdd.js, events/guildAuditLogEntryCreate.js (MemberKick)   max_kick_bans (3)
  *   webhook creations   events/guildAuditLogEntryCreate.js (WebhookCreate)   max_webhook_creates (default 5)
+ *   message deletions   events/guildAuditLogEntryCreate.js (MessageBulkDelete, MessageDelete)   max_message_deletes
+ *                       (anti-purge, default 100, counted in messages: one bulk delete of 100 counts 100; our own
+ *                       bots' purge commands are never counted, like everything else our bots do)
  *
  * Never counted: the server owner, the bot owner, our own bots, and the server's anti-nuke trusted list
  * (anti_nuke_whitelist). The general protection allowlist does not apply (trust to delete channels and ban people is
@@ -119,6 +122,15 @@ class AntiNukeManager {
         await this._trackAction(guild, executor, 'webhookCreates', 'webhookCreates', 'webhook creation');
     }
 
+    /**
+     * Track deleted messages (anti-purge): `count` messages at once for a bulk delete (MessageBulkDelete), 1 for a
+     * single message someone deleted for another member (MessageDelete).
+     */
+    async trackMessageDeletes(guild, executor, count = 1) {
+        const n = Math.max(1, Math.floor(Number(count) || 1));
+        await this._trackAction(guild, executor, 'messageDeletes', 'messageDeletes', 'message deletion', n);
+    }
+
     /** Our own bots' user ids: every client this process knows, plus custom_bots (sessions in other processes). */
     async _ourBotIds() {
         const ids = new Set();
@@ -154,7 +166,7 @@ class AntiNukeManager {
     /**
      * Generic action tracking with mutex protection
      */
-    async _trackAction(guild, executor, actionType, limitKey, actionDescription) {
+    async _trackAction(guild, executor, actionType, limitKey, actionDescription, weight = 1) {
         if (!executor || !guild) return;
 
         // Never trigger on ourselves
@@ -170,7 +182,7 @@ class AntiNukeManager {
                 return;
             }
 
-            const count = this._addAction(guild.id, executor.id, actionType);
+            const count = this._addAction(guild.id, executor.id, actionType, weight);
             const threshold = thresholdsFrom(config)[limitKey];
             if (threshold && count >= threshold) {
                 await this._triggerAction(guild, executor, actionDescription, count, config);
@@ -178,23 +190,24 @@ class AntiNukeManager {
         });
     }
 
-    _addAction(guildId, userId, actionType) {
+    // Each entry is { t, n }: when, and how many (1 for most actions; a bulk delete's message count). The total within
+    // the window is what is compared with the limit, so the last 100 entries are plenty for any limit.
+    _addAction(guildId, userId, actionType, weight = 1) {
         const key = this._getActionKey(guildId, userId, actionType);
         const now = Date.now();
-        let timestamps = this.actionTracker.get(key) || [];
-        timestamps = timestamps.filter(time => now - time < this.timeWindow);
-        timestamps.push(now);
-        if (timestamps.length > 100) timestamps = timestamps.slice(-100);
-        this.actionTracker.set(key, timestamps);
-        return timestamps.length;
+        let entries = (this.actionTracker.get(key) || []).filter(e => now - e.t < this.timeWindow);
+        entries.push({ t: now, n: weight });
+        if (entries.length > 100) entries = entries.slice(-100);
+        this.actionTracker.set(key, entries);
+        return entries.reduce((sum, e) => sum + e.n, 0);
     }
 
     getActionCount(guildId, userId, actionType) {
         const key = this._getActionKey(guildId, userId, actionType);
-        const timestamps = this.actionTracker.get(key);
-        if (!timestamps) return 0;
+        const entries = this.actionTracker.get(key);
+        if (!entries) return 0;
         const now = Date.now();
-        return timestamps.filter(time => now - time < this.timeWindow).length;
+        return entries.filter(e => now - e.t < this.timeWindow).reduce((sum, e) => sum + e.n, 0);
     }
 
     /**

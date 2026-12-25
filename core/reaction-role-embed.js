@@ -354,3 +354,45 @@ export function buildPanelEmbed(panel, rolesText = '') {
 
     return applyPanelEmbedExtras(embed, panel);
 }
+
+/** Discord's caps on one message's embeds. */
+const MESSAGE_EMBED_MAX = 10;
+const EMBED_FIELD_MAX = 25;
+
+/**
+ * The embeds a panel's message should carry when it is redrawn, keeping what the row cannot store.
+ *
+ * A panel row describes one embed whose only field is the role list, but a message posted by a
+ * takeover script (rebuilt from Carl-bot or Dyno) can have fields of its own and extra embeds.
+ * Redrawing from the row alone would wipe them, so the live message's other fields go back on the
+ * panel embed, ahead of the role list, and its other embeds follow unchanged. If that breaks one of
+ * Discord's limits the role list is left out first; if it still does not fit, the panel is drawn
+ * from the row alone, as before.
+ *
+ * @param {Array<EmbedBuilder|object>} built  embeds from buildPanelMessage, the panel's own first
+ * @param {Array<object>} live                the live message's embeds (discord.js Embed or API JSON)
+ * @returns {object[]} embeds as API JSON
+ */
+export function keepLiveExtras(built, live) {
+    const json = (e) => (e && typeof e.toJSON === 'function' ? e.toJSON() : { ...(e?.data ?? e) });
+    const out = (built || []).filter(Boolean).map(json);
+    const was = (live || []).filter(Boolean).map(json);
+    if (!out.length || !was.length) return out;
+
+    const extraFields = (was[0].fields || []).filter(f => f.name !== ROLE_LIST_FIELD_NAME);
+    const extraEmbeds = was.slice(1);
+    if (!extraFields.length && !extraEmbeds.length) return out;
+
+    const [panel, ...rest] = out;
+    const own = panel.fields || [];
+    const embedsFor = (fields) => [{ ...panel, fields }, ...rest, ...extraEmbeds];
+    const fits = (embeds) => embeds.length <= MESSAGE_EMBED_MAX
+        && embeds[0].fields.length <= EMBED_FIELD_MAX
+        && embeds.reduce((n, e) => n + embedLength(e), 0) <= PANEL_EMBED_LIMITS.total;
+
+    for (const fields of [[...extraFields, ...own], [...extraFields, ...own.filter(f => f.name !== ROLE_LIST_FIELD_NAME)]]) {
+        const embeds = embedsFor(fields);
+        if (fits(embeds)) return embeds;
+    }
+    return out;
+}

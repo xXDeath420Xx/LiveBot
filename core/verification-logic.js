@@ -42,6 +42,9 @@ const snowflake = (v) => (v != null && /^\d{15,25}$/.test(String(v)) ? String(v)
 // ── config ───────────────────────────────────────────────────────────────────
 
 /** A verify_config row (or null) as the settings object everything else uses. */
+/** The panel is one embed, so its title and text get Discord's embed title / description limits (migration 554). */
+export const PANEL_LIMITS = Object.freeze({ title: 256, text: 4096 });
+
 export function normaliseConfig(row) {
     if (!row) return null;
     let wizard = null;
@@ -111,10 +114,10 @@ export function validateSettings(input = {}) {
     if (patch.verified_role_id && patch.unverified_role_id && patch.verified_role_id === patch.unverified_role_id) {
         errors.push('The verified and unverified roles must be different roles.');
     }
-    for (const [key, col, max] of [['panelTitle', 'panel_title', 100], ['panelText', 'panel_text', 1000]]) {
+    for (const [key, col, max] of [['panelTitle', 'panel_title', PANEL_LIMITS.title], ['panelText', 'panel_text', PANEL_LIMITS.text]]) {
         if (input[key] === undefined) continue;
         const text = String(input[key] ?? '').trim();
-        if (text.length > max) errors.push(`The panel ${key === 'panelTitle' ? 'title' : 'text'} is limited to ${max} characters.`);
+        if (text.length > max) errors.push(`The panel ${key === 'panelTitle' ? 'title' : 'text'} is limited to ${max.toLocaleString('en-US')} characters.`);
         else patch[col] = text || null;
     }
     return { patch, errors };

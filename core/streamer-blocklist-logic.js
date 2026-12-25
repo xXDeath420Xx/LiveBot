@@ -1,7 +1,8 @@
 /*
- * Per-server "never announce these streamers" list: the matching rules, no database.
- * Storage and the cache are in core/streamer-blocklist.js; the table is guild_streamer_blocklist
- * (migration 479).
+ * "Never announce these streamers" lists: the matching rules, no database.
+ * Storage and the cache are in core/streamer-blocklist.js; the tables are guild_streamer_blocklist
+ * (one server's list, migration 479) and global_streamer_blocklist (the whole network, migration 556).
+ * A server's effective list is its own entries plus every network-wide entry (entriesForGuild).
  *
  * An entry names one account on one platform. It matches a streamer when:
  *   - both sides have a platform user id and they are equal (a rename does not get around it), or
@@ -72,19 +73,46 @@ export function findBlockByDiscordId(entries, discordUserId) {
 }
 
 /**
- * Drop the subscriptions a server has blocked. Rows are the stream manager's subscription rows
- * (guild_id, platform, username, platform_user_id). Returns { kept, dropped }.
- * @param {Map<string, object[]>} byGuild guild id -> entries
+ * The entries that apply in one server: its own, then the network-wide ones.
+ * @param {Map<string, object[]>} byGuild guild id -> that server's entries
+ * @param {object[]} globalEntries entries that apply everywhere
  */
-export function splitBlockedSubscriptions(subscriptions, byGuild) {
+export function entriesForGuild(byGuild, globalEntries, guildId) {
+    const own = byGuild?.get?.(String(guildId)) || [];
+    if (!Array.isArray(globalEntries) || !globalEntries.length) return own;
+    return own.length ? [...own, ...globalEntries] : globalEntries;
+}
+
+/**
+ * Drop the subscriptions a server (or the whole network) has blocked. Rows are the stream manager's
+ * subscription rows (guild_id, platform, username, platform_user_id). Returns { kept, dropped }.
+ * @param {Map<string, object[]>} byGuild guild id -> entries
+ * @param {object[]} [globalEntries] network-wide entries
+ */
+export function splitBlockedSubscriptions(subscriptions, byGuild, globalEntries = []) {
     const kept = [];
     const dropped = [];
     for (const sub of subscriptions || []) {
-        const entries = byGuild?.get(String(sub.guild_id));
-        const hit = entries && findBlock(entries, {
+        const entries = entriesForGuild(byGuild, globalEntries, sub.guild_id);
+        const hit = entries.length && findBlock(entries, {
             platform: sub.platform, platformUserId: sub.platform_user_id, username: sub.username,
         });
         (hit ? dropped : kept).push(sub);
     }
     return { kept, dropped };
+}
+
+/**
+ * Posts that should not be up: rows (live_announcements joined to streamers for platform_user_id) whose
+ * streamer is blocked in the row's server or network-wide. guildOf picks the server to judge each row by:
+ * the server it was posted in by default, or another (the cross-network cards' target server).
+ */
+export function blockedRows(rows, byGuild, globalEntries = [], guildOf = (r) => r.guild_id) {
+    if (!Array.isArray(rows) || !rows.length) return [];
+    return rows.filter((r) => {
+        const entries = entriesForGuild(byGuild, globalEntries, guildOf(r));
+        return entries.length > 0 && !!findBlock(entries, {
+            platform: r.platform, platformUserId: r.platform_user_id, username: r.username,
+        });
+    });
 }

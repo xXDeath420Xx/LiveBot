@@ -1,5 +1,10 @@
 {
  "generated": "2026-11-22 from production information_schema by scripts/privacy/schema-snapshot.mjs (names only)",
+ "global_streamer_blocklist": [
+  "added_by",
+  "platform_user_id",
+  "streamer_discord_id"
+ ],
  "tables": {
   "achievement_stats": [
    "first_completed_by",

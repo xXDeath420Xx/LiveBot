@@ -4,6 +4,8 @@
   test post (POST /api/guilds/:id/streaming/test-alert), the go-live filters and the stream-end
   choice. Field names are unchanged. Everything from the database is put in with
   createElement/textContent. Delete posts to delete-subscription (a JSON call, not a nested form).
+  Block / Unblock add or remove this person's accounts on the server's Blocked streamers list
+  (/api/guilds/:id/streamer-blocklist, core/streamer-blocklist.js); their subscriptions are kept.
 %>
 <%
 const esmSettings = (typeof settings !== 'undefined' && settings) || {};
@@ -104,7 +106,7 @@ const esmData = {
 
                     <div class="st-danger-zone">
                         <h6 class="st-modal-section">Block this streamer</h6>
-                        <p class="st-modal-desc">Removes all of this streamer's data and stops them being added to this server again.</p>
+                        <p class="st-modal-desc">Stops every announcement of this streamer here, and automatic tracking will not add them again. Their settings are kept, so unblocking puts everything back. The whole list is on the <a href="/manage/<%= guild.id %>?page=streamer-blocklist">Blocked streamers</a> page.</p>
                         <div id="blacklist-controls"></div>
                     </div>
                 </div>
@@ -428,26 +430,55 @@ document.addEventListener('DOMContentLoaded', () => {
             });
         }
 
-        // Block / unblock. The button posts a form built on the spot outside the edit form, so the
-        // two forms are never nested.
+        // Block / unblock: each of this person's accounts goes on (or comes off) the server's Blocked
+        // streamers list. Nothing is deleted; the page reloads to show the new state.
         blacklistControls.replaceChildren();
-        const identifier = streamer.discord_user_id || streamer.name;
         const blocked = !!streamer.is_blacklisted;
-        const b = el('button', blocked ? 'btn btn-secondary' : 'btn btn-danger', blocked ? 'Unblock this streamer' : 'Block this streamer');
-        b.type = 'button';
-        b.addEventListener('click', () => {
-            if (!blocked && !confirm(`Block ${streamer.name}? All of their data in this server is removed.`)) return;
-            const f = el('form');
-            f.method = 'POST';
-            f.action = blocked ? '/manage/<%= guild.id %>/unblacklist' : '/manage/<%= guild.id %>/blacklist';
-            const hid = (n, v) => { const i = el('input'); i.type = 'hidden'; i.name = n; i.value = v; f.appendChild(i); };
-            hid('identifier', identifier);
-            if (blocked) hid('streamer_id', streamer.id);
-            if (window.csrfToken) hid('_csrf', window.csrfToken);
-            document.body.appendChild(f);
-            f.submit();
-        });
-        blacklistControls.appendChild(b);
+        const blockApi = '/api/guilds/<%= guild.id %>/streamer-blocklist';
+        const BLOCKABLE = ['twitch', 'kick', 'youtube', 'tiktok', 'trovo', 'facebook', 'rumble'];
+        const accounts = [...new Map((streamer.subscriptions || [])
+            .filter((s) => s.platform_username && BLOCKABLE.includes(String(s.platform).toLowerCase()))
+            .map((s) => [`${String(s.platform).toLowerCase()}:${String(s.platform_username).toLowerCase()}`, s])).values()];
+        const blockStatus = el('span', 'cf-status-line');
+        blockStatus.setAttribute('aria-live', 'polite');
+        if (!blocked && !accounts.length) {
+            blockStatus.textContent = 'None of these accounts can be blocked from here. Use the Blocked streamers page.';
+            blacklistControls.appendChild(blockStatus);
+        } else {
+            const b = el('button', blocked ? 'btn btn-secondary' : 'btn btn-danger', blocked ? 'Unblock this streamer' : 'Block this streamer');
+            b.type = 'button';
+            const blockCall = async (method, url, body) => {
+                const r = await fetch(url, {
+                    method, credentials: 'same-origin',
+                    headers: body ? { 'Content-Type': 'application/json' } : {},
+                    body: body ? JSON.stringify(body) : undefined,
+                });
+                const j = await r.json().catch(() => ({}));
+                // 409: that account is already on the list; 404: it was already removed. Both are the state we want.
+                if (r.status === 409 || r.status === 404) return j;
+                if (!r.ok || j.success === false) throw new Error(j.error || `Request failed (${r.status})`);
+                return j;
+            };
+            b.addEventListener('click', async () => {
+                if (!blocked && !confirm(`Block ${streamer.name}? None of their streams will be announced in this server and automatic tracking will not add them again. Their settings are kept, so you can unblock them at any time.`)) return;
+                b.disabled = true;
+                blockStatus.textContent = blocked ? 'Unblocking...' : 'Blocking...';
+                try {
+                    if (blocked) {
+                        for (const id of streamer.blocked_entry_ids || []) await blockCall('DELETE', `${blockApi}/${encodeURIComponent(id)}`);
+                    } else {
+                        for (const s of accounts) {
+                            await blockCall('POST', blockApi, { platform: String(s.platform).toLowerCase(), streamer: s.platform_username, reason: 'Blocked from the streamer list' });
+                        }
+                    }
+                    window.location.reload();
+                } catch (err) {
+                    blockStatus.textContent = err.message;
+                    b.disabled = false;
+                }
+            });
+            blacklistControls.append(b, blockStatus);
+        }
     });
 
     // Delete a subscription.

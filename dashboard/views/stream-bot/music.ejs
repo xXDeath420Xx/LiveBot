@@ -43,6 +43,7 @@
                 <button type="button" class="btn btn-secondary btn-sm" data-control="skip">Skip</button>
                 <button type="button" class="btn btn-secondary btn-sm" data-control="back">Back</button>
                 <button type="button" class="btn btn-secondary btn-sm" data-control="stop">Stop</button>
+                <button type="button" class="btn btn-secondary btn-sm" id="sbm-shuffle-btn" aria-pressed="<%= settings.inOrder ? 'false' : 'true' %>">Shuffle: <%= settings.inOrder ? 'off' : 'on' %></button>
             </div>
         </div>
         <div class="cf-row">
@@ -197,6 +198,12 @@
             <div class="cf-row-control"><input type="number" id="sbm-volume" name="volume" min="0" max="100" value="<%= settings.volume %>"></div></div>
         <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sbm-fallback">When the queue is empty, play</label></div>
             <div class="cf-row-control"><select id="sbm-fallback" name="fallbackPlaylistId"><option value="">Nothing</option><% playlists.forEach((p) => { %><option value="<%= p.id %>"<%= settings.fallbackPlaylistId === p.id ? ' selected' : '' %>><%= p.name %></option><% }) %></select></div></div>
+        <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sbm-shuffle">Shuffle playlists</label><p class="cf-row-desc">Off: playlists play first song to last, then from the top again, and playing one again carries on where it stopped. Also the Shuffle button next to Play.</p></div>
+            <div class="cf-row-control"><input type="checkbox" id="sbm-shuffle" name="shuffle"<%= _on(!settings.inOrder) %>></div></div>
+        <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sbm-saveto">Save the songs I add to</label><p class="cf-row-desc">Songs you add on this page go into this playlist as well as the queue, so they stay after they play. Play it again any time with Play under Playlists, or pick it for "When the queue is empty, play" to keep it looping.</p></div>
+            <div class="cf-row-control"><select id="sbm-saveto" name="saveTo"><option value="">Don't save them</option><% playlists.forEach((p) => { %><option value="<%= p.id %>"<%= settings.saveTo === p.id ? ' selected' : '' %>><%= p.name %></option><% }) %><% if (!playlists.some((p) => p.name.toLowerCase() === 'songs i added')) { %><option value="new">A new playlist: Songs I added</option><% } %></select></div></div>
+        <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sbm-saverequests">Save viewer requests there too</label><p class="cf-row-desc">Each requested song is saved once it starts playing. Needs a playlist above.</p></div>
+            <div class="cf-row-control"><input type="checkbox" id="sbm-saverequests" name="saveRequests"<%= _on(settings.saveRequests) %>></div></div>
         <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sbm-default">!addSong adds to</label></div>
             <div class="cf-row-control"><select id="sbm-default" name="defaultPlaylistId"><option value="">Ask for a playlist</option><% playlists.forEach((p) => { %><option value="<%= p.id %>"<%= settings.defaultPlaylistId === p.id ? ' selected' : '' %>><%= p.name %></option><% }) %></select></div></div>
         <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sbm-card">Show the song on the player page</label><p class="cf-row-desc">A small card in the browser source. Off: audio only.</p></div>
@@ -242,14 +249,14 @@
 
 <section class="cf-section" aria-labelledby="sbm-pl-title">
     <header class="cf-section-head"><div><h2 class="cf-section-title" id="sbm-pl-title">Playlists</h2>
-        <p class="cf-section-desc">Your playlists for !playPlaylist, the empty-queue music and !addSong. "Liked songs" is filled by !addToLikedSongs.</p></div></header>
+        <p class="cf-section-desc">Your playlists for Play, !playPlaylist, the empty-queue music and !addSong. "Liked songs" is filled by !addToLikedSongs.</p></div></header>
     <div class="cf-rows">
         <% if (!playlists.length) { %><div class="cf-state cf-state--compact"><p class="cf-state-title">No playlists yet.</p></div><% } else { %>
         <div class="cf-list"><% playlists.forEach((p) => { %>
             <div class="cf-list-item cf-list-item--multi"><div class="cf-list-main"><p class="cf-list-title"><%= p.name %></p>
-                <p class="cf-list-meta"><span><%= p.items %> songs</span><% if (settings.fallbackPlaylistId === p.id) { %><span>Plays when the queue is empty</span><% } %><% if (p.sourceUrl) { %><span class="sb-wrap"><%= p.sourceUrl %></span><% } %></p>
+                <p class="cf-list-meta"><span><%= p.items %> songs</span><% if (settings.fallbackPlaylistId === p.id) { %><span>Plays when the queue is empty</span><% } %><% if (settings.saveTo === p.id) { %><span>Keeps the songs you add</span><% } %><% if (p.sourceUrl) { %><span class="sb-wrap"><%= p.sourceUrl %></span><% } %></p>
                 <div class="cf-list" data-items-for="<%= p.id %>" hidden></div></div>
-                <div class="cf-list-actions"><button type="button" class="btn btn-secondary btn-sm" data-show-items="<%= p.id %>">Songs</button><% if (p.kind !== 'liked') { %> <button type="button" class="btn btn-secondary btn-sm" data-delete-playlist="<%= p.id %>" data-name="<%= p.name %>">Delete</button><% } %></div></div>
+                <div class="cf-list-actions"><button type="button" class="btn btn-secondary btn-sm" data-play-playlist="<%= p.id %>" data-name="<%= p.name %>"<%= p.items ? '' : ' disabled' %>>Play</button> <button type="button" class="btn btn-secondary btn-sm" data-show-items="<%= p.id %>">Songs</button><% if (p.kind !== 'liked') { %> <button type="button" class="btn btn-secondary btn-sm" data-delete-playlist="<%= p.id %>" data-name="<%= p.name %>">Delete</button><% } %></div></div>
         <% }) %></div><% } %>
         <form id="sbm-import-form" novalidate>
             <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sbm-import-url">Import a playlist</label><p class="cf-row-desc">A public Spotify playlist or album, YouTube playlist or SoundCloud set. Up to 2000 songs.</p></div>

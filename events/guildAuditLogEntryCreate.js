@@ -12,6 +12,9 @@ import { handleAuditEntry, priorityEmbed, highRiskOn } from '../core/high-risk-a
 const VOICE_CHANNEL_STATUS_UPDATE = 192;
 const VOICE_CHANNEL_STATUS_DELETE = 193;
 
+// Audit-log actions anti-nuke counts from this event (the rest arrive through their own gateway events).
+const NUKE_COUNTED = new Set([AuditLogEvent.MemberKick, AuditLogEvent.WebhookCreate, AuditLogEvent.MessageBulkDelete, AuditLogEvent.MessageDelete]);
+
 export default {
   name: Events.GuildAuditLogEntryCreate,
   async execute(auditLogEntry, guild) {
@@ -23,15 +26,26 @@ export default {
     // Only the default bot should ignore guilds with custom bots
     if (guild.client.isDefaultBot && await shouldIgnoreGuild(guild.id)) return;
 
-    // Anti-nuke (core/anti-nuke-manager.js): kicks and webhook creations only arrive here; channel and role
-    // deletions and bans are tracked by their own events.
+    // Anti-nuke (core/anti-nuke-manager.js): kicks, webhook creations and message deletions (anti-purge) only arrive
+    // here; channel and role deletions and bans are tracked by their own events. The entry's executor is null when
+    // that user is not cached, so it is fetched for the actions counted here.
     try {
       const nuke = guild.client.antiNukeManager;
-      if (nuke && auditLogEntry.executor) {
-        if (auditLogEntry.action === AuditLogEvent.MemberKick) {
-          await nuke.trackKick(guild, auditLogEntry.target, auditLogEntry.executor);
-        } else if (auditLogEntry.action === AuditLogEvent.WebhookCreate) {
-          await nuke.trackWebhookCreate(guild, auditLogEntry.target, auditLogEntry.executor);
+      if (nuke && NUKE_COUNTED.has(auditLogEntry.action)) {
+        const executor = auditLogEntry.executor
+          || (auditLogEntry.executorId ? await guild.client.users.fetch(auditLogEntry.executorId).catch(() => null) : null);
+        if (executor) {
+          if (auditLogEntry.action === AuditLogEvent.MemberKick) {
+            await nuke.trackKick(guild, auditLogEntry.target, executor);
+          } else if (auditLogEntry.action === AuditLogEvent.WebhookCreate) {
+            await nuke.trackWebhookCreate(guild, auditLogEntry.target, executor);
+          } else if (auditLogEntry.action === AuditLogEvent.MessageBulkDelete) {
+            await nuke.trackMessageDeletes(guild, executor, auditLogEntry.extra?.count);
+          } else if (auditLogEntry.action === AuditLogEvent.MessageDelete) {
+            // A new entry is one message; Discord adds later deletions of the same member's messages in the same
+            // channel to that entry without a new event, so a one-by-one purge is undercounted, never overcounted.
+            await nuke.trackMessageDeletes(guild, executor, 1);
+          }
         }
       }
     } catch (error) {

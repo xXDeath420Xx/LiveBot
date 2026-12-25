@@ -15,6 +15,7 @@
  *         POST /stream/bot/api/music/playlists/new            { name } an empty playlist;  DELETE /playlists/:id
  *         GET  /stream/bot/api/music/playlists/:id/items;     DELETE /stream/bot/api/music/playlist-items/:id
  *         POST /stream/bot/api/music/overlay-key              a new player link (the old one stops working)
+ *         POST /stream/bot/api/music/shuffle                  { on } the Shuffle button: playlists shuffled or in order
  *         POST /stream/bot/api/music/manual-vod               { on, track, confirm } OBS without Studio: the streamer confirms the
  *                                                             music source is off their Twitch VOD track (used while no Studio is connected)
  *         POST /stream/bot/api/music/commands                 { enabled } create the chat commands as automations
@@ -178,6 +179,7 @@ router.post('/stream/bot/api/music/settings', needApi, apiRoute(async (req, res)
         open: b.open, approval: b.approval, approvalBypass: b.approvalBypass, allowExplicit: b.allowExplicit, maxPerUser: b.maxPerUser, maxQueue: b.maxQueue,
         maxDurationSec: b.maxDurationSec, allowDuplicates: b.allowDuplicates, limitBypass: b.limitBypass, voteSkip: b.voteSkip, skipOwn: b.skipOwn,
         removeOwn: b.removeOwn, sources: b.sources, volume: b.volume, fallbackPlaylistId: b.fallbackPlaylistId, defaultPlaylistId: b.defaultPlaylistId,
+        saveTo: b.saveTo, saveRequests: b.saveRequests, inOrder: b.inOrder,
         card: b.card, mention: b.mention, spotifyDirect: b.spotifyDirect, radio: b.radio, spotifyContinue: b.spotifyContinue, messages: b.messages && typeof b.messages === 'object' ? b.messages : {},
     };
     const r = await music.saveSettings(profile.id, input);
@@ -191,7 +193,14 @@ router.post('/stream/bot/api/music/control', needApi, apiRoute(async (req, res) 
     const p = music.player;
     const act = String(req.body?.action || '');
     const map = { start: () => p.resume(profile.id), stop: () => p.stop(profile.id), pause: () => p.pause(profile.id), resume: () => p.resume(profile.id),
-        skip: () => p.skip(profile.id, 'dashboard'), back: () => p.back(profile.id), restart: () => p.restart(profile.id) };
+        skip: () => p.skip(profile.id, 'dashboard'), back: () => p.back(profile.id), restart: () => p.restart(profile.id),
+        // a playlist's Play button: plays it now (requests still go first); in order, it carries on where it stopped
+        playlist: async () => {
+            const pl = /^\d{1,15}$/.test(String(req.body?.id ?? '')) ? await music.mstore.getPlaylist(profile.id, Number(req.body.id)) : null;
+            if (!pl) return null;
+            await p.playPlaylist(profile.id, pl.id);
+            return 'ok';
+        } };
     if (!map[act]) return res.status(400).json({ ok: false, error: 'Unknown action.' });
     const r = await map[act]();
     res.json({ ok: true, result: typeof r === 'string' ? r : r ? 'ok' : 'nothing' });
@@ -304,6 +313,12 @@ router.post('/stream/bot/api/music/spotify/web/disconnect', needApi, apiRoute(as
     const removed = music.spotifyWeb ? await music.spotifyWeb.unlink(profile.id) : false;
     music.spotifyWebChanged(profile.id);
     res.json({ ok: true, removed });
+}));
+
+router.post('/stream/bot/api/music/shuffle', needApi, apiRoute(async (req, res) => {
+    const { music, profile } = await load(req).catch((e) => (e.notReady ? {} : Promise.reject(e)));
+    if (!music) return notReady(res);
+    res.json(await music.setShuffle(profile.id, req.body?.on));
 }));
 
 router.post('/stream/bot/api/music/manual-vod', needApi, apiRoute(async (req, res) => {

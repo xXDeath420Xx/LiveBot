@@ -11,6 +11,8 @@
  *                                                         VOD track; with no Studio connected, the streamer's own confirmation
  *     gateFor(profileId) → the same, after reading the settings (so that confirmation is current)
  *     prepare(profileId) → { ok, vodTrack, reason }        the music.prepare action, answered by Studio before each song
+ *     setShuffle(profileId, on) → { ok, shuffle }      the Music page's Shuffle button: playlists shuffled, or (off) in order;
+ *                                                         turned off mid-list, it carries on after the song playing
  *     setManualVod(profileId, { on, track }) / manualVodOf(profileId)   2026-12-21: OBS without CertiFried Studio. The streamer
  *                                                         confirms on the Music page that the "CertiFried Music" source is off
  *                                                         their Twitch VOD track (1 to 6). Used only while no Studio is connected;
@@ -51,6 +53,9 @@ const KEY_CACHE_MS = 60_000;
 export const SOURCE_OF = (parsed) => (parsed.kind === 'spotify' ? 'spotify' : parsed.kind === 'search' ? 'search'
     : parsed.platform === 'youtube' ? 'youtube' : parsed.platform === 'soundcloud' ? 'soundcloud' : 'links');
 export const SOURCE_NAME = { spotify: 'Spotify', youtube: 'YouTube', soundcloud: 'SoundCloud', links: 'that site', search: 'search', playlists: 'playlists' };
+
+/** The playlist "Save the songs I add to" makes when the streamer picks "A new playlist". */
+export const SAVED_LIST_NAME = 'Songs I added';
 
 /** The Twitch VOD track a streamer can name when they confirm VOD protection themselves (OBS has six audio tracks). */
 export const VOD_TRACKS = Object.freeze([1, 2, 3, 4, 5, 6]);
@@ -192,6 +197,8 @@ export function createMusicService({ db, store, mstore, resolver, hub = null, in
     /** The "song changed" event: event log, live feed and automations (trigger music.song_changed), and the variables. */
     function songChanged(profileId, item, { requester, requestId, playlist }) {
         nowPlayingVars.set(profileId, varsFor(item, requester));
+        // A request that starts playing goes into the streamer's saved-songs playlist when they asked for viewer requests too.
+        if (requestId) settingsOf(profileId).then((st) => (st.saveRequests && st.saveTo ? keepSongs(profileId, st.saveTo, [item], requester || 'request') : null)).catch(() => {});
         if (!ingest) return;
         const ev = {
             platform: 'studio', type: 'music.song_changed', channelId: null, user: null, amount: null, currency: null,
@@ -210,6 +217,18 @@ export function createMusicService({ db, store, mstore, resolver, hub = null, in
 
     // ── settings and the overlay key ──
     async function saveSettings(profileId, input) {
+        // "A new playlist: Songs I added" under "Save the songs I add to": made here (or the one of that name, if it is there).
+        let made = null;
+        if (input?.saveTo === 'new') {
+            const lists = await mstore.listPlaylists(profileId);
+            made = lists.find((p) => p.name.toLowerCase() === SAVED_LIST_NAME.toLowerCase()) || null;
+            if (!made) {
+                const r = await mstore.createPlaylist(profileId, { name: SAVED_LIST_NAME, kind: 'custom' });
+                if (!r.ok) return { ok: false, errors: ['You have the most playlists allowed (50). Delete one, or pick a playlist you have.'], value: null };
+                made = { id: r.id };
+            }
+            input = { ...input, saveTo: made.id };
+        }
         const v = validateSettings(input);
         if (!v.ok) return v;
         const raw = await rawMusic(profileId);
@@ -217,6 +236,7 @@ export function createMusicService({ db, store, mstore, resolver, hub = null, in
         const ids = new Set(playlists.map((p) => p.id));
         if (v.value.fallbackPlaylistId && !ids.has(v.value.fallbackPlaylistId)) v.value.fallbackPlaylistId = null;
         if (v.value.defaultPlaylistId && !ids.has(v.value.defaultPlaylistId)) v.value.defaultPlaylistId = null;
+        if (v.value.saveTo && !ids.has(v.value.saveTo)) v.value.saveTo = null;
         await store.setSettingsKey(profileId, 'music', { ...v.value, ...kept(raw) });
         player.setVolume(profileId, v.value.volume);
         player.setCard(profileId, v.value.card);
@@ -225,6 +245,16 @@ export function createMusicService({ db, store, mstore, resolver, hub = null, in
     async function applyPreset(profileId, preset = OWNER_PRESET) {
         const raw = await rawMusic(profileId);
         await store.setSettingsKey(profileId, 'music', { ...withDefaults({ ...raw, ...preset }), ...kept(raw) });
+    }
+    /** Put songs into the saved-songs playlist (a song already there is left alone). Never fails the caller. */
+    async function keepSongs(profileId, listId, items, by) {
+        try {
+            if (!listId || !items.length || !(await mstore.getPlaylist(profileId, listId))) return 0;
+            return (await mstore.addPlaylistItems(profileId, listId, items, String(by || 'saved').slice(0, 100))).added;
+        } catch (err) {
+            log('warn', `profile ${profileId}: songs not saved to playlist ${listId}: ${err?.message || err}`);
+            return 0;
+        }
     }
     /** What a settings save keeps from the stored value: the player link and the streamer's own VOD confirmation. */
     function kept(raw) {
@@ -246,6 +276,19 @@ export function createMusicService({ db, store, mstore, resolver, hub = null, in
         log('info', `profile ${profileId}: own VOD confirmation ${on ? `on (track ${next.manualVod.track})` : 'off'}`);
         if (player._states.has(profileId)) player.gateChanged(profileId).catch(() => {});
         return { ok: true, manualVod: manualOf(next) };
+    }
+    /** The Shuffle button (settings inOrder = !on). Takes effect from the next song. */
+    async function setShuffle(profileId, on) {
+        // Read without rawMusic's fallback: a failed read must not turn into a save that wipes the other settings.
+        const raw = (await store.getSettingsKey(profileId, 'music')) || {};
+        const shuffle = on === true || on === 'true';
+        await store.setSettingsKey(profileId, 'music', { ...raw, inOrder: !shuffle });
+        if (!shuffle) {
+            const at = player.playingFromList(profileId, withDefaults(raw).fallbackPlaylistId);
+            const it = at && mstore.itemByKey ? await mstore.itemByKey(profileId, at.listId, at.item.trackKey).catch(() => null) : null;
+            if (it) player.listAt(profileId, at.listId, it);
+        }
+        return { ok: true, shuffle };
     }
     async function manualVodOf(profileId) { return manualOf(await rawMusic(profileId)); }
 
@@ -367,6 +410,7 @@ export function createMusicService({ db, store, mstore, resolver, hub = null, in
             if (created.length >= room) break;
         }
         if (!created.length) return firstRefusal ? refusal(firstRefusal[0], firstRefusal[1]) : refusal('not_found');
+        if (streamer && settings.saveTo) await keepSongs(profileId, settings.saveTo, created.map((c) => c.item), viewer.name || 'dashboard');
         if (created.some((c) => c.status === 'queued')) { player.nudge(profileId).catch(() => {}); queueChanged(profileId); }
         if (created.length > 1) return { outcome: 'added_many', key: 'added_many', vars: { count: created.length, playlist: playlistName || 'that playlist', total }, requests: created };
         const c = created[0];
@@ -545,7 +589,7 @@ export function createMusicService({ db, store, mstore, resolver, hub = null, in
 
     return {
         upcoming, upNext, autoplayKey, onQueueChanged, queueChanged, saveSessions, restoreSessions,
-        player, settingsOf, saveSettings, applyPreset, overlayKey, profileForKey, onStudioRequest, gateOf, gateFor, setManualVod, manualVodOf, submit, approve, deny, denyAll,
+        player, settingsOf, saveSettings, applyPreset, overlayKey, profileForKey, onStudioRequest, gateOf, gateFor, setManualVod, manualVodOf, setShuffle, submit, approve, deny, denyAll,
         removeRequest, decideById, clearQueue, banLink, importPlaylist, status, replyText, templateValues, boot, close, prepare, spotifyStatus, direct, mstore, resolver, signer, store,
         spotifyWeb: accounts, spotifyWebStatus, spotifyWebChanged, radio: rad,
         sourceLabels: SOURCE_LABEL,
