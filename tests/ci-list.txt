@@ -193,6 +193,7 @@ tests/stream-bot-music-autoplay.test.js
 tests/stream-bot-music-manual-vod.test.js
 tests/stream-bot-music-page.test.js
 tests/stream-bot-music-pacer.test.js
+tests/stream-bot-music-shuffle.test.js
 tests/stream-bot-music-upnext.test.js
 tests/stream-bot-studio-downloads.test.js
 tests/stream-bot-studio-extras.test.js
@@ -229,6 +230,7 @@ tests/twitter-api.test.js
 tests/x-fallback.test.js
 tests/user-display.test.js
 tests/user-lookup.test.js
+tests/embed-user-names.test.js
 tests/vc-sound-config.test.js
 tests/verification-log.test.js
 tests/verify-prune.test.js
@@ -316,6 +318,7 @@ tests/backup-ops.test.js
 tests/stale-review-cards.test.js
 tests/secret-scan.test.js
 tests/anti-nuke-guard.test.js
+tests/join-backfill-resume.test.js
 tests/security-guards.test.js
 tests/message-cache-buffer.test.js
 tests/heavy-queue.test.js
@@ -418,6 +421,7 @@ tests/autofix-message.test.js
 tests/autofix-migration.test.js
 tests/autofix-result.test.js
 tests/reaction-role-panel-embed.test.js
+tests/reaction-role-live-extras.test.js
 tests/moderation-case-numbers.test.js
 tests/log-links.test.js
 tests/role-tools.test.js
@@ -512,3 +516,4 @@ tests/privacy-me.test.js
 tests/role-reminder.test.js
 tests/feed-problems.test.js
 tests/onboarding-sync.test.js
+tests/streamer-block-button.test.js

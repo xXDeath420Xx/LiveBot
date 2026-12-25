@@ -3,6 +3,8 @@
   Receives { guild }; the list loads from /api/guilds/:id/streamer-blocklist on mount and rows are
   built with createElement. Honoured by go-live posts, auto-track, cross-server auto-subscribe, the
   community support tracker and monthly shoutout, /alerts shoutout add and the media showcase.
+  The "Every server" section (network-wide list, /streamer-blocklist/global) appears only when that
+  endpoint answers, which it does for super-admins; everyone else gets 403 and never sees it.
 %>
 <style>
     #sbl-status { margin-right: auto; }
@@ -55,6 +57,15 @@
                         <input class="form-control" id="sbl-streamer" maxlength="200" autocomplete="off" required>
                     </div>
                 </div>
+                <div class="cf-row" id="sbl-global-row" hidden>
+                    <div class="cf-row-text">
+                        <label class="cf-row-label" for="sbl-global">Every server</label>
+                        <p class="cf-row-desc">Block on the whole network, not just this server.</p>
+                    </div>
+                    <div class="cf-row-control">
+                        <input type="checkbox" class="form-check-input" id="sbl-global">
+                    </div>
+                </div>
                 <div class="cf-row">
                     <div class="cf-row-text">
                         <label class="cf-row-label" for="sbl-reason">Note</label>
@@ -76,18 +87,29 @@
         <header class="cf-section-head">
             <div>
                 <h2 class="cf-section-title" id="sbl-list-title">On the list <span class="cf-tab-count" id="sbl-count"></span></h2>
-                <p class="cf-section-desc">Removing someone lets their next stream be announced as usual. Posts already made are not touched.</p>
+                <p class="cf-section-desc">A post that is up when you add someone comes down within about ten minutes. Removing someone lets their next stream be announced as usual.</p>
             </div>
         </header>
         <div class="cf-rows" id="sbl-list">
             <%- include('../kit/_state', { kind: 'loading', title: 'Loading', text: null, id: null, boxed: false, compact: true }) %>
         </div>
     </section>
+
+    <section class="cf-section" aria-labelledby="sbl-global-title" id="sbl-global-section" hidden>
+        <header class="cf-section-head">
+            <div>
+                <h2 class="cf-section-title" id="sbl-global-title">Blocked in every server <span class="cf-tab-count" id="sbl-global-count"></span></h2>
+                <p class="cf-section-desc">Never announced anywhere on the network, whatever a server's own settings say. Only you see this list.</p>
+            </div>
+        </header>
+        <div class="cf-rows" id="sbl-global-list"></div>
+    </section>
 </div>
 
 <script>
 (function () {
     var api = '/api/guilds/<%= guild.id %>/streamer-blocklist';
+    var globalApi = api + '/global';
     var NAMES = { twitch: 'Twitch', kick: 'Kick', youtube: 'YouTube', tiktok: 'TikTok', rumble: 'Rumble', trovo: 'Trovo', facebook: 'Facebook' };
     var LINKS = {
         twitch: function (u) { return 'https://twitch.tv/' + u; },
@@ -119,9 +141,10 @@
         return data;
     }
 
-    function row(e) {
+    function row(e, scope) {
         var item = el('div', 'cf-list-item cf-list-item--multi sbl-row');
         item.setAttribute('data-id', e.id);
+        item.setAttribute('data-scope', scope || 'server');
         var main = el('div', 'cf-list-main');
         var title = el('div', 'cf-list-title');
         var name = e.display_name || e.username;
@@ -177,6 +200,31 @@
         list.replaceChildren(wrap);
     }
 
+    function renderGlobal(entries) {
+        var list = document.getElementById('sbl-global-list');
+        document.getElementById('sbl-global-count').textContent = entries.length ? String(entries.length) : '';
+        if (!entries.length) {
+            var st = el('div', 'cf-state cf-state--empty cf-state--compact');
+            st.append(el('p', 'cf-state-title', 'Nobody is blocked network-wide'), el('p', 'cf-state-text', 'Tick "Every server" when adding someone.'));
+            list.replaceChildren(st);
+            return;
+        }
+        var wrap = el('div', 'cf-list');
+        entries.forEach(function (e) { wrap.appendChild(row(e, 'global')); });
+        list.replaceChildren(wrap);
+    }
+
+    async function loadGlobal() {
+        // 403 for everyone but super-admins: the section and the checkbox stay hidden.
+        var res = await fetch(globalApi, { credentials: 'same-origin' }).catch(function () { return null; });
+        if (!res || !res.ok) return;
+        var data = await res.json().catch(function () { return {}; });
+        if (!data.success) return;
+        document.getElementById('sbl-global-row').hidden = false;
+        document.getElementById('sbl-global-section').hidden = false;
+        renderGlobal(data.entries || []);
+    }
+
     async function load() {
         try {
             render((await call('GET', api)).entries || []);
@@ -185,22 +233,24 @@
             st.setAttribute('role', 'alert');
             document.getElementById('sbl-list').replaceChildren(st);
         }
+        loadGlobal();
     }
 
-    document.getElementById('sbl-list').addEventListener('click', async function (ev) {
+    async function onListClick(ev) {
         var btn = ev.target.closest('button[data-act]');
         if (!btn) return;
         var item = btn.closest('.sbl-row');
         var id = item.getAttribute('data-id');
+        var base = item.getAttribute('data-scope') === 'global' ? globalApi : api;
         try {
             if (btn.getAttribute('data-act') === 'remove') {
                 if (!confirm('Remove from the list? Their next stream can be announced again.')) return;
                 btn.disabled = true;
-                await call('DELETE', api + '/' + id);
+                await call('DELETE', base + '/' + id);
                 load();
             } else {
                 btn.disabled = true;
-                await call('PATCH', api + '/' + id, { reason: item.querySelector('[data-reason]').value });
+                await call('PATCH', base + '/' + id, { reason: item.querySelector('[data-reason]').value });
                 btn.hidden = true;
                 btn.disabled = false;
             }
@@ -208,7 +258,9 @@
             btn.disabled = false;
             alert(err.message);
         }
-    });
+    }
+    document.getElementById('sbl-list').addEventListener('click', onListClick);
+    document.getElementById('sbl-global-list').addEventListener('click', onListClick);
 
     document.getElementById('sbl-form').addEventListener('submit', async function (ev) {
         ev.preventDefault();
@@ -218,9 +270,10 @@
             reason: document.getElementById('sbl-reason').value.trim()
         };
         if (!body.streamer) return say('Enter a channel name or link.', 'is-bad');
+        var everywhere = !document.getElementById('sbl-global-row').hidden && document.getElementById('sbl-global').checked;
         say('Checking', 'is-busy');
         try {
-            var d = await call('POST', api, body);
+            var d = await call('POST', everywhere ? globalApi : api, body);
             say(d.message, 'is-ok');
             this.reset();
             load();

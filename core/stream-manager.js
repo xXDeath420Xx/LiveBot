@@ -14,7 +14,7 @@ import { resolveStyle as resolveRenderStyle } from './stream-render-style.js';
 import { recordObservation, closeStaleSessions } from './stream-session-recorder.js';
 import { recordLiveRoleGrant, forgetLiveRoleGrant, cleanupLeftoverLiveRoles } from './live-role-grants.js';
 import { attachGoLiveFilters, goLivePasses } from './stream-alert-filters.js';
-import { dropBlockedSubscriptions } from './streamer-blocklist.js';
+import { dropBlockedSubscriptions, blockedLiveRows } from './streamer-blocklist.js';
 import { loadAutoTrackPings, applyAutoTrackPings } from './auto-track-ping.js';
 import { subscriptionsByOwner, onlyGuilds } from './feeds/fanout.js';
 import { recordGoLive, noteLiveDetected, liveDetection, goLivePosted, isLateRepost, goLiveCatchUp, COOLDOWN_NOTE, CATCHUP_NOTE } from './feeds/latency-ledger.js';
@@ -195,14 +195,26 @@ async function cleanupOrphanedAnnouncements(client) {
         connection = await pool.getConnection();
 
         // Find announcements that have no matching subscription
-        const [orphaned] = await connection.query(`
+        const [noSubscription] = await connection.query(`
             SELECT la.*
             FROM live_announcements la
             LEFT JOIN subscriptions s ON la.streamer_id = s.streamer_id AND la.guild_id = s.guild_id
             WHERE s.subscription_id IS NULL
         `);
 
-        logger.info(`Found ${orphaned.length} orphaned announcements to clean up`, { category: "streams" });
+        // ...and posts of a streamer blocked since the post went up, in that server or network-wide
+        // (core/streamer-blocklist.js). The check skips blocked subscriptions, so nothing else would end them.
+        const [posted] = await connection.query(`
+            SELECT la.*, st.platform_user_id
+            FROM live_announcements la
+            LEFT JOIN streamers st ON st.streamer_id = la.streamer_id
+            WHERE la.message_id IS NOT NULL AND la.message_id <> 'PENDING'
+        `);
+        const blocked = await blockedLiveRows(posted);
+        const listed = new Set(noSubscription.map(a => a.id));
+        const orphaned = [...noSubscription, ...blocked.filter(a => !listed.has(a.id))];
+
+        logger.info(`Found ${orphaned.length} orphaned announcements to clean up (${blocked.length} of blocked streamers)`, { category: "streams" });
 
         for (const announcement of orphaned) {
             try {

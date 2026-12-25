@@ -18,6 +18,7 @@ import { messageJumpUrl, withJumpLink } from './log-links.js';
 import { isMessageLoggingOptedOut } from './privacy-settings.js';
 import { preserveDeletedAttachments, describeAttachments, getEvidenceConfig } from './evidence-capture.js';
 import { embedToContainer } from '../utils/log-v2-wrap.js';
+import { nameEmbedMentions } from './embed-user-names.js';
 
 /**
  * Resolve whether a guild wants its modlog rendered as Components V2.
@@ -304,6 +305,8 @@ async function sendLogEmbed(guild, eventType, embed, action = eventType, subject
         // A colour the server chose for this action; otherwise the embed keeps the colour its action gave it.
         const customColor = await customActionColor(guild.id, action);
         if (customColor) embed.setColor(customColor);
+        // <@id> in an embed draws as @unknown-user on any app that has not loaded that member: name them instead.
+        await nameEmbedMentions(embed, guild);
 
         logger.debug(`[sendLogEmbed] Attempting to send ${eventType} log to channel ${targetChannelId} for guild ${guild.id}`);
 
@@ -372,6 +375,8 @@ async function editLogEmbed(guild, handle, embed) {
     try {
         const customColor = await customActionColor(guild.id, handle.action);
         if (customColor) embed.setColor(customColor);
+        // <@id> in an embed draws as @unknown-user on any app that has not loaded that member: name them instead.
+        await nameEmbedMentions(embed, guild);
         const v2 = await usesModlogV2(guild.id);
         const payload = v2
             ? { components: [embedToContainer(embed)], flags: MessageFlags.IsComponentsV2 }

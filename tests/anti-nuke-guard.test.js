@@ -190,9 +190,9 @@ test('disabled servers are ignored; servers owned by the bot owner are protected
 });
 
 test('logic: limits, exemptions, the strip plan', () => {
-    assert.deepEqual(thresholdsFrom({}), { channelDeletes: 3, roleDeletes: 3, bans: 3, webhookCreates: 5 });
+    assert.deepEqual(thresholdsFrom({}), { channelDeletes: 3, roleDeletes: 3, bans: 3, webhookCreates: 5, messageDeletes: 100 });
     assert.deepEqual(thresholdsFrom({ max_channel_deletes: 7, max_role_deletes: 0, max_kick_bans: '4', max_webhook_creates: 999 }),
-        { channelDeletes: 7, roleDeletes: 3, bans: 4, webhookCreates: 5 });
+        { channelDeletes: 7, roleDeletes: 3, bans: 4, webhookCreates: 5, messageDeletes: 100 });
     assert.equal(exemptReason({ actorId: 'o', ownerId: 'o' }), 'server owner');
     assert.equal(exemptReason({ actorId: 'x', botOwnerId: 'x' }), 'bot owner');
     assert.equal(exemptReason({ actorId: 'b', fleetIds: new Set(['b']) }), 'one of our bots');
@@ -214,4 +214,90 @@ test('logic: limits, exemptions, the strip plan', () => {
     assert.deepEqual(dangerousIn(P.Administrator | P.BanMembers), ['Administrator', 'BanMembers']);
     assert.equal(withoutDangerous(P.Administrator | P.SendMessages), P.SendMessages);
     assert.equal(planStrip({ roles: [{ id: 'a', name: 'A', position: 1, permissions: P.Administrator }], botTop: 5, canManageRoles: false }).cannot[0].why, 'the bot lacks Manage Roles');
+});
+
+// ── Anti-purge (migration 555): message deletions, counted in messages ──────
+
+test('anti-purge: one bulk delete of 120 messages by a member strips their dangerous roles and alerts once', async () => {
+    const { guild, roles, members } = fakeGuild();
+    const m = manager();
+    try {
+        await m.trackMessageDeletes(guild, user(NUKER), 120);
+        assert.equal(m.alerts.length, 1);
+        assert.equal(m.alerts[0].actionType, 'message deletion');
+        assert.equal(m.alerts[0].count, 120);
+        assert.deepEqual(members.get(NUKER).removed.sort(), [roles.admin.id, roles.mod.id].sort());
+    } finally { m.stop(); }
+});
+
+test('anti-purge: deletions add up across bulk deletes within the window, and act when the total reaches the limit', async () => {
+    const { guild } = fakeGuild();
+    const m = manager();
+    try {
+        await m.trackMessageDeletes(guild, user(NUKER), 60);
+        await m.trackMessageDeletes(guild, user(NUKER), 30);
+        assert.equal(m.alerts.length, 0, '90 of 100: nothing yet');
+        assert.equal(m.getActionCount(guild.id, NUKER, 'messageDeletes'), 90);
+        await m.trackMessageDeletes(guild, user(NUKER), 15);
+        assert.equal(m.alerts.length, 1);
+        assert.equal(m.alerts[0].count, 105);
+    } finally { m.stop(); }
+});
+
+test('anti-purge: single deletions (MessageDelete) count one each, against the server\'s own limit', async () => {
+    const { guild } = fakeGuild();
+    const m = manager({ config: { max_message_deletes: 10 } });
+    try {
+        for (let i = 0; i < 9; i++) await m.trackMessageDeletes(guild, user(NUKER));
+        assert.equal(m.alerts.length, 0);
+        await m.trackMessageDeletes(guild, user(NUKER));
+        assert.equal(m.alerts.length, 1);
+        assert.equal(m.alerts[0].count, 10);
+    } finally { m.stop(); }
+});
+
+test('anti-purge: our own bots\' purge commands and the server owner are never counted', async () => {
+    const { guild, members } = fakeGuild();
+    const m = manager();
+    try {
+        await m.trackMessageDeletes(guild, user(OUR_BOT, true), 500);
+        await m.trackMessageDeletes(guild, user(OWNER), 500);
+        assert.equal(m.alerts.length, 0);
+        assert.equal(m.getActionCount(guild.id, OWNER, 'messageDeletes'), 0);
+        assert.deepEqual(members.get(OWNER).removed, []);
+    } finally { m.stop(); }
+});
+
+test('anti-purge: a trusted bot\'s cleanup is not counted, and other limits keep counting actions one by one', async () => {
+    const { guild } = fakeGuild();
+    const m = manager({ whitelist: [TRUSTED_BOT] });
+    try {
+        await m.trackMessageDeletes(guild, user(TRUSTED_BOT, true), 1000);
+        assert.equal(m.alerts.length, 0);
+        await m.trackMessageDeletes(guild, user(NUKER), 50);
+        for (let i = 0; i < 2; i++) await m.trackChannelDelete(guild, { id: `c${i}` }, user(NUKER));
+        assert.equal(m.getActionCount(guild.id, NUKER, 'channelDeletes'), 2, 'channel deletions are not weighted by message counts');
+        assert.equal(m.alerts.length, 0);
+    } finally { m.stop(); }
+});
+
+test('anti-purge: a bad count still counts as one message', async () => {
+    const { guild } = fakeGuild();
+    const m = manager();
+    try {
+        await m.trackMessageDeletes(guild, user(NUKER), undefined);
+        await m.trackMessageDeletes(guild, user(NUKER), 'x');
+        await m.trackMessageDeletes(guild, user(NUKER), -5);
+        assert.equal(m.getActionCount(guild.id, NUKER, 'messageDeletes'), 3);
+    } finally { m.stop(); }
+});
+
+test('anti-purge limit: 10 to 10,000 messages, anything else takes the default 100', () => {
+    assert.equal(thresholdsFrom({ max_message_deletes: 250 }).messageDeletes, 250);
+    assert.equal(thresholdsFrom({ max_message_deletes: '10' }).messageDeletes, 10);
+    assert.equal(thresholdsFrom({ max_message_deletes: 10000 }).messageDeletes, 10000);
+    for (const bad of [9, 10001, 0, -1, 2.5, 'lots', null]) {
+        assert.equal(thresholdsFrom({ max_message_deletes: bad }).messageDeletes, 100, `${bad} falls back`);
+    }
+    assert.equal(effectiveConfig(null, { ownerId: '1', botOwnerId: '1' }).max_message_deletes, 100, 'bot-owner servers get the default too');
 });

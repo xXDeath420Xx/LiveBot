@@ -573,3 +573,87 @@ test('clearing the queue: every waiting request (queued and pending) becomes rem
     assert.equal((await music.commands.run(profA, 'clear_queue', { ev: {}, input: '' })).reply, 'The queue is already empty.');
     assert.equal((await m.getRequest(b.id, otherQueued)).status, 'queued');
 });
+
+test('saved songs and looping playlists: what the streamer adds stays in a playlist, viewer requests too once they play; in order it loops and carries on', async () => {
+    const p = await makeProfile(store, `sbks${Date.now()}`);
+    const svc = music.service, m = music.mstore;
+    const prof = await store.getProfile(p.id);
+    const dash = (input) => svc.submit(prof, { input, viewer: { platform: 'dashboard', name: 'Maple' }, roles: ['broadcaster'], via: 'dashboard' });
+    const titles = async (id) => (await m.playlistItems(p.id, id)).map((i) => i.title);
+    const waitFor = async (fn, ms = 4000) => { const until = Date.now() + ms; while (Date.now() < until) { if (await fn()) return true; await new Promise((r) => setTimeout(r, 25)); } return false; };
+    Object.assign(hub, { online: true, prepareOk: true, studio: { vodSafe: true, vodTrack: 2, reason: null } });
+
+    // "A new playlist: Songs I added" is made once; picking it again uses the same one.
+    assert.equal((await svc.saveSettings(p.id, { saveTo: 'new', inOrder: true })).ok, true);
+    const saved = (await m.listPlaylists(p.id)).find((l) => l.name === 'Songs I added');
+    assert.ok(saved, 'the playlist was made');
+    assert.equal((await svc.settingsOf(p.id)).saveTo, saved.id);
+    assert.equal((await svc.saveSettings(p.id, { saveTo: 'new', inOrder: true })).ok, true);
+    assert.equal((await m.listPlaylists(p.id)).filter((l) => l.name === 'Songs I added').length, 1);
+    assert.equal((await svc.saveSettings(p.id, { saveTo: 999999999 })).ok, true);
+    assert.equal((await svc.settingsOf(p.id)).saveTo, null, 'a playlist that is not theirs is not kept');
+    await svc.saveSettings(p.id, { saveTo: saved.id, inOrder: true });
+
+    // Songs added on the Music page go in the playlist as well as the queue; a playlist link adds every song; never twice.
+    assert.equal((await dash('song 4')).outcome, 'queued');
+    await dash('https://open.spotify.com/playlist/4uLU6hMCjMI75M1A2tKUQC');
+    await dash('song 4');
+    assert.deepEqual(await titles(saved.id), ['Song 4', 'List 1', 'List 2', 'List 3']);
+    await svc.clearQueue(p.id, 'test');
+    assert.equal((await titles(saved.id)).length, 4, 'clearing the queue leaves the saved songs');
+
+    // Viewer requests are saved only with saveRequests, and only once they start playing.
+    const o = overlay();
+    const detach = svc.player.attachOverlay(p.id, 'kh-keep', o);
+    await music.commands.run(prof, 'request', { ev: chat('!x song 5', { id: '260', name: 'Wren' }), input: 'song 5' });
+    await settle(music);
+    assert.equal(svc.player.nowPlaying(p.id)?.item.title, 'Song 5');
+    await new Promise((r) => setTimeout(r, 300));
+    assert.equal((await titles(saved.id)).includes('Song 5'), false, 'not saved while saveRequests is off');
+    await svc.saveSettings(p.id, { saveTo: saved.id, saveRequests: true, inOrder: true });
+    await music.commands.run(prof, 'request', { ev: chat('!x song 6', { id: '261', name: 'Juniper' }), input: 'song 6' });
+    const end = async () => {
+        const np = svc.player.nowPlaying(p.id);
+        await svc.player.report(p.id, { playId: np.playId, event: 'started', positionMs: 0 });
+        await svc.player.report(p.id, { playId: np.playId, event: 'ended', positionMs: 120_000 });
+        await settle(music);
+    };
+    await settle(music);
+    assert.equal(svc.player.nowPlaying(p.id).item.title, 'Song 5');
+    await end();
+    assert.equal(svc.player.nowPlaying(p.id).item.title, 'Song 6');
+    assert.ok(await waitFor(async () => (await titles(saved.id)).includes('Song 6')), 'saved when it started playing');
+    assert.deepEqual(await titles(saved.id), ['Song 4', 'List 1', 'List 2', 'List 3', 'Song 6'], 'saved when it started playing');
+    const [[row]] = await pool.query(`SELECT added_by FROM \`${T.prefix}music_playlist_items\` WHERE playlist_id = ? AND title = 'Song 6'`, [saved.id]);
+    assert.equal(row.added_by, 'Juniper');
+
+    // In order: first to last, then from the top again. The request playing finishes first.
+    await svc.player.playPlaylist(p.id, saved.id);
+    await settle(music);
+    assert.equal(svc.player.nowPlaying(p.id).item.title, 'Song 6', 'a request keeps playing');
+    const heard = [];
+    for (let i = 0; i < 7; i++) {
+        await end();
+        const np = svc.player.nowPlaying(p.id);
+        heard.push(np.item.title);
+        assert.equal(np.playlist, 'Songs I added');
+    }
+    assert.deepEqual(heard, ['Song 4', 'List 1', 'List 2', 'List 3', 'Song 6', 'Song 4', 'List 1']);
+    const snap = svc.player.snapshot(p.id);
+    assert.equal(snap.listPos[saved.id].position, (await m.playlistItems(p.id, saved.id))[1].position, 'where the list got to is kept over a restart');
+
+    // The Shuffle button: shuffled still plays from the playlist; turned off again, it carries on after the song playing.
+    assert.deepEqual(await svc.setShuffle(p.id, true), { ok: true, shuffle: true });
+    assert.equal((await svc.settingsOf(p.id)).inOrder, false);
+    assert.equal((await svc.settingsOf(p.id)).saveTo, saved.id, 'the other settings are kept');
+    await end();
+    const mid = svc.player.nowPlaying(p.id);
+    assert.equal(mid.playlist, 'Songs I added');
+    assert.deepEqual(await svc.setShuffle(p.id, false), { ok: true, shuffle: false });
+    const order = await titles(saved.id);
+    await end();
+    assert.equal(svc.player.nowPlaying(p.id).item.title, order[(order.indexOf(mid.item.title) + 1) % order.length], 'in order from the song that was playing');
+    await svc.player.stop(p.id);
+    detach();
+    await settle(music);
+});

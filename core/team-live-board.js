@@ -7,6 +7,7 @@
 import { EmbedBuilder } from 'discord.js';
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
+import { blockedLiveRows } from './streamer-blocklist.js';
 
 const LOG = '[TeamLiveBoard]';
 const TICK_MS = 60_000;
@@ -32,13 +33,18 @@ export async function teamLiveState(team) {
           WHERE s.team_subscription_id = ? AND s.guild_id = ?`, [team.id, team.guild_id]);
     if (!members.length) return { members: 0, live: [] };
     const [rows] = await pool.query(
-        `SELECT streamer_id, username, platform, stream_started_at, last_title, last_game, last_viewer_count
-           FROM live_announcements
-          WHERE guild_id = ? AND streamer_id IN (?) AND offline_check_count = 0
-            AND message_id IS NOT NULL AND message_id <> 'PENDING'`,
+        `SELECT la.guild_id, la.streamer_id, la.username, la.platform, la.stream_started_at, la.last_title, la.last_game,
+                la.last_viewer_count, st.platform_user_id
+           FROM live_announcements la
+           LEFT JOIN streamers st ON st.streamer_id = la.streamer_id
+          WHERE la.guild_id = ? AND la.streamer_id IN (?) AND la.offline_check_count = 0
+            AND la.message_id IS NOT NULL AND la.message_id <> 'PENDING'`,
         [team.guild_id, members.map(m => m.streamer_id)]);
+    // Blocked streamers (core/streamer-blocklist.js) are left off the board.
+    const blocked = new Set(await blockedLiveRows(rows));
     const byStreamer = new Map();
     for (const r of rows) {
+        if (blocked.has(r)) continue;
         const prev = byStreamer.get(r.streamer_id);
         // Several rows for one streamer = several announcement channels; keep the freshest numbers.
         if (!prev || (r.last_viewer_count ?? -1) > (prev.last_viewer_count ?? -1)) byStreamer.set(r.streamer_id, r);

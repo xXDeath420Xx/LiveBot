@@ -51,7 +51,7 @@ async function handleEnable(interaction, guildId) {
     );
 
     await interaction.reply({
-        content: '🛡️ **Anti-Nuke Protection Enabled**\n\nThe server is now protected against mass channel deletions, mass role deletions and mass bans (kicks are not counted).\n\nUse `/protection antinuke config` to customize thresholds and actions.',
+        content: '🛡️ **Anti-Nuke Protection Enabled**\n\nThe server is now protected against mass channel and role deletions, mass bans and kicks, mass webhook creation and mass message deletion (purges).\n\nUse `/protection antinuke config` to customize thresholds and actions.',
         ephemeral: true
     });
 
@@ -178,6 +178,8 @@ async function handleStatus(interaction, guildId) {
             { name: 'Max Channel Deletes', value: `${config.max_channel_deletes}`, inline: true },
             { name: 'Max Role Deletes', value: `${config.max_role_deletes}`, inline: true },
             { name: 'Max Bans', value: `${config.max_kick_bans}`, inline: true },
+            { name: 'Max Webhooks Created', value: `${config.max_webhook_creates ?? 5}`, inline: true },
+            { name: 'Max Messages Deleted', value: `${config.max_message_deletes ?? 100}`, inline: true },
             { name: 'Alert Channel', value: typeof alertChannel === 'string' ? alertChannel : alertChannel.toString(), inline: true },
             { name: 'Whitelisted Users', value: `${whitelistRows[0].count}`, inline: true }
         )

@@ -1,6 +1,8 @@
 /*
- * Per-server "never announce these streamers" list (guild_streamer_blocklist, migration 479).
- * Edited on the dashboard page "Blocked streamers" (dashboard/routes/features/streamer-blocklist.js).
+ * "Never announce these streamers" lists: each server's own (guild_streamer_blocklist, migration 479) and
+ * the network-wide one (global_streamer_blocklist, migration 556) that applies in every server on top.
+ * Both are edited on the dashboard page "Blocked streamers" (dashboard/routes/features/streamer-blocklist.js);
+ * the network-wide section is for super-admins only.
  *
  * Who honours it:
  *   core/stream-manager.js           go-live posts of every kind (stream alerts, shoutout-channel
@@ -11,6 +13,10 @@
  *   core/community-support-manager.js  the monthly rotation leaves them out of the shoutout
  *   commands/admin/shoutout.js       /alerts shoutout add refuses them
  *   core/showcase-manager.js         the media showcase does not repost their uploads
+ *   core/stream-manager.js           the orphan sweep takes down a post that was up when the block was added
+ *   jobs/stream-live-editor.js       live posts of blocked streamers are not edited
+ *   core/team-live-board.js          the team board leaves them off
+ *   jobs/cross-network-scheduler.js  the cross-network cards leave them out
  *
  * The whole table is small (an entry per blocked account per server), so it is read in one query
  * and cached for a minute; every write clears the cache. A read failure (table missing, DB down)
@@ -19,18 +25,32 @@
 import { registerInvalidator, publishInvalidate } from './cache-bus.js';
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
-import { findBlock, findBlockByDiscordId, splitBlockedSubscriptions, normLogin, BLOCK_PLATFORMS } from './streamer-blocklist-logic.js';
+import { findBlock, findBlockByDiscordId, splitBlockedSubscriptions, entriesForGuild, blockedRows, normLogin, BLOCK_PLATFORMS } from './streamer-blocklist-logic.js';
 
 const TTL_MS = 60_000;
 export const MAX_ENTRIES_PER_GUILD = 500;
-let cache = null;          // { at, byGuild: Map<guildId, entry[]> }
+export const MAX_GLOBAL_ENTRIES = 2000;
+let cache = null;          // { at, byGuild: Map<guildId, entry[]>, global: entry[] }
 let loading = null;
 let warned = false;
 
 function invalidateStreamerBlocklistInProcess() { cache = null; }
 
+/** Network-wide entries; a missing table (migration 556 not run yet) is an empty list. */
+async function loadGlobal() {
+    try {
+        const [rows] = await pool.query(
+            'SELECT id, platform, platform_user_id, username, streamer_discord_id FROM global_streamer_blocklist');
+        return (rows || []).map(r => ({ ...r, scope: 'global' }));
+    } catch (error) {
+        if (error.code !== 'ER_NO_SUCH_TABLE') throw error;
+        return [];
+    }
+}
+
+/** { byGuild, global } from the cache, reading both tables at most once a minute. */
 async function load() {
-    if (cache && Date.now() - cache.at < TTL_MS) return cache.byGuild;
+    if (cache && Date.now() - cache.at < TTL_MS) return cache;
     if (loading) return loading;
     loading = (async () => {
         try {
@@ -42,15 +62,15 @@ async function load() {
                 if (!byGuild.has(g)) byGuild.set(g, []);
                 byGuild.get(g).push(r);
             }
-            cache = { at: Date.now(), byGuild };
+            cache = { at: Date.now(), byGuild, global: await loadGlobal() };
             warned = false;
-            return byGuild;
+            return cache;
         } catch (error) {
             if (!warned) {
                 warned = true;
                 logger.warn(`[StreamerBlocklist] could not read the block list (${error.code || error.message}); nothing is blocked until it can`, { category: 'streams' });
             }
-            return new Map();
+            return { byGuild: new Map(), global: [] };
         } finally {
             loading = null;
         }
@@ -58,8 +78,10 @@ async function load() {
     return loading;
 }
 
+/** This server's entries plus the network-wide ones. */
 async function entriesFor(guildId) {
-    return (await load()).get(String(guildId)) || [];
+    const { byGuild, global } = await load();
+    return entriesForGuild(byGuild, global, guildId);
 }
 
 /** The entry blocking this account in this server, or null. */
@@ -88,9 +110,20 @@ export async function isDiscordUserBlocked(guildId, discordUserId) {
 /** Remove blocked subscriptions from the stream manager's rows. Never throws. */
 export async function dropBlockedSubscriptions(subscriptions) {
     if (!Array.isArray(subscriptions) || !subscriptions.length) return { kept: subscriptions || [], dropped: [] };
-    const byGuild = await load();
-    if (!byGuild.size) return { kept: subscriptions, dropped: [] };
-    return splitBlockedSubscriptions(subscriptions, byGuild);
+    const { byGuild, global } = await load();
+    if (!byGuild.size && !global.length) return { kept: subscriptions, dropped: [] };
+    return splitBlockedSubscriptions(subscriptions, byGuild, global);
+}
+
+/**
+ * The rows (live posts: guild_id, platform, username, platform_user_id) whose streamer is blocked in the
+ * row's server, or in guildOf(row) when given, or network-wide. Never throws.
+ */
+export async function blockedLiveRows(rows, guildOf = undefined) {
+    if (!Array.isArray(rows) || !rows.length) return [];
+    const { byGuild, global } = await load();
+    if (!byGuild.size && !global.length) return [];
+    return blockedRows(rows, byGuild, global, guildOf);
 }
 
 // ── Dashboard side ────────────────────────────────────────────────
@@ -107,19 +140,44 @@ export class BlocklistError extends Error {
 }
 
 /**
- * Add an account. Twitch logins are resolved to their user id (so a rename keeps the block);
- * for other platforms the id comes from our streamers table when we already track the account.
+ * Add an account to one server's list (see resolveAccount for how the input is matched to an account).
  * @param {{guildId:string, platform:string, login:string, reason?:string|null, addedBy?:string|null,
  *          resolveTwitch?: (login:string) => Promise<{id:string, login:string, display_name?:string}|null>}} opts
  */
 export async function addBlockedStreamer({ guildId, platform, login, reason = null, addedBy = null, resolveTwitch = null }) {
+    const [[count]] = await pool.execute('SELECT COUNT(*) AS n FROM guild_streamer_blocklist WHERE guild_id = ?', [String(guildId)]);
+    if (Number(count.n) >= MAX_ENTRIES_PER_GUILD) throw new BlocklistError(`The list holds up to ${MAX_ENTRIES_PER_GUILD} streamers`);
+    const who = await resolveAccount({ platform, login, resolveTwitch });
+
+    try {
+        const [r] = await pool.execute(
+            `INSERT INTO guild_streamer_blocklist
+               (guild_id, platform, platform_user_id, username, display_name, streamer_discord_id, reason, added_by)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+            [String(guildId), who.platform, who.platformUserId, who.username, who.displayName, who.discordUserId,
+             reason ? String(reason).slice(0, 255) : null, addedBy ? String(addedBy) : null]);
+        invalidateStreamerBlocklist();
+        return entryOut(r.insertId, who);
+    } catch (e) {
+        if (e.code === 'ER_DUP_ENTRY') throw new BlocklistError(`${who.username} is already on the list`, 409);
+        throw e;
+    }
+}
+
+function entryOut(id, who) {
+    return { id, platform: who.platform, platform_user_id: who.platformUserId, username: who.username,
+             display_name: who.displayName, streamer_discord_id: who.discordUserId };
+}
+
+/**
+ * Who an admin's input names: Twitch logins are resolved to their user id (so a rename keeps the block);
+ * for other platforms the id comes from our streamers table when we already track the account.
+ */
+async function resolveAccount({ platform, login, resolveTwitch }) {
     platform = String(platform || '').toLowerCase();
     if (!BLOCK_PLATFORMS.includes(platform)) throw new BlocklistError('Unknown platform');
     let username = normLogin(login);
     if (!username) throw new BlocklistError('Enter the streamer\'s name or channel link');
-
-    const [[count]] = await pool.execute('SELECT COUNT(*) AS n FROM guild_streamer_blocklist WHERE guild_id = ?', [String(guildId)]);
-    if (Number(count.n) >= MAX_ENTRIES_PER_GUILD) throw new BlocklistError(`The list holds up to ${MAX_ENTRIES_PER_GUILD} streamers`);
 
     let platformUserId = null;
     let displayName = null;
@@ -143,20 +201,7 @@ export async function addBlockedStreamer({ guildId, platform, login, reason = nu
             discordUserId = rows[0].discord_user_id || null;
         }
     } catch { /* streamers lookup is best effort */ }
-
-    try {
-        const [r] = await pool.execute(
-            `INSERT INTO guild_streamer_blocklist
-               (guild_id, platform, platform_user_id, username, display_name, streamer_discord_id, reason, added_by)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-            [String(guildId), platform, platformUserId, username, displayName, discordUserId,
-             reason ? String(reason).slice(0, 255) : null, addedBy ? String(addedBy) : null]);
-        invalidateStreamerBlocklist();
-        return { id: r.insertId, platform, platform_user_id: platformUserId, username, display_name: displayName, streamer_discord_id: discordUserId };
-    } catch (e) {
-        if (e.code === 'ER_DUP_ENTRY') throw new BlocklistError(`${username} is already on the list`, 409);
-        throw e;
-    }
+    return { platform, platformUserId, username, displayName, discordUserId };
 }
 
 export async function removeBlockedStreamer(guildId, id) {
@@ -171,9 +216,51 @@ export async function updateBlockedStreamerReason(guildId, id, reason) {
     if (!r.affectedRows) throw new BlocklistError('Not on the list', 404);
 }
 
+// ── Network-wide list (super-admin only; the route checks) ──────────
+
+export async function listGlobalBlockedStreamers() {
+    const [rows] = await pool.execute(
+        `SELECT id, platform, platform_user_id, username, display_name, streamer_discord_id, reason, added_by, created_at
+           FROM global_streamer_blocklist ORDER BY username`);
+    return rows;
+}
+
+/** Block an account in every server. Same input rules as addBlockedStreamer. */
+export async function addGlobalBlockedStreamer({ platform, login, reason = null, addedBy = null, resolveTwitch = null }) {
+    const [[count]] = await pool.execute('SELECT COUNT(*) AS n FROM global_streamer_blocklist');
+    if (Number(count.n) >= MAX_GLOBAL_ENTRIES) throw new BlocklistError(`The list holds up to ${MAX_GLOBAL_ENTRIES} streamers`);
+    const who = await resolveAccount({ platform, login, resolveTwitch });
+    try {
+        const [r] = await pool.execute(
+            `INSERT INTO global_streamer_blocklist
+               (platform, platform_user_id, username, display_name, streamer_discord_id, reason, added_by)
+             VALUES (?, ?, ?, ?, ?, ?, ?)`,
+            [who.platform, who.platformUserId, who.username, who.displayName, who.discordUserId,
+             reason ? String(reason).slice(0, 255) : null, addedBy ? String(addedBy) : null]);
+        invalidateStreamerBlocklist();
+        return entryOut(r.insertId, who);
+    } catch (e) {
+        if (e.code === 'ER_DUP_ENTRY') throw new BlocklistError(`${who.username} is already on the network-wide list`, 409);
+        throw e;
+    }
+}
+
+export async function removeGlobalBlockedStreamer(id) {
+    const [r] = await pool.execute('DELETE FROM global_streamer_blocklist WHERE id = ?', [id]);
+    invalidateStreamerBlocklist();
+    if (!r.affectedRows) throw new BlocklistError('Not on the list', 404);
+}
+
+export async function updateGlobalBlockedStreamerReason(id, reason) {
+    const [r] = await pool.execute('UPDATE global_streamer_blocklist SET reason = ? WHERE id = ?',
+        [reason ? String(reason).slice(0, 255) : null, id]);
+    if (!r.affectedRows) throw new BlocklistError('Not on the list', 404);
+}
+
 export default {
-    findBlockedStreamer, isStreamerIdBlocked, isDiscordUserBlocked, dropBlockedSubscriptions,
+    findBlockedStreamer, isStreamerIdBlocked, isDiscordUserBlocked, dropBlockedSubscriptions, blockedLiveRows,
     listBlockedStreamers, addBlockedStreamer, removeBlockedStreamer, updateBlockedStreamerReason,
+    listGlobalBlockedStreamers, addGlobalBlockedStreamer, removeGlobalBlockedStreamer, updateGlobalBlockedStreamerReason,
     invalidateStreamerBlocklist,
 };
 

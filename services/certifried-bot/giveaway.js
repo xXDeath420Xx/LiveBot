@@ -316,7 +316,11 @@ export function makeGiveaways({ pool, ttlMs = CACHE_TTL_MS, rand = Math.random, 
             pick = null;
         }
         if (!pick) return { ok: false, error: rows.length ? (skipped ? 'nobody_active' : 'everyone_won') : (g.rules.mode === 'chatters' ? 'nobody_chatting' : 'no_entries') };
-        await pool.execute('UPDATE tokes_giveaway_entries SET won_at = NOW(3) WHERE id = ? AND won_at IS NULL', [pick.id]);
+        // won_at orders the winners (ORDER BY won_at, id). Two draws in the same millisecond would tie and fall back to
+        // entry order, so a redraw is stamped at least 1 ms after this giveaway's last win. The derived table lets
+        // MariaDB read the table it is updating.
+        await pool.execute(`UPDATE tokes_giveaway_entries SET won_at = GREATEST(NOW(3), COALESCE((SELECT m FROM (SELECT MAX(won_at) + INTERVAL 1000 MICROSECOND AS m
+                            FROM tokes_giveaway_entries WHERE giveaway_id = ?) last_win), NOW(3))) WHERE id = ? AND won_at IS NULL`, [g.id, pick.id]);
         await pool.execute("UPDATE tokes_giveaways SET status = 'drawn', winner_username = ?, closed_at = COALESCE(closed_at, NOW()) WHERE id = ?", [pick.username, g.id]);
         clear(channelPk);
         const winner = { name: pick.username, userId: String(pick.platform_user_id), tickets: Number(pick.tickets) || 1 };

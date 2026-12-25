@@ -7,6 +7,10 @@
  *   withDefaults(raw)   stored value → complete settings (unknown keys dropped, bad values replaced)
  *   validateSettings(input) → { ok, errors[], value }   a dashboard save (messages and limits included)
  *
+ * 2026-12-23 (Crispy): saveTo (a playlist id) keeps every song the streamer adds on the Music page in that playlist, and
+ * saveRequests adds viewer requests there once they start playing; inOrder plays playlists first to last and round again
+ * (off: shuffled, as before).
+ *
  * The overlay key lives under music.overlay ({ keyEnc, keyHash, createdAt }) and is never part of a save.
  * Tested in tests/stream-bot-music.test.js.
  */
@@ -41,6 +45,9 @@ export const DEFAULTS = Object.freeze({
     volume: 70,
     fallbackPlaylistId: null,
     defaultPlaylistId: null,
+    saveTo: null,            // playlist that keeps the songs the streamer adds (null: not saved)
+    saveRequests: false,     // viewer requests go there too, once they start playing
+    inOrder: false,          // playlists play first to last, then from the top again (off: shuffled)
     card: true,
     mention: true,
     spotifyDirect: false,
@@ -80,6 +87,9 @@ export function withDefaults(raw) {
         volume: int(r.volume, LIMITS.volume, DEFAULTS.volume),
         fallbackPlaylistId: idOrNull(r.fallbackPlaylistId),
         defaultPlaylistId: idOrNull(r.defaultPlaylistId),
+        saveTo: idOrNull(r.saveTo),
+        saveRequests: bool(r.saveRequests, DEFAULTS.saveRequests),
+        inOrder: bool(r.inOrder, DEFAULTS.inOrder),
         card: bool(r.card, DEFAULTS.card),
         mention: bool(r.mention, DEFAULTS.mention),
         spotifyDirect: bool(r.spotifyDirect, DEFAULTS.spotifyDirect),

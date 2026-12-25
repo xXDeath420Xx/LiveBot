@@ -3947,6 +3947,7 @@ function start(botClient) {
                         streamer_id: row.streamer_id,
                         platform: row.platform,
                         platform_username: row.username, // Add platform-specific username
+                        platform_user_id: row.platform_user_id || null,
                         announcement_channel_id: row.announcement_channel_id,
                         live_role_id: row.live_role_id,
                         ping_role_id: row.ping_role_id,
@@ -4010,6 +4011,26 @@ function start(botClient) {
                         }
                     }
                     delete streamer._namePriority;
+                }
+
+                // Blocked streamers (core/streamer-blocklist.js, ?page=streamer-blocklist): the edit dialog's
+                // Block button shows Unblock, with the entries to remove, for a person any of whose accounts is listed.
+                try {
+                    const { listBlockedStreamers } = await import('../core/streamer-blocklist.js');
+                    const { findBlock } = await import('../core/streamer-blocklist-logic.js');
+                    const blockedEntries = await listBlockedStreamers(guildId);
+                    for (const s of streamerMap.values()) {
+                        const ids = new Set();
+                        for (const sub of s.subscriptions) {
+                            const e = blockedEntries.length ? findBlock(blockedEntries, { platform: sub.platform, platformUserId: sub.platform_user_id, username: sub.platform_username }) : null;
+                            sub.blocked = !!e;
+                            if (e) ids.add(e.id);
+                        }
+                        s.blocked_entry_ids = [...ids];
+                        s.is_blacklisted = ids.size > 0;
+                    }
+                } catch (blockErr) {
+                    logger.warn('[Streamers] Could not read the blocked streamers list:', blockErr.message);
                 }
 
                 consolidatedStreamers = Array.from(streamerMap.values());
@@ -5276,6 +5297,7 @@ function start(botClient) {
                                 action_on_trigger: rows[0].action_on_trigger,
                                 // migration 496 (absent until it runs)
                                 max_webhook_creates: rows[0].max_webhook_creates,
+                                max_message_deletes: rows[0].max_message_deletes, // migration 555
                                 lockdown_on_trigger: rows[0].lockdown_on_trigger,
                                 notify_owner: rows[0].notify_owner
                             };
@@ -8858,10 +8880,12 @@ function start(botClient) {
             // Only fields the form sent are changed, each checked: a limit is a whole number 1-100.
             const nukeSets = [];
             const nukeVals = [];
-            const nukeLimit = (v) => { const n = Number(v); return Number.isInteger(n) && n >= 1 && n <= 100 ? n : null; };
-            for (const col of ['max_channel_deletes', 'max_role_deletes', 'max_kick_bans', 'max_webhook_creates']) {
+            // Messages deleted (anti-purge, migration 555) are counted one by one: 10-10,000 (MESSAGE_DELETE_LIMITS).
+            const nukeLimit = (v, min, max) => { const n = Number(v); return Number.isInteger(n) && n >= min && n <= max ? n : null; };
+            for (const [col, min, max] of [['max_channel_deletes', 1, 100], ['max_role_deletes', 1, 100], ['max_kick_bans', 1, 100],
+                ['max_webhook_creates', 1, 100], ['max_message_deletes', 10, 10000]]) {
                 if (req.body[col] === undefined) continue;
-                const n = nukeLimit(req.body[col]);
+                const n = nukeLimit(req.body[col], min, max);
                 if (n !== null) { nukeSets.push(`${col} = ?`); nukeVals.push(n); }
             }
             if (['strip', 'kick', 'ban', 'alert'].includes(req.body.action_on_trigger)) {
@@ -8877,7 +8901,7 @@ function start(botClient) {
                 } catch (err) {
                     if (err?.code !== 'ER_BAD_FIELD_ERROR') throw err;
                     // migration 496 not run yet: save what the old columns hold
-                    const oldCols = nukeSets.map((s, i) => [s, nukeVals[i]]).filter(([s]) => !/max_webhook_creates|lockdown_on_trigger|notify_owner/.test(s));
+                    const oldCols = nukeSets.map((s, i) => [s, nukeVals[i]]).filter(([s]) => !/max_webhook_creates|max_message_deletes|lockdown_on_trigger|notify_owner/.test(s));
                     if (oldCols.length) await pool.execute(`UPDATE anti_nuke_config SET ${oldCols.map(([s]) => s).join(', ')} WHERE guild_id = ?`, [...oldCols.map(([, v]) => v), guildId]);
                 }
             }
@@ -13409,24 +13433,28 @@ function start(botClient) {
                 return res.redirect(`/manage/${guildId}?page=reaction-roles&error=no_mappings`);
             }
 
+            // Read the old message first: the replacement carries over its fields and extra
+            // embeds, which the row cannot store.
+            const oldMessageId = panel.message_id;
+            let oldMsg = null;
+            if (oldMessageId && oldMessageId !== 'PENDING') {
+                try {
+                    const oldChannel = await botClient.channels.fetch(panel.channel_id).catch(() => null);
+                    oldMsg = oldChannel ? await oldChannel.messages.fetch(oldMessageId).catch(() => null) : null;
+                } catch { /* old message may already be gone */ }
+            }
+
             // Post the replacement BEFORE removing the old one. The reverse order used to
             // delete the live panel and then fail on the DB write, leaving the channel with
             // no panel and the row pointing at a message that no longer existed.
             const { postPanelMessage } = await import('../core/reaction-role-manager.js');
-            const posted = await postPanelMessage({ panel, mappings, botClient });
+            const posted = await postPanelMessage({ panel, mappings, botClient, keepFrom: oldMsg?.embeds });
             if (!posted.ok) {
                 logger.warn(`[Reaction Roles] Repost of panel ${panelId} did not post: ${posted.error}`);
                 return res.redirect(`/manage/${guildId}?page=reaction-roles&error=repost_failed`);
             }
 
-            const oldMessageId = panel.message_id;
-            if (oldMessageId && oldMessageId !== 'PENDING' && oldMessageId !== posted.message.id) {
-                try {
-                    const oldChannel = await botClient.channels.fetch(panel.channel_id).catch(() => null);
-                    const oldMsg = oldChannel ? await oldChannel.messages.fetch(oldMessageId).catch(() => null) : null;
-                    if (oldMsg) await oldMsg.delete().catch(() => {});
-                } catch { /* old message may already be gone */ }
-            }
+            if (oldMsg && oldMsg.id !== posted.message.id) await oldMsg.delete().catch(() => {});
 
             logger.info(`[Reaction Roles] Panel ${panelId} reposted in guild ${guildId} as message ${posted.message.id}`);
             res.redirect(`/manage/${guildId}?page=reaction-roles&success=panel_reposted`);

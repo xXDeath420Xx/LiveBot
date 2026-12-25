@@ -1751,6 +1751,7 @@
       "urls": [
         "/api/guilds/222222222222222222/stream-ended/defaults",
         "/api/guilds/222222222222222222/stream-ended/subscriptions/bulk",
+        "/api/guilds/222222222222222222/streamer-blocklist",
         "/api/guilds/:x/auto-track/configs",
         "/api/guilds/:x/auto-track/configs/:x",
         "/api/guilds/:x/auto-track/configs/:x/toggle",
@@ -1762,10 +1763,8 @@
         "/api/guilds/:x/streaming/subscriptions/bulk-update",
         "/api/guilds/:x/streaming/test-alert",
         "/manage/222222222222222222/add-streamer",
-        "/manage/222222222222222222/blacklist",
         "/manage/222222222222222222/delete-subscription",
         "/manage/222222222222222222/edit-consolidated-streamer",
-        "/manage/222222222222222222/unblacklist",
         "/manage/:x/twitch-role-sync/link",
         "/manage/:x/twitch-role-sync/mods-vips",
         "/manage/:x/twitch-role-sync/unlink",

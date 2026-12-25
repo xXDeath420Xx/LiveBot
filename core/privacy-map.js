@@ -208,6 +208,7 @@ export const TABLE_MAP = Object.freeze({
     alt_watchlist: S(['user_id']),
     alt_flags: S(['user_id', 'matched_user_id']),
     guild_streamer_blocklist: S(['platform_user_id', 'streamer_discord_id']),
+    global_streamer_blocklist: S(['platform_user_id', 'streamer_discord_id']),
 
     // ── secret (never exported) ────────────────────────────────────────────────────────────────
     // CertiFried-issued ingest keys and the multicast destinations' third-party keys (stored hashed / encrypted).

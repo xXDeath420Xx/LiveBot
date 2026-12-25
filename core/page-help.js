@@ -263,7 +263,7 @@ export const PAGE_HELP = Object.freeze({
     // ---------------------------------------------------------------- creators
     feeds: { help: 'Posts new uploads from YouTube channels, new posts from X and Bluesky accounts, and new items from RSS feeds such as blogs and podcasts, into channels you pick. Reddit feeds are paused because Reddit no longer lets bots read subreddits.' },
     'community-support': { help: 'Raids, shoutouts and a leaderboard of the members who support other streamers most.' },
-    'streamer-blocklist': { help: 'Streamers listed here are never announced in this server: no go-live posts, no auto-track, no monthly shoutout, no points or replies in the support channels, and no showcase reposts.' },
+    'streamer-blocklist': { help: 'Streamers listed here are never announced in this server: no go-live posts, no auto-track, no monthly shoutout, no points or replies in the support channels, and no showcase reposts. A post that is already up comes down within about ten minutes.' },
     throne: { help: 'Announces gifts, contributions and wishlist changes for the Throne creators you track.' },
     kofi: { help: 'Gives roles to people who tip or subscribe on Ko-fi, and announces their support if you want.' },
     shoutout: { help: 'Announces the streams of your top community supporters each month, and of streamers added with /alerts shoutout add.' },

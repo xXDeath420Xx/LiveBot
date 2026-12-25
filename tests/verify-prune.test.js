@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {
+import { PANEL_LIMITS,
     generateCode, cleanAnswer, answerMatches, newChallenge, challengeExpired, pressKey, refreshChallenge, canRefresh,
     entryDisplay, judgeAttempt, windowDeadline, windowExpired, secondsUntil, buildCaptchaSvg, normaliseConfig,
     validateSettings, windowApplies, everyoneCanView, withView, buildLockPlan, undoEdit, snapshotRecord, mergeSnapshot,
@@ -162,10 +162,20 @@ test('settings validation: columns out, every bad value an error, nothing half-s
         enabled: 1, mode: 'captcha', fail_action: 'ban', captcha_attempts: 4, captcha_window_minutes: 0, fail_timeout_minutes: 30,
         unverified_kick_days: 3, fail_dm: 0, verified_role_id: V, unverified_role_id: null, gate_channel_id: GATE, panel_title: 'Hi', panel_text: null,
     });
-    const bad = validateSettings({ mode: 'quiz', attempts: 0, windowMinutes: 30000, failAction: 'explode', verifiedRoleId: null, channelId: 'abc', panelText: 'x'.repeat(1001) });
+    const bad = validateSettings({ mode: 'quiz', attempts: 0, windowMinutes: 30000, failAction: 'explode', verifiedRoleId: null, channelId: 'abc', panelText: 'x'.repeat(4097) });
     assert.equal(bad.errors.length, 7);
     assert.equal(validateSettings({ verifiedRoleId: V, unverifiedRoleId: V }).errors.length, 1);
     assert.deepEqual(validateSettings({}).patch, {});
+});
+
+test('settings validation: the panel takes Discord\'s full embed title and description', () => {
+    assert.deepEqual(PANEL_LIMITS, { title: 256, text: 4096 });
+    const full = validateSettings({ panelTitle: 't'.repeat(256), panelText: 'r'.repeat(4096) });
+    assert.deepEqual(full.errors, []);
+    assert.equal(full.patch.panel_title.length, 256);
+    assert.equal(full.patch.panel_text.length, 4096);
+    assert.deepEqual(validateSettings({ panelTitle: 't'.repeat(257) }).errors, ['The panel title is limited to 256 characters.']);
+    assert.deepEqual(validateSettings({ panelText: 'r'.repeat(4097) }).errors, ['The panel text is limited to 4,096 characters.']);
 });
 
 // ── wizard: locking + undo ───────────────────────────────────────────────────

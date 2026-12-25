@@ -7,6 +7,7 @@ import * as twitchApi from '../utils/platforms/twitch.js';
 import * as kickApi from '../utils/platforms/kick.js';
 import * as youtubeApi from '../utils/platforms/youtube.js';
 import { cardSlot, cardFacts, refreshDue, isUnknownMessage, REFRESH_SLOTS } from '../core/cross-network-cards.js';
+import { blockedLiveRows } from '../core/streamer-blocklist.js';
 
 const apiModules = { twitch: twitchApi, kick: kickApi, youtube: youtubeApi };
 
@@ -119,21 +120,29 @@ async function syncConfig(client, config, slot) {
     // Group by discord_user_id to deduplicate cross-platform (same person on Twitch + Kick = 1 entry)
     const [liveStreamers] = await pool.execute(`
         SELECT la.platform, la.username, la.guild_id, la.streamer_id, la.discord_user_id,
-               s.profile_image_url
+               s.profile_image_url, s.platform_user_id
         FROM live_announcements la
         JOIN streamers s ON la.streamer_id = s.streamer_id
         WHERE la.offline_check_count < 6
     `);
 
+    // Blocked streamers (core/streamer-blocklist.js): left out when blocked network-wide, in the server
+    // the post is from, or in the server these cards go to.
+    const hidden = new Set([
+        ...await blockedLiveRows(liveStreamers),
+        ...await blockedLiveRows(liveStreamers, () => config.target_guild_id),
+    ]);
+
     // Deduplicate by PERSON — use discord_user_id when available, else streamer_id
     // Same person on Twitch + Kick = 1 message (prefer Twitch for display)
     const uniqueLive = new Map();
     for (const row of liveStreamers) {
+        if (hidden.has(row)) continue;
         if (excludeUsernames.has(row.username.toLowerCase())) continue;
         if (excludeGuilds.has(row.guild_id)) {
             // Check if they appear in ANY non-excluded guild
             const inOtherGuild = liveStreamers.some(lr =>
-                lr.streamer_id === row.streamer_id && !excludeGuilds.has(lr.guild_id)
+                lr.streamer_id === row.streamer_id && !excludeGuilds.has(lr.guild_id) && !hidden.has(lr)
             );
             if (!inOtherGuild) continue;
         }

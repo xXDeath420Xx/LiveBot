@@ -93,35 +93,38 @@
             <div class="cf-row cf-row--switch">
                 <div class="cf-row-text">
                     <label class="cf-row-label" for="antiNukeEnabled">Anti-nuke</label>
-                    <p class="cf-row-desc" id="antiNukeEnabled-desc">Stops one person or bot deleting channels or roles, removing members or creating webhooks in bulk. Alerts go to the log channel and the alert channel below.</p>
+                    <p class="cf-row-desc" id="antiNukeEnabled-desc">Stops one person or bot deleting channels, roles or messages, removing members or creating webhooks in bulk. Alerts go to the log channel and the alert channel below.</p>
                 </div>
                 <div class="cf-row-control">
                     <input class="cf-switch" type="checkbox" role="switch" id="antiNukeEnabled" name="enabled" aria-describedby="antiNukeEnabled-desc" <%= antiNukeConfig && antiNukeConfig.enabled ? 'checked' : '' %>>
                 </div>
             </div>
             <%
-              // Unsaved servers get the column defaults (limits 3, 3, 3, webhooks 5; remove dangerous roles), as
+              // Unsaved servers get the column defaults (limits 3, 3, 3, webhooks 5, messages 100; remove dangerous roles), as
               // /protection antinuke enable does. Rules: core/anti-nuke-logic.js.
               const an = antiNukeConfig || {};
               const anN = (v, d) => (v == null || v === '' ? d : Number(v));
               const anRaw = String(an.action_on_trigger || 'strip').toLowerCase();
               const anKey = ['strip', 'kick', 'ban', 'alert'].includes(anRaw) ? anRaw : (['strip_roles', 'remove_roles', 'strip_permissions'].includes(anRaw) ? 'strip' : 'alert');
               const anHasNew = an.notify_owner !== undefined && an.notify_owner !== null;
+              const anPer = 'By one person or bot within 5 minutes. From 1 to 100.';
               const anLimits = [
-                  ['max_channel_deletes', 'Channel deletions', 3],
-                  ['max_role_deletes', 'Role deletions', 3],
-                  ['max_kick_bans', 'Bans and kicks', 3],
-                  ['max_webhook_creates', 'Webhooks created', 5],
+                  ['max_channel_deletes', 'Channel deletions', 3, 1, 100, anPer],
+                  ['max_role_deletes', 'Role deletions', 3, 1, 100, anPer],
+                  ['max_kick_bans', 'Bans and kicks', 3, 1, 100, anPer],
+                  ['max_webhook_creates', 'Webhooks created', 5, 1, 100, anPer],
+                  ['max_message_deletes', 'Messages deleted', 100, 10, 10000,
+                      'By one person or bot within 5 minutes, every message of a bulk delete counted. Our own bots\' purge commands are not counted. From 10 to 10,000.'],
               ];
             %>
-            <% anLimits.forEach(([col, label, def]) => { %>
+            <% anLimits.forEach(([col, label, def, min, max, desc]) => { %>
             <div class="cf-row cf-row--sub">
                 <div class="cf-row-text">
                     <label class="cf-row-label" for="an-<%= col %>"><%= label %></label>
-                    <p class="cf-row-desc" id="an-<%= col %>-desc">By one person or bot within 5 minutes. From 1 to 100.</p>
+                    <p class="cf-row-desc" id="an-<%= col %>-desc"><%= desc %></p>
                 </div>
                 <div class="cf-row-control">
-                    <div class="cf-input-unit"><input class="form-control" type="number" min="1" max="100" id="an-<%= col %>" name="<%= col %>" value="<%= anN(an[col], def) %>" aria-describedby="an-<%= col %>-desc"><span class="cf-unit">or more</span></div>
+                    <div class="cf-input-unit"><input class="form-control" type="number" min="<%= min %>" max="<%= max %>" id="an-<%= col %>" name="<%= col %>" value="<%= anN(an[col], def) %>" aria-describedby="an-<%= col %>-desc"><span class="cf-unit">or more</span></div>
                 </div>
             </div>
             <% }); %>

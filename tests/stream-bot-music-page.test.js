@@ -185,3 +185,24 @@ test('OBS without Studio: the Music page shows the steps and the confirmation co
     assert.doesNotMatch(studio, /Using OBS without CertiFried Studio/);
     assert.doesNotMatch(studio, /sbm-mv-/);
 });
+
+test('saved songs and in-order play: the settings, the playlist marker and the Play button', () => {
+    const lists = [{ id: 2, name: 'Liked songs', kind: 'liked', items: 4 }, { id: 3, name: 'Road Trip', kind: 'imported', items: 120 }, { id: 4, name: 'Empty one', kind: 'custom', items: 0 }];
+    const html = render('stream-bot/music', locals({ playlists: lists, settings: { ...withDefaults({ saveTo: 3, inOrder: true, saveRequests: true }), messages: {} } }));
+    assert.match(html, /<input type="checkbox" id="sbm-shuffle" name="shuffle">/, 'in order: shuffle off');
+    assert.match(html, /id="sbm-shuffle-btn" aria-pressed="false">Shuffle: off</);
+    const shuffled = render('stream-bot/music', locals());
+    assert.match(shuffled, /<input type="checkbox" id="sbm-shuffle" name="shuffle" checked>/, 'shuffled by default, as before');
+    assert.match(shuffled, /id="sbm-shuffle-btn" aria-pressed="true">Shuffle: on</);
+    assert.match(html, /<select id="sbm-saveto" name="saveTo"><option value="">Don't save them<\/option>/);
+    assert.match(html, /<option value="3" selected>Road Trip<\/option><option value="4">Empty one<\/option><option value="new">A new playlist: Songs I added<\/option>/);
+    assert.match(html, /<input type="checkbox" id="sbm-saverequests" name="saveRequests" checked>/);
+    assert.match(html, /<span>Keeps the songs you add<\/span>/);
+    assert.match(html, /data-play-playlist="3" data-name="Road Trip">Play</);
+    assert.match(html, /data-play-playlist="4" data-name="Empty one" disabled>Play</, 'nothing to play in an empty playlist');
+    const named = render('stream-bot/music', locals({ playlists: [...lists, { id: 5, name: 'Songs I added', kind: 'custom', items: 2 }] }));
+    assert.doesNotMatch(named, /value="new"/, 'no second "Songs I added"');
+    assert.deepEqual(['saveTo', 'saveRequests', 'inOrder'].map((k) => withDefaults({})[k]), [null, false, false]);
+    assert.deepEqual(['saveTo', 'saveRequests', 'inOrder'].map((k) => withDefaults({ saveTo: '7', saveRequests: 'true', inOrder: 'on' })[k]), [7, true, true]);
+    assert.equal(withDefaults({ saveTo: 'new' }).saveTo, null);
+});
