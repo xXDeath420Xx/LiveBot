@@ -107,6 +107,8 @@
         "f-core-prefix"
       ],
       "names": [
+        "cf_updates_channel_id",
+        "cf_updates_form",
         "cleanup_delay",
         "delete_trigger",
         "prefix",

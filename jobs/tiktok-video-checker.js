@@ -14,7 +14,8 @@ let poller = null;
 const SUBS_SQL = `
             SELECT DISTINCT s.streamer_id, s.username, s.profile_image_url, s.platform,
                    sub.subscription_id,
-                   sub.guild_id, sub.announcement_channel_id AS video_announcement_channel_id,
+                   sub.guild_id, COALESCE(sub.video_announcement_channel_id, sub.announcement_channel_id) AS video_announcement_channel_id,
+                   sub.announcement_channel_id AS live_announcement_channel_id,
                    sub.tiktok_vod_notifications AS notify_videos,
                    sub.custom_message, sub.tiktok_embed_video, sub.ping_role_id,
                    sub.feed_posted_from
@@ -22,7 +23,7 @@ const SUBS_SQL = `
             JOIN subscriptions sub ON s.streamer_id = sub.streamer_id
             WHERE s.platform = 'tiktok'
             AND sub.tiktok_vod_notifications = 1
-            AND sub.announcement_channel_id IS NOT NULL
+            AND COALESCE(sub.video_announcement_channel_id, sub.announcement_channel_id) IS NOT NULL
             AND sub.paused = 0`;
 
 /** Pure: subscription rows grouped into one source per TikTok account. */
@@ -33,6 +34,20 @@ export function groupTikTokSources(rows) {
         map.get(sub.streamer_id).subscriptions.push(sub);
     }
     return [...map.values()];
+}
+
+/**
+ * Pure: which message text a video post uses. A subscription's custom message is shared with
+ * its TikTok LIVE alert. When the server set a separate video channel, that message belongs to
+ * the live alert ("... is now live on TikTok playing {game}") and is not reused on video posts;
+ * the embed says "uploaded a new TikTok". With one channel for both, it stays the video text.
+ */
+export function videoMessageTemplate(sub) {
+    if (!sub?.custom_message) return null;
+    const live = sub.live_announcement_channel_id || null;
+    const video = sub.video_announcement_channel_id || null;
+    if (live && video && String(live) !== String(video)) return null;
+    return sub.custom_message;
 }
 
 /** Poll intervals per TikTok account (core/feeds/adaptive-scheduler.js nextInterval). */
@@ -49,7 +64,8 @@ async function checkTikTokVideos(client) {
         const [subscriptions] = await pool.execute(`
             SELECT DISTINCT s.streamer_id, s.username, s.profile_image_url, s.platform,
                    sub.subscription_id,
-                   sub.guild_id, sub.announcement_channel_id AS video_announcement_channel_id,
+                   sub.guild_id, COALESCE(sub.video_announcement_channel_id, sub.announcement_channel_id) AS video_announcement_channel_id,
+                   sub.announcement_channel_id AS live_announcement_channel_id,
                    sub.tiktok_vod_notifications AS notify_videos,
                    sub.custom_message, sub.tiktok_embed_video, sub.ping_role_id,
                    sub.feed_posted_from
@@ -57,7 +73,7 @@ async function checkTikTokVideos(client) {
             JOIN subscriptions sub ON s.streamer_id = sub.streamer_id
             WHERE s.platform = 'tiktok'
             AND sub.tiktok_vod_notifications = 1
-            AND sub.announcement_channel_id IS NOT NULL
+            AND COALESCE(sub.video_announcement_channel_id, sub.announcement_channel_id) IS NOT NULL
             -- Skip subscriptions paused by the leveling gate or by streamer-departure. Without
             -- this, somebody who left the server still gets their TikTok VODs posted in it.
             AND sub.paused = 0
@@ -266,7 +282,8 @@ async function checkStreamerVideos(client, streamerData) {
  * Announce a new video to a guild
  */
 async function announceVideo(client, subscription, video, username, profileImageUrl) {
-    const { guild_id, video_announcement_channel_id, custom_message, tiktok_embed_video, ping_role_id } = subscription;
+    const { guild_id, video_announcement_channel_id, tiktok_embed_video, ping_role_id } = subscription;
+    const custom_message = videoMessageTemplate(subscription);
     const embedVideo = tiktok_embed_video !== 0; // Default true
 
     let guild = null;

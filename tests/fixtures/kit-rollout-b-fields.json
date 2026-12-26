@@ -1548,6 +1548,8 @@
         "channelId",
         "channel_id",
         "consolidated_streamer_id",
+        "cross_pollinate_enabled",
+        "cross_pollinate_form",
         "customMessage",
         "custom_message",
         "discord_user_id",

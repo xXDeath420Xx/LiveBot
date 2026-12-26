@@ -517,3 +517,7 @@ tests/role-reminder.test.js
 tests/feed-problems.test.js
 tests/onboarding-sync.test.js
 tests/streamer-block-button.test.js
+tests/cross-pollinate-opt-in.test.js
+tests/cf-updates.test.js
+tests/leveling-xp-curve.test.js
+tests/tiktok-video-channel.test.js

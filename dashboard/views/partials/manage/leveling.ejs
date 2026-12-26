@@ -16,6 +16,9 @@ const lvBoostRoles = lvParse(lc.xp_boost_roles);
 const lvBoostChannels = lvParse(lc.xp_boost_channels);
 const lvOn = (v, dflt) => (v === undefined || v === null ? dflt : (v === true || Number(v) === 1));
 const lvMessage = typeof lc.level_up_message === 'string' && lc.level_up_message.trim() ? lc.level_up_message : 'Congrats {user}! You reached **Level {level}**!';
+const lvCurve = lc.xp_curve === 'arcane_linear' ? 'arcane_linear' : 'default';
+const lvXpMax = lc.xp_per_message_max !== undefined && lc.xp_per_message_max !== null && Number(lc.xp_per_message_max) > 0 ? Number(lc.xp_per_message_max) : '';
+const lvReactAwards = ['giver', 'receiver', 'both'].includes(lc.reaction_xp_awards) ? lc.reaction_xp_awards : 'both';
 const lvWeekend = lc.xp_multiplier_weekends !== undefined && lc.xp_multiplier_weekends !== null ? Number(lc.xp_multiplier_weekends) : 1;
 const lvRoles = (typeof roles !== 'undefined' && Array.isArray(roles)) ? roles : [];
 const lvChannels = (typeof channels !== 'undefined' && Array.isArray(channels)) ? channels : [];
@@ -57,6 +60,7 @@ const lvSample = JSON.stringify({
 
     <form action="/manage/<%= guild.id %>/update-leveling" method="POST" id="cfk-lv-form">
         <input type="hidden" name="leveling_form_v2" value="1">
+        <input type="hidden" name="leveling_form_v3" value="1">
 
         <details class="cf-section cf-fold" open>
             <summary class="cf-section-head">
@@ -244,14 +248,42 @@ const lvSample = JSON.stringify({
                 </div>
             </summary>
             <div class="cf-rows">
+                <div class="cf-row cf-row--stack">
+                    <div class="cf-row-text">
+                        <label class="cf-row-label" id="lv-curve-head" for="f-leveling-xp_curve">Level curve</label>
+                        <p class="cf-row-desc" id="f-leveling-xp_curve-desc">How much XP each level costs. Changing it keeps every member's total XP and moves them to the level it is worth on the new curve.</p>
+                    </div>
+                    <div class="cf-opts" role="radiogroup" aria-labelledby="lv-curve-head" aria-describedby="f-leveling-xp_curve-desc">
+                        <label class="cf-opt">
+                            <input type="radio" id="f-leveling-xp_curve" name="xp_curve" value="default"<% if (lvCurve === 'default') { %> checked<% } %>>
+                            <span class="cf-opt-body"><span class="cf-opt-title">Steeper each level</span><span class="cf-opt-desc">Level 1 costs 155 XP, level 10 costs 1,100, level 50 costs 15,100.</span></span>
+                        </label>
+                        <label class="cf-opt">
+                            <input type="radio" name="xp_curve" value="arcane_linear"<% if (lvCurve === 'arcane_linear') { %> checked<% } %>>
+                            <span class="cf-opt-body"><span class="cf-opt-title">Linear</span><span class="cf-opt-desc">Level 1 costs 75 XP and each level after costs 100 more: level 10 costs 975. The same as Arcane's Linear curve.</span></span>
+                        </label>
+                    </div>
+                </div>
                 <div class="cf-row">
                     <div class="cf-row-text">
                         <label class="cf-row-label" for="f-leveling-leveling_xp_rate">XP per message</label>
-                        <p class="cf-row-desc" id="f-leveling-leveling_xp_rate-desc">From 1 to 100; each message earns this plus a random 0 to 9 XP. 15 is the usual pace.</p>
+                        <p class="cf-row-desc" id="f-leveling-leveling_xp_rate-desc">From 1 to 100. With no "Up to" below, each message earns this plus a random 0 to 9 XP. 15 is the usual pace.</p>
                     </div>
                     <div class="cf-row-control">
                         <div class="cf-input-unit">
                             <input id="f-leveling-leveling_xp_rate" type="number" class="form-control" name="leveling_xp_rate" value="<%= lv.leveling_xp_rate || 15 %>" min="1" max="100" aria-describedby="f-leveling-leveling_xp_rate-desc">
+                            <span class="cf-unit">XP</span>
+                        </div>
+                    </div>
+                </div>
+                <div class="cf-row cf-row--sub">
+                    <div class="cf-row-text">
+                        <label class="cf-row-label" for="f-leveling-leveling_xp_rate_max">Up to</label>
+                        <p class="cf-row-desc" id="f-leveling-leveling_xp_rate_max-desc">Optional. Each message earns a random amount from "XP per message" to this. Leave it empty for the usual 0 to 9 extra.</p>
+                    </div>
+                    <div class="cf-row-control">
+                        <div class="cf-input-unit">
+                            <input id="f-leveling-leveling_xp_rate_max" type="number" class="form-control" name="leveling_xp_rate_max" value="<%= lvXpMax %>" min="1" max="500" placeholder="None" aria-describedby="f-leveling-leveling_xp_rate_max-desc">
                             <span class="cf-unit">XP</span>
                         </div>
                     </div>
@@ -298,6 +330,52 @@ const lvSample = JSON.stringify({
                         <div class="cf-input-unit">
                             <input id="f-leveling-xp_per_voice_minute" type="number" class="form-control" name="xp_per_voice_minute" value="<%= lc.xp_per_voice_minute || 5 %>" min="1" max="50" aria-describedby="f-leveling-xp_per_voice_minute-desc">
                             <span class="cf-unit">XP</span>
+                        </div>
+                    </div>
+                </div>
+                <div class="cf-row cf-row--switch">
+                    <div class="cf-row-text">
+                        <label class="cf-row-label" for="f-leveling-reaction_xp_enabled">Reaction XP</label>
+                        <p class="cf-row-desc" id="f-leveling-reaction_xp_enabled-desc">Members earn XP for adding reactions, for getting reactions on their messages, or both. Reacting to your own message earns nothing.</p>
+                    </div>
+                    <div class="cf-row-control">
+                        <input type="checkbox" class="cf-switch" role="switch" id="f-leveling-reaction_xp_enabled" name="reaction_xp_enabled" aria-describedby="f-leveling-reaction_xp_enabled-desc" <%= lvOn(lc.reaction_xp_enabled, false) ? 'checked' : '' %>>
+                    </div>
+                </div>
+                <div class="cf-row cf-row--sub" data-lv-react>
+                    <div class="cf-row-text">
+                        <label class="cf-row-label" for="f-leveling-reaction_xp_awards">Who earns it</label>
+                    </div>
+                    <div class="cf-row-control">
+                        <select id="f-leveling-reaction_xp_awards" class="form-select" name="reaction_xp_awards">
+                            <option value="both"<% if (lvReactAwards === 'both') { %> selected<% } %>>Both</option>
+                            <option value="giver"<% if (lvReactAwards === 'giver') { %> selected<% } %>>The member who reacts</option>
+                            <option value="receiver"<% if (lvReactAwards === 'receiver') { %> selected<% } %>>The message's author</option>
+                        </select>
+                    </div>
+                </div>
+                <div class="cf-row cf-row--sub" data-lv-react>
+                    <div class="cf-row-text">
+                        <label class="cf-row-label" for="f-leveling-reaction_xp_min">XP per reaction</label>
+                        <p class="cf-row-desc" id="f-leveling-reaction_xp_min-desc">A random amount from the first number to the second, 0 to 500. Use the same number twice for a fixed amount.</p>
+                    </div>
+                    <div class="cf-row-control">
+                        <div class="cf-input-unit">
+                            <input id="f-leveling-reaction_xp_min" type="number" class="form-control" name="reaction_xp_min" value="<%= lc.reaction_xp_min ?? 25 %>" min="0" max="500" aria-describedby="f-leveling-reaction_xp_min-desc">
+                            <span class="cf-unit">to</span>
+                            <input id="f-leveling-reaction_xp_max" type="number" class="form-control" name="reaction_xp_max" value="<%= lc.reaction_xp_max ?? 25 %>" min="0" max="500" aria-label="Most XP per reaction">
+                        </div>
+                    </div>
+                </div>
+                <div class="cf-row cf-row--sub" data-lv-react>
+                    <div class="cf-row-text">
+                        <label class="cf-row-label" for="f-leveling-reaction_xp_cooldown_seconds">Reaction cooldown</label>
+                        <p class="cf-row-desc" id="f-leveling-reaction_xp_cooldown_seconds-desc">How long before the same member earns reaction XP again, 10 to 3600 seconds. Separate from the message cooldown.</p>
+                    </div>
+                    <div class="cf-row-control">
+                        <div class="cf-input-unit">
+                            <input id="f-leveling-reaction_xp_cooldown_seconds" type="number" class="form-control" name="reaction_xp_cooldown_seconds" value="<%= lc.reaction_xp_cooldown_seconds || 300 %>" min="10" max="3600" aria-describedby="f-leveling-reaction_xp_cooldown_seconds-desc">
+                            <span class="cf-unit">seconds</span>
                         </div>
                     </div>
                 </div>
@@ -582,6 +660,9 @@ const lvSample = JSON.stringify({
     const voiceRate = document.querySelector('[data-lv-voice-rate]');
     const syncVoice = () => { if (voiceRate) voiceRate.hidden = !voiceOn.checked; };
     if (voiceOn) { voiceOn.addEventListener('change', syncVoice); syncVoice(); }
+    const reactOn = $('f-leveling-reaction_xp_enabled');
+    const syncReact = () => { document.querySelectorAll('[data-lv-react]').forEach((row) => { row.hidden = !reactOn.checked; }); };
+    if (reactOn) { reactOn.addEventListener('change', syncReact); syncReact(); }
 
     // ── Level-up preview ────────────────────────────────────────────────────────────────────
     const dest = $('f-leveling-level_up_channel_id');

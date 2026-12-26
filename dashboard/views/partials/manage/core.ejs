@@ -223,6 +223,31 @@
             </div>
         </section>
 
+        <%# CertiFried updates (migration 559, core/cf-updates.js): off until a channel is picked. %>
+        <% const cfuChannel = (typeof settings !== "undefined" && settings && settings.cf_updates_channel_id) ? String(settings.cf_updates_channel_id) : null; %>
+        <section class="cf-section" aria-labelledby="core-cfu-title">
+            <header class="cf-section-head">
+                <div>
+                    <h2 class="cf-section-title" id="core-cfu-title">CertiFried updates</h2>
+                    <p class="cf-section-desc">News about the bot itself: new features and fixes, posted when the CertiFried team publishes them. Off until you pick a channel.</p>
+                </div>
+            </header>
+            <div class="cf-rows">
+                <input type="hidden" name="cf_updates_form" value="1">
+                <div class="cf-row">
+                    <div class="cf-row-text">
+                        <label class="cf-row-label" for="cfk-core-cf-updates">Post updates in</label>
+                        <p class="cf-row-desc" id="cfk-core-cf-updates-desc">The bot posts each update here. It never pings anyone.</p>
+                    </div>
+                    <div class="cf-row-control">
+                        <select class="form-select" id="cfk-core-cf-updates" name="cf_updates_channel_id" aria-describedby="cfk-core-cf-updates-desc">
+                            <%- include('../kit/_options', { items: (typeof channels !== "undefined" && Array.isArray(channels) ? channels : []).filter(c => c.type === 0 || c.type === 5), selected: cfuChannel, prefix: '#', empty: 'Off' }) %>
+                        </select>
+                    </div>
+                </div>
+            </div>
+        </section>
+
         <div class="cf-form-actions">
             <button type="submit" class="btn btn-primary">Save</button>
         </div>

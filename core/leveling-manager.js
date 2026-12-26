@@ -6,8 +6,9 @@ import { themeColor } from './guild-theme.js';
 import { logFeatureEvent, userLabel } from './feature-log.js';
 import {
   xpScope, isNoXp, boostMultiplier, levelUpMode, shouldAnnounce, renderLevelUpMessage, rewardRolePlan,
-  LEVEL_UP_MODES, DEFAULT_LEVEL_UP_MESSAGE
+  LEVEL_UP_MODES, DEFAULT_LEVEL_UP_MESSAGE, messageXpRoll, reactionXpTargets
 } from './leveling-settings.js';
+import { xpForLevel, totalXp, levelFromTotal, normalizeCurve } from './xp-curve.js';
 import {
   HEARTBEAT_MS, voiceTransition, sessionMinutes, reconcileSession,
   saveSession, loadSession, deleteSession, listSessions, touchSessions
@@ -125,7 +126,15 @@ class LevelingManager {
       reward_mode: 'stack',
       remove_reward_on_loss: 0,
       xp_boost_roles: null,
-      xp_boost_channels: null
+      xp_boost_channels: null,
+      // migrations/560 columns
+      xp_curve: 'default',
+      xp_per_message_max: null,
+      reaction_xp_enabled: 0,
+      reaction_xp_min: 25,
+      reaction_xp_max: 25,
+      reaction_xp_cooldown_seconds: 300,
+      reaction_xp_awards: 'both'
     };
 
     try {
@@ -223,7 +232,7 @@ class LevelingManager {
     if (isNoXp(config, scope)) return;
 
     // Calculate XP with multipliers: weekend/event, times boosted role and boosted channel
-    const baseXP = config.xp_per_message + Math.floor(Math.random() * 10); // Add 0-10 random bonus
+    const baseXP = messageXpRoll(config);
     const multiplier = (await this.getActiveMultiplier(guildId)) * boostMultiplier(config, scope);
     const xpToAdd = Math.floor(baseXP * multiplier);
 
@@ -250,14 +259,15 @@ class LevelingManager {
 
       let currentXP = rows.length > 0 ? rows[0].xp : 0;
       let currentLevel = rows.length > 0 ? rows[0].level : 0;
+      const curve = await this.curveFor(guildId);
 
       // Add XP
       currentXP += xpAmount;
 
       // Calculate new level
       let newLevel = currentLevel;
-      while (currentXP >= this.getXPForLevel(newLevel + 1)) {
-        currentXP -= this.getXPForLevel(newLevel + 1);
+      while (currentXP >= this.getXPForLevel(newLevel + 1, curve)) {
+        currentXP -= this.getXPForLevel(newLevel + 1, curve);
         newLevel++;
       }
 
@@ -297,14 +307,8 @@ class LevelingManager {
    */
   async setXP(guildId, userId, xpAmount) {
     try {
-      let currentLevel = 0;
-      let remainingXP = xpAmount;
-
       // Calculate level from total XP
-      while (remainingXP >= this.getXPForLevel(currentLevel + 1)) {
-        remainingXP -= this.getXPForLevel(currentLevel + 1);
-        currentLevel++;
-      }
+      const { level: currentLevel, xp: remainingXP } = levelFromTotal(xpAmount, await this.curveFor(guildId));
 
       await pool.execute(
         `INSERT INTO user_levels (guild_id, user_id, xp, level)
@@ -333,7 +337,7 @@ class LevelingManager {
 
       if (rows.length === 0) return null;
 
-      let totalXP = this.getTotalXP(rows[0].level, rows[0].xp);
+      let totalXP = this.getTotalXP(rows[0].level, rows[0].xp, await this.curveFor(guildId));
       totalXP = Math.max(0, totalXP - xpAmount);
 
       return await this.setXP(guildId, userId, totalXP);
@@ -375,21 +379,70 @@ class LevelingManager {
   }
 
   /**
-   * Calculate XP required for a level
+   * XP needed to reach `level` from the level below, on the server's curve (core/xp-curve.js).
+   * Without a curve: CertiFried's default.
    */
-  getXPForLevel(level) {
-    return 5 * (level ** 2) + 50 * level + 100;
+  getXPForLevel(level, curve = 'default') {
+    return xpForLevel(level, curve);
   }
 
   /**
    * Get total XP from level and current XP
    */
-  getTotalXP(level, currentXP) {
-    let total = currentXP;
-    for (let i = 1; i <= level; i++) {
-      total += this.getXPForLevel(i);
+  getTotalXP(level, currentXP, curve = 'default') {
+    return totalXp(level, currentXP, curve);
+  }
+
+  /** The server's XP curve (level_config.xp_curve, migration 560). */
+  async curveFor(guildId) {
+    const config = await this.getConfig(guildId);
+    return normalizeCurve(config?.xp_curve);
+  }
+
+  /**
+   * Reaction XP (level_config.reaction_xp_*): the member who reacts, the author of the message, or
+   * both earn a random amount in the server's range, once per cooldown each. No XP for bots, for
+   * reacting to your own message, or where no-XP channels and roles apply; boosts apply as for
+   * messages. A level-up earns its reward roles; the message author's is announced like a message
+   * level-up (the reacted message stands in for theirs).
+   */
+  async handleReactionXP(reaction, user) {
+    const message = reaction?.message;
+    if (!message?.guild || !user || user.bot) return;
+    const guildId = message.guild.id;
+    const config = await this.getConfig(guildId);
+    if (!(config.enabled === true || config.enabled === 1)) return;
+    if (!(config.reaction_xp_enabled === true || Number(config.reaction_xp_enabled) === 1)) return;
+    if (message.partial) await message.fetch().catch(() => null);
+    const author = message.author;
+    if (!author || author.id === user.id) return;
+
+    const targets = reactionXpTargets(config, { giverId: user.id, authorId: author.id, authorIsBot: author.bot });
+    const now = Date.now();
+    const cooldownMs = Math.max(0, Number(config.reaction_xp_cooldown_seconds) || 0) * 1000;
+    const eventMult = await this.getActiveMultiplier(guildId);
+
+    for (const userId of targets) {
+      const key = `r_${guildId}_${userId}`;
+      const last = this.xpCooldowns.get(key);
+      if (last && now - last < cooldownMs) continue;
+      const member = await message.guild.members.fetch(userId).catch(() => null);
+      if (!member) continue;
+      const scope = xpScope(member, message.channel);
+      if (isNoXp(config, scope)) continue;
+      const min = Math.max(0, Number(config.reaction_xp_min) || 0);
+      const max = Math.max(min, Number(config.reaction_xp_max) || min);
+      const base = min + Math.floor(Math.random() * (max - min + 1));
+      const xpToAdd = Math.floor(base * eventMult * boostMultiplier(config, scope));
+      if (xpToAdd <= 0) continue;
+      this.xpCooldowns.set(key, now);
+      if (userId === author.id) {
+        const oldLevel = await this.addXP(guildId, userId, xpToAdd, false);
+        await this.checkLevelUp(message, oldLevel);
+      } else {
+        await this.addXP(guildId, userId, xpToAdd, true);
+      }
     }
-    return total;
   }
 
   /**
@@ -581,7 +634,8 @@ class LevelingManager {
       [guildId, userId]
     );
     const before = rows.length > 0 ? { level: Number(rows[0].level) || 0, xp: Number(rows[0].xp) || 0 } : { level: 0, xp: 0 };
-    before.totalXP = this.getTotalXP(before.level, before.xp);
+    const curve = await this.curveFor(guildId);
+    before.totalXP = this.getTotalXP(before.level, before.xp, curve);
 
     const n = Math.max(0, Math.floor(Number(amount) || 0));
     let target;
@@ -589,7 +643,7 @@ class LevelingManager {
       case 'set': target = n; break;
       case 'add': target = before.totalXP + n; break;
       case 'remove': target = before.totalXP - n; break;
-      case 'set-level': target = this.getTotalXP(Math.min(n, MAX_LEVEL), 0); break;
+      case 'set-level': target = this.getTotalXP(Math.min(n, MAX_LEVEL), 0, curve); break;
       default: throw new Error(`Unknown XP action: ${action}`);
     }
     target = Math.min(MAX_TOTAL_XP, Math.max(0, target));
@@ -735,18 +789,19 @@ class LevelingManager {
         [guildId, userId]
       );
 
+      const curve = await this.curveFor(guildId);
       if (rows.length === 0) {
         return {
           xp: 0,
           level: 0,
           rank: 0,
           totalXP: 0,
-          xpForNextLevel: this.getXPForLevel(1)
+          xpForNextLevel: this.getXPForLevel(1, curve)
         };
       }
 
       const user = rows[0];
-      const totalXP = this.getTotalXP(user.level, user.xp);
+      const totalXP = this.getTotalXP(user.level, user.xp, curve);
 
       // Get rank position
       const [rankRows] = await pool.execute(
@@ -756,7 +811,7 @@ class LevelingManager {
       );
 
       const rank = (rankRows[0]?.rank || 0) + 1;
-      const xpForNextLevel = this.getXPForLevel(user.level + 1);
+      const xpForNextLevel = this.getXPForLevel(user.level + 1, curve);
 
       return {
         xp: user.xp,

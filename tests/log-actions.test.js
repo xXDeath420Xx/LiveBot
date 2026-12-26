@@ -270,3 +270,38 @@ test('rows mark switched-off actions, but never an action of a one-action catego
     assert.equal(rows.voiceUpdate.actions.find(a => a.key === 'voiceUpdate.join').on, true);
     assert.equal(rows.messageDelete.actions[0].on, true);
 });
+
+// ── Per-action channels (log_action_channels, migration 558) ──
+
+test('an action of a several-action event can have its own channel; "Same as the event" stores nothing', () => {
+    const planned = la.planActionChannels({
+        'memberUpdate.nickname': '100000000000000001',
+        'memberUpdate.rolesAdded': '',
+        'voiceUpdate.leave': '100000000000000002',
+    });
+    assert.deepEqual(planned, [['memberUpdate.nickname', '100000000000000001'], ['voiceUpdate.leave', '100000000000000002']]);
+});
+
+test('channels for one-action events, unknown actions or non-ids are never stored', () => {
+    assert.deepEqual(la.planActionChannels({
+        messageDelete: '100000000000000001',
+        'memberUpdate.noSuchAction': '100000000000000001',
+        'memberUpdate.nickname': 'general',
+        'voiceUpdate.join': '<#100000000000000001>',
+    }), []);
+    assert.deepEqual(la.planActionChannels(undefined), []);
+    assert.deepEqual(la.planActionChannels('memberUpdate.nickname'), []);
+});
+
+test('a field posted twice keeps its last value', () => {
+    assert.deepEqual(la.planActionChannels({ 'voiceUpdate.join': ['100000000000000001', '100000000000000002'] }),
+        [['voiceUpdate.join', '100000000000000002']]);
+});
+
+test('rows carry each action its own channel, only for several-action events', () => {
+    const rows = la.actionColorRows('g1', {}, () => '#000000', new Set(),
+        { 'memberUpdate.nickname': '100000000000000001', messageDelete: '100000000000000002' });
+    assert.equal(rows.memberUpdate.actions.find(a => a.key === 'memberUpdate.nickname').channel, '100000000000000001');
+    assert.equal(rows.memberUpdate.actions.find(a => a.key === 'memberUpdate.rolesAdded').channel, null);
+    assert.equal(rows.messageDelete.actions[0].channel, null);
+});

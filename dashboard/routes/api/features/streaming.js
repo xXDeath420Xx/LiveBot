@@ -50,17 +50,19 @@ router.get('/config', async (req, res) => {
 router.put('/config', async (req, res) => {
     try {
         const { guildId } = req.params;
-        const { announcement_channel_id, live_role_id, stream_ignored_roles } = req.body;
+        const { announcement_channel_id, live_role_id, stream_ignored_roles, cross_pollinate_enabled } = req.body;
         const ignoredRolesJson = stream_ignored_roles
             ? JSON.stringify(Array.isArray(stream_ignored_roles) ? stream_ignored_roles : [stream_ignored_roles])
             : null;
 
-        // Check if this guild previously had no announcement channel
+        // Cross-pollination (migration 557) changes only when the body names it.
         const [prevConfig] = await pool.execute(
-            'SELECT announcement_channel_id FROM guilds WHERE guild_id = ?',
+            'SELECT cross_pollinate_enabled FROM guilds WHERE guild_id = ?',
             [guildId]
         );
-        const hadChannel = prevConfig.length > 0 && prevConfig[0].announcement_channel_id;
+        const wasCrossPollinating = Number(prevConfig[0]?.cross_pollinate_enabled) === 1;
+        const crossPollinateSent = cross_pollinate_enabled !== undefined;
+        const crossPollinateTurnedOn = crossPollinateSent && cross_pollinate_enabled === true && !wasCrossPollinating;
 
         await pool.execute(`
             INSERT INTO guilds (guild_id, announcement_channel_id, live_role_id, stream_ignored_roles)
@@ -71,8 +73,12 @@ router.put('/config', async (req, res) => {
                 stream_ignored_roles = VALUES(stream_ignored_roles)
         `, [guildId, announcement_channel_id || null, live_role_id || null, ignoredRolesJson]);
 
-        // If a channel was just set (wasn't configured before), cross-pollinate existing streamers
-        if (announcement_channel_id && !hadChannel) {
+        if (crossPollinateSent) {
+            await pool.execute('UPDATE guilds SET cross_pollinate_enabled = ? WHERE guild_id = ?', [cross_pollinate_enabled === true ? 1 : 0, guildId]);
+        }
+
+        // Cross-pollination only when the switch is turned on, never because a channel was set.
+        if (crossPollinateTurnedOn && announcement_channel_id) {
             import('../../../../utils/streamer-cross-pollinate.js').then(({ crossPollinateGuild }) => {
                 crossPollinateGuild(guildId, announcement_channel_id).catch(err => {
                     logger.error('[CrossPollinate:Guild] Background error:', { error: err.message, guildId, category: 'streams' });
