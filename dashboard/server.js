@@ -41,7 +41,7 @@ import activitiesRouter from './routes/activities/index.js';
 import { allLocaleMeta, localeMeta, isSupportedLocale, setLocale, getStoredLocale } from '../utils/i18n.js';
 import { getTheme, setTheme, resetTheme, DEFAULT_THEME, THEME_SLOTS } from '../core/guild-theme.js';
 import { serverAccentCss } from '../core/accent-tint.js';
-import { LOG_ACTIONS, NOT_POSTED as LOG_NOT_POSTED, actionColorRows, defaultActionColors, planActionColorChanges, planDisabledActions, isOptInCategory } from '../core/log-actions.js';
+import { LOG_ACTIONS, NOT_POSTED as LOG_NOT_POSTED, actionColorRows, defaultActionColors, planActionColorChanges, planDisabledActions, planActionChannels, isOptInCategory } from '../core/log-actions.js';
 import { invalidateLogActionColors, _invalidateModlogV2Cache } from '../core/log-manager.js';
 import { logFeatureEvent, userLabel } from '../core/feature-log.js';
 import { profileView as botProfileView, loadProfileRow as loadBotProfileRow, BIO_MAX as BOT_PROFILE_BIO_MAX } from '../core/bot-server-profile.js';
@@ -3723,11 +3723,19 @@ function start(botClient) {
             } catch (error) {
                 logger.warn(`[Logging page] Could not read switched-off log actions: ${error.message}`);
             }
+            // Actions posting to a channel of their own (log_action_channels, migration 558).
+            let actionChannels = {};
+            try {
+                const [chRows] = await pool.execute('SELECT action, channel_id FROM log_action_channels WHERE guild_id = ?', [guildId]);
+                actionChannels = Object.fromEntries(chRows.map(r => [r.action, String(r.channel_id)]));
+            } catch (error) {
+                logger.warn(`[Logging page] Could not read log action channels: ${error.message}`);
+            }
             const logConfig = {
                 log_channel_id: logConfigRaw.log_channel_id || null,
                 enabled_logs: enabledLogs,
                 log_categories: JSON.stringify(categoryChannels),
-                action_color_rows: actionColorRows(guildId, customActionColors, undefined, disabledActions)
+                action_color_rows: actionColorRows(guildId, customActionColors, undefined, disabledActions, actionChannels)
             };
 
             // Fetch analytics data
@@ -4312,6 +4320,10 @@ function start(botClient) {
                 live_role_id: guildConfig.live_role_id,
                 // The Streaming role (migration 546); the Streams page form reads it back, so saving keeps it.
                 presence_live_role_id: guildConfig.presence_live_role_id || null,
+                // Cross-pollination opt-in (migration 557); off unless the server turned it on.
+                cross_pollinate_enabled: Number(guildConfig.cross_pollinate_enabled) === 1,
+                // The channel this server receives CertiFried updates in (migration 559); null = off.
+                cf_updates_channel_id: guildConfig.cf_updates_channel_id || null,
                 announcement_channel_id: guildConfig.announcement_channel_id,
                 announcement_message: guildConfig.announcement_message,
                 use_webhook_persona: guildConfig.use_webhook_persona,
@@ -7131,7 +7143,7 @@ function start(botClient) {
     app.post('/manage/:guildId/update-logging', checkAuth, checkGuildAdmin, async (req, res) => {
         try {
             const guildId = req.params.guildId;
-            const { log_channel_id, enabled_logs, log_categories, action_colors, actions_on, action_switches } = req.body;
+            const { log_channel_id, enabled_logs, log_categories, action_colors, actions_on, action_switches, action_channels } = req.body;
 
             // Update main logging config
             await pool.execute(`
@@ -7198,6 +7210,12 @@ function start(botClient) {
                 await pool.execute('DELETE FROM log_action_disabled WHERE guild_id = ?', [guildId]);
                 if (off.length) {
                     await pool.query('INSERT INTO log_action_disabled (guild_id, action) VALUES ?', [off.map(a => [guildId, a])]);
+                }
+                // Per-action channels ride on the same marker: "Same as the event" stores nothing.
+                const own = planActionChannels(action_channels);
+                await pool.execute('DELETE FROM log_action_channels WHERE guild_id = ?', [guildId]);
+                if (own.length) {
+                    await pool.query('INSERT INTO log_action_channels (guild_id, action, channel_id) VALUES ?', [own.map(([a, c]) => [guildId, a, c])]);
                 }
             }
             invalidateLogActionColors(guildId);
@@ -8787,6 +8805,17 @@ function start(botClient) {
                 ]
             );
 
+            // CertiFried updates channel (migration 559), only when the Core page's section is sent.
+            // Empty means off; the publisher checks the channel is in this server before posting.
+            if (req.body.cf_updates_form === '1') {
+                const updatesChannel = /^\d{17,20}$/.test(String(req.body.cf_updates_channel_id || '')) ? String(req.body.cf_updates_channel_id) : null;
+                await pool.execute(
+                    `INSERT INTO guilds (guild_id, cf_updates_channel_id) VALUES (?, ?)
+                     ON DUPLICATE KEY UPDATE cf_updates_channel_id = VALUES(cf_updates_channel_id)`,
+                    [guildId, updatesChannel]
+                );
+            }
+
             // Invalidate prefix cache so bot picks up changes immediately
             try {
                 const { invalidateGuildCache } = await import('../core/prefix-command-manager.js');
@@ -9762,12 +9791,16 @@ function start(botClient) {
                 announcement_message: announcement_message ? announcement_message.substring(0, 50) + '...' : null
             });
 
-            // Check if this guild previously had no announcement channel
+            // Cross-pollination switch (migration 557). Only written when the form carried it (marker field), so a
+            // form without it never turns it on or off.
             const [prevConfig] = await pool.execute(
-                'SELECT announcement_channel_id FROM guilds WHERE guild_id = ?',
+                'SELECT cross_pollinate_enabled FROM guilds WHERE guild_id = ?',
                 [guildId]
             );
-            const hadChannel = prevConfig.length > 0 && prevConfig[0].announcement_channel_id;
+            const wasCrossPollinating = Number(prevConfig[0]?.cross_pollinate_enabled) === 1;
+            const crossPollinateSent = 'cross_pollinate_form' in req.body;
+            const crossPollinate = crossPollinateSent ? (req.body.cross_pollinate_enabled === '1' ? 1 : 0) : (wasCrossPollinating ? 1 : 0);
+            const crossPollinateTurnedOn = crossPollinate === 1 && !wasCrossPollinating;
 
             // Save to guilds table (where stream-manager reads from)
             await pool.execute(`
@@ -9786,9 +9819,13 @@ function start(botClient) {
                 const { invalidatePresenceLiveRole } = await import('../core/presence-live-role.js');
                 invalidatePresenceLiveRole(guildId);
             }
+            if (crossPollinateSent) {
+                await pool.execute('UPDATE guilds SET cross_pollinate_enabled = ? WHERE guild_id = ?', [crossPollinate, guildId]);
+            }
 
-            // If a channel was just set (wasn't configured before), cross-pollinate existing streamers
-            if (announcement_channel_id && !hadChannel) {
+            // Cross-pollination (migration 557): only the switch turns it on, never a newly set channel. Switching it on
+            // pulls in the members tracked elsewhere once; switching it off stops new ones (existing stay).
+            if (crossPollinateTurnedOn && announcement_channel_id) {
                 import('../utils/streamer-cross-pollinate.js').then(({ crossPollinateGuild }) => {
                     crossPollinateGuild(guildId, announcement_channel_id).catch(err => {
                         logger.error('[CrossPollinate:Guild] Background error:', { error: err.message, guildId, category: 'streams' });
@@ -14130,12 +14167,12 @@ function start(botClient) {
     });
 
     // Public changelog — derived from migrations/*.js header comments.
-    const changelogCache = { at: 0, entries: [] };
+    const changelogCache = { at: 0, entries: [], updates: [] };
     app.get('/changelog', async (req, res) => {
         try {
             const now = Date.now();
             if (now - changelogCache.at < 60_000 && changelogCache.entries.length) {
-                return res.render('changelog-tailwind', { user: req.user, clientId: process.env.DASHBOARD_CLIENT_ID || process.env.DISCORD_CLIENT_ID, entries: changelogCache.entries });
+                return res.render('changelog-tailwind', { user: req.user, clientId: process.env.DASHBOARD_CLIENT_ID || process.env.DISCORD_CLIENT_ID, entries: changelogCache.entries, updates: changelogCache.updates });
             }
             // dashboard/services/changelog.js: migration headers, with user-written notes for recent
             // migrations, team-only references taken out, and unrun migrations left off.
@@ -14143,9 +14180,13 @@ function start(botClient) {
             let recorded = null;
             try { const [rows] = await pool.query('SELECT name FROM migrations'); recorded = new Set(rows.map(r => r.name)); } catch { /* show every file */ }
             const entries = await buildChangelog(path.join(process.cwd(), 'migrations'), { recorded });
+            // Published CertiFried updates (core/cf-updates.js) head the page.
+            let updates = [];
+            try { const { publishedUpdates } = await import('../core/cf-updates.js'); updates = await publishedUpdates(pool, 50); } catch { /* table not there yet */ }
             changelogCache.at = now;
             changelogCache.entries = entries;
-            res.render('changelog-tailwind', { user: req.user, clientId: process.env.DASHBOARD_CLIENT_ID || process.env.DISCORD_CLIENT_ID, entries });
+            changelogCache.updates = updates;
+            res.render('changelog-tailwind', { user: req.user, clientId: process.env.DASHBOARD_CLIENT_ID || process.env.DISCORD_CLIENT_ID, entries, updates });
         } catch (err) {
             res.status(500).send('Changelog temporarily unavailable: ' + err.message);
         }
@@ -14559,6 +14600,12 @@ function start(botClient) {
         app.use('/', pushRouter);
     }).catch(err => {
         logger.error('Failed to load notification routes:', err);
+    });
+    // Owner console: CertiFried updates, drafted from shipped changes and published by the owner (core/cf-updates.js).
+    import('./routes/cf-updates.js').then(({ default: cfUpdatesRouter }) => {
+        app.use('/', cfUpdatesRouter);
+    }).catch(err => {
+        logger.error('Failed to load CertiFried updates routes:', err);
     });
     // Owner console: who may link YouTube while Google reviews the OAuth verification (core/stream-bot/youtube/gate.js).
     import('./routes/youtube-review.js').then(({ default: youtubeReviewRouter }) => {

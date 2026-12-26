@@ -14,6 +14,15 @@
         .cl-date { font-size: var(--cf-text-xs); color: var(--cf-text-3); }
         .cl-more { margin-top: var(--cf-4); }
         @media (max-width: 480px) { .cl-entry { grid-template-columns: minmax(0, 1fr); gap: 2px; } }
+        .cl-update { padding: var(--cf-4); border-top: 1px solid var(--cf-border); }
+        .cl-update:first-child { border-top: 0; }
+        .cl-update-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--cf-2); }
+        .cl-update-kind { font-size: var(--cf-text-xs); font-weight: 600; color: var(--cf-accent); text-transform: uppercase; letter-spacing: .04em; }
+        .cl-update-body { margin-top: var(--cf-2); font-size: var(--cf-text-sm); color: var(--cf-text-2); line-height: 1.6; overflow-wrap: anywhere; }
+        .cl-update-body p { margin: var(--cf-2) 0 0; }
+        .cl-update-body p:first-child { margin-top: 0; }
+        .cl-update-body ul { margin: var(--cf-1) 0 0; padding-left: 1.2rem; }
+        .cl-update-body strong { color: var(--cf-text); font-weight: 600; }
     </style>
 </head>
 <body class="cfs-body">
@@ -25,6 +34,7 @@
         const d = new Date(iso + 'T00:00:00Z');
         return isNaN(d) ? 'Undated' : d.toLocaleDateString('en-GB', { month: 'long', year: 'numeric', timeZone: 'UTC' });
     };
+    const _updates = (typeof updates !== 'undefined' && Array.isArray(updates)) ? updates : [];
     const _groups = [];
     _entries.forEach(e => {
         const m = _monthName(e.date);
@@ -39,6 +49,24 @@
             <p class="cfs-lede">Changes to the bot that needed a database change, newest first. Fixes and dashboard changes that did not touch the database are not listed here.</p>
             <p class="cfs-meta"><%= _entries.length.toLocaleString('en-US') %> changes</p>
         </div>
+
+        <% if (_updates.length) { %>
+            <%# Published CertiFried updates (core/cf-updates.js). html is built escaped-first by bodyToHtml. %>
+            <h2 class="cl-month">Announcements</h2>
+            <div class="cfs-rows">
+                <% _updates.forEach(function (u) { %>
+                <article class="cl-update" id="u<%= u.id %>">
+                    <div class="cl-update-head">
+                        <% if (u.kind === 'major') { %><span class="cl-update-kind">Major update</span><% } %>
+                        <h3 class="cl-title"><%= u.title %></h3>
+                        <% if (u.date) { %><span class="cl-date"><%= u.date %></span><% } %>
+                    </div>
+                    <div class="cl-update-body"><%- u.html %></div>
+                </article>
+                <% }); %>
+            </div>
+            <h2 class="cl-month">Database changes</h2>
+        <% } %>
 
         <% if (!_entries.length) { %>
             <div class="cfs-rows"><div class="cfs-empty"><h2>Nothing to show</h2><p>The changelog could not be read just now. Try again in a minute.</p></div></div>

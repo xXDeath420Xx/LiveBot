@@ -418,10 +418,29 @@ export function planDisabledActions(onKeys) {
 }
 
 /**
- * Per Logging-page category: its action pickers (current colour, whether it is custom, whether it is on)
- * or why it has none. `disabled` holds the actions the server switched off.
+ * The channel each action of a several-action category posts to when it is not its event's channel
+ * (log_action_channels, migration 558): keep "Roles added/removed" in #role-log while nicknames go to
+ * #member-log. Returns [action, channelId] pairs to store; an action left on "Same as the event" is not
+ * stored, nor is anything that is not a switchable action key with a channel id.
+ * @param {object | undefined} input  the form's action_channels{ actionKey: channelId | '' }
  */
-export function actionColorRows(guildId, custom = {}, theme = themeColor, disabled = new Set()) {
+export function planActionChannels(input) {
+    if (!input || typeof input !== 'object') return [];
+    const allowed = new Set(SWITCHABLE_ACTIONS);
+    const out = [];
+    for (const [key, value] of Object.entries(input)) {
+        const id = String(Array.isArray(value) ? value[value.length - 1] : value ?? '').trim();
+        if (allowed.has(key) && /^\d{17,20}$/.test(id)) out.push([key, id]);
+    }
+    return out;
+}
+
+/**
+ * Per Logging-page category: its action pickers (current colour, whether it is custom, whether it is on,
+ * its own channel if it has one) or why it has none. `disabled` holds the actions the server switched off,
+ * `channels` the actions that post somewhere other than their event's channel.
+ */
+export function actionColorRows(guildId, custom = {}, theme = themeColor, disabled = new Set(), channels = {}) {
     const rows = {};
     for (const [category, actions] of Object.entries(LOG_ACTIONS)) {
         const switchable = isSwitchableCategory(category);
@@ -433,6 +452,7 @@ export function actionColorRows(guildId, custom = {}, theme = themeColor, disabl
                 return {
                     key, label, value: picked || fallback, fallback, custom: !!picked && picked !== fallback,
                     on: !(switchable && disabled.has(key)),
+                    channel: (switchable && channels[key]) || null,
                 };
             }),
         };

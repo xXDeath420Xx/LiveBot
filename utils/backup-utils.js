@@ -10,7 +10,7 @@ import logger from './logger.js';
 // settings are raid_detection_config (migrations/330_nsfw_cleanup.js). Restoring an older snapshot skips
 // their rows (dashboard/routes/features/backups.js only restores the tables listed here).
 export const BACKUP_CONFIG_TABLES = [
-    'guild_config', 'guild_settings', 'logging_config', 'log_event_config', 'log_action_colors',
+    'guild_config', 'guild_settings', 'logging_config', 'log_event_config', 'log_action_colors', 'log_action_channels',
     'welcome_settings', 'moderation_config', 'escalation_rules', 'automod_rules',
     'automod_spam_config', 'automod_heat_config', 'adaptive_spam_config',
     'anti_nuke_config', 'anti_nuke_whitelist', 'protection_allowlist', 'join_gate_config',

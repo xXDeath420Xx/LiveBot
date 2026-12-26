@@ -27,7 +27,21 @@ async function teamChannelsFor(guildIds) {
 }
 
 /**
- * Cross-pollinate a streamer to all guilds they're a member of.
+ * Whether a server takes cross-pollinated streamers (guilds.cross_pollinate_enabled, migration 557). Off unless the
+ * server turned it on on the Streams page: a default stream channel is not consent. Any error reads as off.
+ */
+export async function isCrossPollinateEnabled(guildId) {
+    try {
+        const [rows] = await pool.execute('SELECT cross_pollinate_enabled FROM guilds WHERE guild_id = ?', [guildId]);
+        return Number(rows[0]?.cross_pollinate_enabled) === 1;
+    } catch (error) {
+        logger.warn('[CrossPollinate] Could not read the opt-in, treating it as off', { error: error.message, guildId, category: 'streams' });
+        return false;
+    }
+}
+
+/**
+ * Cross-pollinate a streamer to all guilds they're a member of — only those that turned cross-pollination on.
  *
  * @param {number|string} streamerId - The streamer's DB ID
  * @param {string} discordUserId - The streamer's Discord user ID
@@ -64,6 +78,7 @@ export async function crossPollinateStreamer(streamerId, discordUserId, originGu
         const [guildsWithAnnouncements] = await pool.execute(
             `SELECT guild_id, announcement_channel_id FROM guilds
              WHERE guild_id IN (${placeholders})
+             AND cross_pollinate_enabled = 1
              AND announcement_channel_id IS NOT NULL
              AND announcement_channel_id != ''`,
             Array.from(memberGuildIds)
@@ -191,7 +206,7 @@ export async function backfillCrossPollinate() {
 
 /**
  * Cross-pollinate all existing tracked streamers INTO a specific guild.
- * Called when a guild enables stream notifications (sets an announcement channel).
+ * Called when a guild turns cross-pollination on (Streams page); does nothing while it is off.
  *
  * Uses REST API guild.members.fetch() for accurate membership checks.
  * Runs asynchronously — fire-and-forget from the caller.
@@ -202,6 +217,10 @@ export async function backfillCrossPollinate() {
  */
 export async function crossPollinateGuild(guildId, channelId) {
     if (!guildId || !channelId) return { checked: 0, created: 0, details: [] };
+    if (!(await isCrossPollinateEnabled(guildId))) {
+        logger.info(`[CrossPollinate:Guild] Skipped guild ${guildId}: cross-pollination is off there`, { category: 'streams', guildId });
+        return { checked: 0, created: 0, details: [] };
+    }
 
     const botManager = global.botManager;
     if (!botManager?.clients) {

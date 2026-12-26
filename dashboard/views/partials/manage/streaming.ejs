@@ -12,6 +12,7 @@ const announcementSettings = settings || {};
 const defaultChannelId = announcementSettings.announcement_channel_id || '';
 const defaultLiveRoleId = announcementSettings.live_role_id || '';
 const presenceLiveRoleId = announcementSettings.presence_live_role_id || '';
+const crossPollinateOn = announcementSettings.cross_pollinate_enabled === true;
 // The box used to be pre-filled with this text, so most servers saved it without choosing it; the bot
 // treats it as "not set" (utils/announcer.js), and so does this page.
 const defaultMessage = (announcementSettings.announcement_message || '').trim() === '{streamer} is now live on {platform}! {url}'
@@ -506,6 +507,16 @@ const stCanGive = Object.fromEntries(stRoles.map(r => [r.id, r.assignable]));
                         </div>
                         <div class="cf-row-control">
                             <input type="checkbox" class="cf-switch" role="switch" name="use_webhook_persona" value="1" id="webhook-persona-check" aria-describedby="webhook-persona-check-desc" <%= useWebhookPersona ? 'checked' : '' %>>
+                        </div>
+                    </div>
+                    <div class="cf-row cf-row--switch">
+                        <div class="cf-row-text">
+                            <label class="cf-row-label" for="cfk-cross-pollinate">Add members tracked in other servers</label>
+                            <p class="cf-row-desc" id="cfk-cross-pollinate-desc">Off: only streamers added here are announced. On: members of this server who are tracked in another CertiFried server are added to the default channel, now and whenever it happens later. Switching it off adds no more; ones already added stay until you remove them.</p>
+                        </div>
+                        <div class="cf-row-control">
+                            <input type="hidden" name="cross_pollinate_form" value="1">
+                            <input type="checkbox" class="cf-switch" role="switch" name="cross_pollinate_enabled" value="1" id="cfk-cross-pollinate" aria-describedby="cfk-cross-pollinate-desc" <%= crossPollinateOn ? 'checked' : '' %>>
                         </div>
                     </div>
                     <div class="cf-row cf-row--stack">

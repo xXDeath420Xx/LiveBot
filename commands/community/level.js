@@ -375,6 +375,7 @@ export default {
 
     let description = '';
     const startRank = (page - 1) * 10;
+    const curve = await levelingManager.curveFor(interaction.guild.id);
 
     for (let i = 0; i < leaderboard.users.length; i++) {
       const userData = leaderboard.users[i];
@@ -384,7 +385,7 @@ export default {
       try {
         const user = await interaction.client.users.fetch(userData.user_id).catch(() => null);
         const username = user ? displayNameFor(user, interaction.guild) : `Unknown User (${userData.user_id})`;
-        const totalXP = levelingManager.getTotalXP(userData.level, userData.xp);
+        const totalXP = levelingManager.getTotalXP(userData.level, userData.xp, curve);
 
         description += `${medal} **${username}** - Level ${userData.level} (${totalXP} total XP)\n`;
       } catch (error) {

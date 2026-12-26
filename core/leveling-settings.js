@@ -10,6 +10,7 @@
  */
 import pool from '../utils/db.js';
 import logger from '../utils/logger.js';
+import { normalizeCurve, totalXp, levelFromTotal } from './xp-curve.js';
 
 export const SNOWFLAKE = /^\d{15,25}$/;
 export const LEVEL_UP_MODES = ['channel', 'dm', 'off'];
@@ -107,6 +108,29 @@ export function boostMultiplier(config, { roleIds = [], channelIds = [] } = {}) 
     return roleMult * channelMult;
 }
 
+/**
+ * XP for one message. With xp_per_message_max (migration 560): a random whole number from
+ * xp_per_message to that, both included. Without it: xp_per_message plus a random 0 to 9.
+ */
+export function messageXpRoll(config, rand = Math.random) {
+    const min = Math.max(1, Number.parseInt(config?.xp_per_message, 10) || 15);
+    const maxRaw = Number.parseInt(config?.xp_per_message_max, 10);
+    if (Number.isFinite(maxRaw) && maxRaw >= min) return min + Math.floor(rand() * (maxRaw - min + 1));
+    return min + Math.floor(rand() * 10);
+}
+
+export const REACTION_XP_AWARDS = ['giver', 'receiver', 'both'];
+
+/** Who earns XP for a reaction: the member reacting, the message author, or both (never bots, never yourself). */
+export function reactionXpTargets(config, { giverId, authorId, authorIsBot = false }) {
+    if (!giverId || !authorId || giverId === authorId) return [];
+    const awards = REACTION_XP_AWARDS.includes(config?.reaction_xp_awards) ? config.reaction_xp_awards : 'both';
+    const out = [];
+    if (awards !== 'receiver') out.push(giverId);
+    if (awards !== 'giver' && !authorIsBot) out.push(authorId);
+    return out;
+}
+
 export function levelUpMode(config) {
     const mode = String(config?.level_up_mode || 'channel');
     return LEVEL_UP_MODES.includes(mode) ? mode : 'channel';
@@ -198,6 +222,34 @@ function boostRowsFromForm(ids, mults, owns) {
         if (Number.isFinite(multiplier)) rows.push({ id, multiplier });
     });
     return parseBoostList(rows);
+}
+
+/** The server's XP curve, read straight from level_config (for code without a LevelingManager). */
+export async function guildCurve(guildId) {
+    try {
+        const [[row]] = await pool.execute('SELECT xp_curve FROM level_config WHERE guild_id = ?', [guildId]);
+        return normalizeCurve(row?.xp_curve);
+    } catch {
+        return 'default'; // before migration 560
+    }
+}
+
+/**
+ * A server switched XP curve: every member keeps their total XP and gets the level it is worth on
+ * the new curve. Returns how many members changed level.
+ */
+export async function recurveMembers(guildId, fromCurve, toCurve) {
+    const [rows] = await pool.execute('SELECT user_id, level, xp FROM user_levels WHERE guild_id = ?', [guildId]);
+    let changed = 0;
+    for (const row of rows) {
+        const next = levelFromTotal(totalXp(row.level, row.xp, fromCurve), toCurve);
+        if (next.level === Number(row.level) && next.xp === Number(row.xp)) continue;
+        await pool.execute('UPDATE user_levels SET level = ?, xp = ? WHERE guild_id = ? AND user_id = ?',
+            [next.level, next.xp, guildId, row.user_id]);
+        if (next.level !== Number(row.level)) changed++;
+    }
+    logger.info(`[Leveling] ${guildId} moved from the ${fromCurve} curve to ${toCurve}: ${changed} level changes`);
+    return changed;
 }
 
 /**
@@ -294,5 +346,36 @@ export async function saveLevelingForm(guildId, body = {}, guild = guildFor(guil
         extended = false;
         logger.warn(`[Leveling] New leveling options not saved for ${guildId}: run migration 418 (${err.message})`);
     }
-    return { saved: { ...base, ...older, ...added }, extended };
+
+    // Columns from migration 560, only when the page carries them (leveling_form_v3).
+    let curveSaved = {};
+    if (on(body.leveling_form_v3)) {
+        const maxRaw = String(body.leveling_xp_rate_max ?? '').trim();
+        const max = maxRaw === '' ? null : clampInt(maxRaw, 1, 500, null);
+        const rMin = clampInt(body.reaction_xp_min, 0, 500, 25);
+        curveSaved = {
+            xp_curve: normalizeCurve(body.xp_curve),
+            xp_per_message_max: max !== null && max >= xpPerMessage ? max : null,
+            reaction_xp_enabled: on(body.reaction_xp_enabled) ? 1 : 0,
+            reaction_xp_min: rMin,
+            reaction_xp_max: Math.max(rMin, clampInt(body.reaction_xp_max, 0, 500, rMin)),
+            reaction_xp_cooldown_seconds: clampInt(body.reaction_xp_cooldown_seconds, XP_COOLDOWN_MIN, 3600, 300),
+            reaction_xp_awards: REACTION_XP_AWARDS.includes(body.reaction_xp_awards) ? body.reaction_xp_awards : 'both',
+        };
+        const cols = Object.keys(curveSaved);
+        try {
+            const [[prev]] = await pool.execute('SELECT xp_curve FROM level_config WHERE guild_id = ?', [guildId]);
+            const oldCurve = normalizeCurve(prev?.xp_curve);
+            if (oldCurve !== curveSaved.xp_curve) await recurveMembers(guildId, oldCurve, curveSaved.xp_curve);
+            await pool.execute(
+                `UPDATE level_config SET ${cols.map((c) => `${c} = ?`).join(', ')} WHERE guild_id = ?`,
+                [...cols.map((c) => curveSaved[c]), guildId],
+            );
+        } catch (err) {
+            if (err.code !== 'ER_BAD_FIELD_ERROR') throw err;
+            curveSaved = {};
+            logger.warn(`[Leveling] Curve and reaction XP not saved for ${guildId}: run migration 560 (${err.message})`);
+        }
+    }
+    return { saved: { ...base, ...older, ...added, ...curveSaved }, extended };
 }

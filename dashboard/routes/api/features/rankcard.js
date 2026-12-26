@@ -12,6 +12,8 @@ import logger from '../../../../utils/logger.js';
 import { generateRankCard } from '../../../../utils/rank-card-generator.js';
 import { processBackgroundUpload, deleteCustomBackground } from '../../../../utils/image-processing.js';
 import { effectiveRankCardSettings } from '../../../../core/rankcard-policy.js';
+import { xpForLevel as getXPForLevel, totalXp as getTotalXP } from '../../../../core/xp-curve.js';
+import { guildCurve } from '../../../../core/leveling-settings.js';
 
 const router = express.Router({ mergeParams: true });
 
@@ -57,20 +59,6 @@ const DEFAULT_SETTINGS = {
     avatar_border_enabled: 1
 };
 
-/**
- * XP calculation helpers (mirroring leveling-manager.js logic)
- */
-function getXPForLevel(level) {
-    return 5 * (level ** 2) + 50 * level + 100;
-}
-
-function getTotalXP(level, currentXP) {
-    let total = currentXP;
-    for (let i = 1; i <= level; i++) {
-        total += getXPForLevel(i);
-    }
-    return total;
-}
 
 /**
  * GET /api/guilds/:guildId/rank-card/settings
@@ -306,6 +294,7 @@ router.get('/preview', async (req, res) => {
         );
 
         let rankData;
+        const curve = await guildCurve(guildId);
         if (levelRows.length === 0) {
             // No level data, use sample data for preview
             rankData = {
@@ -313,13 +302,13 @@ router.get('/preview', async (req, res) => {
                 level: 5,
                 rank: 1,
                 totalXP: 2100,
-                xpForNextLevel: getXPForLevel(6),
+                xpForNextLevel: getXPForLevel(6, curve),
                 voiceXP: 0,
                 totalVoiceMinutes: 0
             };
         } else {
             const userData = levelRows[0];
-            const totalXP = getTotalXP(userData.level, userData.xp);
+            const totalXP = getTotalXP(userData.level, userData.xp, curve);
 
             // Calculate rank position
             const [rankRows] = await pool.execute(
@@ -333,7 +322,7 @@ router.get('/preview', async (req, res) => {
                 level: userData.level,
                 rank: (rankRows[0]?.rank || 0) + 1,
                 totalXP,
-                xpForNextLevel: getXPForLevel(userData.level + 1),
+                xpForNextLevel: getXPForLevel(userData.level + 1, curve),
                 voiceXP: userData.voice_xp || 0,
                 totalVoiceMinutes: userData.total_voice_minutes || 0
             };

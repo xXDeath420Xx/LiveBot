@@ -1,22 +1,11 @@
 import express from 'express';
 import pool from '../../utils/db.js';
 import logger from '../../utils/logger.js';
+import { xpForLevel as getXPForLevel, totalXp as getTotalXP } from '../../core/xp-curve.js';
+import { guildCurve } from '../../core/leveling-settings.js';
 
 const router = express.Router();
 
-/** XP required to go from level L to level L+1 */
-function getXPForLevel(level) {
-    return 5 * (level ** 2) + 50 * level + 100;
-}
-
-/** Total cumulative XP earned to reach a given level + current progress */
-function getTotalXP(level, currentXP) {
-    let total = currentXP;
-    for (let i = 1; i <= level; i++) {
-        total += getXPForLevel(i);
-    }
-    return total;
-}
 
 /**
  * GET /lb/:guildId
@@ -108,6 +97,7 @@ router.get('/lb/:guildId', async (req, res) => {
         // Build leaderboard entries, skipping users that can't be resolved
         const users = [];
         let rankOffset = 0;
+        const curve = await guildCurve(guild.id);
         for (let index = 0; index < rows.length; index++) {
             const row = rows[index];
             const member = fetchedMembers.get(row.user_id);
@@ -117,8 +107,8 @@ router.get('/lb/:guildId', async (req, res) => {
             }
             const user = member.user;
 
-            const totalXP = getTotalXP(row.level, row.xp);
-            const xpForNext = getXPForLevel(row.level + 1);
+            const totalXP = getTotalXP(row.level, row.xp, curve);
+            const xpForNext = getXPForLevel(row.level + 1, curve);
             const xpProgress = xpForNext > 0 ? Math.min(100, Math.round((row.xp / xpForNext) * 100)) : 0;
 
             let avatarURL;

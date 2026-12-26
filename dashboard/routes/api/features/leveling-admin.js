@@ -54,6 +54,7 @@ async function rowsFor(guild, lm, ids) {
     );
     const byId = new Map(rows.map((r) => [String(r.user_id), r]));
     const users = resolveMany(guild, ids);
+    const curve = await lm.curveFor(guild.id);
     return ids.map((id) => {
         const r = byId.get(id);
         const level = r ? Number(r.level) || 0 : 0;
@@ -62,8 +63,8 @@ async function rowsFor(guild, lm, ids) {
             user: users[id] || { id },
             level,
             xp,
-            totalXP: lm.getTotalXP(level, xp),
-            xpForNextLevel: lm.getXPForLevel(level + 1),
+            totalXP: lm.getTotalXP(level, xp, curve),
+            xpForNextLevel: lm.getXPForLevel(level + 1, curve),
             hasRow: !!r,
         };
     });

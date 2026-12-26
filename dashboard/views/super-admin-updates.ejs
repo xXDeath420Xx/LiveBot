@@ -1,0 +1,149 @@
+<%#
+  GET /super-admin/updates (dashboard/routes/cf-updates.js): CertiFried updates (core/cf-updates.js). Drafts fill in from
+  shipped changes; the owner edits one and publishes it to the CertiFried server, /changelog, and every server that chose a
+  channel. Locals: user, notice, syncError, settings ({ sourceGuildId, sourceChannelId }), servers (count), drafts[] (each
+  with commits[]), published[] ({ id, kind, title, published_at, sent, failed }), titleMax, bodyMax, siteUrl, csrfToken.
+%>
+<!DOCTYPE html>
+<html data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>" lang="en">
+<head>
+<%- include('partials/site-head', { title: 'Updates · Owner console · CertiFried', noindex: true }) %>
+    <link rel="stylesheet" href="/css/cf-settings.css">
+    <style>
+        .cfu-body { font-family: var(--cf-mono); font-size: var(--cf-text-sm); line-height: 1.5; min-height: 14rem; }
+        .cfu-count { font-size: var(--cf-text-xs); color: var(--cf-text-3); text-align: right; margin-top: 4px; }
+        .cfu-count.is-over { color: var(--cf-danger); }
+        .cfu-commits { margin: 0; padding-left: 1.1rem; font-size: var(--cf-text-sm); color: var(--cf-text-2); }
+        .cfu-commits code { font-size: var(--cf-text-xs); color: var(--cf-text-3); }
+        .cfu-actions { display: flex; flex-wrap: wrap; gap: var(--cf-2); justify-content: flex-end; }
+        .cfu-actions .cfu-discard { margin-right: auto; }
+        .cfu-kind { max-width: 16rem; }
+    </style>
+</head>
+<body class="cfs-body cf-site">
+<%- include('partials/site-header', { user }) %>
+<main id="main-content" class="cf-main" tabindex="-1">
+<div class="cf-page">
+    <%- include('partials/site/_owner-nav', { ownerActive: 'updates' }) %>
+    <div class="cf-page-head"><div>
+        <h1 class="cf-page-title">Updates</h1>
+        <p class="cf-page-sub">Tell servers what changed in CertiFried. Changes that ship fill in a draft by themselves; nothing is posted until you press Publish. A published update goes to the CertiFried server's updates channel, the <a href="/changelog">changelog</a>, and the <%= servers.toLocaleString('en-US') %> server<%= servers === 1 ? '' : 's' %> that picked a channel for updates on their Core settings page.</p>
+    </div></div>
+    <% if (notice) { %><div class="cf-notice <%= notice.tone === 'ok' ? 'is-ok' : 'is-bad' %>" role="status"><div class="cf-notice-body"><%= notice.text %></div></div><% } %>
+    <% if (syncError) { %><div class="cf-notice is-warn" role="status"><div class="cf-notice-body">New changes could not be read just now, so the drafts may be missing the latest ones.</div></div><% } %>
+    <% if (!settings.sourceGuildId || !settings.sourceChannelId) { %><div class="cf-notice is-warn" role="status"><div class="cf-notice-body">Set where updates are posted before publishing.</div></div><% } %>
+
+    <section class="cf-section" aria-labelledby="cfu-src-title">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="cfu-src-title">Where updates are posted</h2>
+            <p class="cf-section-desc">The CertiFried server and its updates channel. If it is an announcement channel, each update is also published there so servers following it in Discord get it.</p></div></header>
+        <form method="post" action="/super-admin/updates/settings" class="cf-rows">
+            <input type="hidden" name="_csrf" value="<%= typeof csrfToken !== 'undefined' ? csrfToken : '' %>">
+            <div class="cf-row">
+                <div class="cf-row-text"><label class="cf-row-label" for="cfu-src-guild">Server ID</label></div>
+                <div class="cf-row-control"><input type="text" id="cfu-src-guild" name="source_guild_id" inputmode="numeric" maxlength="20" autocomplete="off" value="<%= settings.sourceGuildId || '' %>" required></div>
+            </div>
+            <div class="cf-row">
+                <div class="cf-row-text"><label class="cf-row-label" for="cfu-src-channel">Channel ID</label></div>
+                <div class="cf-row-control"><input type="text" id="cfu-src-channel" name="source_channel_id" inputmode="numeric" maxlength="20" autocomplete="off" value="<%= settings.sourceChannelId || '' %>" required></div>
+            </div>
+            <div class="cf-section-foot"><button type="submit" class="btn btn-secondary btn-sm">Save</button></div>
+        </form>
+    </section>
+
+    <section class="cf-section" aria-labelledby="cfu-drafts-title">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="cfu-drafts-title">Drafts</h2>
+            <p class="cf-section-desc">The text is Discord formatting: <code>**bold**</code> and lines starting with <code>- </code> for a list. At most <%= bodyMax.toLocaleString('en-US') %> characters. Once you change the text yourself, new changes are still added to the list below it but never rewrite your text.</p></div>
+            <div class="cfu-actions">
+                <form method="post" action="/super-admin/updates/sync"><input type="hidden" name="_csrf" value="<%= typeof csrfToken !== 'undefined' ? csrfToken : '' %>"><button type="submit" class="btn btn-secondary btn-sm">Check for new changes</button></form>
+                <form method="post" action="/super-admin/updates/new"><input type="hidden" name="_csrf" value="<%= typeof csrfToken !== 'undefined' ? csrfToken : '' %>"><input type="hidden" name="kind" value="major"><button type="submit" class="btn btn-secondary btn-sm">Write one yourself</button></form>
+            </div>
+        </header>
+        <% if (!drafts.length) { %><div class="cf-rows"><p class="cf-row-desc">No drafts. The next change that ships starts one.</p></div><% } %>
+        <% drafts.forEach((d) => { const fid = 'cfu-d' + d.id; %>
+        <form method="post" action="/super-admin/updates/<%= d.id %>/save" class="cf-rows" aria-label="Draft <%= d.id %>">
+            <input type="hidden" name="_csrf" value="<%= typeof csrfToken !== 'undefined' ? csrfToken : '' %>">
+            <div class="cf-row">
+                <div class="cf-row-text"><label class="cf-row-label" for="<%= fid %>-kind">Kind</label>
+                    <p class="cf-row-desc">A major update is labelled as one at the top of the post.</p></div>
+                <div class="cf-row-control"><select class="form-select cfu-kind" id="<%= fid %>-kind" name="kind">
+                    <option value="roundup"<%= d.kind !== 'major' ? ' selected' : '' %>>Roundup</option>
+                    <option value="major"<%= d.kind === 'major' ? ' selected' : '' %>>Major update</option>
+                </select></div>
+            </div>
+            <div class="cf-row cf-row--stack">
+                <div class="cf-row-text"><label class="cf-row-label" for="<%= fid %>-title">Title</label></div>
+                <div class="cf-row-control"><input type="text" class="form-control" id="<%= fid %>-title" name="title" maxlength="<%= titleMax %>" value="<%= d.title %>" required></div>
+            </div>
+            <div class="cf-row cf-row--stack">
+                <div class="cf-row-text"><label class="cf-row-label" for="<%= fid %>-body">Text</label>
+                    <% if (Number(d.body_edited) === 1 && d.commits.length) { %><p class="cf-row-desc">You changed this text, so new changes are not written into it.</p><% } %></div>
+                <div class="cf-row-control">
+                    <textarea class="form-control cfu-body" id="<%= fid %>-body" name="body" rows="14" maxlength="<%= bodyMax %>" data-cfu-count="<%= fid %>-count" spellcheck="true"><%= d.body %></textarea>
+                    <div class="cfu-count" id="<%= fid %>-count" aria-live="polite"></div>
+                </div>
+            </div>
+            <% if (d.commits.length) { %>
+            <div class="cf-row cf-row--stack">
+                <details>
+                    <summary class="cf-row-label"><%= d.commits.length %> change<%= d.commits.length === 1 ? '' : 's' %> in this draft</summary>
+                    <ul class="cfu-commits">
+                        <% d.commits.forEach((c) => { %><li><%= c.subject %> <code><%= String(c.sha).slice(0, 8) %></code></li><% }) %>
+                    </ul>
+                </details>
+            </div>
+            <% } %>
+            <div class="cf-section-foot cfu-actions">
+                <button type="submit" name="action" value="discard" class="btn btn-secondary btn-sm cfu-discard">Discard</button>
+                <% if (Number(d.body_edited) === 1 && d.commits.length) { %><button type="submit" formaction="/super-admin/updates/<%= d.id %>/rebuild" class="btn btn-secondary btn-sm">Rewrite from the changes</button><% } %>
+                <button type="submit" name="action" value="save" class="btn btn-secondary btn-sm">Save</button>
+                <button type="submit" name="action" value="publish" class="btn btn-primary btn-sm"<%= (!settings.sourceGuildId || !settings.sourceChannelId) ? ' disabled' : '' %>>Publish</button>
+            </div>
+        </form>
+        <% }) %>
+    </section>
+
+    <section class="cf-section" aria-labelledby="cfu-pub-title">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="cfu-pub-title">Published</h2>
+            <p class="cf-section-desc">The last 15, with how many servers each one reached.</p></div></header>
+        <div class="cf-rows">
+            <% if (!published.length) { %><p class="cf-row-desc">Nothing published yet.</p><% } else { %>
+            <div class="cf-table-wrap">
+                <table class="cf-table cf-table--stack">
+                    <thead><tr><th scope="col">Update</th><th scope="col">Published</th><th scope="col">Servers</th><th scope="col"><span class="sr-only">Send again</span></th></tr></thead>
+                    <tbody>
+                    <% published.forEach((p) => { %>
+                        <tr>
+                            <td><a href="/changelog#u<%= p.id %>"><%= p.title %></a><% if (p.kind === 'major') { %> <span class="cf-pill">Major</span><% } %></td>
+                            <td><%= p.published_at ? new Date(p.published_at).toISOString().slice(0, 16).replace('T', ' ') + ' UTC' : '' %></td>
+                            <td><%= p.sent %> sent<% if (p.failed) { %>, <span class="cf-pill is-bad"><%= p.failed %> failed</span><% } %></td>
+                            <td><form method="post" action="/super-admin/updates/<%= p.id %>/resend"><input type="hidden" name="_csrf" value="<%= typeof csrfToken !== 'undefined' ? csrfToken : '' %>"><button type="submit" class="btn btn-secondary btn-sm">Send to servers missing it</button></form></td>
+                        </tr>
+                    <% }) %>
+                    </tbody>
+                </table>
+            </div>
+            <% } %>
+        </div>
+    </section>
+</div>
+</main>
+<%- include('partials/site-footer') %>
+<script src="/js/csrf.js"></script>
+<script>
+(function () {
+    document.querySelectorAll('textarea[data-cfu-count]').forEach(function (ta) {
+        var out = document.getElementById(ta.getAttribute('data-cfu-count'));
+        var max = Number(ta.getAttribute('maxlength')) || 4096;
+        if (!out) return;
+        var paint = function () {
+            var n = ta.value.length;
+            out.textContent = n.toLocaleString('en-US') + ' / ' + max.toLocaleString('en-US');
+            out.classList.toggle('is-over', n > max * 0.95);
+        };
+        ta.addEventListener('input', paint);
+        paint();
+    });
+})();
+</script>
+</body>
+</html>

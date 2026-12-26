@@ -168,14 +168,22 @@ async function resolveLogTarget(guildId, eventType) {
 // Colours a server picked per log action on the Logging page (core/log-actions.js), cached briefly per guild.
 // The dashboard runs in this process and drops a guild's entry when it saves.
 const ACTION_COLOR_TTL_MS = 60_000;
-// The same cache holds the actions the server switched off (log_action_disabled, migration 413).
-const actionColorCache = new Map(); // guildId -> { at, colors: Map<action, '#RRGGBB'>, disabled: Set<action> }
+// The same cache holds the actions the server switched off (log_action_disabled, migration 413) and the
+// actions with a channel of their own (log_action_channels, migration 558).
+const actionColorCache = new Map(); // guildId -> { at, colors: Map<action, '#RRGGBB'>, disabled: Set<action>, channels: Map<action, id> }
 
 async function actionSettings(guildId) {
     let entry = actionColorCache.get(guildId);
     if (!entry || Date.now() - entry.at > ACTION_COLOR_TTL_MS) {
         let colors = new Map();
         let disabled = new Set();
+        let channels = new Map();
+        try {
+            const [rows] = await db.execute('SELECT action, channel_id FROM log_action_channels WHERE guild_id = ?', [guildId]);
+            channels = new Map(rows.map(r => [r.action, String(r.channel_id)]));
+        } catch (error) {
+            logger.debug(`[sendLogEmbed] Log action channels unavailable for guild ${guildId}: ${error.message}`);
+        }
         try {
             const [rows] = await db.execute('SELECT action, color FROM log_action_colors WHERE guild_id = ?', [guildId]);
             colors = new Map(rows.map(r => [r.action, r.color]));
@@ -188,10 +196,14 @@ async function actionSettings(guildId) {
         } catch (error) {
             logger.debug(`[sendLogEmbed] Switched-off log actions unavailable for guild ${guildId}: ${error.message}`);
         }
-        entry = { at: Date.now(), colors, disabled };
+        entry = { at: Date.now(), colors, disabled, channels };
         actionColorCache.set(guildId, entry);
     }
     return entry;
+}
+
+async function actionChannel(guildId, action) {
+    return (await actionSettings(guildId)).channels.get(action) || null;
 }
 
 async function customActionColor(guildId, action) {
@@ -300,7 +312,10 @@ async function sendLogEmbed(guild, eventType, embed, action = eventType, subject
 
         const target = await resolveLogTarget(guild.id, eventType);
         if (!target) return;
-        const targetChannelId = target.channelId;
+        // An action can post to a channel of its own (log_action_channels, migration 558) while its event
+        // stays on; a channel that is gone falls back to the event's, so a deleted channel never loses logs.
+        const ownChannel = action !== eventType ? await actionChannel(guild.id, action) : null;
+        const targetChannelId = ownChannel && guild.channels?.cache?.has(ownChannel) ? ownChannel : target.channelId;
 
         // A colour the server chose for this action; otherwise the embed keeps the colour its action gave it.
         const customColor = await customActionColor(guild.id, action);
