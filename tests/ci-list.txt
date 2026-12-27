@@ -521,3 +521,5 @@ tests/cross-pollinate-opt-in.test.js
 tests/cf-updates.test.js
 tests/leveling-xp-curve.test.js
 tests/tiktok-video-channel.test.js
+tests/leveling-reaction-levelup.test.js
+tests/leveling-bonus-levelup.test.js

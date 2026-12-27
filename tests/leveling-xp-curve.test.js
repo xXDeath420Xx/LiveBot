@@ -60,13 +60,15 @@ test('message XP: a range when a maximum is set, else base plus 0 to 9', () => {
     assert.equal(settings.messageXpRoll({ xp_per_message: 15, xp_per_message_max: 10 }, () => 0), 15);
 });
 
-test('reaction XP goes to the giver, the author or both, never to yourself or a bot author', () => {
+test('reaction XP goes to the giver, the author or both, never to yourself, nothing on a bot message', () => {
     const t = (awards, o) => settings.reactionXpTargets({ reaction_xp_awards: awards }, o);
     assert.deepEqual(t('both', { giverId: 'a', authorId: 'b' }), ['a', 'b']);
     assert.deepEqual(t('giver', { giverId: 'a', authorId: 'b' }), ['a']);
     assert.deepEqual(t('receiver', { giverId: 'a', authorId: 'b' }), ['b']);
     assert.deepEqual(t('both', { giverId: 'a', authorId: 'a' }), []);
-    assert.deepEqual(t('both', { giverId: 'a', authorId: 'b', authorIsBot: true }), ['a']);
+    // A role panel, rules post or poll from a bot: neither the member reacting nor the bot earns XP
+    assert.deepEqual(t('both', { giverId: 'a', authorId: 'b', authorIsBot: true }), []);
+    assert.deepEqual(t('giver', { giverId: 'a', authorId: 'b', authorIsBot: true }), []);
 });
 
 test('every formula copy now reads the shared curve module', () => {

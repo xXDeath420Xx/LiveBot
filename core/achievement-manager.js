@@ -237,6 +237,22 @@ export default class AchievementManager {
   }
 
   /**
+   * Achievements are on only where the server switched them on (an achievement_config row with
+   * enabled = 1). Progress is still recorded elsewhere; rewards and posts need this.
+   * @param {string} guildId
+   * @returns {Promise<boolean>}
+   */
+  async achievementsEnabled(guildId) {
+    try {
+      const [[config]] = await pool.execute('SELECT enabled FROM achievement_config WHERE guild_id = ?', [guildId]);
+      return Boolean(config) && Number(config.enabled) === 1;
+    } catch (error) {
+      logger.error('[Achievement Manager] Could not read achievement config; rewards held', { guildId, error: error.message });
+      return false;
+    }
+  }
+
+  /**
    * Award rewards to a user
    * @param {string} userId - Discord user ID
    * @param {string} guildId - Discord guild ID
@@ -246,6 +262,10 @@ export default class AchievementManager {
   async awardRewards(userId, guildId, rewards, achievement = null) {
     const label = achievement?.name ? `Achievement reward: ${achievement.name}` : 'Achievement reward';
     const paid = [];
+
+    // Nothing is paid where the server has not switched achievements on: their XP would level
+    // members up (and post the level-up) for a feature that server never turned on.
+    if (!(await this.achievementsEnabled(guildId))) return paid;
 
     // Per-server switches, read once: coins only where the economy is switched on
     // (economy_config.enabled = 1 — the rule counting/hangman/trivia rewards use), XP only where

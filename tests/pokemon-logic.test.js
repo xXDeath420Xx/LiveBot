@@ -5,6 +5,7 @@ import {
     STARTERS, STARTER_LIST, resolveStarter, starterNamesText, starterSuggestions, typeEffectiveness, normalizeCategory,
     moveDamage, statsOf, defaultMoveset, movesLearnedBetween, learnMoves, parseMoves, resolveMove, isDamaging, MAX_MOVES,
     evolutionMoves, TYPE_CHART, effectivenessText,
+    BALLS, ballByKey, chooseBall, catchChance, rollBallFind, MIN_CATCH_CHANCE,
 } from '../core/pokemon-logic.js';
 import { LEARNSETS, MOVES, EVOLUTION_MOVES, LEARNSET_SOURCE, LEARNSET_GENERATION, learnsetVersionGroup } from '../data/pokemon-learnsets.js';
 import pokemonCommand from '../commands/games/pokemon.js';
@@ -785,4 +786,135 @@ test('migration 540: after it, Bug, Dragon and Ice each have at least five damag
     for (const type of Object.keys(TYPE_CHART)) assert.ok(count(rows, type) >= 1, type);
     // Steel, Dark and Fairy from 538 are untouched by 540.
     for (const m of MOVES_538) assert.deepEqual(rows.filter(r => r.name === m.name).length, 1, m.name);
+});
+
+// ── Poké Balls on /pokemon adventure ─────────────────────────────────────────────────────────────────────
+
+test('balls: the one picked if you have it, else the most basic one, never an unpicked Master Ball', () => {
+    const inv = { pokeballs: 0, greatballs: 2, ultraballs: 1, masterballs: 1 };
+    assert.equal(chooseBall(inv).key, 'greatball', 'no Poké Balls: the next most basic');
+    assert.equal(chooseBall(inv, 'ultraball').key, 'ultraball');
+    assert.equal(chooseBall(inv, 'masterball').key, 'masterball', 'a Master Ball when picked');
+    assert.equal(chooseBall({ ...inv, ultraballs: 0 }, 'ultraball').key, 'greatball', 'out of the picked ball: the most basic one left');
+    assert.equal(chooseBall({ masterballs: 3 }), null, 'only Master Balls and none picked: nothing is thrown');
+    assert.equal(chooseBall({}), null);
+    assert.equal(chooseBall({ pokeballs: 4 }, 'nonsense').key, 'pokeball');
+});
+
+test('balls: catch chance from the species catch rate, better balls higher, a Master Ball always', () => {
+    const [poke, great, ultra, master] = BALLS;
+    assert.equal(catchChance(255, poke), 1, 'a common Pokémon');
+    assert.equal(catchChance(45, poke).toFixed(3), (45 / 255).toFixed(3), 'a starter species');
+    assert.ok(catchChance(45, great) > catchChance(45, poke));
+    assert.ok(catchChance(45, ultra) > catchChance(45, great));
+    assert.equal(catchChance(3, poke), MIN_CATCH_CHANCE, 'a legendary still has a chance');
+    assert.equal(catchChance(3, master), 1);
+    assert.equal(catchChance(45, null), 0);
+});
+
+test('balls found on an adventure: mostly Poké Balls, rarely a single Master Ball', () => {
+    const seq = (...v) => () => v.shift();
+    assert.deepEqual(rollBallFind(seq(0.1, 0)), { ball: ballByKey('pokeball'), amount: 3 });
+    assert.deepEqual(rollBallFind(seq(0.1, 0.999)), { ball: ballByKey('pokeball'), amount: 7 });
+    assert.equal(rollBallFind(seq(0.8, 0)).ball.key, 'greatball');
+    assert.equal(rollBallFind(seq(0.95, 0)).ball.key, 'ultraball');
+    assert.deepEqual(rollBallFind(seq(0.995, 0.5)), { ball: ballByKey('masterball'), amount: 1 });
+});
+
+function adventureDb({ inv, species = { id: 150, name: 'Mewtwo', catch_rate: 3 }, spend = 1 }) {
+    const calls = [];
+    pool.execute = async (sql, params) => {
+        calls.push([sql, params]);
+        if (/FROM pokemon_data ORDER BY RAND/.test(sql)) return [[species], []];
+        if (/SELECT pokeballs, greatballs, ultraballs, masterballs/.test(sql)) return [[inv], []];
+        if (/SET \w+balls = \w+balls - 1/.test(sql)) return [{ affectedRows: spend }, []];
+        if (/INSERT INTO user_pokemon/.test(sql)) return [{ insertId: 90 }, []];
+        if (/^\s*SELECT/.test(sql)) return [[], []];
+        return [{ affectedRows: 1 }, []];
+    };
+    return calls;
+}
+// Math.random in the order the adventure asks: outcome, shiny, level, then the catch roll
+async function adventure(userId, strings, rolls) {
+    const realRandom = Math.random;
+    const queue = [...rolls];
+    Math.random = () => (queue.length ? queue.shift() : 0.5);
+    try {
+        const i = fakeInteraction({ sub: 'adventure', strings, user: { id: userId, username: userId } });
+        await pokemonCommand.execute(i);
+        return i.sent[0].embeds[0].data.description;
+    } finally {
+        Math.random = realRandom;
+    }
+}
+const caught = (calls) => calls.some(([q]) => /INSERT INTO user_pokemon/.test(q));
+const spentColumn = (calls) => calls.find(([q]) => /balls = \w+balls - 1/.test(q))?.[0].match(/SET (\w+)/)[1];
+
+test('/pokemon adventure: no balls to throw and the wild Pokémon runs away', async () => {
+    const calls = adventureDb({ inv: { pokeballs: 0, greatballs: 0, ultraballs: 0, masterballs: 2 } });
+    const text = await adventure('adv1', {}, [0.1, 0.5, 0]);
+    assert.match(text, /no Poké Balls to throw, so it ran away/);
+    assert.match(text, /2 Master Balls.*only thrown when you pick it/s);
+    assert.equal(spentColumn(calls), undefined, 'no ball spent');
+    assert.ok(!caught(calls));
+});
+
+test('/pokemon adventure: a missed throw uses the ball and the Pokémon flees', async () => {
+    const calls = adventureDb({ inv: { pokeballs: 4, greatballs: 0, ultraballs: 0, masterballs: 0 } });
+    const text = await adventure('adv2', {}, [0.1, 0.5, 0, 0.5]);
+    assert.equal(spentColumn(calls), 'pokeballs');
+    assert.match(text, /You threw a Poké Ball at a wild \*\*Mewtwo\*\* \(Lv\.1\)\.\.\. it broke free and ran away!/);
+    assert.match(text, /3 Poké Balls left/);
+    assert.ok(!caught(calls));
+});
+
+test('/pokemon adventure: a picked Master Ball always catches', async () => {
+    const calls = adventureDb({ inv: { pokeballs: 4, greatballs: 0, ultraballs: 0, masterballs: 1 } });
+    const text = await adventure('adv3', { ball: 'masterball' }, [0.1, 0.5, 0, 0.999]);
+    assert.equal(spentColumn(calls), 'masterballs');
+    assert.match(text, /You threw a Master Ball at a wild \*\*Mewtwo\*\* \(Lv\.1\) and caught it!/);
+    assert.match(text, /0 Master Balls left/);
+    assert.ok(caught(calls));
+});
+
+test('/pokemon adventure: out of the picked ball, the most basic one is thrown instead', async () => {
+    const calls = adventureDb({ inv: { pokeballs: 1, greatballs: 0, ultraballs: 0, masterballs: 0 }, species: { id: 19, name: 'Rattata', catch_rate: 255 } });
+    const text = await adventure('adv4', { ball: 'greatball' }, [0.1, 0.5, 0, 0.5]);
+    assert.equal(spentColumn(calls), 'pokeballs');
+    assert.match(text, /You were out of Great Balls, so you threw a Poké Ball at a wild \*\*Rattata\*\*/);
+    assert.ok(caught(calls));
+});
+
+test('/pokemon adventure: the last ball spent elsewhere first means no throw', async () => {
+    const calls = adventureDb({ inv: { pokeballs: 1, greatballs: 0, ultraballs: 0, masterballs: 0 }, spend: 0 });
+    const text = await adventure('adv5', {}, [0.1, 0.5, 0, 0]);
+    assert.match(text, /ran away/);
+    assert.ok(!caught(calls));
+});
+
+test('/pokemon adventure: found balls go in the right column', async () => {
+    const calls = adventureDb({ inv: {} });
+    // outcome 0.4 = balls; then the find: 0.8 = Great Balls, amount roll 0 = 1
+    const text = await adventure('adv6', {}, [0.4, 0.8, 0]);
+    const add = calls.find(([q]) => /balls = \w+balls \+ \?/.test(q));
+    assert.match(add[0], /SET greatballs = greatballs \+ \?/);
+    assert.equal(add[1][0], 1);
+    assert.match(text, /You found \*\*1 Great Ball\*\*!/);
+});
+
+test('/pokemon adventure offers the four balls as a choice', () => {
+    const adv = pokemonCommand.data.toJSON().options.find(o => o.name === 'adventure');
+    const ball = adv.options.find(o => o.name === 'ball');
+    assert.equal(ball.required, false);
+    assert.deepEqual(ball.choices.map(c => c.name), ['Poké Ball', 'Great Ball', 'Ultra Ball', 'Master Ball']);
+});
+
+test('typed as text, `/pokemon adventure great` or `master` picks that ball', async () => {
+    const { parseOptions, validateOptions } = await import('../core/universal-commands.js');
+    const adv = pokemonCommand.data.toJSON().options.find(o => o.name === 'adventure');
+    const pick = (...words) => { const a = parseOptions(adv.options, words); return [validateOptions(adv.options, a), a.ball]; };
+    assert.deepEqual(pick('great'), [null, 'greatball']);
+    assert.deepEqual(pick('ultra', 'ball'), [null, 'ultraball']);
+    assert.deepEqual(pick('master'), [null, 'masterball']);
+    assert.match(pick('rock')[0], /must be one of: `Poké Ball`, `Great Ball`, `Ultra Ball`, `Master Ball`/);
 });

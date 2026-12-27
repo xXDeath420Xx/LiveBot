@@ -336,7 +336,7 @@ const lvSample = JSON.stringify({
                 <div class="cf-row cf-row--switch">
                     <div class="cf-row-text">
                         <label class="cf-row-label" for="f-leveling-reaction_xp_enabled">Reaction XP</label>
-                        <p class="cf-row-desc" id="f-leveling-reaction_xp_enabled-desc">Members earn XP for adding reactions, for getting reactions on their messages, or both. Reacting to your own message earns nothing.</p>
+                        <p class="cf-row-desc" id="f-leveling-reaction_xp_enabled-desc">Members earn XP for adding reactions, for getting reactions on their messages, or both. Reacting to your own message, or to a bot's message such as a role panel, earns nothing.</p>
                     </div>
                     <div class="cf-row-control">
                         <input type="checkbox" class="cf-switch" role="switch" id="f-leveling-reaction_xp_enabled" name="reaction_xp_enabled" aria-describedby="f-leveling-reaction_xp_enabled-desc" <%= lvOn(lc.reaction_xp_enabled, false) ? 'checked' : '' %>>

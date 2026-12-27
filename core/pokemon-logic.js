@@ -250,3 +250,64 @@ export function resolveMove(name, dbRows = []) {
 export function learnsetMoveNames() {
     return Object.keys(MOVES);
 }
+
+// ── Poké Balls (/pokemon adventure) ──────────────────────────────────────────────────────────────
+// A wild Pokémon found on an adventure costs one ball to throw. Better balls multiply the species'
+// catch rate; a Master Ball always catches. Spawns (/pokemon catch) are caught by name and use no balls.
+
+/** The balls in order from most basic to best; `column` is the user_inventory column. */
+export const BALLS = Object.freeze([
+    Object.freeze({ key: 'pokeball', column: 'pokeballs', name: 'Poké Ball', plural: 'Poké Balls', multiplier: 1 }),
+    Object.freeze({ key: 'greatball', column: 'greatballs', name: 'Great Ball', plural: 'Great Balls', multiplier: 1.5 }),
+    Object.freeze({ key: 'ultraball', column: 'ultraballs', name: 'Ultra Ball', plural: 'Ultra Balls', multiplier: 2 }),
+    Object.freeze({ key: 'masterball', column: 'masterballs', name: 'Master Ball', plural: 'Master Balls', multiplier: Infinity }),
+]);
+
+/** Even a legendary (catch rate 3) can be caught with a Poké Ball one throw in ten. */
+export const MIN_CATCH_CHANCE = 0.1;
+
+export function ballByKey(key) {
+    return BALLS.find(b => b.key === key) ?? null;
+}
+
+export function ballCount(inventory, ball) {
+    return Math.max(0, Number(inventory?.[ball.column]) || 0);
+}
+
+/** "1 Great Ball", "3 Great Balls". */
+export function ballAmountText(n, ball) {
+    return `${n} ${n === 1 ? ball.name : ball.plural}`;
+}
+
+/**
+ * The ball to throw: the one the member picked if they have it, otherwise their most basic ball.
+ * A Master Ball is only ever thrown when picked, so one is never used up on a common Pokémon.
+ * @returns {object|null} a BALLS entry, or null when there is nothing to throw
+ */
+export function chooseBall(inventory, requestedKey = null) {
+    const requested = ballByKey(requestedKey);
+    if (requested && ballCount(inventory, requested) > 0) return requested;
+    return BALLS.find(b => b.key !== 'masterball' && ballCount(inventory, b) > 0) ?? null;
+}
+
+/** Chance (0 to 1) that one throw catches a species with this catch rate (3 to 255). */
+export function catchChance(catchRate, ball) {
+    if (!ball) return 0;
+    if (ball.multiplier === Infinity) return 1;
+    const rate = Math.min(255, Math.max(1, Number(catchRate) || 45));
+    return Math.min(1, Math.max(MIN_CATCH_CHANCE, (rate * ball.multiplier) / 255));
+}
+
+/**
+ * Balls found on an adventure: mostly Poké Balls, sometimes Great or Ultra Balls, very rarely a Master Ball.
+ * @param {() => number} rand
+ * @returns {{ ball: object, amount: number }}
+ */
+export function rollBallFind(rand = Math.random) {
+    const r = rand();
+    const between = (lo, hi) => lo + Math.floor(rand() * (hi - lo + 1));
+    if (r < 0.70) return { ball: BALLS[0], amount: between(3, 7) };
+    if (r < 0.92) return { ball: BALLS[1], amount: between(1, 3) };
+    if (r < 0.99) return { ball: BALLS[2], amount: between(1, 2) };
+    return { ball: BALLS[3], amount: 1 };
+}

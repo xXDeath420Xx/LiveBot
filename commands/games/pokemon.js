@@ -6,7 +6,7 @@ import { awardAchievement } from '../../core/achievement-hooks.js';
 import {
     resolveStarter, starterNamesText, starterSuggestions, statsOf, moveDamage, effectivenessText,
     isDamaging, normalizeCategory, defaultMoveset, movesLearnedBetween, learnMoves, parseMoves, resolveMove,
-    evolutionMoves,
+    evolutionMoves, BALLS, ballByKey, ballCount, ballAmountText, chooseBall, catchChance, rollBallFind,
 } from '../../core/pokemon-logic.js';
 
 const POKEMON_PER_PAGE = 15;
@@ -198,7 +198,12 @@ export default {
         .addSubcommand(subcommand =>
             subcommand
                 .setName('adventure')
-                .setDescription('Go on an adventure to find wild Pokemon'))
+                .setDescription('Go on an adventure to find wild Pokemon')
+                .addStringOption(option =>
+                    option.setName('ball')
+                        .setDescription('Ball to throw if you meet a wild Pokémon (default: your most basic ball)')
+                        .setRequired(false)
+                        .addChoices(...BALLS.map(b => ({ name: b.name, value: b.key })))))
         .addSubcommand(subcommand =>
             subcommand
                 .setName('index')
@@ -1813,6 +1818,46 @@ async function handleAdventure(interaction) {
         const pokemon = pokemonRows[0];
         const isShiny = Math.random() < (1 / SHINY_CHANCE);
         const level = Math.floor(Math.random() * 10) + 1;
+        const wild = `${isShiny ? '✨ **SHINY** ' : ''}**${pokemon.name}** (Lv.${level})`;
+
+        // Throw a ball: the one picked, else the most basic one they have (never a Master Ball unpicked)
+        const [invRows] = await pool.execute(
+            `SELECT pokeballs, greatballs, ultraballs, masterballs FROM user_inventory WHERE user_id = ? AND guild_id = ?`,
+            [userId, guildId]
+        );
+        const inv = invRows[0] || {};
+        const requested = ballByKey(interaction.options.getString('ball'));
+        const ball = chooseBall(inv, requested?.key);
+        // Spend it first, and only if there is one left (two adventures at once cannot share a ball)
+        let spent = false;
+        if (ball) {
+            const [use] = await pool.execute(
+                `UPDATE user_inventory SET ${ball.column} = ${ball.column} - 1 WHERE user_id = ? AND guild_id = ? AND ${ball.column} > 0`,
+                [userId, guildId]
+            );
+            spent = (use?.affectedRows ?? 0) > 0;
+        }
+
+        if (!spent) {
+            const masters = ballCount(inv, ballByKey('masterball'));
+            const masterNote = masters > 0
+                ? `\n\nYou still have ${ballAmountText(masters, ballByKey('masterball'))}. It's only thrown when you pick it: \`/pokemon adventure master\`.`
+                : '';
+            embed.setDescription(`A wild ${wild} appeared, but you had no Poké Balls to throw, so it ran away!\n\nFind more on adventures or with \`/pokemon daily\`.${masterNote}`);
+            await interaction.reply({ embeds: [embed] });
+            return;
+        }
+
+        const left = ballCount(inv, ball) - 1;
+        const leftText = `${ballAmountText(left, ball)} left`;
+        const threw = requested && requested.key !== ball.key
+            ? `You were out of ${requested.plural}, so you threw a ${ball.name}`
+            : `You threw a ${ball.name}`;
+        if (Math.random() >= catchChance(pokemon.catch_rate, ball)) {
+            embed.setDescription(`${threw} at a wild ${wild}... it broke free and ran away!\n\n${leftText}.`);
+            await interaction.reply({ embeds: [embed] });
+            return;
+        }
 
         const ivs = {
             hp: Math.floor(Math.random() * 32),
@@ -1842,15 +1887,18 @@ async function handleAdventure(interaction) {
         await giveStartingMoves(result.insertId, pokemon.id, level);
         await awardXP(result.insertId, Math.floor(Math.random() * 50) + 25);
 
-        embed.setDescription(`You encountered a wild ${isShiny ? '✨ **SHINY** ' : ''}**${pokemon.name}** (Lv.${level}) and caught it!`);
+        embed.setDescription(`${threw} at a wild ${wild} and caught it!\n\n${leftText}.`);
         awardPokemonCatch(interaction, userId, guildId);
     } else if (outcome === 'pokeball') {
-        const amount = Math.floor(Math.random() * 5) + 3;
+        const { ball, amount } = rollBallFind();
         await pool.execute(
-            `UPDATE user_inventory SET pokeballs = pokeballs + ? WHERE user_id = ? AND guild_id = ?`,
+            `UPDATE user_inventory SET ${ball.column} = ${ball.column} + ? WHERE user_id = ? AND guild_id = ?`,
             [amount, userId, guildId]
         );
-        embed.setDescription(`You found **${amount}** Pokeballs!`);
+        const tip = ball.key === 'masterball'
+            ? ' It catches any Pokémon, every time. Throw it with `/pokemon adventure master`.'
+            : '';
+        embed.setDescription(`You found **${ballAmountText(amount, ball)}**!${tip}`);
     } else if (outcome === 'rarecandy') {
         const amount = Math.floor(Math.random() * 3) + 1;
         await pool.execute(
@@ -2031,7 +2079,7 @@ async function handleInventory(interaction) {
         .setTitle(`${displayNameFor(interaction.user, interaction.guild)}'s Inventory`)
         .addFields(
             { name: 'Pokecoins', value: `${inv.pokecoins}`, inline: true },
-            { name: 'Pokeballs', value: `${inv.pokeballs}`, inline: true },
+            { name: 'Poké Balls', value: `${inv.pokeballs}`, inline: true },
             { name: 'Great Balls', value: `${inv.greatballs}`, inline: true },
             { name: 'Ultra Balls', value: `${inv.ultraballs}`, inline: true },
             { name: 'Master Balls', value: `${inv.masterballs}`, inline: true },

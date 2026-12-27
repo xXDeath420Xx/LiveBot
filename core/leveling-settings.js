@@ -121,13 +121,17 @@ export function messageXpRoll(config, rand = Math.random) {
 
 export const REACTION_XP_AWARDS = ['giver', 'receiver', 'both'];
 
-/** Who earns XP for a reaction: the member reacting, the message author, or both (never bots, never yourself). */
+/**
+ * Who earns XP for a reaction: the member reacting, the message author, or both. Never yourself, and
+ * nobody for a reaction on a bot or webhook message (role panels, rules, polls, giveaways): picking a
+ * role is not taking part in chat.
+ */
 export function reactionXpTargets(config, { giverId, authorId, authorIsBot = false }) {
-    if (!giverId || !authorId || giverId === authorId) return [];
+    if (!giverId || !authorId || giverId === authorId || authorIsBot) return [];
     const awards = REACTION_XP_AWARDS.includes(config?.reaction_xp_awards) ? config.reaction_xp_awards : 'both';
     const out = [];
     if (awards !== 'receiver') out.push(giverId);
-    if (awards !== 'giver' && !authorIsBot) out.push(authorId);
+    if (awards !== 'giver') out.push(authorId);
     return out;
 }
 

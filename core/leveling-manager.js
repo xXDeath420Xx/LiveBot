@@ -18,12 +18,37 @@ import { shouldIgnoreGuild } from '../utils/custom-bot-check.js';
 // Memory limits to prevent unbounded growth
 const MAX_VOICE_SESSIONS = 10000;
 const MAX_XP_COOLDOWNS = 50000;
+// Two level-up checks for the same member and level within this window are one level-up
+const ANNOUNCE_DEDUPE_MS = 2 * 60 * 1000;
 
 // Dashboard XP edits (adjustMemberXP): total XP and level ceilings. getTotalXP(1000) is ~1.69e9,
 // which still fits user_levels.xp (INT) as the remainder never exceeds one level's worth.
 export const MAX_TOTAL_XP = 2000000000;
 export const MAX_LEVEL = 1000;
 const isOn = (v) => v === true || v === 1 || v === '1';
+
+/**
+ * The Role Reward text of a level-up post. One XP gain can cross several levels (bonus XP), so a
+ * reward that belongs to an earlier level than the one announced says which level it is for:
+ * "reached level 2 … You earned the Digi-baby role (Level 1 reward)!".
+ * A role mention does not resolve in a DM, so the DM names the role instead.
+ */
+export function rewardText(addedRoles, rewards, newLevel, mode) {
+  const levelOf = new Map(rewards.map(r => [String(r.role_id), Number(r.level)]));
+  const label = (role) => (mode === 'dm' ? `**${role.name}**` : `${role}`);
+  const forLevel = (role) => {
+    const level = levelOf.get(String(role.id));
+    return Number.isFinite(level) && level !== Number(newLevel) ? level : null;
+  };
+  if (addedRoles.length === 1) {
+    const level = forLevel(addedRoles[0]);
+    return `You earned the ${label(addedRoles[0])} role${level !== null ? ` (Level ${level} reward)` : ''}!`;
+  }
+  const lines = [...addedRoles]
+    .sort((a, b) => (levelOf.get(String(a.id)) ?? 0) - (levelOf.get(String(b.id)) ?? 0))
+    .map(role => `• ${label(role)} (Level ${levelOf.get(String(role.id)) ?? newLevel})`);
+  return `You earned these roles:\n${lines.join('\n')}`;
+}
 
 class LevelingManager {
   constructor(client) {
@@ -32,6 +57,9 @@ class LevelingManager {
     // level_voice_sessions rows (core/leveling-voice-sessions.js), which survive a restart.
     this.voiceSessions = new Map();
     this.xpCooldowns = new Map(); // Track XP cooldowns per user
+    // Last level announced, `${guildId}_${userId}` -> { level, at }: message XP and bonus XP (an
+    // achievement paid on the same message) can cross the same level at once; it is posted once.
+    this.announcedLevels = new Map();
     logger.info('[LevelingManager] Leveling manager initialized');
 
     // Periodic cleanup every 5 minutes to enforce max sizes
@@ -64,6 +92,10 @@ class LevelingManager {
       if (now - timestamp > 2 * 60 * 1000) {
         this.xpCooldowns.delete(key);
       }
+    }
+
+    for (const [key, entry] of this.announcedLevels.entries()) {
+      if (now - entry.at > ANNOUNCE_DEDUPE_MS) this.announcedLevels.delete(key);
     }
 
     // Enforce max sizes with FIFO eviction
@@ -246,8 +278,8 @@ class LevelingManager {
 
   /**
    * Add XP to a user
-   * @param {boolean} [logLevelUp=true] post xp.levelUp to the server log when this crosses a level.
-   *        false when the caller logs it itself (message XP → checkLevelUp, /level add-xp → xp.adjusted).
+   * @param {boolean} [logLevelUp=true] announce a level this crosses (roles, level-up post, server log).
+   *        false when the caller does it itself (message and reaction XP → checkLevelUp, /level add-xp → xp.adjusted).
    */
   async addXP(guildId, userId, xpAmount, logLevelUp = true) {
     try {
@@ -284,15 +316,10 @@ class LevelingManager {
         );
       }
 
-      // Bonus XP (achievements, daily challenges, games) can level a user up without a message
+      // Bonus XP (achievements, daily challenges, games) can level a user up without a message: the
+      // level-up still earns its reward roles and is announced, like a message level-up.
       if (logLevelUp && newLevel > currentLevel) {
-        void logFeatureEvent(() => (this.client?.guilds?.cache?.get(guildId)), 'xp.levelUp', () => ({
-          title: '⬆️ Level Up',
-          description: `${userLabel(userId)} reached **Level ${newLevel}**`,
-          fields: [['Level', `${currentLevel} → ${newLevel}`], ['XP Added', xpAmount]],
-        }));
-        // ...and earns the role rewards for the levels it crossed, like a message level-up does
-        void this.grantRewardsForLevelUp(guildId, userId, currentLevel, newLevel);
+        void this.announceBonusLevelUp(guildId, userId, currentLevel, newLevel, xpAmount);
       }
 
       return currentLevel;
@@ -402,9 +429,9 @@ class LevelingManager {
   /**
    * Reaction XP (level_config.reaction_xp_*): the member who reacts, the author of the message, or
    * both earn a random amount in the server's range, once per cooldown each. No XP for bots, for
-   * reacting to your own message, or where no-XP channels and roles apply; boosts apply as for
-   * messages. A level-up earns its reward roles; the message author's is announced like a message
-   * level-up (the reacted message stands in for theirs).
+   * reactions on bot or webhook messages (role panels and the like), for reacting to your own
+   * message, or where no-XP channels and roles apply; boosts apply as for messages. A level-up earns its reward roles and is announced like a message level-up, for the
+   * author and for the member who reacted (the reacted message stands in for theirs).
    */
   async handleReactionXP(reaction, user) {
     const message = reaction?.message;
@@ -417,7 +444,7 @@ class LevelingManager {
     const author = message.author;
     if (!author || author.id === user.id) return;
 
-    const targets = reactionXpTargets(config, { giverId: user.id, authorId: author.id, authorIsBot: author.bot });
+    const targets = reactionXpTargets(config, { giverId: user.id, authorId: author.id, authorIsBot: Boolean(author.bot || message.webhookId) });
     const now = Date.now();
     const cooldownMs = Math.max(0, Number(config.reaction_xp_cooldown_seconds) || 0) * 1000;
     const eventMult = await this.getActiveMultiplier(guildId);
@@ -436,55 +463,89 @@ class LevelingManager {
       const xpToAdd = Math.floor(base * eventMult * boostMultiplier(config, scope));
       if (xpToAdd <= 0) continue;
       this.xpCooldowns.set(key, now);
-      if (userId === author.id) {
-        const oldLevel = await this.addXP(guildId, userId, xpToAdd, false);
-        await this.checkLevelUp(message, oldLevel);
-      } else {
-        await this.addXP(guildId, userId, xpToAdd, true);
-      }
+      // Both the author and the member who reacted get a level-up post, like a message level-up.
+      // The reacted message gives the channel and link; `member` says who leveled up.
+      const oldLevel = await this.addXP(guildId, userId, xpToAdd, false);
+      await this.checkLevelUp(message, oldLevel, userId === author.id ? {} : { member });
     }
   }
 
   /**
    * Check for level up and send notification
+   * @param {import('discord.js').Message} message the message that earned the XP (channel, link)
+   * @param {number} oldLevel level before the XP was added
+   * @param {{member?: import('discord.js').GuildMember}} [opts] who leveled up, when it is not the
+   *        message's author (reaction XP for the member who reacted)
    */
-  async checkLevelUp(message, oldLevel) {
+  async checkLevelUp(message, oldLevel, { member: subject } = {}) {
     try {
+      const who = subject?.user ?? message.author;
+      const whoMember = subject ?? message.member;
       const [rows] = await pool.execute(
         'SELECT level FROM user_levels WHERE guild_id = ? AND user_id = ?',
-        [message.guild.id, message.author.id]
+        [message.guild.id, who.id]
       );
 
       if (rows.length === 0 || rows[0].level <= oldLevel) return;
 
-      const newLevel = rows[0].level;
-      const config = await this.getConfig(message.guild.id);
+      await this.announceLevelUp(message.guild, {
+        user: who, member: whoMember, oldLevel, newLevel: Number(rows[0].level),
+        sourceChannel: message.channel, url: message.url
+      });
+    } catch (error) {
+      logger.error(`[LevelingManager] Failed to check level up: ${error.message}`, { error: error.stack });
+    }
+  }
+
+  /**
+   * A member reached a new level: give the reward roles for every level crossed, resume level-gated
+   * stream subscriptions, post the level-up (channel, DM or off, as the server set it) and log it.
+   * Every level-up comes through here, whatever earned the XP, so none is silent.
+   * @param {import('discord.js').Guild} guild
+   * @param {Object} opts
+   * @param {import('discord.js').User} opts.user who leveled up
+   * @param {import('discord.js').GuildMember|null} [opts.member] fetched when not given
+   * @param {number} opts.oldLevel
+   * @param {number} opts.newLevel
+   * @param {import('discord.js').TextBasedChannel|null} [opts.sourceChannel] where the XP was earned
+   * @param {string|null} [opts.url] link to the message that earned it
+   * @param {number|null} [opts.xpAdded] bonus XP amount, for the server log
+   */
+  async announceLevelUp(guild, { user: who, member: whoMember = null, oldLevel, newLevel, sourceChannel = null, url = null, xpAdded = null }) {
+    try {
+      if (!guild || !who || !(newLevel > oldLevel)) return;
+      // Claimed before any await, so a second check for the same level-up returns here
+      const key = `${guild.id}_${who.id}`;
+      const now = Date.now();
+      const last = this.announcedLevels.get(key);
+      if (last && last.level >= newLevel && now - last.at < ANNOUNCE_DEDUPE_MS) return;
+      this.announcedLevels.set(key, { level: newLevel, at: now });
+
+      const config = await this.getConfig(guild.id);
       const mode = levelUpMode(config);
 
       const levelUpMessage = renderLevelUpMessage(config.level_up_message, {
-        userId: message.author.id,
-        username: message.author.username,
+        userId: who.id,
+        username: who.username,
         level: newLevel,
-        serverName: message.guild.name
+        serverName: guild.name
       });
 
       const embed = new EmbedBuilder()
-        .setColor(themeColor(message.guild?.id, 'warning'))
+        .setColor(themeColor(guild.id, 'warning'))
         .setTitle('Level Up!')
         .setDescription(levelUpMessage)
-        .setThumbnail(message.author.displayAvatarURL())
-        .setFooter({ text: mode === 'dm' ? `Level ${newLevel} in ${message.guild.name}`.slice(0, 2048) : `You are now level ${newLevel}!` });
+        .setThumbnail(who.displayAvatarURL())
+        .setFooter({ text: mode === 'dm' ? `Level ${newLevel} in ${guild.name}`.slice(0, 2048) : `You are now level ${newLevel}!` });
 
       // Role rewards for every level crossed, stacked or replacing the previous one (reward_mode)
-      const rewards = await this.getRoleRewards(message.guild.id);
+      const rewards = await this.getRoleRewards(guild.id);
       const crossedReward = rewards.some(r => Number(r.level) > oldLevel && Number(r.level) <= newLevel);
-      const member = message.member ?? await message.guild.members.fetch(message.author.id).catch(() => null);
+      const member = whoMember ?? await guild.members.fetch(who.id).catch(() => null);
       if (member && crossedReward) {
         const { added } = await this.applyRewardRoles(member, newLevel, config, { rewards, fromLevel: oldLevel });
         if (added.length > 0) {
-          // A role mention does not resolve in a DM, so the DM names the role instead
-          const names = added.map(role => (mode === 'dm' ? `**${role.name}**` : `${role}`)).join(', ');
-          embed.addFields({ name: 'Role Reward', value: `You earned the ${names} role${added.length > 1 ? 's' : ''}!`.slice(0, 1024) });
+          embed.addFields({ name: added.length > 1 ? 'Role Rewards' : 'Role Reward', value: rewardText(added, rewards, newLevel, mode).slice(0, 1024) });
         }
       }
 
@@ -495,7 +556,7 @@ class LevelingManager {
       try {
         const [[signup]] = await pool.execute(
           'SELECT stream_announcement_channel_id, level_gate FROM stream_signup_config WHERE guild_id = ?',
-          [message.guild.id]
+          [guild.id]
         );
         const gate = Number(signup?.level_gate ?? 3);
         if (signup && oldLevel < gate && newLevel >= gate) {
@@ -504,52 +565,60 @@ class LevelingManager {
              JOIN streamers s ON s.streamer_id = sub.streamer_id
              SET sub.paused = 0
              WHERE sub.guild_id = ? AND s.discord_user_id = ? AND sub.paused = 1 AND sub.announcement_channel_id = ?`,
-            [message.guild.id, message.author.id, signup.stream_announcement_channel_id]
+            [guild.id, who.id, signup.stream_announcement_channel_id]
           );
           if (resumed.affectedRows > 0) {
-            logger.info(`[LevelingManager] Resumed ${resumed.affectedRows} paused subs for ${message.author.tag} at level ${newLevel}`);
+            logger.info(`[LevelingManager] Resumed ${resumed.affectedRows} paused subs for ${who.tag} at level ${newLevel}`);
           }
         }
       } catch (e) {
         logger.error('[LevelingManager] Failed to resume paused subs on level-up', { error: e.message });
       }
 
-      // Announce: to the configured channel (or the message's channel), by DM, or not at all;
+      // Announce: to the level-up channel, by DM, or not at all (level_up_mode);
       // and only on the levels the server picked (every Nth, from a minimum, reward levels).
       let channel = null;
       if (shouldAnnounce(config, newLevel, crossedReward)) {
         if (mode === 'dm') {
-          await message.author.send({ embeds: [embed] }).catch((error) => {
+          await who.send({ embeds: [embed] }).catch((error) => {
             // Closed DMs (50007) are the member's choice, not a fault
-            logger.debug('[LevelingManager] Level-up DM not delivered', { guildId: message.guild.id, userId: message.author.id, error: error.message });
+            logger.debug('[LevelingManager] Level-up DM not delivered', { guildId: guild.id, userId: who.id, error: error.message });
           });
         } else {
-          const channelId = config.level_up_channel_id || message.channel.id;
-          channel = message.guild.channels.cache.get(channelId);
+          // The server's level-up channel; else where the XP was earned; else (bonus XP, no
+          // message) the server's system channel. A level-up is never dropped for want of a channel.
+          const channelId = config.level_up_channel_id || sourceChannel?.id || guild.systemChannelId;
+          channel = channelId ? guild.channels.cache.get(channelId) : null;
 
           if (channel && channel.isTextBased()) {
             await channel.send({ embeds: [embed] }).catch((error) => {
-              logger.error('[LevelingManager] Failed to send level up message', { error: error.message });
+              logger.error('[LevelingManager] Failed to send level up message', { guildId: guild.id, channelId, error: error.message });
             });
+          } else {
+            logger.warn('[LevelingManager] Level-up not posted: no level-up channel the bot can see', { guildId: guild.id, userId: who.id, level: newLevel, channelId });
           }
         }
       }
 
-      void logFeatureEvent(() => (message.guild), 'xp.levelUp', () => ({
+      void logFeatureEvent(() => guild, 'xp.levelUp', () => ({
         title: '⬆️ Level Up',
-        description: `${userLabel(message.member ?? message.author)} reached **Level ${newLevel}**`,
-        fields: [['Level', `${oldLevel} → ${newLevel}`], ['Channel', `<#${message.channel.id}>`]],
-        url: message.url,
+        description: `${userLabel(whoMember ?? who)} reached **Level ${newLevel}**`,
+        fields: [
+          ['Level', `${oldLevel} → ${newLevel}`],
+          sourceChannel ? ['Channel', `<#${sourceChannel.id}>`] : null,
+          xpAdded ? ['XP Added', xpAdded] : null,
+        ].filter(Boolean),
+        ...(url ? { url } : {}),
         avoidChannelIds: [channel?.isTextBased() ? channel.id : null],
       }));
 
-      logger.info(`[LevelingManager] ${message.author.tag} leveled up to ${newLevel}`, {
-        guildId: message.guild.id,
-        userId: message.author.id,
+      logger.info(`[LevelingManager] ${who.tag} leveled up to ${newLevel}`, {
+        guildId: guild.id,
+        userId: who.id,
         level: newLevel
       });
     } catch (error) {
-      logger.error(`[LevelingManager] Failed to check level up: ${error.message}`, { error: error.stack });
+      logger.error(`[LevelingManager] Failed to announce level up: ${error.message}`, { guildId: guild?.id, userId: who?.id, error: error.stack });
     }
   }
 
@@ -604,18 +673,19 @@ class LevelingManager {
   }
 
   /**
-   * Reward roles for a level-up that did not come from a message (achievement or challenge XP).
+   * A level-up that did not come from a message (achievement, daily challenge or game XP): reward
+   * roles and the level-up post, through announceLevelUp like any other level-up.
    */
-  async grantRewardsForLevelUp(guildId, userId, oldLevel, newLevel) {
+  async announceBonusLevelUp(guildId, userId, oldLevel, newLevel, xpAdded = null) {
     try {
       const guild = this.client?.guilds?.cache?.get(guildId);
       if (!guild) return;
       const member = await guild.members.fetch(userId).catch(() => null);
-      if (!member) return;
-      const config = await this.getConfig(guildId);
-      await this.applyRewardRoles(member, newLevel, config, { fromLevel: oldLevel });
+      const user = member?.user ?? await this.client.users.fetch(userId).catch(() => null);
+      if (!user) return;
+      await this.announceLevelUp(guild, { user, member, oldLevel, newLevel, xpAdded });
     } catch (error) {
-      logger.error(`[LevelingManager] Level-up reward grant failed: ${error.message}`, { guildId, userId });
+      logger.error(`[LevelingManager] Bonus level-up announce failed: ${error.message}`, { guildId, userId });
     }
   }
 
