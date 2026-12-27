@@ -106,6 +106,15 @@ export async function attachModeration(box, o = {}) {
     async function isLive(pid, ev = null) {
         try { const i = await box.io.streamInfo?.(pid, ev || { platform: 'twitch' }); return i ? !!i.live : true; } catch { return true; }
     }
+    /** Lockdown's live check: true only when a linked channel (other than platform `except`) says live; unknown counts as offline. */
+    async function liveNow(profile, { except = null } = {}) {
+        const chans = await channelsOf(profile.id).catch(() => []);
+        for (const c of chans) {
+            if (except && c.platform === except) continue;
+            try { if ((await box.io.streamInfo?.(profile.id, { platform: c.platform, channelId: c.platform_user_id }))?.live) return true; } catch { /* unknown */ }
+        }
+        return false;
+    }
     const members = new Map();
     async function memberOf(pid, platform) {
         const hit = members.get(pid);
@@ -175,9 +184,9 @@ export async function attachModeration(box, o = {}) {
         return s;
     };
     const lockdown = createLockdown({
-        store, control: twitchMod, channelsOf, settingsOf, words: twitchWords, log: modLog,
+        store, control: twitchMod, channelsOf, settingsOf, liveNow, words: twitchWords, log: modLog,
         sendChat: (m) => box.io.sendChat(m),
-        raise: (pid, e) => raise(pid, internalEvent('mod.lockdown', { message: e.active ? 'started' : 'ended', metadata: { active: e.active, reason: e.reason, applied: e.applied || [] } })),
+        raise: (pid, e) => raise(pid, internalEvent('mod.lockdown', { message: e.active ? 'started' : 'ended', metadata: { active: e.active, reason: e.reason, mode: e.mode || 'wave', applied: e.applied || [] } })),
     });
     const filtersFor = async (channelId) => {
         const [[row]] = await pool.execute("SELECT channel_name, features_enabled FROM tokes_channels WHERE platform = 'twitch' AND channel_id = ? LIMIT 1", [String(channelId)]);
@@ -319,7 +328,7 @@ export async function attachModeration(box, o = {}) {
     let lockTimer = null;
     let minuteTimer = null;
     async function lockTick() {
-        for (const pid of lockdown.activeProfiles()) {
+        for (const pid of lockdown.tickProfiles()) {
             const p = await profileOf(pid);
             if (p) await lockdown.tick(p).catch((err) => log('warn', 'lockdown tick failed', { error: err?.message }));
         }
@@ -334,7 +343,7 @@ export async function attachModeration(box, o = {}) {
     }
     async function restoreLockdowns() {
         try {
-            const [rows] = await pool.query(`SELECT id FROM \`${store.prefix || 'stream_bot_'}profiles\` WHERE JSON_UNQUOTE(JSON_EXTRACT(settings, '$.lockdownState.on')) = 'true'`);
+            const [rows] = await pool.query(`SELECT id FROM \`${store.prefix || 'stream_bot_'}profiles\` WHERE JSON_UNQUOTE(JSON_EXTRACT(settings, '$.lockdownState.on')) = 'true' OR JSON_EXTRACT(settings, '$.lockdownPending.at') IS NOT NULL`);
             for (const r of rows) { const p = await profileOf(Number(r.id)); if (p) lockdown.restore(p); }
         } catch { /* nothing to restore */ }
     }

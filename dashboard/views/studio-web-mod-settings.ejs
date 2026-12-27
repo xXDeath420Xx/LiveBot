@@ -17,12 +17,47 @@
     <p class="swb-links"><a href="/studio/web/moderation">Moderation</a> · <a href="/studio/web/chat-history">Chat history and log</a> · <a href="/studio/web/tester">Message tester</a></p>
     <div id="sms-empty" class="cf-rows"><div class="cf-state cf-state--compact"><p class="cf-state-title">Loading…</p></div></div>
 
+<%
+    // One set of lockdown protections: the wave lockdown's (lockdown.do) and the offline lockdown's (lockdown.offline.do).
+    // k: the settings path, id: the id prefix. Twitch rows say so; Kick and YouTube have no chat modes in their public APIs.
+    function protections(k, id) {
+%>
+            <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="<%= id %>-followers">Followers-only</label><p class="cf-row-desc">Twitch.</p></div>
+                <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="<%= id %>-followers" data-k="<%= k %>.followers"></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="<%= id %>-followersMinutes">Followed for at least</label></div>
+                <div class="cf-row-control"><div class="cf-input-unit"><input id="<%= id %>-followersMinutes" type="number" min="0" max="129600" data-k="<%= k %>.followersMinutes"><span class="cf-unit">minutes</span></div></div></div>
+            <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="<%= id %>-slow">Slow mode</label><p class="cf-row-desc">Twitch.</p></div>
+                <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="<%= id %>-slow" data-k="<%= k %>.slow"></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="<%= id %>-slowSeconds">Seconds between messages</label></div>
+                <div class="cf-row-control"><div class="cf-input-unit"><input id="<%= id %>-slowSeconds" type="number" min="3" max="120" data-k="<%= k %>.slowSeconds"><span class="cf-unit">seconds</span></div></div></div>
+            <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="<%= id %>-subOnly">Subscribers-only</label><p class="cf-row-desc">Twitch. Only subscribers, VIPs and moderators can chat.</p></div>
+                <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="<%= id %>-subOnly" data-k="<%= k %>.subOnly"></div></div>
+            <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="<%= id %>-uniqueChat">Unique chat</label><p class="cf-row-desc">Twitch. Nobody can post the same message twice, which stops copy-paste spam.</p></div>
+                <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="<%= id %>-uniqueChat" data-k="<%= k %>.uniqueChat"></div></div>
+            <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="<%= id %>-chatDelay">Chat delay</label><p class="cf-row-desc">Twitch. Moderators see each line a moment before chat does, so they can remove it first.</p></div>
+                <div class="cf-row-control sw-inline-tools"><input type="checkbox" role="switch" class="cf-switch" id="<%= id %>-chatDelay" data-k="<%= k %>.chatDelay">
+                    <select data-k="<%= k %>.chatDelaySeconds" data-num="1" aria-label="Chat delay length"><option value="2">2 seconds</option><option value="4">4 seconds</option><option value="6">6 seconds</option></select></div></div>
+            <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="<%= id %>-emoteOnly">Emote-only</label><p class="cf-row-desc">Twitch.</p></div>
+                <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="<%= id %>-emoteOnly" data-k="<%= k %>.emoteOnly"></div></div>
+            <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="<%= id %>-shield">Shield Mode</label><p class="cf-row-desc">Twitch. Uses the Shield Mode settings you keep on Twitch.</p></div>
+                <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="<%= id %>-shield" data-k="<%= k %>.shield"></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="<%= id %>-automodLevel">Raise AutoMod to</label><p class="cf-row-desc">Twitch. Put back to your level afterwards.</p></div>
+                <div class="cf-row-control"><select id="<%= id %>-automodLevel" data-k="<%= k %>.automodLevel" data-num="1"><option value="0">Leave it as it is</option><option value="1">Level 1</option><option value="2">Level 2</option><option value="3">Level 3</option><option value="4">Level 4 (strictest)</option></select></div></div>
+            <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="<%= id %>-holdNew">Hold back first-time chatters on Kick and YouTube</label><p class="cf-row-desc">Their public APIs have no chat modes, so CertiFried removes lines from people it has not seen before the lockdown started.</p></div>
+                <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="<%= id %>-holdNew" data-k="<%= k %>.holdNew"></div></div>
+            <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="<%= id %>-notice">Tell chat</label><p class="cf-row-desc">Twitch and Kick. YouTube is skipped to save its daily allowance.</p></div>
+                <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="<%= id %>-notice" data-k="<%= k %>.notice"></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="<%= id %>-noticeText">Notice</label></div>
+                <div class="cf-row-control"><textarea id="<%= id %>-noticeText" rows="2" maxlength="300" data-k="<%= k %>.noticeText"></textarea></div></div>
+<%  } %>
     <form id="sms-form" novalidate hidden>
     <section class="cf-section" aria-labelledby="sms-lock-t">
         <header class="cf-section-head"><div><h2 class="cf-section-title" id="sms-lock-t">Lockdown: when</h2><p class="cf-section-desc">Each trigger counts within its own window. Off until you switch on "Start by itself".</p></div></header>
         <div class="cf-rows">
             <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="sms-lockdown-auto">Start by itself</label><p class="cf-row-desc">Off: only you or a moderator start it (<code>!lockdown</code>, or the Moderation page).</p></div>
                 <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="sms-lockdown-auto" data-k="lockdown.auto"></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sms-lockdown-autoWhen">When it may start by itself</label><p class="cf-row-desc">For example, only while offline, when bot raids on an empty chat are most common.</p></div>
+                <div class="cf-row-control"><select id="sms-lockdown-autoWhen" data-k="lockdown.autoWhen"><option value="always">Live or offline</option><option value="live">Only while live</option><option value="offline">Only while offline</option></select></div></div>
             <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sms-t-firstChatters">First-time chatters</label><p class="cf-row-desc">Many people chatting for the first time at once, typical of a bot raid.</p></div>
                 <div class="cf-row-control sw-inline-tools"><input type="checkbox" role="switch" class="cf-switch" id="sms-t-firstChatters" data-k="lockdown.triggers.firstChatters.on" aria-label="First-time chatters: on">
                     <span class="cf-input-unit"><input type="number" min="2" max="500" data-k="lockdown.triggers.firstChatters.count" aria-label="First-time chatters: how many"><span class="cf-unit">chatters in</span></span>
@@ -42,6 +77,9 @@
             <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sms-t-rate">Very fast chat</label><p class="cf-row-desc">More messages a minute than this.</p></div>
                 <div class="cf-row-control sw-inline-tools"><input type="checkbox" role="switch" class="cf-switch" id="sms-t-rate" data-k="lockdown.triggers.rate.on" aria-label="Very fast chat: on">
                     <span class="cf-input-unit"><input type="number" min="20" max="5000" data-k="lockdown.triggers.rate.perMinute" aria-label="Messages a minute"><span class="cf-unit">a minute</span></span></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sms-t-raid">A big raid</label><p class="cf-row-desc">Twitch. An incoming raid with at least this many viewers. Most raids are friendly, so this is off unless you want it.</p></div>
+                <div class="cf-row-control sw-inline-tools"><input type="checkbox" role="switch" class="cf-switch" id="sms-t-raid" data-k="lockdown.triggers.raid.on" aria-label="A big raid: on">
+                    <span class="cf-input-unit"><input type="number" min="1" max="100000" data-k="lockdown.triggers.raid.minViewers" aria-label="Raid viewers at least"><span class="cf-unit">viewers or more</span></span></div></div>
         </div>
         <div class="cf-section-foot"><span class="cf-status-line" data-status role="status" aria-live="polite"></span><button type="submit" class="btn btn-primary">Save</button></div>
     </section>
@@ -49,32 +87,36 @@
     <section class="cf-section" aria-labelledby="sms-lock-w">
         <header class="cf-section-head"><div><h2 class="cf-section-title" id="sms-lock-w">Lockdown: what</h2><p class="cf-section-desc">Twitch changes are made with your own Twitch account and put back exactly as they were. Kick and YouTube cannot change chat modes through their public APIs.</p></div></header>
         <div class="cf-rows">
-            <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="sms-lockdown-do-followers">Followers-only</label><p class="cf-row-desc">Twitch.</p></div>
-                <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="sms-lockdown-do-followers" data-k="lockdown.do.followers"></div></div>
-            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sms-lockdown-do-followersMinutes">Followed for at least</label></div>
-                <div class="cf-row-control"><div class="cf-input-unit"><input id="sms-lockdown-do-followersMinutes" type="number" min="0" max="129600" data-k="lockdown.do.followersMinutes"><span class="cf-unit">minutes</span></div></div></div>
-            <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="sms-lockdown-do-slow">Slow mode</label><p class="cf-row-desc">Twitch.</p></div>
-                <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="sms-lockdown-do-slow" data-k="lockdown.do.slow"></div></div>
-            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sms-lockdown-do-slowSeconds">Seconds between messages</label></div>
-                <div class="cf-row-control"><div class="cf-input-unit"><input id="sms-lockdown-do-slowSeconds" type="number" min="3" max="120" data-k="lockdown.do.slowSeconds"><span class="cf-unit">seconds</span></div></div></div>
-            <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="sms-lockdown-do-shield">Shield Mode</label><p class="cf-row-desc">Twitch. Uses the Shield Mode settings you keep on Twitch.</p></div>
-                <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="sms-lockdown-do-shield" data-k="lockdown.do.shield"></div></div>
-            <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="sms-lockdown-do-emoteOnly">Emote-only</label><p class="cf-row-desc">Twitch.</p></div>
-                <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="sms-lockdown-do-emoteOnly" data-k="lockdown.do.emoteOnly"></div></div>
-            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sms-automod">Raise AutoMod to</label><p class="cf-row-desc">Twitch. Put back to your level afterwards.</p></div>
-                <div class="cf-row-control"><select id="sms-automod" data-k="lockdown.do.automodLevel" data-num="1"><option value="0">Leave it as it is</option><option value="1">Level 1</option><option value="2">Level 2</option><option value="3">Level 3</option><option value="4">Level 4 (strictest)</option></select></div></div>
-            <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="sms-lockdown-do-holdNew">Hold back first-time chatters on Kick and YouTube</label><p class="cf-row-desc">Their public APIs have no chat modes, so CertiFried removes lines from people it has not seen before the lockdown started.</p></div>
-                <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="sms-lockdown-do-holdNew" data-k="lockdown.do.holdNew"></div></div>
-            <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="sms-lockdown-do-notice">Tell chat</label><p class="cf-row-desc">Twitch and Kick. YouTube is skipped to save its daily allowance.</p></div>
-                <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="sms-lockdown-do-notice" data-k="lockdown.do.notice"></div></div>
-            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sms-notice">Notice</label></div>
-                <div class="cf-row-control"><textarea id="sms-notice" rows="2" maxlength="300" data-k="lockdown.do.noticeText"></textarea></div></div>
+<% protections('lockdown.do', 'sms-lockdown-do') %>
+            <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="sms-lockdown-autoEnd">End by itself</label><p class="cf-row-desc">Off: it stays on until you or a moderator end it (<code>!lockdown off</code>, or the Moderation page).</p></div>
+                <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="sms-lockdown-autoEnd" data-k="lockdown.autoEnd"></div></div>
             <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sms-lockdown-quietMinutes">End once chat is quiet for</label></div>
                 <div class="cf-row-control"><div class="cf-input-unit"><input id="sms-lockdown-quietMinutes" type="number" min="1" max="120" data-k="lockdown.quietMinutes"><span class="cf-unit">minutes</span></div></div></div>
             <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sms-lockdown-maxMinutes">End after at most</label></div>
                 <div class="cf-row-control"><div class="cf-input-unit"><input id="sms-lockdown-maxMinutes" type="number" min="5" max="720" data-k="lockdown.maxMinutes"><span class="cf-unit">minutes</span></div></div></div>
             <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="sms-lockdown-announceEnd">Say when it is over</label></div>
                 <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="sms-lockdown-announceEnd" data-k="lockdown.announceEnd"></div></div>
+        </div>
+        <div class="cf-section-foot"><span class="cf-status-line" data-status role="status" aria-live="polite"></span><button type="submit" class="btn btn-primary">Save</button></div>
+    </section>
+
+    <section class="cf-section" aria-labelledby="sms-lock-o">
+        <header class="cf-section-head"><div><h2 class="cf-section-title" id="sms-lock-o">Lockdown: live and offline</h2><p class="cf-section-desc">Keep chat locked while you are offline and open it when you go live. The offline lockdown does not end when chat goes quiet: it lasts until your next stream or until someone ends it.</p></div></header>
+        <div class="cf-rows">
+            <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="sms-off-liftOnLive">Open chat when you go live</label><p class="cf-row-desc">Any lockdown ends as soon as your stream starts on Twitch, Kick or YouTube.</p></div>
+                <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="sms-off-liftOnLive" data-k="lockdown.offline.liftOnLive"></div></div>
+            <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="sms-off-liveNotice">Say chat is open again</label><p class="cf-row-desc">Twitch and Kick.</p></div>
+                <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="sms-off-liveNotice" data-k="lockdown.offline.liveNotice"></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sms-off-liveNoticeText">Go-live notice</label></div>
+                <div class="cf-row-control"><textarea id="sms-off-liveNoticeText" rows="2" maxlength="300" data-k="lockdown.offline.liveNoticeText"></textarea></div></div>
+            <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="sms-off-lockOnEnd">Lock chat when the stream ends</label><p class="cf-row-desc">If you stream to several platforms, it waits for the last one to end. Turn on "Open chat when you go live" too, or chat stays locked into your next stream until someone ends it.</p></div>
+                <div class="cf-row-control"><input type="checkbox" role="switch" class="cf-switch" id="sms-off-lockOnEnd" data-k="lockdown.offline.lockOnEnd"></div></div>
+            <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sms-off-delayMinutes">Wait before locking</label><p class="cf-row-desc">So a stream that drops and comes back is not locked, and chat can say goodbye. If you go live again before then, nothing is locked.</p></div>
+                <div class="cf-row-control"><div class="cf-input-unit"><input id="sms-off-delayMinutes" type="number" min="0" max="120" data-k="lockdown.offline.delayMinutes"><span class="cf-unit">minutes</span></div></div></div>
+        </div>
+        <header class="cf-section-head"><div><h3 class="cf-section-title" id="sms-lock-od">While offline, switch on</h3><p class="cf-section-desc">Separate from the protections above, which are for spam waves. Put back exactly as they were when the lockdown ends.</p></div></header>
+        <div class="cf-rows" role="group" aria-labelledby="sms-lock-od">
+<% protections('lockdown.offline.do', 'sms-off-do') %>
         </div>
         <div class="cf-section-foot"><span class="cf-status-line" data-status role="status" aria-live="polite"></span><button type="submit" class="btn btn-primary">Save</button></div>
     </section>

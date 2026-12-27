@@ -2,7 +2,8 @@
  * Stream bot Wave B moderation (2026-11-23, wave-b-report.md): the settings, kept in the profile's settings under `moderation`.
  * Pure; every dashboard save goes through cleanModeration(), which checks each value and fills the defaults.
  *
- *   lockdown   raid / bot protection (gap #5): when to switch on by itself, what to switch on, when to switch back off
+ *   lockdown   raid / bot protection (gap #5): when to switch on by itself, what to switch on, when to switch back off;
+ *              `offline` (2026-12-27): open chat when the stream goes live, lock it when the stream ends, with its own protections
  *   sweep      "remove everyone who just said X" (gap #6): look-back, action, who is left alone, keep sweeping, blocked term
  *   automod    the AutoMod held-message queue (gap #7): autoDeny = deny a held message our own chat filters would remove
  *   gate       the participation gate (gap #48): account age and watch time before commands work (and optionally chat)
@@ -35,9 +36,11 @@ export const FEATURES = Object.freeze({
 });
 export const PLATFORMS = Object.freeze(['twitch', 'kick', 'youtube']);
 export const AUTOMOD_LEVELS = Object.freeze([0, 1, 2, 3, 4]);   // 0: leave AutoMod as it is
+export const CHAT_DELAYS = Object.freeze([2, 4, 6]);           // Twitch non_moderator_chat_delay_duration accepts only these
+export const AUTO_WHEN = Object.freeze(['always', 'live', 'offline']);
 export const LIMITS = Object.freeze({
     trigCount: [2, 500], trigSeconds: [5, 300], ratePerMinute: [20, 5000], followersMinutes: [0, 129600], slowSeconds: [3, 120],
-    quietMinutes: [1, 120], maxMinutes: [5, 720], notice: 300,
+    quietMinutes: [1, 120], maxMinutes: [5, 720], notice: 300, raidViewers: [1, 100_000], offlineDelay: [0, 120],
     lookback: [5, 600], sweepSeconds: [1, 1_209_600], keep: [0, 600], blockMinutes: [5, 10080], watchMinutes: [0, 100_000],
     accountDays: [0, 3650], trusted: 50, bans: 300, pingCooldown: [0, 600],
 });
@@ -49,36 +52,61 @@ const obj = (v) => (v && typeof v === 'object' && !Array.isArray(v) ? v : {});
 const LOGIN = /^[a-z0-9_.-]{1,40}$/;
 
 export const DEFAULT_NOTICE = 'Chat is in lockdown for a few minutes while we deal with a wave of spam. Thanks for your patience.';
+export const DEFAULT_OFFLINE_NOTICE = 'The stream is over, so chat is locked down until the next one. See you then!';
+export const DEFAULT_LIVE_NOTICE = 'We are live! Chat is open again.';
 
 function trigger(r, d) {
     const o = obj(r);
     return { on: bool(o.on, d.on), count: int(o.count, LIMITS.trigCount, d.count), seconds: int(o.seconds, LIMITS.trigSeconds, d.seconds) };
 }
 
+/** What a lockdown switches on. The wave lockdown and the offline lockdown each keep their own set (`do`, `offline.do`). */
+function cleanDo(r, d) {
+    const o = obj(r);
+    return {
+        followers: bool(o.followers, d.followers), followersMinutes: int(o.followersMinutes, LIMITS.followersMinutes, 10),
+        slow: bool(o.slow, d.slow), slowSeconds: int(o.slowSeconds, LIMITS.slowSeconds, 10),
+        subOnly: bool(o.subOnly, false),        // Twitch subscriber_mode
+        uniqueChat: bool(o.uniqueChat, false),  // Twitch unique_chat_mode: no repeated messages
+        chatDelay: bool(o.chatDelay, false),    // Twitch non_moderator_chat_delay: moderators see lines before chat does
+        chatDelaySeconds: CHAT_DELAYS.includes(Number(o.chatDelaySeconds)) ? Number(o.chatDelaySeconds) : 2,
+        shield: bool(o.shield, false), emoteOnly: bool(o.emoteOnly, false),
+        automodLevel: AUTOMOD_LEVELS.includes(Number(o.automodLevel)) ? Number(o.automodLevel) : 0,
+        notice: bool(o.notice, d.notice), noticeText: text(o.noticeText, LIMITS.notice, d.noticeText) || d.noticeText,
+        holdNew: bool(o.holdNew, true),   // Kick and YouTube: remove first-time chatters' lines while it lasts
+    };
+}
+
 export function cleanLockdown(r = {}) {
     const o = obj(r);
     const t = obj(o.triggers);
-    const d = obj(o.do);
+    const off = obj(o.offline);
     return {
         auto: bool(o.auto, false),
+        autoWhen: AUTO_WHEN.includes(o.autoWhen) ? o.autoWhen : 'always',   // when "Start by itself" may fire
         triggers: {
             firstChatters: trigger(t.firstChatters, { on: true, count: 8, seconds: 30 }),
             actions: trigger(t.actions, { on: true, count: 5, seconds: 30 }),
             follows: trigger(t.follows, { on: true, count: 20, seconds: 30 }),
             suspicious: trigger(t.suspicious, { on: false, count: 3, seconds: 60 }),
             rate: { on: bool(obj(t.rate).on, false), perMinute: int(obj(t.rate).perMinute, LIMITS.ratePerMinute, 300) },
+            // An incoming raid of at least this many viewers. Off by default: most raids are friends, not attacks.
+            raid: { on: bool(obj(t.raid).on, false), minViewers: int(obj(t.raid).minViewers, LIMITS.raidViewers, 100) },
         },
-        do: {
-            followers: bool(d.followers, true), followersMinutes: int(d.followersMinutes, LIMITS.followersMinutes, 10),
-            slow: bool(d.slow, true), slowSeconds: int(d.slowSeconds, LIMITS.slowSeconds, 10),
-            shield: bool(d.shield, false), emoteOnly: bool(d.emoteOnly, false),
-            automodLevel: AUTOMOD_LEVELS.includes(Number(d.automodLevel)) ? Number(d.automodLevel) : 0,
-            notice: bool(d.notice, true), noticeText: text(d.noticeText, LIMITS.notice, DEFAULT_NOTICE) || DEFAULT_NOTICE,
-            holdNew: bool(d.holdNew, true),   // Kick and YouTube: remove first-time chatters' lines while it lasts
-        },
+        do: cleanDo(o.do, { followers: true, slow: true, notice: true, noticeText: DEFAULT_NOTICE }),
+        autoEnd: bool(o.autoEnd, true),   // off: a wave lockdown stays on until a person ends it
         quietMinutes: int(o.quietMinutes, LIMITS.quietMinutes, 5),
         maxMinutes: int(o.maxMinutes, LIMITS.maxMinutes, 60),
         announceEnd: bool(o.announceEnd, true),
+        // Live and offline: lock chat while the stream is offline and open it when it goes live.
+        offline: {
+            liftOnLive: bool(off.liftOnLive, false),       // the stream went live: any lockdown ends
+            lockOnEnd: bool(off.lockOnEnd, false),         // the stream ended: the offline lockdown starts and stays until the next stream
+            delayMinutes: int(off.delayMinutes, LIMITS.offlineDelay, 5),   // wait this long first, so a dropped stream that comes back is not locked
+            liveNotice: bool(off.liveNotice, true),
+            liveNoticeText: text(off.liveNoticeText, LIMITS.notice, DEFAULT_LIVE_NOTICE) || DEFAULT_LIVE_NOTICE,
+            do: cleanDo(off.do, { followers: true, slow: false, notice: true, noticeText: DEFAULT_OFFLINE_NOTICE }),
+        },
     };
 }
 
@@ -179,4 +207,4 @@ export function featureOfStep(type) {
     return null;
 }
 
-export default { CHAT_LOG_DAYS, TRUSTED_COMMANDS, FEATURES, LIMITS, DEFAULT_NOTICE, cleanModeration, cleanLockdown, cleanSweep, cleanGate, cleanTrusted, cleanBans, defaults, settingsOf, featureOfStep };
+export default { CHAT_LOG_DAYS, TRUSTED_COMMANDS, FEATURES, LIMITS, DEFAULT_NOTICE, DEFAULT_OFFLINE_NOTICE, DEFAULT_LIVE_NOTICE, CHAT_DELAYS, AUTO_WHEN, cleanModeration, cleanLockdown, cleanSweep, cleanGate, cleanTrusted, cleanBans, defaults, settingsOf, featureOfStep };

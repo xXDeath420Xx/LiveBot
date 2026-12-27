@@ -358,6 +358,7 @@ tests/wave-b-filters.test.js
 tests/wave-b-keywords.test.js
 tests/wave-b-sweep.test.js
 tests/wave-b-lockdown.test.js
+tests/lockdown-live-offline.test.js
 tests/wave-b-automod-unban.test.js
 tests/wave-b-viewers.test.js
 tests/wave-b-shared-bans.test.js

@@ -147,11 +147,14 @@ export function createModerationRouter({ getSb = getStreamBot, db = realPool, li
         const warnings = [];
         const l = v.value.lockdown;
         const ab = await abilities(sb, profile);
-        if ((l.do.followers || l.do.slow || l.do.emoteOnly) && !ab.lockdownModes.ok) warnings.push(ab.lockdownModes.message);
-        if (l.do.shield && !ab.shield.ok) warnings.push(ab.shield.message);
-        if (l.do.automodLevel > 0 && !ab.automodLevel.ok) warnings.push(ab.automodLevel.message);
+        // The wave set always counts; the offline set only once "lock when the stream ends" is on.
+        const sets = l.offline.lockOnEnd ? [l.do, l.offline.do] : [l.do];
+        const usesModes = (d) => d.followers || d.slow || d.emoteOnly || d.subOnly || d.uniqueChat || d.chatDelay;
+        if (sets.some(usesModes) && !ab.lockdownModes.ok) warnings.push(ab.lockdownModes.message);
+        if (sets.some((d) => d.shield) && !ab.shield.ok) warnings.push(ab.shield.message);
+        if (sets.some((d) => d.automodLevel > 0) && !ab.automodLevel.ok) warnings.push(ab.automodLevel.message);
         if (v.value.automod.autoDeny && !ab.automodQueue.ok) warnings.push(ab.automodQueue.message);
-        logger.info(`${LOG} settings saved`, { profileId: profile.id, lockdownAuto: l.auto, gate: v.value.gate.on, trusted: v.value.trusted.length, bans: v.value.bans.length, history: v.value.history.on });
+        logger.info(`${LOG} settings saved`, { profileId: profile.id, lockdownAuto: l.auto, liftOnLive: l.offline.liftOnLive, lockOnEnd: l.offline.lockOnEnd, gate: v.value.gate.on, trusted: v.value.trusted.length, bans: v.value.bans.length, history: v.value.history.on });
         return res.json({ ok: true, settings: v.value, warnings: [...new Set(warnings.filter(Boolean))],
             message: warnings.length ? 'Saved. Some parts need Twitch permissions first (see below).' : 'Saved. It applies within a few seconds.' });
     }));

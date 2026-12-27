@@ -27,14 +27,32 @@
         if (ability && !ability.ok) $(id + '-text').textContent = ability.message || 'CertiFried needs another Twitch permission for this.';
     }
 
+    // How the lockdown that is on will end, and what will start one (Moderation settings: lockdown, lockdown.offline).
+    function lockEnds(l) {
+        var c = state.settings && state.settings.lockdown;
+        if (l.mode === 'offline') return c && c.offline.liftOnLive ? 'The stream is offline; it ends when you go live.' : 'The stream is offline; it stays on until you or a moderator end it.';
+        if (c && !c.autoEnd) return c.offline.liftOnLive ? 'It stays on until you go live or someone ends it.' : 'It stays on until you or a moderator end it.';
+        return 'It ends by itself once chat is quiet.';
+    }
+    function lockStarts(l) {
+        var c = state.settings && state.settings.lockdown;
+        if (!c) return 'Starts only when you or a moderator start it.';
+        var bits = [];
+        if (c.auto) bits.push(c.autoWhen === 'live' ? 'Starts by itself when a wave arrives while you are live.' : c.autoWhen === 'offline' ? 'Starts by itself when a wave arrives while you are offline.' : 'Starts by itself when a wave arrives.');
+        else bits.push('Starts only when you or a moderator start it.');
+        if (l.pendingAt) bits.push('Chat locks at ' + S.when(l.pendingAt) + ' because the stream ended.');
+        else if (c.offline.lockOnEnd) bits.push('Chat locks by itself when your stream ends.');
+        return bits.join(' ');
+    }
+
     function drawLock() {
         var l = state.lockdown || { on: false };
         var pill = $('swm-lock-pill');
         pill.textContent = l.on ? 'On' : 'Off';
         pill.className = 'cf-pill ' + (l.on ? 'is-warn' : '');
         $('swm-lock-state').textContent = l.on ? 'Chat is locked down' : 'Chat is open';
-        $('swm-lock-desc').textContent = l.on ? 'Since ' + S.when(l.since) + (l.applied && l.applied.length ? ': ' + l.applied.join(', ') : '') + '. It ends by itself once chat is quiet.'
-            : (state.settings && state.settings.lockdown.auto ? 'Starts by itself when a wave arrives (Moderation settings).' : 'Starts only when you or a moderator start it.');
+        $('swm-lock-desc').textContent = l.on ? 'Since ' + S.when(l.since) + (l.applied && l.applied.length ? ': ' + l.applied.join(', ') : '') + '. ' + lockEnds(l)
+            : lockStarts(l);
         var b = $('swm-lock-btn');
         b.disabled = false;
         b.textContent = l.on ? 'End the lockdown' : 'Start a lockdown';

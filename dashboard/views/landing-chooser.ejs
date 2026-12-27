@@ -20,6 +20,12 @@
     h1{font-weight:600;font-size:clamp(2rem,4.6vw,3rem);line-height:1.1;letter-spacing:-.03em;margin-bottom:16px;max-width:18ch}
     h1 .g{color:inherit;background:none}
     .lede{color:var(--text-secondary);font-size:1.0625rem;max-width:52ch;margin:0 0 24px;line-height:1.6}
+    /* Hero: intro on the left, the owner's middle-finger picture on the right; stacked on phones. */
+    .hero{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:0 32px;align-items:center;margin:0 0 40px}
+    .hero .verified{margin-bottom:0}
+    .hero-fu{display:block}
+    .hero-fu img{display:block;width:100%;height:auto}
+    @media(max-width:760px){.hero{grid-template-columns:1fr}.hero-fu{width:100%;max-width:280px;margin:24px auto 0}}
     .verified{display:inline-flex;align-items:center;gap:8px;margin:0 0 40px;padding:6px 12px;border-radius:6px;border:1px solid var(--border-color);background:var(--bg-secondary);color:var(--text-secondary);font-size:.8125rem;text-decoration:none}
     .verified:hover,.verified:focus-visible{border-color:var(--border-strong);color:var(--text-primary)}
     .verified .check{display:inline-flex;align-items:center;justify-content:center;width:16px;height:16px;border-radius:50%;background:var(--discord);color:#fff;font-size:10px;font-weight:700;flex:0 0 auto}
@@ -85,21 +91,28 @@
 <body class="cfs-body">
 <%- include('partials/site-header', { active: 'home', user: locals.user || null, returnTo: '/dashboard' }) %>
   <main id="main-content" tabindex="-1" class="wrap">
-    <h1>One toolkit for <span class="g">Discord</span> and <span class="g">Kick</span>.</h1>
-    <p class="lede">Server management, protection and community games for Discord, and a shared ban list for Kick channels. Every feature is free.</p>
-    <div class="cta">
-      <% const _cid = (locals.clientId && /^\d{15,22}$/.test(String(locals.clientId))) ? String(locals.clientId) : (((locals.discoveryUrl || '').match(/(\d{15,22})$/) || [])[1] || null); const _invite = _cid ? 'https://discord.com/oauth2/authorize?client_id=' + _cid + '&permissions=1643797540086&scope=bot+applications.commands' : '/invite'; %>
-      <a class="btn btn-primary btn-lg" href="<%= _invite %>">Add to Discord</a>
-      <a class="btn btn-secondary btn-lg" href="<%= discordHref %>"><%= locals.discordLoggedIn ? 'Open dashboard' : 'Log in to the dashboard' %></a>
-      <a class="btn btn-secondary btn-lg" href="/docs">Read the docs</a>
+    <div class="hero">
+      <div class="hero-text">
+      <h1>One toolkit for <span class="g">Discord</span> and <span class="g">Kick</span>.</h1>
+      <p class="lede">Server management, protection and community games for Discord, and a shared ban list for Kick channels. Every feature is free.</p>
+      <div class="cta">
+        <% const _cid = (locals.clientId && /^\d{15,22}$/.test(String(locals.clientId))) ? String(locals.clientId) : (((locals.discoveryUrl || '').match(/(\d{15,22})$/) || [])[1] || null); const _invite = _cid ? 'https://discord.com/oauth2/authorize?client_id=' + _cid + '&permissions=1643797540086&scope=bot+applications.commands' : '/invite'; %>
+        <a class="btn btn-primary btn-lg" href="<%= _invite %>">Add to Discord</a>
+        <a class="btn btn-secondary btn-lg" href="<%= discordHref %>"><%= locals.discordLoggedIn ? 'Open dashboard' : 'Log in to the dashboard' %></a>
+        <a class="btn btn-secondary btn-lg" href="/docs">Read the docs</a>
+      </div>
+      <% if (locals.discoveryUrl) { %>
+      <a class="verified" href="<%= locals.discoveryUrl %>" target="_blank" rel="noopener">
+        <span class="check" aria-hidden="true">&#10003;</span>
+        <span>Verified Discord app &middot; <span class="go-disc">View in App Discovery</span></span>
+      </a>
+      <% } %>
+      </div>
+      <picture class="hero-fu">
+        <source type="image/webp" srcset="/img/middle-finger-480.webp 480w, /img/middle-finger-960.webp 960w" sizes="(max-width:760px) 280px, 300px">
+        <img src="/img/middle-finger-960.png" width="960" height="1045" alt="This bot was written as a massive Fuck You (middle finger not optional) to all the premium / freemium bots of Discord." decoding="async">
+      </picture>
     </div>
-
-    <% if (locals.discoveryUrl) { %>
-    <a class="verified" href="<%= locals.discoveryUrl %>" target="_blank" rel="noopener">
-      <span class="check" aria-hidden="true">&#10003;</span>
-      <span>Verified Discord app &middot; <span class="go-disc">View in App Discovery</span></span>
-    </a>
-    <% } %>
 
     <div class="ftt" id="ftt">
       <div class="ftt-head"><span class="ftt-leaf" aria-hidden="true"></span>Where it is <b>4:20</b> next</div>

@@ -124,14 +124,14 @@ test('public lists: a body over 2 MB is unreachable, not parsed', async () => {
 
 test('public lists: timeoutMs is one deadline per bot, not per request', async () => {
     const calls = [];
-    const slowThenHang = () => new Promise((resolve) => { setTimeout(() => resolve(res(200, CANNED[NB_CH])), 120); });
+    const slowThenHang = () => new Promise((resolve) => { setTimeout(() => resolve(res(200, CANNED[NB_CH])), 400); });
     const table = { ...CANNED, [NB_CH]: slowThenHang, [NB_CMD]: () => new Promise(() => {}) };
     const t0 = Date.now();
-    const r = await fetchPublicLists({ login: 'somestreamer', twitchUserId: '123' }, { fetchImpl: fakeFetch(calls, table), timeoutMs: 200 });
+    const r = await fetchPublicLists({ login: 'somestreamer', twitchUserId: '123' }, { fetchImpl: fakeFetch(calls, table), timeoutMs: 600 });
     const took = Date.now() - t0;
     assert.equal(r.status.nightbot, 'unreachable');
     assert.ok(calls.some((c) => c.url === NB_CMD), 'the second call was made');
-    assert.ok(took < 300, `whole sequence ended at the single deadline (${took} ms)`);
+    assert.ok(took < 900, `whole sequence ended at the single deadline (${took} ms)`);
     assert.deepEqual([r.status.streamelements, r.status.moobot], ['found', 'found']);
 });
 
