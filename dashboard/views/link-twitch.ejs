@@ -1,6 +1,7 @@
 <%#
   /link/twitch — a member links their Twitch account (dashboard/routes/link-twitch.js). Locals: user,
-  already (true after a successful link), error (OAuth error code), guildCount.
+  already (true after a successful link), error (OAuth error code), guildCount, unlinked (after Unlink),
+  linked ({ login, verified } or null: the member's current link).
 %>
 <%
 const _errors = {
@@ -24,7 +25,7 @@ const _errors = {
         <div class="cf-page-icon"><i class="fab fa-twitch" aria-hidden="true"></i></div>
         <div>
             <h1 class="cf-page-title">Link your Twitch account</h1>
-            <p class="cf-page-sub">Link once and servers you share with our bots can give you the Discord roles for being a Mod or VIP on their Twitch channel.</p>
+            <p class="cf-page-sub">Link once and servers you share with our bots can give you the Discord roles for being a Mod or VIP on their Twitch channel, and Stream XP for supporting other members' streams.</p>
         </div>
     </div>
 
@@ -36,6 +37,9 @@ const _errors = {
         Linked, but you do not share a server with our bots yet. Roles are given once you do.
         <% } %>
     </div></div>
+    <% } %>
+    <% if (locals.unlinked) { %>
+    <div class="cf-notice is-ok"><i class="fas fa-circle-check" aria-hidden="true"></i><div class="cf-notice-body">Unlinked. Servers no longer count your Twitch activity or give you Twitch roles.</div></div>
     <% } %>
     <% if (error) { %>
     <div class="cf-notice is-bad"><i class="fas fa-circle-exclamation" aria-hidden="true"></i><div class="cf-notice-body">
@@ -53,11 +57,18 @@ const _errors = {
                 </div>
             </div>
             <% } %>
-            <div class="cf-list-item"><div class="cf-list-main">We only read your Twitch login name and user ID. No chat or stream access.</div></div>
+            <% if (locals.linked && locals.linked.login) { %>
+            <div class="cf-list-item"><div class="cf-list-main">Linked to <span class="cf-em"><%= locals.linked.login %></span> on Twitch.<% if (!locals.linked.verified) { %> This link was matched from your name, not signed in, so Stream XP does not use it: continue with Twitch to confirm it.<% } %></div></div>
+            <% } %>
+            <div class="cf-list-item"><div class="cf-list-main">We only read your Twitch login name and user ID. No access to your account, chat or stream.</div></div>
+            <div class="cf-list-item"><div class="cf-list-main">In servers that turn on Stream XP, you earn XP while you watch, chat in or raid other members' live streams. We count it from the streams' public chat and keep only daily totals, never what you say.</div></div>
             <div class="cf-list-item"><div class="cf-list-main">One link covers every server you share with our bots.</div></div>
-            <div class="cf-list-item"><div class="cf-list-main">Linking again lets you switch to a different Twitch account.</div></div>
+            <div class="cf-list-item"><div class="cf-list-main">Linking again lets you switch to a different Twitch account. Unlink at any time.</div></div>
             <div class="cf-section-foot lt-foot">
                 <a class="btn btn-secondary btn-sm" href="/dashboard">Your servers</a>
+                <% if (locals.linked && locals.linked.login) { %>
+                <form method="post" action="/link/twitch/unlink" class="lt-unlink"><button type="submit" class="btn btn-secondary btn-sm">Unlink</button></form>
+                <% } %>
                 <a class="btn btn-primary btn-sm" href="/link/twitch/start"><i class="fab fa-twitch" aria-hidden="true"></i> <%= already ? 'Link a different account' : 'Continue with Twitch' %></a>
             </div>
         </div>
@@ -68,6 +79,7 @@ const _errors = {
     .lt-me { display: flex; align-items: center; gap: var(--cf-3); }
     .lt-me img { width: 32px; height: 32px; border-radius: 50%; }
     .cf-rows .lt-foot { display: flex; justify-content: flex-end; gap: var(--cf-2); flex-wrap: wrap; }
+    .lt-unlink { margin: 0; }
 </style>
 <%- include('partials/site-footer') %>
 <script src="/js/csrf.js"></script>

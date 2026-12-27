@@ -194,6 +194,7 @@ tests/stream-bot-music-manual-vod.test.js
 tests/stream-bot-music-page.test.js
 tests/stream-bot-music-pacer.test.js
 tests/stream-bot-music-shuffle.test.js
+tests/stream-xp.test.js
 tests/stream-bot-music-upnext.test.js
 tests/stream-bot-studio-downloads.test.js
 tests/stream-bot-studio-extras.test.js

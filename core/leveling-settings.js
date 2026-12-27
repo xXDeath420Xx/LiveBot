@@ -381,5 +381,22 @@ export async function saveLevelingForm(guildId, body = {}, guild = guildFor(guil
             logger.warn(`[Leveling] Curve and reaction XP not saved for ${guildId}: run migration 560 (${err.message})`);
         }
     }
-    return { saved: { ...base, ...older, ...added, ...curveSaved }, extended };
+    // Columns from migration 561 (Stream XP), only when the page carries them (leveling_form_v4).
+    let streamSaved = {};
+    if (on(body.leveling_form_v4)) {
+        const { streamXpColumnsFromForm } = await import('./stream-xp/rules.js');
+        streamSaved = streamXpColumnsFromForm(body);
+        const cols = Object.keys(streamSaved);
+        try {
+            await pool.execute(
+                `UPDATE level_config SET ${cols.map((c) => `${c} = ?`).join(', ')} WHERE guild_id = ?`,
+                [...cols.map((c) => streamSaved[c]), guildId],
+            );
+        } catch (err) {
+            if (err.code !== 'ER_BAD_FIELD_ERROR') throw err;
+            streamSaved = {};
+            logger.warn(`[Leveling] Stream XP not saved for ${guildId}: run migration 561 (${err.message})`);
+        }
+    }
+    return { saved: { ...base, ...older, ...added, ...curveSaved, ...streamSaved }, extended };
 }

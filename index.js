@@ -1260,6 +1260,10 @@ async function startSchedulersAndDashboard(client) {
   startMonthlyResetScheduler(client);
   logger.info('[Core] Leveling monthly-reset scheduler initialized');
 
+  // Stream XP (core/stream-xp): XP for watching, chatting in and raiding members' Twitch streams, for the servers whose
+  // bot session this process holds (each cf-bots worker starts its own for its bots).
+  import('./jobs/stream-xp-scheduler.js').then((m) => m.startStreamXp()).catch((err) => logger.warn(`[StreamXP] not started: ${err.message}`));
+
   // Start unverified-reaper (opt-in per guild via verify_config.unverified_kick_days > 0)
   startUnverifiedReaper(client);
   logger.info('[Core] Unverified reaper scheduler initialized');
@@ -1694,6 +1698,8 @@ async function startWorker() {
   for (const [name, fn] of Object.entries({ initReminderScheduler, startPollScheduler, startGiveawayScheduler, startStatDisplayScheduler, startGamePatchScheduler })) {
     try { fn(null); } catch (err) { logger.warn(`[Worker ${id}] ${name}: ${err.message}`); }
   }
+  // Stream XP for the servers of this worker's bots (core/stream-xp; the level-up posts need their sessions)
+  import('./jobs/stream-xp-scheduler.js').then((m) => m.startStreamXp()).catch((err) => logger.warn(`[Worker ${id}] Stream XP: ${err.message}`));
   // in-memory game engines fed by this worker's messages: Cat Bot spawns (core/catbot/spawn-manager.js arms only the
   // channels of guilds this process owns) and active word games
   import('./core/catbot/spawn-manager.js').then(({ startSpawnEngine }) => startSpawnEngine()).catch((err) => logger.warn(`[Worker ${id}] Cat Bot: ${err.message}`));
@@ -2088,6 +2094,7 @@ async function shutdown() {
 
     // Stop community support schedulers
     stopCommunityRotation();
+    import('./jobs/stream-xp-scheduler.js').then((m) => m.stopStreamXp()).catch(() => {});
     logger.info('[Scheduler] Community rotation scheduler stopped');
     stopAffiliateRecheckScheduler();
     logger.info('[Scheduler] Affiliate re-check scheduler stopped');

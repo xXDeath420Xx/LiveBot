@@ -19,6 +19,8 @@ const lvMessage = typeof lc.level_up_message === 'string' && lc.level_up_message
 const lvCurve = lc.xp_curve === 'arcane_linear' ? 'arcane_linear' : 'default';
 const lvXpMax = lc.xp_per_message_max !== undefined && lc.xp_per_message_max !== null && Number(lc.xp_per_message_max) > 0 ? Number(lc.xp_per_message_max) : '';
 const lvReactAwards = ['giver', 'receiver', 'both'].includes(lc.reaction_xp_awards) ? lc.reaction_xp_awards : 'both';
+// Stream XP (migration 561; core/stream-xp/rules.js holds the same defaults and ranges).
+const lvSx = (k, d) => (lc[k] === undefined || lc[k] === null || lc[k] === '' ? d : Number(lc[k]));
 const lvWeekend = lc.xp_multiplier_weekends !== undefined && lc.xp_multiplier_weekends !== null ? Number(lc.xp_multiplier_weekends) : 1;
 const lvRoles = (typeof roles !== 'undefined' && Array.isArray(roles)) ? roles : [];
 const lvChannels = (typeof channels !== 'undefined' && Array.isArray(channels)) ? channels : [];
@@ -61,6 +63,7 @@ const lvSample = JSON.stringify({
     <form action="/manage/<%= guild.id %>/update-leveling" method="POST" id="cfk-lv-form">
         <input type="hidden" name="leveling_form_v2" value="1">
         <input type="hidden" name="leveling_form_v3" value="1">
+        <input type="hidden" name="leveling_form_v4" value="1">
 
         <details class="cf-section cf-fold" open>
             <summary class="cf-section-head">
@@ -382,6 +385,86 @@ const lvSample = JSON.stringify({
             </div>
         </details>
 
+        <details class="cf-section cf-fold"<% if (lvOn(lc.stream_xp_enabled, false)) { %> open<% } %>>
+            <summary class="cf-section-head">
+                <div>
+                    <h2 class="cf-section-title" id="lv-stream-title">Stream XP</h2>
+                    <p class="cf-section-desc">XP for supporting each other on Twitch: watching, chatting in and raiding other members' live streams.</p>
+                </div>
+            </summary>
+            <div class="cf-rows">
+                <div class="cf-row cf-row--switch">
+                    <div class="cf-row-text">
+                        <label class="cf-row-label" for="f-leveling-stream_xp_enabled">Stream XP</label>
+                        <p class="cf-row-desc" id="f-leveling-stream_xp_enabled-desc">Members take part by linking their Twitch account at certifriedmultitool.com/link/twitch, and their own stream counts once they have. Lurking counts while they are connected to the stream's chat; people watching signed out cannot be seen. Nobody earns XP in their own stream.</p>
+                    </div>
+                    <div class="cf-row-control">
+                        <input type="checkbox" class="cf-switch" role="switch" id="f-leveling-stream_xp_enabled" name="stream_xp_enabled" aria-describedby="f-leveling-stream_xp_enabled-desc" <%= lvOn(lc.stream_xp_enabled, false) ? 'checked' : '' %>>
+                    </div>
+                </div>
+                <div class="cf-row cf-row--sub" data-lv-stream>
+                    <div class="cf-row-text">
+                        <label class="cf-row-label" for="f-leveling-stream_xp_watch">XP for watching</label>
+                        <p class="cf-row-desc" id="f-leveling-stream_xp_watch-desc">For every 5 minutes in another member's live stream, 0 to 100. A member in several streams at once earns it for one.</p>
+                    </div>
+                    <div class="cf-row-control">
+                        <div class="cf-input-unit">
+                            <input id="f-leveling-stream_xp_watch" type="number" class="form-control" name="stream_xp_watch" value="<%= lvSx('stream_xp_watch', 10) %>" min="0" max="100" aria-describedby="f-leveling-stream_xp_watch-desc">
+                            <span class="cf-unit">XP</span>
+                        </div>
+                    </div>
+                </div>
+                <div class="cf-row cf-row--sub" data-lv-stream>
+                    <div class="cf-row-text">
+                        <label class="cf-row-label" for="f-leveling-stream_xp_chat">XP per chat message</label>
+                        <p class="cf-row-desc" id="f-leveling-stream_xp_chat-desc">For a message in another member's live stream, 0 to 100. Messages of 3 characters or less, and the same message twice, earn nothing.</p>
+                    </div>
+                    <div class="cf-row-control">
+                        <div class="cf-input-unit">
+                            <input id="f-leveling-stream_xp_chat" type="number" class="form-control" name="stream_xp_chat" value="<%= lvSx('stream_xp_chat', 5) %>" min="0" max="100" aria-describedby="f-leveling-stream_xp_chat-desc">
+                            <span class="cf-unit">XP</span>
+                        </div>
+                    </div>
+                </div>
+                <div class="cf-row cf-row--sub" data-lv-stream>
+                    <div class="cf-row-text">
+                        <label class="cf-row-label" for="f-leveling-stream_xp_chat_cooldown_seconds">Chat cooldown</label>
+                        <p class="cf-row-desc" id="f-leveling-stream_xp_chat_cooldown_seconds-desc">How long before the same member earns chat XP again, 10 to 3600 seconds.</p>
+                    </div>
+                    <div class="cf-row-control">
+                        <div class="cf-input-unit">
+                            <input id="f-leveling-stream_xp_chat_cooldown_seconds" type="number" class="form-control" name="stream_xp_chat_cooldown_seconds" value="<%= lvSx('stream_xp_chat_cooldown_seconds', 60) %>" min="10" max="3600" aria-describedby="f-leveling-stream_xp_chat_cooldown_seconds-desc">
+                            <span class="cf-unit">seconds</span>
+                        </div>
+                    </div>
+                </div>
+                <div class="cf-row cf-row--sub" data-lv-stream>
+                    <div class="cf-row-text">
+                        <label class="cf-row-label" for="f-leveling-stream_xp_raid">XP for a raid</label>
+                        <p class="cf-row-desc" id="f-leveling-stream_xp_raid-desc">For the streamer who raids another member, 0 to 1000. Not counted toward the daily limit.</p>
+                    </div>
+                    <div class="cf-row-control">
+                        <div class="cf-input-unit">
+                            <input id="f-leveling-stream_xp_raid" type="number" class="form-control" name="stream_xp_raid" value="<%= lvSx('stream_xp_raid', 100) %>" min="0" max="1000" aria-describedby="f-leveling-stream_xp_raid-desc">
+                            <span class="cf-unit">XP</span>
+                        </div>
+                    </div>
+                </div>
+                <div class="cf-row cf-row--sub" data-lv-stream>
+                    <div class="cf-row-text">
+                        <label class="cf-row-label" for="f-leveling-stream_xp_daily_cap">Daily limit</label>
+                        <p class="cf-row-desc" id="f-leveling-stream_xp_daily_cap-desc">The most XP a member earns from watching and chatting in one day (UTC). 0 means no limit.</p>
+                    </div>
+                    <div class="cf-row-control">
+                        <div class="cf-input-unit">
+                            <input id="f-leveling-stream_xp_daily_cap" type="number" class="form-control" name="stream_xp_daily_cap" value="<%= lvSx('stream_xp_daily_cap', 500) %>" min="0" max="100000" aria-describedby="f-leveling-stream_xp_daily_cap-desc">
+                            <span class="cf-unit">XP</span>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </details>
+
         <details class="cf-section cf-fold"<% if (lvBoostRoles.length || lvBoostChannels.length) { %> open<% } %>>
             <summary class="cf-section-head">
                 <div>
@@ -663,6 +746,9 @@ const lvSample = JSON.stringify({
     const reactOn = $('f-leveling-reaction_xp_enabled');
     const syncReact = () => { document.querySelectorAll('[data-lv-react]').forEach((row) => { row.hidden = !reactOn.checked; }); };
     if (reactOn) { reactOn.addEventListener('change', syncReact); syncReact(); }
+    const streamOn = $('f-leveling-stream_xp_enabled');
+    const syncStream = () => { document.querySelectorAll('[data-lv-stream]').forEach((row) => { row.hidden = !streamOn.checked; }); };
+    if (streamOn) { streamOn.addEventListener('change', syncStream); syncStream(); }
 
     // ── Level-up preview ────────────────────────────────────────────────────────────────────
     const dest = $('f-leveling-level_up_channel_id');

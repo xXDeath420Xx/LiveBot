@@ -173,6 +173,8 @@ test('wiring: every place that keeps viewer data checks the opt-out', () => {
     has('core/stream-bot/relay/index.js', 'if (pub.metadata?.privacy) return 0;');
     has('core/stream-bot/devapi/index.js', "ev?.metadata?.privacy && ev.type === 'chat'");
     has('core/stream-bot/viewers/service.js', 'viewerTracked(ch.platform, u.id)');
+    has('core/stream-xp/service.js', "const level = optOutLevel('twitch', twitchId);", "if (level === 'all' || (level === 'chat' && kind === 'chat')) return 0;");
+    has('jobs/stream-xp-scheduler.js', 'optOutLevel: optouts.levelOf', 'optouts.startViewerOptOuts()');
     has('core/twitch-analytics-ingest.js', "viewerOptOut('twitch', data.user_id)");
     has('core/twitch-extra-capture.js', "viewerOptOut('twitch', userId) === 'all'", "viewerOptOut('twitch', event?.user_id)");
     has('core/twitch-eventsub-manager.js', "viewerOptOut('twitch', event?.chatter_user_id)", "viewerOptOut('twitch', event.chatter_user_id)) return;");

@@ -54,6 +54,7 @@ export const TABLE_MAP = Object.freeze({
     // ── Discord-id tables: deleted ──────────────────────────────────────────────────────────────
     birthday_card_signatures: D(['signer_user_id'], { label: 'Your signatures on birthday cards' }),
     bmc_user_links: D(['user_id'], { label: 'Buy Me a Coffee link', other: ['account_id'], why: 'account_id is the Buy Me a Coffee account' }),
+    stream_xp_daily: D(['discord_user_id'], { label: 'Stream XP: your daily totals for watching, chatting in and raiding members\' streams' }),   // migration 561
     community_support_entries: D(['user_id'], { label: 'Community support points', other: ['target_twitch_id'], why: 'target_twitch_id is the public Twitch channel that was supported' }),
     community_support_shoutouts: D(['user_id'], { label: 'Community support shoutouts' }),
     competition_entries: D(['user_id']),

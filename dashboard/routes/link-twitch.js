@@ -1,4 +1,5 @@
 // Member-side Twitch link OAuth flow.
+//   POST /link/twitch/unlink    — removes the member's own links (every server)
 //   GET  /link/twitch           — landing page (must be Discord-authed)
 //   GET  /link/twitch/start     — redirects to Twitch OAuth authorize URL
 //   GET  /link/twitch/callback  — handles Twitch code, writes community_twitch_links
@@ -33,17 +34,32 @@ const BASE_URL             = (process.env.DASHBOARD_URL || 'https://certifriedmu
 // that was sent to /authorize, so both use this constant.
 const REDIRECT_URI         = `${BASE_URL}/auth/twitch/callback`;
 
+/** The member's own linked Twitch login (the most recent link), or null. */
+async function linkedTo(discordUserId) {
+    try {
+        const [rows] = await pool.execute(
+            'SELECT twitch_username, link_source FROM community_twitch_links WHERE discord_user_id = ? ORDER BY last_checked DESC LIMIT 1',
+            [discordUserId],
+        );
+        return rows[0] ? { login: rows[0].twitch_username, verified: ['oauth', 'confirmed'].includes(rows[0].link_source) } : null;
+    } catch {
+        return null;
+    }
+}
+
 function ensureDiscordAuthed(req, res, next) {
     if (req.isAuthenticated && req.isAuthenticated() && req.user?.id) return next();
     res.redirect('/auth/discord?returnTo=' + encodeURIComponent('/link/twitch'));
 }
 
-router.get('/link/twitch', ensureDiscordAuthed, (req, res) => {
+router.get('/link/twitch', ensureDiscordAuthed, async (req, res) => {
     res.render('link-twitch', {
         user: req.user,
         already: req.query.success === '1',
         error: req.query.error || null,
         guildCount: typeof req.query.count === 'string' ? parseInt(req.query.count, 10) : null,
+        unlinked: req.query.unlinked === '1',
+        linked: await linkedTo(req.user.id),
     });
 });
 
@@ -127,11 +143,13 @@ export async function completeTwitchLink(req, res) {
         const sharedGuildIds = new Set();
         const userGuildIds = new Set((req.user.guilds || []).map(g => g.id));
 
-        if (global.botManager?.clients) {
-            for (const [, botClient] of global.botManager.clients) {
-                for (const [, guild] of botClient.guilds.cache) {
-                    if (userGuildIds.has(guild.id)) sharedGuildIds.add(guild.id);
-                }
+        // Every bot, the REST clients of bots whose session runs in another process included: this route runs in
+        // cf-dashboard, which holds no gateway session, so botManager.clients alone was empty here.
+        const bm = global.botManager;
+        const allClients = typeof bm?.allClientValues === 'function' ? bm.allClientValues() : [...(bm?.clients?.values?.() || [])];
+        for (const botClient of allClients) {
+            for (const [, guild] of botClient?.guilds?.cache || []) {
+                if (userGuildIds.has(guild.id)) sharedGuildIds.add(guild.id);
             }
         }
 
@@ -141,9 +159,11 @@ export async function completeTwitchLink(req, res) {
 
         for (const gid of sharedGuildIds) {
             await pool.execute(
-                `INSERT INTO community_twitch_links (guild_id, discord_user_id, twitch_username, twitch_user_id, last_checked)
-                 VALUES (?, ?, ?, ?, NOW())
-                 ON DUPLICATE KEY UPDATE twitch_username = VALUES(twitch_username), twitch_user_id = VALUES(twitch_user_id), last_checked = NOW()`,
+                // 'oauth': the member signed in to this Twitch account themselves (migration 194). Without it the
+                // row took the column default 'guess', and a real sign-in read as a name guess.
+                `INSERT INTO community_twitch_links (guild_id, discord_user_id, twitch_username, twitch_user_id, link_source, last_checked)
+                 VALUES (?, ?, ?, ?, 'oauth', NOW())
+                 ON DUPLICATE KEY UPDATE twitch_username = VALUES(twitch_username), twitch_user_id = VALUES(twitch_user_id), link_source = 'oauth', last_checked = NOW()`,
                 [gid, discordUserId, twitchLogin, twitchUserId]
             );
         }
@@ -157,5 +177,20 @@ export async function completeTwitchLink(req, res) {
 }
 
 router.get('/link/twitch/callback', ensureDiscordAuthed, completeTwitchLink);
+
+/*
+ * Unlink: removes every Twitch link of the signed-in member (all servers). Stream XP and the Mod/VIP role sync stop
+ * counting them from the next check. Their own rows only, never anyone else's.
+ */
+router.post('/link/twitch/unlink', ensureDiscordAuthed, async (req, res) => {
+    try {
+        const [r] = await pool.execute('DELETE FROM community_twitch_links WHERE discord_user_id = ?', [req.user.id]);
+        logger.info(`[LinkTwitch] Unlinked Discord ${req.user.id} (${r?.affectedRows ?? 0} row(s))`);
+        res.redirect('/link/twitch?unlinked=1');
+    } catch (err) {
+        logger.error('[LinkTwitch] unlink error:', { error: err.message });
+        res.redirect('/link/twitch?error=server_error');
+    }
+});
 
 export default router;
