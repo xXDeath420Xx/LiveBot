@@ -22,14 +22,28 @@
 export const SAMPLE_MINUTES = 5;
 export const RAID_REPEAT_MS = 30 * 60_000;
 export const MIN_MESSAGE_CHARS = 4;
-export const TRUSTED_LINK_SOURCES = Object.freeze(['oauth', 'confirmed']);
+/*
+ * community_twitch_links.link_source values that prove who a Twitch account belongs to:
+ *   oauth     the member signed in to it at /link/twitch
+ *   admin     a server admin linked it (Twitch role sync page)
+ *   confirmed set by hand / migration 194
+ *   presence  Discord showed the member streaming on it (the Streaming status comes from the Twitch account they
+ *             connected to Discord; events/presenceUpdate.js records it)
+ * 'guess' (a name match, the column default) never counts. When two links disagree, the stronger source wins, then
+ * the most recent.
+ */
+export const TRUSTED_LINK_SOURCES = Object.freeze(['oauth', 'admin', 'confirmed', 'presence']);
+const SOURCE_RANK = Object.freeze({ oauth: 3, admin: 2, confirmed: 2, presence: 1 });
+
+/** Twitch logins: 3-25 of a-z 0-9 _ (Discord usernames may also hold '.', which never matches). */
+export const TWITCH_LOGIN = /^[a-z0-9_]{3,25}$/;
 
 /** Ranges the Leveling page accepts (core/leveling-settings.js saves within them). */
 export const LIMITS = Object.freeze({
     watch: [0, 100], chat: [0, 100], chatCooldown: [10, 3600], raid: [0, 1000], dailyCap: [0, 100000],
 });
 export const STREAM_XP_DEFAULTS = Object.freeze({
-    enabled: false, watch: 10, chat: 5, chatCooldown: 60, raid: 100, dailyCap: 500,
+    enabled: false, watch: 10, chat: 5, chatCooldown: 60, raid: 100, dailyCap: 500, matchNames: true,
 });
 
 const clamp = (v, [lo, hi], dflt) => {
@@ -48,6 +62,10 @@ export function streamXpConfig(row = {}) {
         chatCooldown: clamp(row?.stream_xp_chat_cooldown_seconds, LIMITS.chatCooldown, d.chatCooldown),
         raid: clamp(row?.stream_xp_raid, LIMITS.raid, d.raid),
         dailyCap: clamp(row?.stream_xp_daily_cap, LIMITS.dailyCap, d.dailyCap),
+        // migration 562; a missing column means the default (on)
+        matchNames: row?.stream_xp_match_names === undefined || row?.stream_xp_match_names === null
+            ? d.matchNames
+            : (row.stream_xp_match_names === 1 || row.stream_xp_match_names === true || row.stream_xp_match_names === '1'),
     };
 }
 
@@ -62,6 +80,7 @@ export function streamXpColumnsFromForm(body = {}) {
         stream_xp_chat_cooldown_seconds: clamp(body.stream_xp_chat_cooldown_seconds, LIMITS.chatCooldown, d.chatCooldown),
         stream_xp_raid: clamp(body.stream_xp_raid, LIMITS.raid, d.raid),
         stream_xp_daily_cap: clamp(body.stream_xp_daily_cap, LIMITS.dailyCap, d.dailyCap),
+        stream_xp_match_names: on(body.stream_xp_match_names) ? 1 : 0,
     };
 }
 
@@ -122,23 +141,48 @@ export function raidPays({ raiderTwitchId, targetTwitchId, members, lastRaidAt =
 /**
  * Linked accounts → one Twitch account per member and one member per Twitch account, from rows of
  * community_twitch_links (any server's row: one sign-in covers every server). Rows that are not TRUSTED_LINK_SOURCES
- * are ignored. When a Twitch account is linked to two Discord accounts, the most recent link wins.
+ * are ignored. When a Twitch account is linked to two Discord accounts (or a member to two Twitch accounts), the
+ * stronger source wins (SOURCE_RANK), then the most recent link.
  *   rows [{ discord_user_id, twitch_user_id, twitch_username, link_source, last_checked }]
- * → { byTwitch: Map<twitchId, discordId>, byDiscord: Map<discordId, { twitchId, login }> }
+ * → { byTwitch: Map<twitchId, discordId>, byDiscord: Map<discordId, { twitchId, login }>, byLogin: Map<login, discordId> }
  */
 export function trustedLinks(rows = []) {
     const t = (r) => (r.last_checked ? new Date(r.last_checked).getTime() : 0) || 0;
     const good = rows.filter((r) => TRUSTED_LINK_SOURCES.includes(r.link_source)
         && /^\d{1,20}$/.test(String(r.twitch_user_id ?? '')) && /^\d{15,25}$/.test(String(r.discord_user_id ?? '')))
-        .sort((a, b) => t(b) - t(a));
+        .sort((a, b) => (SOURCE_RANK[b.link_source] || 0) - (SOURCE_RANK[a.link_source] || 0) || t(b) - t(a));
     const byDiscord = new Map();
     const byTwitch = new Map();
+    const byLogin = new Map();
     for (const r of good) {
         const did = String(r.discord_user_id);
         const tw = String(r.twitch_user_id);
         if (byDiscord.has(did) || byTwitch.has(tw)) continue;
         byDiscord.set(did, { twitchId: tw, login: String(r.twitch_username || '').toLowerCase() || null });
         byTwitch.set(tw, did);
+        const login = String(r.twitch_username || '').toLowerCase();
+        if (login && !byLogin.has(login)) byLogin.set(login, did);
     }
-    return { byTwitch, byDiscord };
+    return { byTwitch, byDiscord, byLogin };
+}
+
+/*
+ * Name matching, for viewers only (servers' "Twitch names that match Discord usernames" switch, on by default): a
+ * Twitch viewer whose login is exactly a member's Discord username (the unique @name, never the changeable nickname)
+ * earns as that member, with no linking. Real links always win: a Twitch account linked to anyone is never name-matched,
+ * and neither is a member linked to a different Twitch account. Never used to decide which streams count (otherwise
+ * a member renaming themselves after a large streamer would make every member watching that streamer earn).
+ *   login      the viewer's Twitch login;  twitchId  their Twitch id when known (chat, raids), else null
+ *   usernames  Map<lower-case Discord username, discordId> of the server's members (bots left out)
+ *   links      trustedLinks(...)
+ * → discordId | null
+ */
+export function nameMatch({ login, twitchId = null, usernames, links }) {
+    const l = String(login || '').toLowerCase();
+    if (!usernames?.size || !TWITCH_LOGIN.test(l)) return null;
+    if (twitchId && links?.byTwitch?.has(String(twitchId))) return null;
+    if (links?.byLogin?.has(l)) return null;
+    const did = usernames.get(l);
+    if (!did || links?.byDiscord?.has(String(did))) return null;
+    return String(did);
 }

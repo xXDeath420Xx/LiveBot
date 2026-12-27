@@ -4,7 +4,7 @@
  * leveling manager), so no server is paid twice and level-ups post through the serving bot.
  *
  * Nothing connects to Twitch until a server this process serves has Stream XP on AND one of its linked members is
- * live: the chat connection opens for live streams only and closes when none are left.
+ * live (signed in, admin-linked, or seen streaming by Discord; name matches never open a stream): the chat connection opens for live streams only and closes when none are left.
  */
 import axios from 'axios';
 import tmi from 'tmi.js';
@@ -46,6 +46,35 @@ function localClient(guildId) {
     return globalThis.botManager?.getLocalClientForGuild?.(guildId) || null;
 }
 
+const USERNAMES_TTL_MS = 10 * 60_000;
+const FULL_FETCH_EVERY_MS = 6 * 60 * 60_000;
+const usernameCache = new Map();   // guildId -> { at, map }
+const fullFetchAt = new Map();     // guildId -> ms
+
+/**
+ * Map<lower-case Discord username, discordId> of a server's members (bots left out), for name matching
+ * (core/stream-xp/rules.js nameMatch). Kept in memory only, 10 minutes. When the member cache is clearly
+ * incomplete, fetches the full list (at most every 6 hours per server).
+ */
+async function usernamesOf(guildId) {
+    const hit = usernameCache.get(guildId);
+    if (hit && Date.now() - hit.at < USERNAMES_TTL_MS) return hit.map;
+    const guild = localClient(guildId)?.guilds?.cache?.get(guildId);
+    if (!guild) return new Map();
+    if (guild.members.cache.size < (guild.memberCount || 0) * 0.9 && Date.now() - (fullFetchAt.get(guildId) || 0) > FULL_FETCH_EVERY_MS) {
+        fullFetchAt.set(guildId, Date.now());
+        await guild.members.fetch({ time: 60_000 }).catch((err) => logger.debug(`[StreamXP] member list ${guildId}: ${err.message}`));
+    }
+    const map = new Map();
+    for (const m of guild.members.cache.values()) {
+        if (m.user?.bot) continue;
+        const u = String(m.user?.username || '').toLowerCase();
+        if (u) map.set(u, String(m.id));
+    }
+    usernameCache.set(guildId, { at: Date.now(), map });
+    return map;
+}
+
 export async function startStreamXp() {
     if (service) return service;
     // staging (offline mode) never pays XP or connects to Twitch for it
@@ -77,6 +106,8 @@ export async function startStreamXp() {
         },
         noXp: (row, roleIds) => isNoXp(row, { roleIds }),
         optOutLevel: optouts.levelOf,
+        optOutLevelLogin: optouts.levelOfLogin,
+        usernamesOf,
         optOutsLoaded: optouts.isLoaded,
         logger,
     });

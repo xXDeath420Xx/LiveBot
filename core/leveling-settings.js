@@ -395,7 +395,7 @@ export async function saveLevelingForm(guildId, body = {}, guild = guildFor(guil
         } catch (err) {
             if (err.code !== 'ER_BAD_FIELD_ERROR') throw err;
             streamSaved = {};
-            logger.warn(`[Leveling] Stream XP not saved for ${guildId}: run migration 561 (${err.message})`);
+            logger.warn(`[Leveling] Stream XP not saved for ${guildId}: run migrations 561 and 562 (${err.message})`);
         }
     }
     return { saved: { ...base, ...older, ...added, ...curveSaved, ...streamSaved }, extended };

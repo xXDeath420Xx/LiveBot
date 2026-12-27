@@ -9,7 +9,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
     streamXpConfig, streamXpColumnsFromForm, underCap, countsAsMessage, watchCredits, raidPays, trustedLinks,
-    STREAM_XP_DEFAULTS, RAID_REPEAT_MS, dayKey,
+    STREAM_XP_DEFAULTS, RAID_REPEAT_MS, dayKey, nameMatch,
 } from '../core/stream-xp/rules.js';
 import { createStreamXp } from '../core/stream-xp/service.js';
 
@@ -20,10 +20,12 @@ const read = (f) => fs.readFileSync(path.join(root, f), 'utf8');
 test('settings: off by default, defaults for missing columns, values kept inside the ranges', () => {
     assert.deepEqual(streamXpConfig({}), STREAM_XP_DEFAULTS);
     const c = streamXpConfig({ stream_xp_enabled: 1, stream_xp_watch: 500, stream_xp_chat: -3, stream_xp_chat_cooldown_seconds: 1, stream_xp_raid: '250', stream_xp_daily_cap: 0 });
-    assert.deepEqual(c, { enabled: true, watch: 100, chat: 0, chatCooldown: 10, raid: 250, dailyCap: 0 });
-    const f = streamXpColumnsFromForm({ stream_xp_enabled: 'on', stream_xp_watch: '12', stream_xp_chat: 'x', stream_xp_raid: '5000', stream_xp_daily_cap: '' });
-    assert.deepEqual(f, { stream_xp_enabled: 1, stream_xp_watch: 12, stream_xp_chat: 5, stream_xp_chat_cooldown_seconds: 60, stream_xp_raid: 1000, stream_xp_daily_cap: 500 });
+    assert.deepEqual(c, { enabled: true, watch: 100, chat: 0, chatCooldown: 10, raid: 250, dailyCap: 0, matchNames: true });
+    assert.equal(streamXpConfig({ stream_xp_match_names: 0 }).matchNames, false);
+    const f = streamXpColumnsFromForm({ stream_xp_enabled: 'on', stream_xp_watch: '12', stream_xp_chat: 'x', stream_xp_raid: '5000', stream_xp_daily_cap: '', stream_xp_match_names: 'on' });
+    assert.deepEqual(f, { stream_xp_enabled: 1, stream_xp_watch: 12, stream_xp_chat: 5, stream_xp_chat_cooldown_seconds: 60, stream_xp_raid: 1000, stream_xp_daily_cap: 500, stream_xp_match_names: 1 });
     assert.equal(streamXpColumnsFromForm({}).stream_xp_enabled, 0, 'an unticked switch saves off');
+    assert.equal(streamXpColumnsFromForm({}).stream_xp_match_names, 0);
 });
 
 test('daily cap: what still fits; 0 = no cap', () => {
@@ -89,6 +91,37 @@ test('links: guesses never count; one Twitch account per member and per Twitch a
     assert.equal(byTwitch.has('55'), false, 'not a Discord id');
 });
 
+test('links: Discord\'s streaming status and admin links count; a sign-in outranks a newer one of those', () => {
+    const D = (n) => String(100000000000000000n + BigInt(n));
+    const { byTwitch, byDiscord, byLogin } = trustedLinks([
+        { discord_user_id: D(1), twitch_user_id: '11', twitch_username: 'alpha', link_source: 'oauth', last_checked: '2026-12-01' },
+        { discord_user_id: D(2), twitch_user_id: '11', twitch_username: 'alpha', link_source: 'presence', last_checked: '2026-12-25' },
+        { discord_user_id: D(3), twitch_user_id: '33', twitch_username: 'Gamma', link_source: 'presence', last_checked: '2026-12-02' },
+        { discord_user_id: D(4), twitch_user_id: '44', twitch_username: 'delta', link_source: 'admin', last_checked: '2026-12-03' },
+    ]);
+    assert.equal(byTwitch.get('11'), D(1), 'the sign-in wins over a later streaming status');
+    assert.equal(byDiscord.has(D(2)), false);
+    assert.equal(byTwitch.get('33'), D(3));
+    assert.equal(byTwitch.get('44'), D(4));
+    assert.equal(byLogin.get('gamma'), D(3));
+});
+
+test('name match: exact Discord username, never over a real link, never a non-Twitch name', () => {
+    const D = (n) => String(100000000000000000n + BigInt(n));
+    const links = trustedLinks([
+        { discord_user_id: D(1), twitch_user_id: '11', twitch_username: 'alpha', link_source: 'oauth', last_checked: '2026-12-01' },
+    ]);
+    const usernames = new Map([['zoe_plays', D(7)], ['alpha', D(8)], ['alphaalt', D(1)], ['dot.name', D(9)]]);
+    assert.equal(nameMatch({ login: 'Zoe_Plays', usernames, links }), D(7));
+    assert.equal(nameMatch({ login: 'zoe_plays', twitchId: '70', usernames, links }), D(7));
+    assert.equal(nameMatch({ login: 'alpha', usernames, links }), null, 'a Twitch login someone linked');
+    assert.equal(nameMatch({ login: 'alpha', twitchId: '11', usernames, links }), null);
+    assert.equal(nameMatch({ login: 'alphaalt', twitchId: '12', usernames, links }), null, 'a member linked to a different account');
+    assert.equal(nameMatch({ login: 'dot.name', usernames, links }), null, 'not a Twitch login');
+    assert.equal(nameMatch({ login: 'nobody', usernames, links }), null);
+    assert.equal(nameMatch({ login: 'zoe_plays', usernames: new Map(), links }), null);
+});
+
 // ── the service, with fakes ─────────────────────────────────────────────────────────────────────────────────────────
 const G = '900000000000000001';
 const G2 = '900000000000000002';
@@ -103,7 +136,7 @@ const LINKS = [
     { discord_user_id: id(6), twitch_user_id: '6', twitch_username: 'gus', link_source: 'guess', last_checked: '2026-12-27' },
 ];
 
-function harness({ config = {}, live = ['1'], owned = [G], noLeveling = [], optOut = {}, members = null, missingColumns = false, daily = {} } = {}) {
+function harness({ config = {}, live = ['1'], owned = [G], noLeveling = [], optOut = {}, optOutLogin = {}, members = null, missingColumns = false, daily = {}, usernames = {} } = {}) {
     let t = Date.UTC(2026, 11, 27, 12, 0, 0);
     const added = [];
     const dailyRows = new Map(Object.entries(daily));
@@ -148,6 +181,8 @@ function harness({ config = {}, live = ['1'], owned = [G], noLeveling = [], optO
         levelingFor: (g) => (noLeveling.includes(g) ? null : { addXP: async (guildId, userId, xp, announce) => { added.push({ guildId, userId, xp, announce }); return 0; } }),
         memberOf: async (g, d) => ((memberSet[g] || []).includes(d) ? { roleIds: [] } : null),
         optOutLevel: (p, tw) => optOut[tw] || null,
+        optOutLevelLogin: (p, l) => optOutLogin[l] || null,
+        usernamesOf: async (g) => new Map(Object.entries(usernames[g] || {})),
         now: () => t,
         sleep: async () => {},
     });
@@ -272,6 +307,62 @@ test('two servers in this process: each pays its own members', async () => {
     assert.deepEqual(paid.map((p) => `${p.guildId}:${p.discordId}`).sort(), [`${G}:${id(2)}`, `${G}:${id(3)}`, `${G2}:${id(2)}`].sort());
 });
 
+// ── counting viewers by name ────────────────────────────────────────────────────────────────────────────────────────
+const NAMED = { [G]: { zoe: id(7), gus: id(6), cara: id(8), bobby: id(2) } };
+const NAMED_MEMBERS = { [G]: [1, 2, 3, 4, 5, 6, 7, 8].map(id) };
+
+test('by name: a lurker whose Twitch name is a member\'s Discord username earns watch XP without linking', async () => {
+    const h = harness({ usernames: NAMED, members: NAMED_MEMBERS });
+    await h.svc.refresh();
+    h.svc.onNames('#alice', ['zoe', 'gus', 'stranger']);
+    const paid = await h.svc.sample();
+    assert.deepEqual(paid.map((p) => p.discordId).sort(), [id(6), id(7)].sort(), 'gus\'s guessed link plays no part; his name does');
+});
+
+test('by name: switched off, nobody is matched', async () => {
+    const h = harness({ usernames: NAMED, members: NAMED_MEMBERS, config: { stream_xp_match_names: 0 } });
+    await h.svc.refresh();
+    h.svc.onNames('#alice', ['zoe', 'gus']);
+    assert.equal((await h.svc.sample()).length, 0);
+});
+
+test('by name: a real link always comes first', async () => {
+    const h = harness({ usernames: NAMED, members: NAMED_MEMBERS });
+    await h.svc.refresh();
+    // "cara" is cara's own linked Twitch account: id(8), whose Discord username is "cara", gets nothing from it.
+    // "bobby" names id(2), who is linked to the Twitch account "bob": the link decides, not the name.
+    h.svc.onNames('#alice', ['cara', 'bobby']);
+    const paid = await h.svc.sample();
+    assert.deepEqual(paid.map((p) => p.discordId), [id(3)]);
+});
+
+test('by name: chat and raid XP, with the Twitch id known', async () => {
+    const h = harness({ usernames: NAMED, members: NAMED_MEMBERS });
+    await h.svc.refresh();
+    const chat = await h.svc.onMessage('#alice', { 'room-id': '1', 'user-id': '70', username: 'zoe' }, 'name matched hello');
+    assert.deepEqual(chat.map((p) => p.discordId), [id(7)]);
+    const raid = await h.svc.onRaid('#alice', { 'room-id': '1', 'user-id': '70', login: 'zoe' });
+    assert.deepEqual(raid.map((p) => [p.discordId, p.xp]), [[id(7), 100]]);
+    // after chatting, zoe is known by id too, and still counted once
+    h.svc.onNames('#alice', ['zoe']);
+    assert.deepEqual((await h.svc.sample()).map((p) => p.discordId), [id(7)]);
+});
+
+test('by name: the viewer opt-out by login is respected', async () => {
+    const h = harness({ usernames: NAMED, members: NAMED_MEMBERS, optOutLogin: { zoe: 'all' } });
+    await h.svc.refresh();
+    h.svc.onNames('#alice', ['zoe']);
+    assert.equal((await h.svc.sample()).length, 0);
+    assert.equal([...h.dailyRows.keys()].some((k) => k.includes(id(7))), false);
+});
+
+test('by name: never decides which streams count', async () => {
+    // Twitch account 70 ("zoe") is live, and zoe is a member by name, but her stream is not joined: only linked streams are.
+    const h = harness({ usernames: NAMED, members: NAMED_MEMBERS, live: ['1', '70'] });
+    await h.svc.refresh();
+    assert.deepEqual(h.chats[0].joined, ['alice']);
+});
+
 // ── wiring ──────────────────────────────────────────────────────────────────────────────────────────────────────────
 test('wiring: the Leveling page, its save, the migration, privacy and the scheduler', () => {
     const page = read('dashboard/views/partials/manage/leveling.ejs');
@@ -290,6 +381,17 @@ test('wiring: the Leveling page, its save, the migration, privacy and the schedu
     const sched = read('jobs/stream-xp-scheduler.js');
     assert.ok(sched.includes('processOwnsGuild(guildId)') && sched.includes('getLocalClientForGuild'), 'pays only servers whose session is here');
     assert.ok(!/identity\s*:/.test(sched), 'the chat connection is anonymous: no account, nothing sent');
+    assert.ok(page.includes('name="stream_xp_match_names"'), 'the by-name switch');
+    assert.ok(read('migrations/562_stream_xp_match_names.js').includes('stream_xp_match_names TINYINT(1) NOT NULL DEFAULT 1'));
+    assert.ok(sched.includes('usernamesOf,') && sched.includes('if (m.user?.bot) continue;'), 'usernames of members, bots left out');
+});
+
+test('wiring: Discord\'s streaming status and admin links are recorded as such, not as guesses', () => {
+    const presence = read('events/presenceUpdate.js');
+    assert.ok(presence.includes("VALUES (?, ?, ?, ?, 'presence', NOW())"));
+    assert.ok(presence.indexOf('ON DUPLICATE KEY UPDATE link_source = IF(') > -1, 'link_source assigned before twitch_user_id');
+    const server = read('dashboard/server.js');
+    assert.ok(server.includes("VALUES (?, ?, ?, ?, 'admin', NOW())"));
 });
 
 test('wiring: /link/twitch records the sign-in as oauth, sees every bot\'s servers, and can unlink', () => {

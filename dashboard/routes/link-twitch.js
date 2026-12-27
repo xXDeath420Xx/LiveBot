@@ -41,7 +41,7 @@ async function linkedTo(discordUserId) {
             'SELECT twitch_username, link_source FROM community_twitch_links WHERE discord_user_id = ? ORDER BY last_checked DESC LIMIT 1',
             [discordUserId],
         );
-        return rows[0] ? { login: rows[0].twitch_username, verified: ['oauth', 'confirmed'].includes(rows[0].link_source) } : null;
+        return rows[0] ? { login: rows[0].twitch_username, verified: ['oauth', 'admin', 'confirmed', 'presence'].includes(rows[0].link_source) } : null;
     } catch {
         return null;
     }

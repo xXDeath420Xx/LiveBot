@@ -8528,10 +8528,13 @@ function start(botClient) {
             const member = await guild.members.fetch(discord_user_id).catch(() => null);
             if (!member) return res.status(400).json({ error: 'discord_user_not_in_guild' });
 
+            // 'admin': a server admin made this link (core/stream-xp/rules.js TRUSTED_LINK_SOURCES). The member's own
+            // sign-in to the same account keeps 'oauth'; link_source first so it compares the row's old twitch_user_id.
             await pool.execute(
-                `INSERT INTO community_twitch_links (guild_id, discord_user_id, twitch_username, twitch_user_id, last_checked)
-                 VALUES (?, ?, ?, ?, NOW())
-                 ON DUPLICATE KEY UPDATE twitch_username = VALUES(twitch_username), twitch_user_id = VALUES(twitch_user_id), last_checked = NOW()`,
+                `INSERT INTO community_twitch_links (guild_id, discord_user_id, twitch_username, twitch_user_id, link_source, last_checked)
+                 VALUES (?, ?, ?, ?, 'admin', NOW())
+                 ON DUPLICATE KEY UPDATE link_source = IF(link_source = 'oauth' AND twitch_user_id = VALUES(twitch_user_id), 'oauth', 'admin'),
+                    twitch_username = VALUES(twitch_username), twitch_user_id = VALUES(twitch_user_id), last_checked = NOW()`,
                 [guildId, discord_user_id, twitch_username, twitch_user_id]
             );
             logger.info(`[TwitchRoleSync] Linked Twitch ${twitch_username} (${twitch_user_id}) → Discord ${member.user.tag} (${discord_user_id}) in guild ${guildId}`);

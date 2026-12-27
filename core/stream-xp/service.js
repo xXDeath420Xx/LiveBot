@@ -4,7 +4,9 @@
  *   createStreamXp(deps) → { refresh(), sample(), onMessage(), onRaid(), onNames(), onJoin(), onPart(), state(), stop() }
  *
  * How it knows who is where. One read-only, anonymous Twitch chat connection (deps.makeChat, tmi.js in production)
- * joins the live streams of linked members of servers with Stream XP on, and leaves them when they end. It never
+ * joins the live streams of linked members of servers with Stream XP on, and leaves them when they end. A stream
+ * counts only for a linked member (rules.js TRUSTED_LINK_SOURCES: signed in, admin-linked, or seen streaming on it by
+ * Discord); viewers count when linked, or by name (rules.js nameMatch) where the server allows it. It never
  * sends anything, and an anonymous connection is not listed among the channel's viewers or chatters. From it:
  *   - who is connected to chat (the NAMES list on joining, then JOIN / PART; Twitch sends these for channels with
  *     fewer than 1,000 chatters, which covers community streams), lurkers included;
@@ -21,6 +23,7 @@
  */
 import {
     SAMPLE_MINUTES, streamXpConfig, trustedLinks, watchCredits, raidPays, countsAsMessage, underCap, dayKey,
+    TRUSTED_LINK_SOURCES, nameMatch,
 } from './rules.js';
 
 export const REFRESH_MS = 2 * 60_000;
@@ -42,13 +45,16 @@ const chan = (c) => String(c || '').replace(/^#/, '').toLowerCase();
  *   memberOf        async (guildId, discordId) → { roleIds: string[] } | null   null = not in the server
  *   noXp            (levelRow, roleIds) → boolean   the server's "no XP" roles
  *   optOutLevel     (platform, id) → null | 'chat' | 'all'
+ *   optOutLevelLogin (platform, login) → the same, by login (name-matched lurkers are known by login only)
+ *   usernamesOf     async (guildId) → Map<lower-case Discord username, discordId>   members, bots left out
  *   optOutsLoaded   () → boolean
  *   now, logger, sleep
  */
 export function createStreamXp(deps) {
     const {
         db, helix, makeChat, ownsGuild, levelingFor, memberOf, noXp = () => false,
-        optOutLevel = () => null, optOutsLoaded = () => true, now = Date.now, logger = null,
+        optOutLevel = () => null, optOutLevelLogin = () => null, usernamesOf = async () => new Map(),
+        optOutsLoaded = () => true, now = Date.now, logger = null,
         sleep = (ms) => new Promise((r) => setTimeout(r, ms)),
     } = deps;
 
@@ -56,6 +62,7 @@ export function createStreamXp(deps) {
     let links = { byTwitch: new Map(), byDiscord: new Map() };
     let live = new Map();           // twitchId -> login, the streams joined (or being joined)
     const loginToId = new Map();    // login -> twitchId
+    const idToLogin = new Map();    // twitchId -> login
     const presence = new Map();     // channel login -> Set<login>
     const recentChat = new Map();   // channel twitchId -> Map<viewer twitchId, ts>
     const memberCache = new Map();  // `${guild}:${discord}` -> { at, member }
@@ -67,6 +74,13 @@ export function createStreamXp(deps) {
     let lastLoginRefresh = 0;
     let refreshing = null;
     let stopped = false;
+
+    function rememberLogin(login, id) {
+        const l = String(login || '').toLowerCase();
+        if (!l || !id) return;
+        loginToId.set(l, String(id));
+        idToLogin.set(String(id), l);
+    }
 
     const log = (lvl, msg, meta) => { try { logger?.[lvl]?.(`[StreamXP] ${msg}`, meta); } catch { /* ignore */ } };
 
@@ -84,7 +98,7 @@ export function createStreamXp(deps) {
         if (chat) return chat;
         chat = makeChat();
         chat.on('message', (channel, tags, message, self) => { if (!self) api.onMessage(channel, tags, message).catch((e) => log('warn', 'chat message', { error: e.message })); });
-        chat.on('raided', (channel, username, viewers, tags) => { api.onRaid(channel, tags).catch((e) => log('warn', 'raid', { error: e.message })); });
+        chat.on('raided', (channel, username, viewers, tags) => { api.onRaid(channel, tags, username).catch((e) => log('warn', 'raid', { error: e.message })); });
         chat.on('names', (channel, names) => api.onNames(channel, names));
         chat.on('join', (channel, username, self) => { if (!self) api.onJoin(channel, username); });
         chat.on('part', (channel, username, self) => { if (!self) api.onPart(channel, username); });
@@ -133,11 +147,12 @@ export function createStreamXp(deps) {
             return;
         }
         const [linkRows] = await db.query(
-            "SELECT discord_user_id, twitch_user_id, twitch_username, link_source, last_checked FROM community_twitch_links WHERE link_source IN ('oauth', 'confirmed')",
-            [],
+            `SELECT discord_user_id, twitch_user_id, twitch_username, link_source, last_checked FROM community_twitch_links
+             WHERE link_source IN (${TRUSTED_LINK_SOURCES.map(() => '?').join(', ')})`,
+            [...TRUSTED_LINK_SOURCES],
         );
         links = trustedLinks(linkRows);
-        for (const [tw, did] of links.byTwitch) { const l = links.byDiscord.get(did)?.login; if (l) loginToId.set(l, tw); }
+        for (const [tw, did] of links.byTwitch) { const l = links.byDiscord.get(did)?.login; if (l) rememberLogin(l, tw); }
 
         const next = new Map();
         const streamerIds = new Set();
@@ -147,7 +162,13 @@ export function createStreamXp(deps) {
             for (const [did, { twitchId }] of links.byDiscord) {
                 if (await member(guildId, did)) members.set(twitchId, did);
             }
-            next.set(guildId, { cfg: streamXpConfig(row), row, members });
+            const cfg = streamXpConfig(row);
+            let usernames = new Map();
+            if (cfg.matchNames) {
+                try { usernames = (await usernamesOf(guildId)) || new Map(); }
+                catch (err) { log('warn', 'member names unavailable', { guildId, error: err.message }); }
+            }
+            next.set(guildId, { cfg, row, members, usernames });
             for (const tw of members.keys()) streamerIds.add(tw);
         }
         guilds = next;
@@ -156,7 +177,7 @@ export function createStreamXp(deps) {
         if (now() - lastLoginRefresh >= LOGIN_REFRESH_MS && streamerIds.size) {
             lastLoginRefresh = now();
             try {
-                for (const u of await helix.usersByIds([...streamerIds])) if (u?.id && u?.login) loginToId.set(String(u.login).toLowerCase(), String(u.id));
+                for (const u of await helix.usersByIds([...streamerIds])) if (u?.id && u?.login) rememberLogin(String(u.login).toLowerCase(), String(u.id));
             } catch (err) { log('warn', 'user lookup failed', { error: err.message }); }
         }
 
@@ -166,7 +187,7 @@ export function createStreamXp(deps) {
             catch (err) { log('warn', 'live check failed; keeping the last list', { error: err.message }); nowLive = live; }
         }
         live = new Map([...nowLive].map(([id, login]) => [String(id), chan(login)]));
-        for (const [id, login] of live) loginToId.set(login, id);
+        for (const [id, login] of live) rememberLogin(login, id);
 
         const want = new Set(live.values());
         if (!want.size) { if (chat) await closeChat(); return; }
@@ -185,19 +206,33 @@ export function createStreamXp(deps) {
         }
     }
 
-    /** Who is in a live stream's chat now, as Twitch ids: the chat list plus anyone who chatted recently. */
-    function presentIds(channelId, login) {
+    /**
+     * Who is in a live stream's chat now: the chat list plus anyone who chatted recently. Keys are Twitch ids, or
+     * `login:<login>` for someone known only by login (a lurker who never chatted; counted only if name-matched).
+     */
+    function presentKeys(channelId, login) {
         const ids = new Set();
-        for (const l of presence.get(login) || []) { const id = loginToId.get(l); if (id) ids.add(id); }
+        for (const l of presence.get(login) || []) ids.add(loginToId.get(l) || `login:${l}`);
         const recent = recentChat.get(channelId);
         if (recent) for (const [id, at] of recent) { if (now() - at <= RECENT_CHAT_MS) ids.add(id); else recent.delete(id); }
         return ids;
     }
 
-    async function award(guildId, discordId, kind, xp, twitchId) {
+    const keyParts = (key) => (String(key).startsWith('login:')
+        ? { twitchId: null, login: String(key).slice(6) }
+        : { twitchId: String(key), login: idToLogin.get(String(key)) || null });
+
+    /** The member a viewer earns as in this server: their link, else (if the server allows) a name match. */
+    function viewerDid(g, twitchId, login) {
+        if (twitchId && g.members.has(String(twitchId))) return g.members.get(String(twitchId));
+        if (!g.cfg.matchNames) return null;
+        return nameMatch({ login, twitchId, usernames: g.usernames, links });
+    }
+
+    async function award(guildId, discordId, kind, xp, twitchId, login = null) {
         const g = guilds.get(guildId);
         if (!g || !(xp > 0)) return 0;
-        const level = optOutLevel('twitch', twitchId);
+        const level = (twitchId ? optOutLevel('twitch', twitchId) : null) || (login ? optOutLevelLogin('twitch', login) : null);
         if (level === 'all' || (level === 'chat' && kind === 'chat')) return 0;
         const lm = levelingFor(guildId);
         if (!lm) return 0;
@@ -256,12 +291,22 @@ export function createStreamXp(deps) {
                 const channels = [];
                 for (const [tw, login] of live) {
                     if (!g.members.has(tw)) continue;
-                    channels.push({ channelId: tw, streamerTwitchId: tw, present: presentIds(tw, login) });
+                    channels.push({ channelId: tw, streamerTwitchId: tw, present: presentKeys(tw, login) });
                 }
                 if (!channels.length) continue;
-                const viewerOf = new Map([...g.members].map(([tw, did]) => [did, tw]));
-                for (const [did, channelId] of watchCredits(channels, g.members)) {
-                    const xp = await award(guildId, did, 'watch', g.cfg.watch, viewerOf.get(did));
+                const members = new Map(g.members);
+                if (g.cfg.matchNames) {
+                    for (const c of channels) for (const key of c.present) {
+                        if (members.has(key)) continue;
+                        const { twitchId, login } = keyParts(key);
+                        const did = viewerDid(g, twitchId, login);
+                        if (did) members.set(key, did);
+                    }
+                }
+                const viewerOf = new Map([...members].map(([key, did]) => [did, key]));
+                for (const [did, channelId] of watchCredits(channels, members)) {
+                    const { twitchId, login } = keyParts(viewerOf.get(did));
+                    const xp = await award(guildId, did, 'watch', g.cfg.watch, twitchId, login);
                     if (xp) paid.push({ guildId, discordId: did, channelId, xp });
                 }
             }
@@ -273,37 +318,42 @@ export function createStreamXp(deps) {
             const viewerId = String(tags['user-id'] || '');
             if (!channelId || !viewerId || !live.has(channelId)) return [];
             const login = chan(channel);
-            if (tags.username) { loginToId.set(String(tags.username).toLowerCase(), viewerId); presence.get(login)?.add(String(tags.username).toLowerCase()); }
+            const viewerLogin = tags.username ? String(tags.username).toLowerCase() : null;
+            if (tags.username) { rememberLogin(String(tags.username).toLowerCase(), viewerId); presence.get(login)?.add(String(tags.username).toLowerCase()); }
             if (!recentChat.has(channelId)) recentChat.set(channelId, new Map());
             recentChat.get(channelId).set(viewerId, now());
             if (viewerId === channelId || !optOutsLoaded()) return [];
             const paid = [];
             for (const [guildId, g] of guilds) {
-                if (!g.cfg.chat || !g.members.has(viewerId) || !g.members.has(channelId)) continue;
-                const did = g.members.get(viewerId);
+                if (!g.cfg.chat || !g.members.has(channelId)) continue;
+                const did = viewerDid(g, viewerId, viewerLogin);
+                if (!did) continue;
                 const k = `${guildId}:${did}`;
                 const gate = chatGate.get(k);
                 if (gate && now() - gate.at < g.cfg.chatCooldown * 1000) continue;
                 if (!countsAsMessage(text, gate?.text ?? null)) continue;
                 chatGate.set(k, { at: now(), text: String(text) });
-                const xp = await award(guildId, did, 'chat', g.cfg.chat, viewerId);
+                const xp = await award(guildId, did, 'chat', g.cfg.chat, viewerId, viewerLogin);
                 if (xp) paid.push({ guildId, discordId: did, xp });
             }
             return paid;
         },
 
-        async onRaid(channel, tags = {}) {
+        async onRaid(channel, tags = {}, username = null) {
             const targetId = String(tags['room-id'] || '');
             const raiderId = String(tags['user-id'] || '');
+            const raiderLogin = String(tags.login || tags['msg-param-login'] || username || '').toLowerCase() || null;
             if (!targetId || !raiderId || !optOutsLoaded()) return [];
             const paid = [];
             for (const [guildId, g] of guilds) {
                 if (!g.cfg.raid) continue;
+                const did = viewerDid(g, raiderId, raiderLogin);
+                if (!did) continue;
+                const members = g.members.has(raiderId) ? g.members : new Map([...g.members, [raiderId, did]]);
                 const k = `${guildId}:${raiderId}:${targetId}`;
-                if (!raidPays({ raiderTwitchId: raiderId, targetTwitchId: targetId, members: g.members, lastRaidAt: raidsSeen.get(k) ?? null, now: now() })) continue;
+                if (!raidPays({ raiderTwitchId: raiderId, targetTwitchId: targetId, members, lastRaidAt: raidsSeen.get(k) ?? null, now: now() })) continue;
                 raidsSeen.set(k, now());
-                const did = g.members.get(raiderId);
-                const xp = await award(guildId, did, 'raid', g.cfg.raid, raiderId);
+                const xp = await award(guildId, did, 'raid', g.cfg.raid, raiderId, raiderLogin);
                 if (xp) paid.push({ guildId, discordId: did, xp });
             }
             return paid;

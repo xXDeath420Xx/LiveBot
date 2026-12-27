@@ -396,10 +396,19 @@ const lvSample = JSON.stringify({
                 <div class="cf-row cf-row--switch">
                     <div class="cf-row-text">
                         <label class="cf-row-label" for="f-leveling-stream_xp_enabled">Stream XP</label>
-                        <p class="cf-row-desc" id="f-leveling-stream_xp_enabled-desc">Members take part by linking their Twitch account at certifriedmultitool.com/link/twitch, and their own stream counts once they have. Lurking counts while they are connected to the stream's chat; people watching signed out cannot be seen. Nobody earns XP in their own stream.</p>
+                        <p class="cf-row-desc" id="f-leveling-stream_xp_enabled-desc">A member's stream counts once Discord has shown them live on Twitch (from the Twitch account they connected to Discord), or once they link Twitch at certifriedmultitool.com/link/twitch. Viewers earn when linked, or by name (below). Lurking counts while they are connected to the stream's chat; people watching signed out cannot be seen. Nobody earns XP in their own stream.</p>
                     </div>
                     <div class="cf-row-control">
                         <input type="checkbox" class="cf-switch" role="switch" id="f-leveling-stream_xp_enabled" name="stream_xp_enabled" aria-describedby="f-leveling-stream_xp_enabled-desc" <%= lvOn(lc.stream_xp_enabled, false) ? 'checked' : '' %>>
+                    </div>
+                </div>
+                <div class="cf-row cf-row--switch cf-row--sub" data-lv-stream>
+                    <div class="cf-row-text">
+                        <label class="cf-row-label" for="f-leveling-stream_xp_match_names">Count viewers by name</label>
+                        <p class="cf-row-desc" id="f-leveling-stream_xp_match_names-desc">A viewer whose Twitch name is exactly a member's Discord username (the @name, not the nickname) earns as that member without linking. A linked account always comes first. Someone could pick a Discord username matching another person's Twitch name; either of them linking settles it.</p>
+                    </div>
+                    <div class="cf-row-control">
+                        <input type="checkbox" class="cf-switch" role="switch" id="f-leveling-stream_xp_match_names" name="stream_xp_match_names" aria-describedby="f-leveling-stream_xp_match_names-desc" <%= lvOn(lc.stream_xp_match_names, true) ? 'checked' : '' %>>
                     </div>
                 </div>
                 <div class="cf-row cf-row--sub" data-lv-stream>

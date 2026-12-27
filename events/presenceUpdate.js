@@ -306,9 +306,15 @@ async function autoRegisterTwitch(oldPresence, newPresence) {
                     // DEFAULT 0 placeholder and affiliate_checked_at stays NULL, which is
                     // what tells checkAffiliateStatus the status is still unverified.
                     await pool.execute(
-                        `INSERT INTO community_twitch_links (guild_id, discord_user_id, twitch_username, twitch_user_id, last_checked)
-                         VALUES (?, ?, ?, ?, NOW())
-                         ON DUPLICATE KEY UPDATE twitch_username = VALUES(twitch_username), twitch_user_id = VALUES(twitch_user_id), last_checked = NOW()`,
+                        // 'presence': Discord showed this member streaming on this Twitch account (the Streaming status
+                        // comes from the account they connected to Discord), so the link is Discord's word, not a
+                        // guess (core/stream-xp/rules.js TRUSTED_LINK_SOURCES). A sign-in or admin link to the same
+                        // account keeps its stronger label. link_source is assigned first: MySQL evaluates the list in
+                        // order, so it still compares against the row's old twitch_user_id.
+                        `INSERT INTO community_twitch_links (guild_id, discord_user_id, twitch_username, twitch_user_id, link_source, last_checked)
+                         VALUES (?, ?, ?, ?, 'presence', NOW())
+                         ON DUPLICATE KEY UPDATE link_source = IF(link_source IN ('oauth', 'admin') AND twitch_user_id = VALUES(twitch_user_id), link_source, 'presence'),
+                            twitch_username = VALUES(twitch_username), twitch_user_id = VALUES(twitch_user_id), last_checked = NOW()`,
                         [guildId, userId, twitchUsernameEarly, twitchUserId]
                     );
                     logger.debug(`[Presence] community_twitch_links upserted: ${twitchUsernameEarly} ↔ ${userId} in guild ${guildId}`, { category: 'streams' });
