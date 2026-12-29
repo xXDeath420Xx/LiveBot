@@ -183,8 +183,13 @@ export function normaliseExtraTwitch(subType, e, specKey = subType) {
         case 'channel.shared_chat.begin': case 'channel.shared_chat.update': case 'channel.shared_chat.end': {
             const phase = subType.split('.').pop();
             const host = str(e.host_broadcaster_user_name || e.host_broadcaster_user_login);
-            const channels = (Array.isArray(e.participants) ? e.participants : []).slice(0, 20).map((x) => str(x?.broadcaster_user_name || x?.broadcaster_user_login)).filter(Boolean);
-            return makeEvent('twitch', `shared_chat.${phase}`, { ...base, message: host, metadata: { host, channels, sessionId: str(e.session_id, 64) } });
+            // logins beside the names (2026-12-28): {collab.*} links a channel whose display name is not its login (another script).
+            const people = (Array.isArray(e.participants) ? e.participants : []).slice(0, 20)
+                .map((x) => ({ name: str(x?.broadcaster_user_name || x?.broadcaster_user_login), login: str(x?.broadcaster_user_login, 25) || '' }))
+                .filter((x) => x.name);
+            const channels = people.map((x) => x.name);
+            const logins = people.map((x) => x.login);
+            return makeEvent('twitch', `shared_chat.${phase}`, { ...base, message: host, metadata: { host, channels, logins, sessionId: str(e.session_id, 64) } });
         }
         case 'user.whisper.message':
             return makeEvent('twitch', 'whisper', { channelId: e.to_user_id ?? null, raw: null, user: tu(e, 'from_user'), message: e.whisper?.text ?? '',

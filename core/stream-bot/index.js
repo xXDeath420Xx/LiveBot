@@ -180,7 +180,7 @@ async function build() {
     } catch (err) {
         logger.warn?.(`[StreamBot] overlays did not load: ${err?.message}`);
     }
-    // Collab partners (2026-12-14; core/stream-bot/collab): {collab.text} {collab.names} {collab.links} {collab.count} from Twitch
+    // Collab partners (2026-12-14; core/stream-bot/collab): {collab.text} {collab.names} {collab.links} {collab.channels} {collab.count} from Twitch
     // Shared Chat (the stored shared_chat events) and the @names in the stream title, without the profile's own channels.
     try {
         const { attachCollab } = await import('./collab/index.js');

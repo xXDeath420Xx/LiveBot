@@ -1,5 +1,6 @@
 /*
- * Collab partners for templates (2026-12-14). Registers {collab.names} {collab.links} {collab.count} {collab.text} with render.js;
+ * Collab partners for templates (2026-12-14). Registers {collab.names} {collab.links} {collab.channels} {collab.count} {collab.text}
+ * with render.js;
  * worked out only when a text uses one of them, from:
  *   - Twitch Shared Chat: the newest shared_chat.* event of the profile (already received and stored, core/stream-bot/extras) from
  *     the last 12 hours: a begin or update lists the channels, an end means none;
@@ -11,11 +12,12 @@
  */
 import { sharedPartners, titleMentions, collabPartners, collabValues } from './logic.js';
 
-const NAMES = ['collab.names', 'collab.links', 'collab.count', 'collab.text'];
+const NAMES = ['collab.names', 'collab.links', 'collab.channels', 'collab.count', 'collab.text'];
 export const COLLAB_VARS = Object.freeze([
-    { token: '{collab.text}', description: 'Who you are playing with, as a sentence (Shared Chat and the @names in your title), or that you are in no collab' },
+    { token: '{collab.text}', description: 'Who you are playing with, as a sentence with each name and their Twitch link (Shared Chat and the @names in your title), or that you are in no collab' },
     { token: '{collab.names}', description: 'The names of who you are playing with ("member36 and member48"); empty when nobody' },
     { token: '{collab.links}', description: 'Their Twitch links (twitch.tv/name …)' },
+    { token: '{collab.channels}', description: 'Each name with their Twitch link ("member36 - twitch.tv/member36 and member48 - twitch.tv/member48")' },
     { token: '{collab.count}', description: 'How many people you are playing with' },
 ]);
 const SHARED_TYPES = ['shared_chat.begin', 'shared_chat.update', 'shared_chat.end'];
