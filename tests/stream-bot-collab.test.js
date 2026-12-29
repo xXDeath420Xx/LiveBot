@@ -37,20 +37,20 @@ test('partners: both lists, her own channels left out, each name once', () => {
     const p = collabPartners({ shared: ['member36', 'member20'], mentioned: ['member36', 'member48', 'member20'], own: ['member20', 'member20'] });
     assert.deepEqual(p, [P('member36'), P('member48')]);
     assert.deepEqual(collabValues(p, { streamer: 'member20' }), {
-        'collab.names': 'member36 and member48', 'collab.links': 'twitch.tv/member36 twitch.tv/member48', 'collab.count': '2',
-        'collab.channels': 'member36 - twitch.tv/member36 and member48 - twitch.tv/member48',
-        'collab.text': 'member20 is playing with member36 - twitch.tv/member36 and member48 - twitch.tv/member48',
+        'collab.names': 'member36 and member48', 'collab.links': 'https://twitch.tv/member36 https://twitch.tv/member48', 'collab.count': '2',
+        'collab.channels': 'member36: https://twitch.tv/member36 and member48: https://twitch.tv/member48',
+        'collab.text': 'member20 is playing with member36: https://twitch.tv/member36 and member48: https://twitch.tv/member48',
     });
     // Her real 2026-12-19 Shared Chat: each streamer's name with their own link.
     assert.equal(collabValues([P('member19'), P('member21')], { streamer: 'member20' })['collab.text'],
-        'member20 is playing with member19 - twitch.tv/member19 and member21 - twitch.tv/member21');
+        'member20 is playing with member19: https://twitch.tv/member19 and member21: https://twitch.tv/member21');
     // Her own channel under another display name is still left out, by its login; a display name and its login count once.
     assert.deepEqual(collabPartners({ shared: [P('悠', 'member20'), P('悠', 'yuu_jp')], mentioned: ['YUU_JP'], own: ['member20'] }), [P('悠', 'yuu_jp')]);
     assert.equal(collabValues([], { streamer: 'member20' })['collab.text'], "member20 isn't in a collab right now.");
     assert.equal(collabValues(['A', 'B', 'C'])['collab.names'], 'A, B and C');
     assert.equal(collabValues(['悠'])['collab.links'], '', 'no link for a display name that is not a login');
     assert.equal(collabValues(['悠'])['collab.text'], 'The streamer is playing with 悠', 'the name alone when there is no login');
-    assert.equal(collabValues([P('悠', 'yuu_jp'), 'Bo_b'])['collab.channels'], '悠 - twitch.tv/yuu_jp and Bo_b - twitch.tv/bo_b');
+    assert.equal(collabValues([P('悠', 'yuu_jp'), 'Bo_b'])['collab.channels'], '悠: https://twitch.tv/yuu_jp and Bo_b: https://twitch.tv/bo_b');
 });
 
 test('in an automation text: {collab.text} from the stored shared chat and the live title; offline means nobody', async () => {
@@ -60,7 +60,7 @@ test('in an automation text: {collab.text} from the stored shared chat and the l
     const pool = { async query(sql, params) { queries.push(params); return [[last].filter(Boolean)]; } };
     const box = { pool, store: { listChannels: async () => [{ platform: 'twitch', login: 'member20', display_name: 'member20' }] }, io: { streamInfo: async () => info } };
     const { valuesFor } = await attachCollab(box, { pool });
-    assert.equal((await valuesFor(1637, {}))['collab.text'], 'member20 is playing with member36 - twitch.tv/member36 and member48 - twitch.tv/member48');
+    assert.equal((await valuesFor(1637, {}))['collab.text'], 'member20 is playing with member36: https://twitch.tv/member36 and member48: https://twitch.tv/member48');
     assert.deepEqual(queries[0], [1637, 'shared_chat.begin', 'shared_chat.update', 'shared_chat.end']);
     last = end;
     assert.equal((await valuesFor(1637, {}))['collab.names'], 'member48', 'the shared chat ended; the title still names one');
@@ -70,9 +70,9 @@ test('in an automation text: {collab.text} from the stored shared chat and the l
     info = { live: true, title: 'REPO with @member48' };
     const render = createRenderer({ variableStore: {} });
     const r = await render('!collab → {collab.text}', { ev: { platform: 'twitch', type: 'chat', user: { name: 'Viewer' } }, profileId: 1637 });
-    assert.match(String(r), /member20 is playing with member48 - twitch\.tv\/member48/);
+    assert.match(String(r), /member20 is playing with member48: https:\/\/twitch\.tv\/member48/);
     const r2 = await render('{collab.channels}', { ev: { platform: 'twitch', type: 'chat', user: { name: 'Viewer' } }, profileId: 1637 });
-    assert.equal(String(r2), 'member48 - twitch.tv/member48');
+    assert.equal(String(r2), 'member48: https://twitch.tv/member48');
 });
 
 test('a Shared Chat event keeps each channel login beside its name', () => {

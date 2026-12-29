@@ -9,8 +9,9 @@
  *   collabValues(partners, { streamer })   { 'collab.names', 'collab.links', 'collab.channels', 'collab.count', 'collab.text' }
  *
  * 2026-12-28 (owner: "show the name of the streamer plus the link to their channel"): each name now carries its own link in
- * {collab.text} and {collab.channels} ("member19 - twitch.tv/member19 and member21 - twitch.tv/member21"), where the links used
- * to trail all together after the names. " - " and not brackets, so Twitch's link finder never takes a ")" into the address.
+ * {collab.text} and {collab.channels} ("member19: https://twitch.tv/member19 and member21: https://twitch.tv/member21"), where the links used
+ * to trail all together after the names. "Name: link" (owner, same day), not brackets, so Twitch never takes a ")" into the address.
+ * Full https:// addresses (owner, same day: "an actual hyperlink"), so every chat, overlay and app makes them clickable.
  */
 const LOGIN = /^[A-Za-z0-9_]{3,25}$/;
 
@@ -53,11 +54,11 @@ export function collabPartners({ shared = [], mentioned = [], own = [] } = {}) {
 }
 
 const andList = (a) => (a.length <= 1 ? a.join('') : a.length === 2 ? `${a[0]} and ${a[1]}` : `${a.slice(0, -1).join(', ')} and ${a[a.length - 1]}`);
-const linkOf = (p) => (p.login ? `twitch.tv/${p.login.toLowerCase()}` : '');
+const linkOf = (p) => (p.login ? `https://twitch.tv/${p.login.toLowerCase()}` : '');
 
 export function collabValues(partners, { streamer = 'The streamer' } = {}) {
     const list = (partners || []).map(asPartner).filter((p) => p.name);
-    const channels = andList(list.map((p) => (p.login ? `${p.name} - ${linkOf(p)}` : p.name)));
+    const channels = andList(list.map((p) => (p.login ? `${p.name}: ${linkOf(p)}` : p.name)));
     return {
         'collab.names': andList(list.map((p) => p.name)),
         'collab.links': list.map(linkOf).filter(Boolean).join(' '),
