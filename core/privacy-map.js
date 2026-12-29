@@ -54,6 +54,12 @@ export const TABLE_MAP = Object.freeze({
     // ── Discord-id tables: deleted ──────────────────────────────────────────────────────────────
     birthday_card_signatures: D(['signer_user_id'], { label: 'Your signatures on birthday cards' }),
     bmc_user_links: D(['user_id'], { label: 'Buy Me a Coffee link', other: ['account_id'], why: 'account_id is the Buy Me a Coffee account' }),
+    board_game_stats: D(['user_id'], { label: 'Your board game records' }),
+    // Proxy members (migration 564): the member's own system. member_id / *_member_id are rows of proxy_members, not people.
+    proxy_systems: D(['user_id'], { label: 'Your proxy system settings', other: ['autoproxy_member_id', 'latch_member_id'], why: 'they are ids of your own proxy members' }),
+    proxy_members: D(['user_id'], { label: 'Your proxy members (names, pronouns, brackets, pictures)' }),
+    proxy_fronters: D(['user_id'], { label: 'Who is fronting in your proxy system', other: ['member_id'], why: 'member_id is one of your own proxy members' }),
+    proxy_switches: D(['user_id'], { label: 'Your proxy front switch history' }),
     stream_xp_daily: D(['discord_user_id'], { label: 'Stream XP: your daily totals for watching, chatting in and raiding members\' streams' }),   // migration 561
     community_support_entries: D(['user_id'], { label: 'Community support points', other: ['target_twitch_id'], why: 'target_twitch_id is the public Twitch channel that was supported' }),
     community_support_shoutouts: D(['user_id'], { label: 'Community support shoutouts' }),
@@ -199,6 +205,8 @@ export const TABLE_MAP = Object.freeze({
 
     // ── safety (counts only) ───────────────────────────────────────────────────────────────────
     ai_mod_labels: S(['user_id']),
+    // Which account sent each proxied message (moderators can always see it; 90 days). member_id is a proxy_members row.
+    proxy_messages: S(['user_id'], { other: ['member_id'], why: 'member_id is the sender\'s own proxy member' }),
     automod_patterns: S(['auto_user_id']),
     invite_tracking: S(['inviter_id']),
     modmail_blocked_users: S(['user_id']),

@@ -94,6 +94,12 @@ const SIGNALS = {
   ],
 
   logging: [
+    // Circle: "{user} has joined a voice channel. | Channel | Member Count" — 30,000 of them in one server.
+    { re: /\bhas (joined|left) a voice channel\b/i, w: 3, says: 'Voice join/leave logs' },
+    { re: /\b(text|voice) channel (created|deleted|updated)\b/i, w: 3, says: 'Channel logs' },
+    { re: /\breceived new roles\b/i, w: 3, says: 'Role change logs' },
+    { re: /\brole \*\*.{1,60}\*\* was (updated|deleted|created)\b/i, w: 3, says: 'Role & server change logs' },
+    { re: /was updated\|channel\|changes/i, w: 3, says: 'Channel logs' },
     // Dyno's webhook, 247 shapes of it, all of them one of these three sentences.
     { re: /(joined|left) voice channel/i, w: 3, says: 'Voice join/leave logs' },
     { re: /switched voice channels/i, w: 3, says: 'Voice join/leave logs' },
@@ -134,6 +140,8 @@ const SIGNALS = {
   ],
 
   welcome: [
+    { re: /you are the \{n\}(st|nd|rd|th) member/i, w: 3, says: 'Member-count greetings' },
+    { re: /\{user\} is leaving\b/i, w: 2, says: 'Leave messages' },
     { re: /welcome to (the )?\S/i, w: 3, says: 'Welcome messages' },
     { re: /welcome,? \{user\}/i, w: 3, says: 'Welcome messages' },
     { re: /^embed:welcome/i, w: 3, says: 'Welcome messages' },
@@ -166,6 +174,7 @@ const SIGNALS = {
   ],
 
   counting: [
+    { re: /counting set up successfully/i, w: 2, says: 'The count itself' },
     { re: /^\{n\}$/, w: 3, says: 'The count itself' },
     { re: /ruined it/i, w: 3, says: 'Wrong-number replies' },
     { re: /next number/i, w: 3, says: 'Wrong-number replies' },
@@ -205,12 +214,23 @@ const SIGNALS = {
   ],
 
   polls: [
+    // EasyPoll: "embed:**Question** Would you be interested in…". Carl-bot: "**member** asks: …" with
+    // number reactions — that one was being read as a role panel full of dead buttons.
+    { re: /^embed:\*\*question\*\*/i, w: 3, says: 'Polls' },
+    { re: /^\*{0,2}[^\n*]{1,40}\*{0,2} asks: /i, w: 3, says: 'Polls' },
+    { re: /\bpoll (ended|closed|results)\b/i, w: 3, says: 'Poll results' },
     { re: /^embed:poll\b/i, w: 3, says: 'Polls' },
     { re: /\bstrawpoll\b/i, w: 3, says: 'Polls' },
     { re: /\bvotes?: \{n\}/i, w: 2, says: 'Polls' },
   ],
 
   music: [
+    // Lofi Radio: "Successfully joined and bound to {channel}". Spoticord: "Connected to voice channel
+    // | Come listen along in {channel}". Nero: "Resumed the playback".
+    { re: /successfully joined and bound to/i, w: 3, says: '24/7 radio in voice' },
+    { re: /come listen along/i, w: 3, says: 'Playback' },
+    { re: /\b(resumed|paused) (the )?playback\b/i, w: 3, says: 'Playback' },
+    { re: /\bconnected to (the )?voice channel\b/i, w: 2, says: 'Playback' },
     { re: /now playing/i, w: 3, says: 'Playback' },
     { re: /added .{0,40}to (the )?queue/i, w: 3, says: 'Queue management' },
     { re: /queue is empty/i, w: 3, says: 'Queue management' },
@@ -306,6 +326,104 @@ const SIGNALS = {
   soundboard: [
     { re: /\bsoundboard\b/i, w: 3, says: 'Soundboard clips' },
   ],
+
+  // ── Added 2026-12-28. Each pattern is from a real scanned message unless it says otherwise. ──
+  proxy: [
+    // Tupperbox and PluralKit setup replies; their proxied posts are webhooks, not the bot's own messages.
+    { re: /\b(tupper|proxy|proxied)\b/i, w: 3, says: 'Proxy members' },
+    { re: /\bswitch (registered|logged)\b|\bfront(ing|ers?)\b/i, w: 2, says: 'Fronting' },
+  ],
+  tts: [
+    // TTS Bot posts almost nothing in a channel; these are its setup replies (not from a scan).
+    { re: /\btext[- ]to[- ]speech\b/i, w: 3, says: 'Text to speech' },
+    { re: /\btts\b/i, w: 2, says: 'Text to speech' },
+  ],
+
+  reminders: [
+    // Mix It Up: "Reminder from <member>: <text>".
+    { re: /^reminder( from \S.{0,40})?:/i, w: 3, says: 'Reminders' },
+    { re: /\bi('ll| will) remind you\b/i, w: 3, says: 'Reminders' },
+    { re: /\breminder\b/i, w: 1, says: 'Reminders' },
+  ],
+
+  sticky: [
+    { re: /\bsticky (message|note|post)\b/i, w: 3, says: 'Sticky messages' },
+    { re: /^embed:stickied message/i, w: 3, says: 'Sticky messages' },
+  ],
+
+  stat_channels: [
+    // ServerStats: "…will now automatically update the counters".
+    { re: /automatically update the counters/i, w: 3, says: 'Stat counter channels' },
+    { re: /\b(member|stats?) counter channels?\b/i, w: 3, says: 'Stat counter channels' },
+  ],
+
+  auto_purge: [
+    // ChannelBot: "All messages in this channel have been cleared."
+    { re: /all messages in this channel have been cleared/i, w: 3, says: 'Scheduled channel clears' },
+    { re: /\bchannel (has been )?(cleared|purged|nuked)\b/i, w: 2, says: 'Scheduled channel clears' },
+  ],
+
+  game_news: [
+    // PatchBot: "This channel will now receive notifications for **ARC Raiders** Patches".
+    { re: /will now receive notifications for \*\*.{1,60}\*\* patches/i, w: 3, says: 'Game patch notes' },
+    { re: /\bpatch notes?\b/i, w: 2, says: 'Game patch notes' },
+    { re: /\b(live update|hotfix|patch) \{n\}/i, w: 1, says: 'Game patch notes' },
+  ],
+
+  social_feeds: [
+    // YouTube: "New video from **<channel>**! {url}".
+    { re: /new video from/i, w: 3, says: 'New video posts' },
+    { re: /\buploaded a new (video|short)\b/i, w: 3, says: 'New video posts' },
+    { re: /\bnew (post|tweet) from\b/i, w: 2, says: 'Social posts' },
+    { re: /#shorts\b/i, w: 1, says: 'New video posts' },
+  ],
+
+  tiktok: [
+    // FreshTok: buttons "View on TikTok | View Analytics".
+    { re: /view on tiktok/i, w: 3, says: 'TikTok posts' },
+    { re: /\btiktok\b/i, w: 2, says: 'TikTok posts' },
+  ],
+
+  clips: [
+    // Lumia: "<viewer> just made a clip {url} (TWITCH)".
+    { re: /just made a clip/i, w: 3, says: 'Twitch clips' },
+    { re: /\bnew clip\b/i, w: 2, says: 'Twitch clips' },
+  ],
+
+  shoutouts: [
+    // "`<login>` was shouted out in <streamer>'s stream! They were last seen streaming: …".
+    { re: /was shouted out/i, w: 3, says: 'Stream shoutouts' },
+    { re: /\bshout-?out\b/i, w: 2, says: 'Stream shoutouts' },
+    { re: /last seen (streaming|playing)/i, w: 2, says: 'Stream shoutouts' },
+  ],
+
+  verification: [
+    // Security: "This server requires you to verify yourself to get access to other channels".
+    { re: /requires you to verify/i, w: 3, says: 'Verification gate' },
+    { re: /\bverify (yourself|to (get|gain) access)\b/i, w: 3, says: 'Verification gate' },
+    { re: /\bcaptcha\b/i, w: 3, says: 'Verification gate' },
+    { re: /you (have been|are now) verified/i, w: 3, says: 'Verification gate' },
+  ],
+
+  ai_chat: [
+    // Eevee: "AI chatting is already enabled in this channel".
+    { re: /\bai chat(ting)?\b/i, w: 3, says: 'AI chat' },
+  ],
+
+  pokemon: [
+    { re: /a wild pok[eé]mon has appeared/i, w: 3, says: 'Pokémon spawns' },
+    { re: /you caught a level \{n\}/i, w: 3, says: 'Pokémon catches' },
+    { re: /\bpok[eé](mon|dex)\b/i, w: 2, says: 'Pokémon' },
+  ],
+
+  backups: [
+    { re: /\bbackup (created|loaded|saved|restored)\b/i, w: 3, says: 'Server backups' },
+  ],
+
+  fun: [
+    // Lawliet: "**<member>**, you're getting punched by **<member>**!"
+    { re: /you're getting (punched|hugged|slapped|kissed|patted|bonked|poked)/i, w: 3, says: 'Fun & social commands' },
+  ],
 };
 
 /**
@@ -393,6 +511,11 @@ const TRIGGER_FEATURE = [
   [/^(role|roles|iam|iamnot|selfrole|rr)$/i, 'reaction_roles', 'Role panels'],
   [/^(welcome|greet)$/i, 'welcome', 'Welcome messages'],
   [/^(fm|np|chart|artist|album|scrobbles?)$/i, 'lastfm', 'Last.fm lookups'],
+  [/^(tts|speak)$/i, 'tts', 'Text to speech'],
+  [/^(remind|reminder|remindme)$/i, 'reminders', 'Reminders'],
+  [/^(stick|sticky|unstick)$/i, 'sticky', 'Sticky messages'],
+  [/^(punch|hug|slap|kiss|pat|bonk|poke|cuddle)$/i, 'fun', 'Fun & social commands'],
+  [/^(pokemon|catch|dex|pokedex)$/i, 'pokemon', 'Pokémon'],
 ];
 
 /**

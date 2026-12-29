@@ -1,7 +1,7 @@
 import './fixtures/test-log-dir.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createMusicService, manualOf, VOD_TRACKS } from '../core/stream-bot/music/service.js';
+import { createMusicService, manualOf, VOD_TRACKS, sameTrackError } from '../core/stream-bot/music/service.js';
 
 /*
  * 2026-12-21: OBS without CertiFried Studio (core/stream-bot/music/service.js setManualVod / gateOf / gateFor / prepare).
@@ -31,8 +31,9 @@ function rig({ studio = null } = {}) {
 
 test('the stored confirmation: tracks 1 to 6 only', () => {
     assert.deepEqual([...VOD_TRACKS], [1, 2, 3, 4, 5, 6]);
-    assert.deepEqual(manualOf({ manualVod: { track: 2, at: '2026-12-21T23:30:00.000Z' } }), { track: 2, at: '2026-12-21T23:30:00.000Z' });
-    assert.deepEqual(manualOf({ manualVod: { track: '4' } }), { track: 4, at: null });
+    assert.deepEqual(manualOf({ manualVod: { track: 2, at: '2026-12-21T23:30:00.000Z' } }), { track: 2, liveTrack: 1, clash: false, at: '2026-12-21T23:30:00.000Z' });
+    assert.deepEqual(manualOf({ manualVod: { track: '4', liveTrack: '3' } }), { track: 4, liveTrack: 3, clash: false, at: null });
+    assert.deepEqual(manualOf({ manualVod: { track: 2, liveTrack: 9 } }), { track: 2, liveTrack: 1, clash: false, at: null }, 'a bad stream track reads as 1');
     for (const bad of [null, {}, { manualVod: null }, { manualVod: { track: 0 } }, { manualVod: { track: 7 } }, { manualVod: { track: 'x' } }]) assert.equal(manualOf(bad), null);
 });
 
@@ -50,11 +51,12 @@ test('the streamer confirms track 3: the gate opens without Studio and each song
     const { service, hub, saved } = rig();
     const r = await service.setManualVod(1, { on: true, track: '3' });
     assert.equal(r.ok, true);
-    assert.deepEqual(r.manualVod, { track: 3, at: '2026-12-21T23:30:00.000Z' });
-    assert.deepEqual(saved.get('1:music').manualVod, { track: 3, at: '2026-12-21T23:30:00.000Z' });
+    assert.deepEqual(r.manualVod, { track: 3, liveTrack: 1, clash: false, at: '2026-12-21T23:30:00.000Z' });
+    assert.deepEqual(saved.get('1:music').manualVod, { track: 3, liveTrack: 1, at: '2026-12-21T23:30:00.000Z' });
     const g = service.gateOf(1);   // synchronous readers (the media page status) see it at once
     assert.equal(g.vodSafe, true);
     assert.equal(g.vodTrack, 3);
+    assert.equal(g.liveTrack, 1);
     assert.equal(g.manual, true);
     assert.equal(g.studio, false);
     assert.deepEqual(await service.prepare(1), { ok: true, vodTrack: 3, manual: true });
@@ -134,4 +136,35 @@ test("a settings read that fails saves nothing (the other settings are never wip
     store.getSettingsKey = async () => { throw new Error("database away"); };
     await assert.rejects(service.setManualVod(1, { on: true, track: 2 }), /database away/);
     assert.deepEqual(saved.get("1:music"), { volume: 30, overlay: { keyHash: "kh" } });
+});
+
+// 2026-12-29: a streamer had the stream and the Twitch VOD both on track 1. Taking the music off "VOD track 1" took it off
+// the stream as well: she heard it (monitoring), her viewers did not. The page now asks for both tracks and refuses one track.
+test('the stream track is stored with the VOD track; the same track for both is refused and nothing is stored', async () => {
+    const { service, saved } = rig();
+    for (const [track, liveTrack] of [[1, 1], [1, undefined], [3, '3'], ['2', 2]]) {
+        const r = await service.setManualVod(1, { on: true, track, liveTrack });
+        assert.equal(r.ok, false, `VOD ${track} / stream ${liveTrack}`);
+        assert.equal(r.error, sameTrackError(Number(track)));
+        assert.match(r.error, /cannot reach viewers without ending up in the VOD/);
+    }
+    for (const liveTrack of [0, 7, 'x']) assert.match((await service.setManualVod(1, { on: true, track: 2, liveTrack })).error, /your stream uses, 1 to 6/);
+    assert.equal(saved.get('1:music'), undefined);
+    assert.equal((await service.gateFor(1)).vodSafe, false);
+    const ok = await service.setManualVod(1, { on: true, track: 1, liveTrack: 2 });
+    assert.equal(ok.ok, true, 'any two different tracks are fine, VOD on 1 included');
+    assert.deepEqual(saved.get('1:music').manualVod, { track: 1, liveTrack: 2, at: '2026-12-21T23:30:00.000Z' });
+    const g = await service.gateFor(1);
+    assert.equal(g.vodTrack, 1);
+    assert.equal(g.liveTrack, 2);
+});
+
+test('an older confirmation with both on one track keeps the gate open (it is VOD-safe) and is marked as a clash for the page', async () => {
+    const { service, store } = rig();
+    await store.setSettingsKey(1, 'music', { manualVod: { track: 1, at: '2026-12-25T00:32:18.188Z' } });
+    const own = await service.manualVodOf(1);
+    assert.deepEqual(own, { track: 1, liveTrack: 1, clash: true, at: '2026-12-25T00:32:18.188Z' });
+    const g = await service.gateFor(1);
+    assert.equal(g.vodSafe, true, 'songs are not suddenly held mid-stream');
+    assert.equal(g.vodTrack, 1);
 });

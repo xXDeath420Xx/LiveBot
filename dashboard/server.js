@@ -1,4 +1,5 @@
 import express from 'express';
+import http from 'http';
 import passport from 'passport';
 import { sealSecret, openSecret } from '../utils/secret-field.js';
 import { serializeSessionUser, deserializeSessionUser } from './config/session-user.js';
@@ -7,6 +8,7 @@ import dotenv from 'dotenv';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import pool from '../utils/db.js';
+import { makeFinalHandler, pageSet } from './middleware/not-found.js';
 import { pageMeta as teamApplyPageMeta, WEB_SLUG_RE as TEAM_APPLY_SLUG_RE } from './routes/public/stream-team.js';
 import { PHRASE_GROUPS as COMMISSION_GROUPS, getGlobalStats as getCommissionGlobalStats, SOFT_SELL_SIGNALS, invalidate as invalidateCommission } from '../core/commission-spam-filter.js';
 import { SOCIAL_PLATFORMS, MEDIA_HOSTS, BLOCKED_HOSTS, MONETISATION_HOSTS, registrable as linkRegistrable } from '../core/link-policy.js';
@@ -132,6 +134,7 @@ import { correlationMiddleware } from '../core/correlation.js';
 import { shadowMiddleware, shadowSessionGuard } from '../core/bot-bridge/shadow.js';
 import { guildHydrationMiddleware } from '../core/bot-bridge/consumer.js';
 import { listenHost as listenHostFor } from '../utils/listen-host.js';
+import { scamDomainCount } from '../core/scam-domain-count.js';
 
 dotenv.config();
 
@@ -694,6 +697,7 @@ function start(botClient) {
             '/stream/bot/overlay/boss/',
             '/stream/bot/overlay/sponsors/',
             '/stream/bot/overlay/clock/',
+            '/stream/bot/overlay/front/',   // proxy members: who is fronting (core/proxy)
             '/stream/bot/overlay/leaderboard/',   // wave 4b (dashboard/routes/stream-bot-wave4b.js)
             '/stream/bot/overlay/widget/',
             '/stream/bot/overlay/layout/',   // Studio Web hub: several overlays on one canvas
@@ -994,6 +998,12 @@ function start(botClient) {
         res.type('application/javascript').set('Cache-Control', 'public, max-age=300');
         res.sendFile(path.join(__dirname, '..', 'utils', 'announce-template.js'));
     });
+
+    // /.well-known/* (Discord domain verification and the like). express.static skips dot-folders, so the
+    // folder gets its own mount; files there have no extension, so they go out as plain text.
+    app.use('/.well-known', express.static(path.join(__dirname, 'public', '.well-known'), {
+        setHeaders: (res) => res.type('text/plain; charset=utf-8'), fallthrough: true,
+    }));
 
     // Serve static files
     app.use(express.static(path.join(__dirname, 'public')));
@@ -1338,10 +1348,24 @@ function start(botClient) {
         } catch (err) {
             logger.warn('[Landing Chooser] Failed to get Kick channel count:', { error: err.message });
         }
+        // Twitch channels a server the bot is still in follows for go-live posts (subscriptions -> streamers).
+        let twitchChannels = 0;
         try {
-            const mod = await import('./../services/certifried-bot/defender/phishing-domains.js');
-            phishingBlocked = (typeof mod.size === 'function' ? mod.size() : 0) || 0;
-        } catch (err) { /* optional stat */ }
+            const [[tw]] = await pool.execute(
+                `SELECT COUNT(DISTINCT s.streamer_id) AS c FROM subscriptions sub
+                   JOIN streamers s ON s.streamer_id = sub.streamer_id
+                  WHERE s.platform = 'twitch' AND sub.departed_at IS NULL`
+            );
+            twitchChannels = tw?.c || 0;
+        } catch (err) {
+            logger.warn('[Landing Chooser] Failed to get Twitch channel count:', { error: err.message });
+        }
+        // From the table, not the bot process's in-memory list (core/scam-domain-count.js).
+        try {
+            phishingBlocked = await scamDomainCount(pool);
+        } catch (err) {
+            logger.warn('[Landing Chooser] Failed to count scam domains:', { error: err.message });
+        }
 
         const viewData = {
             user: req.user || null,
@@ -1355,6 +1379,7 @@ function start(botClient) {
             customBotServers,
             kickChannels,
             kickEnrolled,
+            twitchChannels,
             phishingBlocked,
             // Public app listing for the main bot. Built from the same client id the
             // OAuth flow uses so the link can't drift from the application it describes.
@@ -14735,6 +14760,12 @@ function start(botClient) {
     }).catch(err => {
         logger.error('Failed to load the viewer privacy routes:', err);
     });
+    // Proxy members for plural systems, for someone signed in with Discord (/proxy, dashboard/routes/proxy-page.js).
+    import('./routes/proxy-page.js').then(({ default: proxyPageRouter }) => {
+        app.use('/', proxyPageRouter);
+    }).catch(err => {
+        logger.error('Failed to load the /proxy routes:', err);
+    });
     // The bot's /privacy on the website for someone signed in with Discord (/privacy/me, dashboard/routes/privacy-me.js).
     import('./routes/privacy-me.js').then(({ default: privacyMeRouter }) => {
         app.use('/', privacyMeRouter);
@@ -14796,8 +14827,27 @@ function start(botClient) {
         });
     });
 
+    // What happens to a request no route answered (dashboard/middleware/not-found.js): a path-form manage link
+    // (/manage/<id>/logging) goes to its ?page=, everything else gets the site's 404 page instead of Express's
+    // bare "Cannot GET". It is the app's final callback rather than a last app.use(), because the routers mounted
+    // from dynamic imports above finish loading after this line and would otherwise sit behind it.
+    const finalHandler = makeFinalHandler({
+        wantsJson,
+        logger,
+        getPages: async () => {
+            const [{ buildManageNav, PAGE_ALIASES }, { FEATURE_SPECS }, { parsePageMap }, fsMod] = await Promise.all([
+                import('../core/manage-nav.js'),
+                import('../core/feature-config-spec.js'),
+                import('../core/settings-index.js'),
+                import('fs'),
+            ]);
+            const template = await fsMod.promises.readFile(path.join(viewsDir, 'manage-tailwind.ejs'), 'utf8');
+            return pageSet({ nav: buildManageNav(FEATURE_SPECS), pageMap: parsePageMap(template), aliases: PAGE_ALIASES });
+        },
+    });
+
     // Start server with error handling for port conflicts
-    const server = app.listen(port, listenHost, () => {
+    const server = http.createServer((req, res) => app(req, res, finalHandler(req, res))).listen(port, listenHost, () => {
         logger.info(`Dashboard server running on port ${port}`);
         // cf-dashboard runs in pm2 cluster mode with wait_ready: say so once this worker listens.
         if (isDashboardProcess()) process.send?.('ready');

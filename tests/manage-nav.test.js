@@ -62,8 +62,9 @@ test('sections: unique keys, none empty, nothing falls into "Other"', () => {
     for (const k of keys) assert.match(k, /^[a-z]+$/, `section key ${k} (also a CSS hook and saved-order key)`);
     const nav = buildManageNav(FEATURE_SPECS);
     assert.ok(!nav.some((s) => s.key === 'other'), 'every spec page is filed in a real section');
-    // Specific sections: none so small it should be merged, none so big it is a catch-all.
-    for (const s of nav) assert.ok(s.items.length >= 4 && s.items.length <= 14, `${s.key} has ${s.items.length} pages`);
+    // Specific sections: none so small it should be merged. No upper cap: a section holds every page
+    // that belongs in it (the owner's call, 2026-12-28), however many that is.
+    for (const s of nav) assert.ok(s.items.length >= 4, `${s.key} has ${s.items.length} pages`);
     for (const s of SECTIONS) {
         assert.ok(s.label && s.desc && s.desc.length <= 90, `${s.key} label and one-line description`);
         assert.match(s.icon, /^fa-[a-z0-9-]+$/, `${s.key} icon`);

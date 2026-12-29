@@ -201,3 +201,49 @@ test('a discount is a price signal', () => {
   assert.ok(hasCommerceSignal('limited-time discount available'));
   assert.ok(hasCommerceSignal('30% off this week'));
 });
+
+// ── the third bypass: guild 1000000000041540936, 2026-12-28 ─────────────────────────────────────
+// Same advertiser as an ad the filter removed a week earlier. No "dm", no ask: "reach me out and get
+// your Model", and the product had three words between "custom" and "model", so nothing corroborated.
+const REACH_OUT_BYPASS = '**Custom Live 2d Vtube Model Ready For Stream **\n*Are you looking for live 2d Vtube '
+  + 'Model for your stream? feel free to reach me out and get your Model ASAP ✨*';
+const FIRST_AD = '**Custom Animated Premium Stream Package Commission Done **\n`Slide into DM now for more '
+  + 'details & pricing info` ❤️';
+
+test('"reach me out and get your Model" is caught', () => {
+  const r = hit(REACH_OUT_BYPASS);
+  assert.ok(r, 'expected a match');
+  assert.equal(r.rule, 'contact-to-get');
+});
+
+test('the same advertiser\'s first ad is still caught', () => {
+  assert.ok(caught(FIRST_AD));
+});
+
+test('reach out / contact me work as contact words', () => {
+  for (const s of [
+    'reach out to me for pricing',
+    'feel free to reach out for a quote',
+    'contact me for rates',
+    'custom emotes, reach out if interested',
+    'custom overlays! contact me and grab yours',
+  ]) assert.ok(caught(s), `missed: ${s}`);
+});
+
+test('ordinary "reach out" and "get your" talk is NOT caught', () => {
+  for (const s of [
+    'feel free to reach out to me if you need help',
+    'reach out to a mod and get your role sorted',
+    'dm me and get your free raid role',
+    'reach out for details on the event',
+    'contact me to get your tickets for the meetup',
+    'reach out and get yours before the tournament starts',
+  ]) assert.equal(caught(s), false, `false positive: ${s}`);
+});
+
+test('style words between "custom" and the product still count, from a closed list only', () => {
+  assert.ok(hasCommerceSignal('Custom Live 2d Vtube Model'));
+  assert.ok(hasCommerceSignal('custom animated premium stream package'));
+  assert.equal(hasCommerceSignal('custom role for the event panels'), false);
+  assert.equal(hasCommerceSignal('we made a custom game mode'), false);
+});

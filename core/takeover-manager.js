@@ -26,9 +26,10 @@ import { themeColor } from './guild-theme.js';
 import { foldConfusables } from '../utils/text-fold.js';
 import {
   KNOWN_BOTS, FEATURES, WEBHOOK_ONLY, BOT_CATALOG,
-  resolveBotMeta, featuresOf, nameKey,
+  resolveBotMeta, featuresOf, nameKey, candidatesFor,
 } from './takeover-bots.js';
 import { resolveOwner } from './takeover-owner.js';
+import { rolePanels } from './takeover-profile.js';
 import { isFeatureOn } from './feature-config.js';
 import { enableOptInFeature } from './opt-in-features.js';
 import { asList } from './takeover-classifier.js';
@@ -250,7 +251,9 @@ export async function profileFor(guildId) {
     // it is the only safe answer: posting it hands members a panel with dead options and no way to
     // tell which. `emoji ?? ''` because a label-only button is legitimate, and a null here would be
     // read downstream as "an emoji we failed to resolve".
-    panels: (d.panels?.value ?? []).map(pan => ({
+    // rolePanels: a poll is a post with reactions too, and profiles derived before that was known still
+    // hold them. A poll grants no role; rebuilding it as a panel gives members ten dead buttons.
+    panels: rolePanels(d.panels?.value).map(pan => ({
       name: pan.name,
       mode: pan.mode ?? 'multiple',
       // WHERE this panel lives. Derivation has always recorded it per panel and this mapping dropped
@@ -878,7 +881,10 @@ export async function scanContext(guild) {
     for (const b of scanBots) {
       const meta = resolveBotMeta(b.bot_id, b.name);
       const key = nameKey(meta?.name ?? b.name);
-      const summary = summariseBot(byBot.get(b.bot_id) ?? [], featuresOf(meta));
+      // A bot we cannot name is read against EVERY feature: what it posted is the only evidence of
+      // what it does, and reading it against nothing (its empty catalog entry) reported a welcome bot
+      // as "unrecognised" when its own messages said exactly what it was for.
+      const summary = summariseBot(byBot.get(b.bot_id) ?? [], candidatesFor(meta));
 
       // Merge, because two rows (the member and its webhook) land on the same key.
       const merged = behaviours.get(key) ?? new Map();
@@ -942,10 +948,20 @@ export async function plan(guild, opts = {}) {
   const steps = [];
   const push = (key, data) => steps.push({ key, ...data });
 
-  const bots = opts.bots ?? await detectBots(guild);
+  const detected = opts.bots ?? await detectBots(guild);
 
   // The scan half of the audit. Loaded unless the caller already has it.
   const ctx = opts.scan !== undefined ? opts : { ...opts, ...await scanContext(guild).catch(() => ({})) };
+
+  // A bot the catalog cannot name still did things here, and the scan read them (scanContext reads
+  // unknown bots against every feature). Plan against what it was SEEN doing, so an unlisted welcome
+  // bot gets a welcome step instead of nothing. Only the plan uses this: removal still goes through
+  // detectBots, so an inferred bot is never retired on the strength of a guess.
+  const bots = detected.map(b => {
+    if (b.known) return b;
+    const seen = [...(ctx.observed?.get(nameKey(b.name)) ?? [])].filter(f => FEATURES[f]);
+    return seen.length ? { ...b, features: seen, inferred: true } : b;
+  });
 
   // Index by EVERY feature a bot covers, not just its first one. The big all-rounders do six jobs
   // each; indexing only the primary meant a server running Dyno for logging AND welcome AND
@@ -1523,13 +1539,19 @@ export async function plan(guild, opts = {}) {
     const where = evidenceChannels(guild, ctx.scanBots, bot);
     const seen = where.length ? ` The old bot posted in ${where.map(c => `#${c}`).join(', ')}.` : '';
 
+    // Said once, so every generic step reads the same: where on the dashboard it is set up, and that
+    // the catalog never heard of this bot when that is the case.
+    const link = { page: spec.page ?? null, href: spec.href ?? null };
+    const readFrom = bot.inferred ? ` (${bot.name} is not in our catalog — this is read from what it posted here.)` : '';
+
     if (spec.kind === 'standing') {
       push(`have_${feature}`, {
         label: spec.label,
         done: true,
         note: `${spec.replacement} replaces ${bot.name} — a standing command, already deployed, `
-          + `nothing to configure.${seen}`,
+          + `nothing to configure.${seen}${readFrom}`,
         replaces: bot.name,
+        ...link,
       });
       continue;
     }
@@ -1554,10 +1576,11 @@ export async function plan(guild, opts = {}) {
     push(`setup_${feature}`, {
       label: spec.label,
       done: false,
-      needsInput: `run ${spec.replacement} and point it at the channel/role you want — we do not pick `
-        + `that for you.${seen}`,
-      note: `replaces ${bot.name}${bot.coverage === 'partial' && bot.why ? ` — ${bot.why}` : ''}`,
+      needsInput: `set it up on the dashboard${spec.replacement.startsWith('/') ? ` or with ${spec.replacement}` : ` (${spec.replacement})`}, `
+        + `and point it at the channel/role you want — we do not pick that for you.${seen}`,
+      note: `replaces ${bot.name}${bot.coverage === 'partial' && bot.why ? ` — ${bot.why}` : ''}${readFrom}`,
       replaces: bot.name,
+      ...link,
     });
   }
 

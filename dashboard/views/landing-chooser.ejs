@@ -7,7 +7,7 @@
        which product a card is for and on its sign-in button. */
     .wrap,.wrap *{box-sizing:border-box}
     .wrap *{margin:0;padding:0}
-    :root{--discord:#5865f2;--kick:#53fc18}
+    :root{--discord:#5865f2;--kick:#53fc18;--twitch:#9146ff}
     .bg{display:none}
     .wrap{position:relative;z-index:1;max-width:60rem;margin:0 auto;padding:56px 24px 24px}
     @media(max-width:600px){.wrap{padding:32px 16px 16px}}
@@ -30,30 +30,31 @@
     .verified:hover,.verified:focus-visible{border-color:var(--border-strong);color:var(--text-primary)}
     .verified .check{display:inline-flex;align-items:center;justify-content:center;width:16px;height:16px;border-radius:50%;background:var(--discord);color:#fff;font-size:10px;font-weight:700;flex:0 0 auto}
     .verified .go-disc{color:var(--text-primary);font-weight:500;white-space:nowrap}
-    .cards{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-bottom:40px}
-    @media(max-width:720px){.cards{grid-template-columns:1fr}}
+    .cards{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;margin-bottom:40px}
+    @media(max-width:980px){.cards{grid-template-columns:1fr}}
     .card{position:relative;display:flex;flex-direction:column;border:1px solid var(--border-color);border-radius:8px;padding:24px;background:var(--bg-secondary);text-decoration:none;color:inherit;transition:border-color .15s}
     .card:hover{border-color:var(--border-strong);color:inherit}
     .badge{display:inline-flex;align-items:center;gap:8px;font-size:.8125rem;font-weight:500;color:var(--text-muted);margin-bottom:8px}
     .badge::before{content:'';width:8px;height:8px;border-radius:2px;background:var(--discord)}
     .card.k .badge::before{background:var(--kick)}
+    .card.t .badge::before{background:var(--twitch)}
     .signed{font-size:.75rem;color:var(--accent-green)}
     .card h2{font-size:1.25rem;font-weight:600;letter-spacing:-.015em;margin-bottom:8px}
     .card p{color:var(--text-secondary);font-size:.9375rem;line-height:1.6;margin-bottom:20px;flex:1}
     .go{align-self:flex-start;display:inline-flex;align-items:center;gap:8px;font-weight:600;font-size:.875rem;padding:8px 14px;border-radius:6px}
-    .card.d .go{background:var(--discord);color:#fff}.card.k .go{background:var(--kick);color:#06140a}
+    .card.d .go{background:var(--discord);color:#fff}.card.k .go{background:var(--kick);color:#06140a}.card.t .go{background:var(--twitch);color:#fff}
     .card:hover .go{filter:brightness(1.08)}
     .mini{margin-top:20px;padding-top:16px;border-top:1px solid var(--border-color);display:flex;gap:32px}
     .mini b{display:block;font-size:1.125rem;font-weight:600;font-variant-numeric:tabular-nums}
     .mini span{color:var(--text-muted);font-size:.8125rem}
     .mini .sub{display:block;margin-top:2px;font-size:.75rem}
-    .statbar{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));margin-bottom:40px;border:1px solid var(--border-color);border-radius:8px;overflow:hidden;background:var(--bg-secondary)}
+    .statbar{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));margin-bottom:40px;border:1px solid var(--border-color);border-radius:8px;overflow:hidden;background:var(--bg-secondary)}
     .statbar .s{padding:16px 20px;border-left:1px solid var(--border-color)}
     .statbar .s:first-child{border-left:0}
     .statbar b{display:block;font-size:1.5rem;font-weight:600;letter-spacing:-.02em;font-variant-numeric:tabular-nums}
     .statbar span{color:var(--text-muted);font-size:.8125rem}
     .statbar .sub{display:block;margin-top:2px;font-size:.75rem}
-    @media(max-width:720px){.statbar{grid-template-columns:1fr 1fr}.statbar .s:nth-child(3){border-left:0}.statbar .s:nth-child(n+3){border-top:1px solid var(--border-color)}}
+    @media(max-width:720px){.statbar{grid-template-columns:1fr 1fr}.statbar .s:nth-child(2n+1){border-left:0}.statbar .s:nth-child(n+3){border-top:1px solid var(--border-color)}}
     /* ---- 4:20 world clock ---- */
     .ftt{position:relative;z-index:1;margin:0 0 40px;border:1px solid var(--border-color);border-radius:8px;padding:20px 24px;background:var(--bg-secondary);display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 24px;align-items:center}
     .ftt-head{grid-column:1/-1;display:flex;align-items:center;gap:8px;font-size:.8125rem;color:var(--text-muted);margin-bottom:8px}
@@ -86,15 +87,15 @@
     .show .cap span{display:block;color:var(--text-secondary);font-size:.8125rem;line-height:1.5}
   </style>
     <link rel="stylesheet" href="/css/dropdowns.css">
-<%- include('partials/site-head', { title: 'CertiFried Utility — Discord & Kick bots', description: 'CertiFried Utility — server management and community games on Discord, and a shared-banlist defense network on Kick. Pick where you need us.' }) %>
+<%- include('partials/site-head', { title: 'CertiFried Utility — Discord, Twitch & Kick bots', description: 'CertiFried Utility — server management and community games on Discord, a stream bot for Twitch and Kick, and a shared-banlist defense network on Kick. Pick where you need us.' }) %>
 </head>
 <body class="cfs-body">
 <%- include('partials/site-header', { active: 'home', user: locals.user || null, returnTo: '/dashboard' }) %>
   <main id="main-content" tabindex="-1" class="wrap">
     <div class="hero">
       <div class="hero-text">
-      <h1>One toolkit for <span class="g">Discord</span> and <span class="g">Kick</span>.</h1>
-      <p class="lede">Server management, protection and community games for Discord, and a shared ban list for Kick channels. Every feature is free.</p>
+      <h1>One toolkit for <span class="g">Discord</span>, <span class="g">Twitch</span> and <span class="g">Kick</span>.</h1>
+      <p class="lede">Server management, protection and community games for Discord, a stream bot for Twitch and Kick, and a shared ban list for Kick channels. Every feature is free.</p>
       <div class="cta">
         <% const _cid = (locals.clientId && /^\d{15,22}$/.test(String(locals.clientId))) ? String(locals.clientId) : (((locals.discoveryUrl || '').match(/(\d{15,22})$/) || [])[1] || null); const _invite = _cid ? 'https://discord.com/oauth2/authorize?client_id=' + _cid + '&permissions=1643797540086&scope=bot+applications.commands' : '/invite'; %>
         <a class="btn btn-primary btn-lg" href="<%= _invite %>">Add to Discord</a>
@@ -127,6 +128,7 @@
     <div class="statbar">
       <div class="s"><b><%= Number(locals.discordServers || 0).toLocaleString() %></b><span>Discord servers<% if (Number(locals.customBotServers || 0) > 0) { %><span class="sub"><%= Number(locals.customBotServers).toLocaleString() %> on their own branded bot</span><% } %></span></div>
       <div class="s"><b><%= Number(locals.discordUsers || 0).toLocaleString() %></b><span>Members reached</span></div>
+      <div class="s"><b><%= Number(locals.twitchChannels || 0).toLocaleString() %></b><span>Twitch channels with go-live alerts</span></div>
       <div class="s"><b><%= Number(locals.kickChannels || 0).toLocaleString() %></b><span>Kick channels</span></div>
       <div class="s"><b><%= Number(locals.phishingBlocked || 0).toLocaleString() %></b><span>Scam domains blocked</span></div>
     </div>
@@ -139,6 +141,15 @@
         <span class="go"><%= locals.discordLoggedIn ? 'Open dashboard' : 'Log in with Discord' %></span>
         <div class="mini">
           <div><b><%= Number(locals.discordServers || 0).toLocaleString() %></b><span>servers<% if (Number(locals.customBotServers || 0) > 0) { %><span class="sub"><%= Number(locals.customBotServers).toLocaleString() %> on a custom bot</span><% } %></span></div>
+        </div>
+      </a>
+      <a class="card t" href="/stream/bot">
+        <span class="badge">Twitch stream bot<% if (locals.discordLoggedIn) { %> <span class="signed">Signed in</span><% } %></span>
+        <h2>Run a Twitch stream</h2>
+        <p>Chat commands, timers, loyalty points, sound alerts, overlays and song requests, with go-live posts in your Discord. Bring your Nightbot, StreamElements, Moobot, Firebot or Streamer.bot setup with the importer, and run it from the free CertiFried Studio app. Sign in with Discord, then connect your channel.</p>
+        <span class="go"><%= locals.discordLoggedIn ? 'Open the stream bot' : 'Log in with Discord' %></span>
+        <div class="mini">
+          <div><b><%= Number(locals.twitchChannels || 0).toLocaleString() %></b><span>channels with go-live alerts</span></div>
         </div>
       </a>
       <a class="card k" href="<%= kickHref %>">

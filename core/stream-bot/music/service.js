@@ -13,7 +13,7 @@
  *     prepare(profileId) → { ok, vodTrack, reason }        the music.prepare action, answered by Studio before each song
  *     setShuffle(profileId, on) → { ok, shuffle }      the Music page's Shuffle button: playlists shuffled, or (off) in order;
  *                                                         turned off mid-list, it carries on after the song playing
- *     setManualVod(profileId, { on, track }) / manualVodOf(profileId)   2026-12-21: OBS without CertiFried Studio. The streamer
+ *     setManualVod(profileId, { on, track, liveTrack }) / manualVodOf(profileId)   2026-12-21: OBS without CertiFried Studio. The streamer
  *                                                         confirms on the Music page that the "CertiFried Music" source is off
  *                                                         their Twitch VOD track (1 to 6). Used only while no Studio is connected;
  *                                                         a connected Studio's own check always decides.
@@ -59,12 +59,23 @@ export const SAVED_LIST_NAME = 'Songs I added';
 
 /** The Twitch VOD track a streamer can name when they confirm VOD protection themselves (OBS has six audio tracks). */
 export const VOD_TRACKS = Object.freeze([1, 2, 3, 4, 5, 6]);
-/** The stored confirmation (music settings `manualVod`) → { track, at } or null. */
+/**
+ * The stored confirmation (music settings `manualVod`) → { track, liveTrack, clash, at } or null.
+ * track = the Twitch VOD track, liveTrack = the stream's own audio track (what viewers hear). Confirmations saved before
+ * 2026-12-29 have no liveTrack: the page assumed track 1 then, so 1 is read. clash = both on one track: the music is off
+ * the VOD (so the gate stays open, it is VOD-safe) but it is off the stream too, and viewers hear nothing; the page warns.
+ */
 export function manualOf(raw) {
     const m = raw && typeof raw === 'object' ? raw.manualVod : null;
     const track = Number(m?.track);
-    return m && VOD_TRACKS.includes(track) ? { track, at: typeof m.at === 'string' ? m.at : null } : null;
+    if (!m || !VOD_TRACKS.includes(track)) return null;
+    const lt = Number(m.liveTrack);
+    const liveTrack = VOD_TRACKS.includes(lt) ? lt : 1;
+    return { track, liveTrack, clash: liveTrack === track, at: typeof m.at === 'string' ? m.at : null };
 }
+/** Why one track cannot be both the stream's and the VOD's, in the words the page shows. */
+export const sameTrackError = (t) => `Your stream and your Twitch VOD both use track ${t}, so the music cannot reach viewers without ending up in the VOD. `
+    + 'In OBS, open Settings, Output, Streaming and set Twitch VOD Track to a different track than Audio Track, then pick both here.';
 
 export const isModRoles = (roles) => (roles || []).some((r) => r === 'broadcaster' || r === 'moderator');
 
@@ -89,7 +100,7 @@ export function createMusicService({ db, store, mstore, resolver, hub = null, in
         if (!st.deviceId) {
             // No Studio connected: the streamer's own confirmation from the Music page, if they gave one.
             const own = manualVod.get(Number(profileId));
-            if (own) return { vodSafe: true, vodTrack: own.track, liveTrack: null, sourceReady: null, reason: null, studio: false, manual: true };
+            if (own) return { vodSafe: true, vodTrack: own.track, liveTrack: own.liveTrack, sourceReady: null, reason: null, studio: false, manual: true };
         }
         const dev = (hub?.connected?.(profileId) || []).find((d) => d.deviceId === st.deviceId);
         const m = dev?.state?.music || null;
@@ -261,19 +272,25 @@ export function createMusicService({ db, store, mstore, resolver, hub = null, in
         return { ...(raw.overlay ? { overlay: raw.overlay } : {}), ...(manualOf(raw) ? { manualVod: raw.manualVod } : {}) };
     }
 
-    /** The Music page's "I set the tracks myself" for OBS without Studio: on with the Twitch VOD track (1 to 6), or off. */
-    async function setManualVod(profileId, { on, track } = {}) {
+    /**
+     * The Music page's "I set the tracks myself" for OBS without Studio: on with the Twitch VOD track and the stream's audio
+     * track (1 to 6 each, never the same one; liveTrack defaults to 1 for older pages), or off.
+     */
+    async function setManualVod(profileId, { on, track, liveTrack } = {}) {
         // Read without rawMusic's fallback: a failed read must not turn into a save that wipes the other settings.
         const raw = (await store.getSettingsKey(profileId, 'music')) || {};
         const next = { ...raw };
         if (on) {
             const t = Number(track);
             if (!VOD_TRACKS.includes(t)) return { ok: false, error: 'Pick the audio track your Twitch VOD records, 1 to 6.' };
-            next.manualVod = { track: t, at: new Date(now()).toISOString() };
+            const lt = liveTrack == null || liveTrack === '' ? 1 : Number(liveTrack);
+            if (!VOD_TRACKS.includes(lt)) return { ok: false, error: 'Pick the audio track your stream uses, 1 to 6.' };
+            if (lt === t) return { ok: false, error: sameTrackError(t) };
+            next.manualVod = { track: t, liveTrack: lt, at: new Date(now()).toISOString() };
         } else delete next.manualVod;
         await store.setSettingsKey(profileId, 'music', next);
         manualVod.set(Number(profileId), manualOf(next));
-        log('info', `profile ${profileId}: own VOD confirmation ${on ? `on (track ${next.manualVod.track})` : 'off'}`);
+        log('info', `profile ${profileId}: own VOD confirmation ${on ? `on (VOD track ${next.manualVod.track}, stream track ${next.manualVod.liveTrack})` : 'off'}`);
         if (player._states.has(profileId)) player.gateChanged(profileId).catch(() => {});
         return { ok: true, manualVod: manualOf(next) };
     }

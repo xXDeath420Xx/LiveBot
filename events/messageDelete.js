@@ -3,10 +3,13 @@ import { shouldIgnoreGuild } from '../utils/custom-bot-check.js';
 import logger from '../utils/logger.js';
 import { logMessageDelete } from '../core/log-manager.js';
 import { handleAutoTranslateDelete } from '../core/translate/auto-translate.js';
+import { wasProxyDeleted } from '../core/proxy/proxy.js';
 
 export default {
   name: Events.MessageDelete,
   async execute(message) {
+    // An original that proxy members reposted under a member's name (core/proxy): nothing was lost, so no delete log.
+    if (wasProxyDeleted(message.id)) return;
     // Auto-translate: a deleted source takes its translation reply with it (fire and forget).
     handleAutoTranslateDelete(message).catch((err) => { try { logger.warn(`[Translate] auto-translate delete failed: ${err?.message}`); } catch { /* never break the event */ } });
     try {

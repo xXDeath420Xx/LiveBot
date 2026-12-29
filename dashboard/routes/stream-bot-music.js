@@ -16,8 +16,9 @@
  *         GET  /stream/bot/api/music/playlists/:id/items;     DELETE /stream/bot/api/music/playlist-items/:id
  *         POST /stream/bot/api/music/overlay-key              a new player link (the old one stops working)
  *         POST /stream/bot/api/music/shuffle                  { on } the Shuffle button: playlists shuffled or in order
- *         POST /stream/bot/api/music/manual-vod               { on, track, confirm } OBS without Studio: the streamer confirms the
- *                                                             music source is off their Twitch VOD track (used while no Studio is connected)
+ *         POST /stream/bot/api/music/manual-vod               { on, track, liveTrack, confirm } OBS without Studio: the streamer confirms
+ *                                                             the music source is off their Twitch VOD track and on their stream track
+ *                                                             (never the same track; used while no Studio is connected)
  *         POST /stream/bot/api/music/commands                 { enabled } create the chat commands as automations
  *         GET  /stream/bot/api/music/history?before=          request history
  *         POST /stream/bot/api/music/spotify/web/disconnect   forget the Spotify Web API link ("pick up where I left off")
@@ -328,7 +329,7 @@ router.post('/stream/bot/api/music/manual-vod', needApi, apiRoute(async (req, re
     const yes = (v) => v === true || v === 'true';
     const on = yes(b.on);
     if (on && !yes(b.confirm)) return res.status(400).json({ ok: false, error: 'Tick the box once the CertiFried Music source is off that track.' });
-    const r = await music.setManualVod(profile.id, { on, track: b.track });
+    const r = await music.setManualVod(profile.id, { on, track: b.track, liveTrack: b.liveTrack });
     if (!r.ok) return res.status(400).json({ ok: false, error: r.error });
     res.json({ ok: true, manualVod: r.manualVod, ...(await stateFor(music, mstore, profile.id)) });
 }));

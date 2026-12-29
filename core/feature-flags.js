@@ -96,6 +96,10 @@ export const REGISTRY = [
       description: 'Server currency, daily rewards, a shop and gambling.' },
     { key: 'emoji_hunts', name: 'Emoji hunts', category: 'Games', page: 'emojihunt', command: '/arcade emojihunt', detect: 'emoji_hunts',
       description: 'The bot hides an emoji on recent messages; the fastest finders win points.' },
+    { key: 'proxy_members', name: 'Proxy members', category: 'Community', page: 'proxy', command: '/proxy member add', detect: 'proxy_messages',
+      description: 'For plural systems: post as each member with their own name and picture, and show who is fronting.' },
+    { key: 'board_games', name: 'Board games', category: 'Games', page: 'boardgames', command: '/arcade fourinarow', detect: 'board_game_stats',
+      description: 'Four in a Row, Tic-tac-toe, Memory and Go Fish against another member or the bot.' },
     { key: 'tournaments', name: 'Tournaments', category: 'Games', page: 'tournaments', command: '/tournament', detect: 'tournaments',
       description: 'Bracket tournaments with sign-ups, result reporting and prizes.' },
     { key: 'community_goals', name: 'Community goals', category: 'Community', page: 'communitygoals', command: '/arcade goals', detect: 'community_goals',
@@ -220,6 +224,8 @@ export const SWITCHES = {
     tournaments: { bgames: 'tournaments' },
     fishing: { managed: 'fishing' },
     word_games: { managed: 'wordgames' },
+    board_games: { managed: 'boardgames' },
+    proxy_members: { managed: 'proxy' },
 
     giveaways: { flag: ['manage:giveaway'] },  // /giveaway (a shortcut) arrives as manage:giveaway
     polls: { flag: ['manage:poll'] },

@@ -18,6 +18,7 @@ import { handleSuggestionUpvote } from './buttons/suggestion_upvote.js';
 import { handleSuggestionDownvote } from './buttons/suggestion_downvote.js';
 import { handleSuggestionReviewButton, handleSuggestionRejectModal } from './buttons/suggestion_review.js';
 import { handleButton as handleTriviaButton } from '../core/trivia-manager.js';
+import { handleButton as handleBoardGameButton } from '../core/board-games/manager.js';
 import { handleBattleAttack, handleBattleFlee } from './buttons/rpg_battle.js';
 import { handleQuickAttack, handleQuickSearch, handleQuickTalk, handleQuickRest } from './buttons/rpg_quick_actions.js';
 import RPGLeaderboardManager from '../core/rpg-leaderboard-manager.js';
@@ -258,6 +259,8 @@ export const buttonHandlers = {
   'trivia_answer_': handleTriviaButton,
   // /tournament sign-up Join/Leave and report Confirm/Dispute: bgt:join|leave:<tid>, bgt:ok|no:<matchId>
   'bgt:': handleTournamentButton,
+  // /arcade fourinarow | tictactoe | memory moves, challenges and rematches: bgm:<matchId>:<action>
+  'bgm:': handleBoardGameButton,
 
   // RPG battle handlers
   'rpg_battle_attack': withRpgAchievementNotices(handleBattleAttack),
@@ -412,6 +415,8 @@ async function handleForwardMessageSelect(interaction) {
 }
 
 export const selectMenuHandlers = {
+  // Go Fish's "Ask for…" menu in a player's private hand view (core/board-games/manager.js): bgm:<matchId>:ask
+  'bgm:': handleBoardGameButton,
   'forward-msg:dst:': handleForwardMessageSelect,
   'build_add_channel_cat': handleAddChannelCategory,
   // one menu per shade group: colour_pick:pinks, colour_pick:warm, …

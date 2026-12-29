@@ -118,6 +118,7 @@ import { startRetentionSweeper, stopRetentionSweeper } from './jobs/retention-sw
 import { startStorageWatch } from './jobs/storage-watch.js';
 import { startDependencyAudit } from './jobs/dependency-audit.js';
 import { startPermDrift } from './core/perm-drift.js';
+import { startTuneUpWatch } from './core/tune-up/tune-up-watch.js';
 import { startStaleReviewCards } from './jobs/stale-review-cards.js';
 import { startRestoreDrill } from './jobs/restore-drill.js';
 import { startVoiceClone, stopVoiceClone } from './core/voice-clone/index.js';
@@ -372,6 +373,9 @@ async function attachManagers(client) {
 
   // Daily permission-drift check of the servers this bot serves (core/perm-drift.js)
   client.stopPermDrift = startPermDrift(client);
+
+  // Weekly tune-up re-scan, only for servers that switched it on; it posts new suggestions and changes nothing
+  client.stopTuneUpWatch = startTuneUpWatch(client);
 
   // Raid Detection manager (Sery Bot feature)
   client.raidDetectionManager = new RaidDetectionManager(client);

@@ -41,43 +41,70 @@
  *                which role, what the welcome message says).
  */
 export const FEATURES = Object.freeze({
-  counting:        { label: 'Counting',              replacement: '/arcade counting',        kind: 'config' },
-  streams:         { label: 'Stream announcements',   replacement: '/socials',                kind: 'config' },
-  logging:         { label: 'Server logging',         replacement: '/systems logging',        kind: 'config' },
-  reaction_roles:  { label: 'Self-assign roles',      replacement: '/manage roles',           kind: 'manual' },
-  timezone:        { label: 'Timezones',              replacement: '/timezone',               kind: 'config' },
-  catbot:          { label: 'Cat Bot',                replacement: '/cat',                    kind: 'config' },
-  growtree:        { label: 'Grow a Tree',            replacement: '/arcade tree',                   kind: 'config' },
-  owo:             { label: 'OwO',                    replacement: '/owo (and the owo prefix)', kind: 'config' },
-  cannabis:        { label: 'Cannabis commands',      replacement: '/puff /pass /cheers … (switched on for this server)', kind: 'config' },
-  emoji:           { label: 'Emoji tools',            replacement: '/emoji steal|add|remove|list', kind: 'standing' },
-  custom_commands: { label: 'Custom chat replies',    replacement: 'the Command Center',      kind: 'manual' },
-  throne:          { label: 'Throne wishlist',        replacement: '/creator throne',                 kind: 'config' },
-  free_games:      { label: 'Free games feed',        replacement: '/alerts freegames',       kind: 'config' },
-  birthday:        { label: 'Birthdays',              replacement: '/engage birthday',        kind: 'config' },
-  lastfm:          { label: 'Last.fm',                replacement: '/music lastfm',           kind: 'standing' },
-  moderation:      { label: 'Moderation & protection', replacement: '/protection, /admin mod', kind: 'config' },
-  kofi:            { label: 'Ko-fi supporter roles',  replacement: '/creator kofi',                   kind: 'config' },
-  soundboard:      { label: 'Soundboard',             replacement: '/soundboard',             kind: 'manual' },
+  // `page` is the dashboard page that sets the feature up (/manage/<guild>/<page>). Every feature has
+  // to be usable from the dashboard, so the audit links there instead of only naming a command.
+  // tests/takeover-catalog.test.js checks each page exists and each command path is a real one.
+  counting:        { label: 'Counting',              replacement: '/arcade counting setup',  kind: 'config',   page: 'counting' },
+  streams:         { label: 'Stream announcements',   replacement: '/socials',                kind: 'config',   page: 'streamers' },
+  logging:         { label: 'Server logging',         replacement: '/logs-setup',             kind: 'config',   page: 'logging' },
+  reaction_roles:  { label: 'Self-assign roles',      replacement: '/manage roles',           kind: 'manual',   page: 'reaction-roles' },
+  timezone:        { label: 'Timezones',              replacement: '/timezone',               kind: 'config',   page: 'minigames' },
+  catbot:          { label: 'Cat Bot',                replacement: '/cat',                    kind: 'config',   page: 'minigames' },
+  growtree:        { label: 'Grow a Tree',            replacement: '/tree',                   kind: 'config',   page: 'minigames' },
+  owo:             { label: 'OwO',                    replacement: '/owo (and the owo prefix)', kind: 'config', page: 'owo' },
+  cannabis:        { label: 'Cannabis commands',      replacement: '/puff /pass /cheers … (switched on for this server)', kind: 'config', page: 'cannabis' },
+  emoji:           { label: 'Emoji tools',            replacement: '/emoji steal|add|remove|list', kind: 'standing', page: 'emoji-manager' },
+  custom_commands: { label: 'Custom chat replies',    replacement: 'the Command Center',      kind: 'manual',   page: 'custom-commands' },
+  throne:          { label: 'Throne wishlist',        replacement: '/throne',                 kind: 'config',   page: 'throne' },
+  free_games:      { label: 'Free games feed',        replacement: '/alerts freegames',       kind: 'config',   page: 'free-games' },
+  birthday:        { label: 'Birthdays',              replacement: '/engage birthday',        kind: 'config',   page: 'birthday' },
+  lastfm:          { label: 'Last.fm',                replacement: '/music lastfm',           kind: 'standing', page: 'music' },
+  moderation:      { label: 'Moderation & protection', replacement: '/protection, /admin mod', kind: 'config',  page: 'moderation' },
+  kofi:            { label: 'Ko-fi supporter roles',  replacement: '/kofi',                   kind: 'config',   page: 'kofi' },
+  soundboard:      { label: 'Soundboard',             replacement: '/soundboard',             kind: 'manual',   page: 'soundboard' },
 
   // Everything below here is what the first audit could not see. These are the features the most
   // common bots on Discord actually get hired for.
-  leveling:        { label: 'Levels & ranks',         replacement: '/level, /rankcard',       kind: 'config' },
-  welcome:         { label: 'Welcome messages',       replacement: '/manage welcome',         kind: 'manual' },
-  autorole:        { label: 'Auto-role on join',      replacement: '/manage roles autorole',  kind: 'manual' },
-  tickets:         { label: 'Support tickets',        replacement: '/support panel',          kind: 'manual' },
-  starboard:       { label: 'Starboard',              replacement: '/systems starboard',      kind: 'manual' },
-  suggestions:     { label: 'Suggestions',            replacement: '/engage suggest',         kind: 'manual' },
-  giveaways:       { label: 'Giveaways',              replacement: '/manage giveaway',        kind: 'standing' },
-  polls:           { label: 'Polls',                  replacement: '/manage poll',            kind: 'standing' },
-  music:           { label: 'Music',                  replacement: '/music',                  kind: 'standing' },
-  economy:         { label: 'Economy & games',        replacement: '/economy, /fish, /rpg',   kind: 'standing' },
-  qotd:            { label: 'Question of the day',    replacement: '/qotd',                   kind: 'config' },
-  events:          { label: 'Events & schedules',     replacement: '/schedule',               kind: 'manual' },
-  forms:           { label: 'Applications & forms',   replacement: '/support forms',          kind: 'manual' },
-  temp_voice:      { label: 'Temporary voice rooms',  replacement: '/voice',                  kind: 'manual' },
-  auto_publish:    { label: 'Auto-publish announcements', replacement: '/alerts autopublish',   kind: 'config' },
-  role_lists:      { label: 'Role member lists',      replacement: '/server role members',    kind: 'standing' },
+  leveling:        { label: 'Levels & ranks',         replacement: '/level, /rankcard',       kind: 'config',   page: 'leveling' },
+  welcome:         { label: 'Welcome messages',       replacement: '/manage welcome',         kind: 'manual',   page: 'welcome' },
+  autorole:        { label: 'Auto-role on join',      replacement: '/manage welcome set-autorole', kind: 'manual', page: 'utilities' },
+  tickets:         { label: 'Support tickets',        replacement: '/support ticket panel',   kind: 'manual',   page: 'tickets' },
+  starboard:       { label: 'Starboard',              replacement: '/community starboard setup', kind: 'manual', page: 'starboard' },
+  suggestions:     { label: 'Suggestions',            replacement: '/engage suggest',         kind: 'manual',   page: 'suggestions' },
+  giveaways:       { label: 'Giveaways',              replacement: '/manage giveaway',        kind: 'standing', page: 'giveaways' },
+  polls:           { label: 'Polls',                  replacement: '/manage poll',            kind: 'standing', page: 'polls' },
+  music:           { label: 'Music',                  replacement: '/music (24/7 with /music settings 247)', kind: 'standing', page: 'music' },
+  economy:         { label: 'Economy & games',        replacement: '/economy, /fish, /rpg',   kind: 'standing', page: 'economy' },
+  qotd:            { label: 'Question of the day',    replacement: '/qotd',                   kind: 'config',   page: 'qotd' },
+  events:          { label: 'Events & schedules',     replacement: '/schedule',               kind: 'manual',   page: 'schedule' },
+  forms:           { label: 'Applications & forms',   replacement: '/support forms',          kind: 'manual',   page: 'forms' },
+  temp_voice:      { label: 'Temporary voice rooms',  replacement: '/admin temp-channel setup', kind: 'manual', page: 'utilities' },
+  auto_publish:    { label: 'Auto-publish announcements', replacement: '/alerts autopublish', kind: 'config',   page: 'utilities' },
+  role_lists:      { label: 'Role member lists',      replacement: '/server role members',    kind: 'standing', page: 'role-manager' },
+
+  // Added 2026-12-28 from what real scans found bots doing that the catalog had no word for. Each of
+  // these was already a CertiFried feature; the audit simply could not say so, and a bot it could
+  // not name read as one we could not replace.
+  proxy:           { label: 'Proxy members (plural systems, characters)', replacement: '/proxy member add, /proxy front switch', kind: 'manual', page: 'proxy' },
+  tts:             { label: 'Text to speech in voice', replacement: '/voice reader enable (and /tools tts speak)', kind: 'manual', page: 'voice-reader' },
+  reminders:       { label: 'Reminders',              replacement: '/notes remind me, or channel reminders on the dashboard', kind: 'manual', page: 'reminders' },
+  sticky:          { label: 'Sticky messages',        replacement: '/notes sticky set',       kind: 'manual',   page: 'sticky' },
+  stat_channels:   { label: 'Stat counter channels',  replacement: 'Stat display channels',   kind: 'manual',   page: 'stat-displays' },
+  auto_purge:      { label: 'Scheduled channel clears', replacement: 'Auto purge',            kind: 'manual',   page: 'auto-purge' },
+  game_news:       { label: 'Game patch notes',       replacement: '/alerts gamenews add',    kind: 'manual',   page: 'game-news' },
+  social_feeds:    { label: 'YouTube, X, Bluesky & RSS feeds', replacement: '/socials feed',  kind: 'manual',   page: 'feeds' },
+  tiktok:          { label: 'TikTok alerts',          replacement: 'TikTok live alerts and new videos', kind: 'manual', page: 'tiktok' },
+  clips:           { label: 'Twitch clips feed',      replacement: '/alerts clips add',       kind: 'manual',   page: 'twitch-clips' },
+  shoutouts:       { label: 'Stream shoutouts',       replacement: '/shoutout',               kind: 'manual',   page: 'shoutout' },
+  verification:    { label: 'Verification gate (CAPTCHA or rules)', replacement: '/systems verification setup', kind: 'manual', page: 'verification' },
+  alt_detection:   { label: 'Alt-account detection',  replacement: 'Alt detection',           kind: 'config',   page: 'alt-detection' },
+  multistream:     { label: 'Multistream (one stream sent to several platforms)', replacement: '/stream: one RTMP ingest, sent on to Twitch, YouTube, Kick, TikTok, X, Instagram, Facebook or any RTMP server', kind: 'manual', page: null, href: '/stream' },
+  chat_relay:      { label: 'Stream chat relay to Discord', replacement: 'CertiFried Studio → Chat relay (Twitch, Kick, YouTube)', kind: 'manual', page: null, href: '/stream/bot' },
+  backups:         { label: 'Server backups & restore', replacement: '/admin backup create',  kind: 'standing', page: 'backups' },
+  stats:           { label: 'Server stats & activity graphs', replacement: '/server stats, /stats chart', kind: 'standing', page: 'analytics' },
+  ai_chat:         { label: 'AI chat',                replacement: '/ai enable',              kind: 'config',   page: 'ai-assistant' },
+  pokemon:         { label: 'Pokémon catching',       replacement: '/pokemon',                kind: 'config',   page: 'pokemon' },
+  fun:             { label: 'Fun & social commands',  replacement: '/fun',                    kind: 'standing', page: 'fun' },
 });
 
 /** The single source of truth. Order is irrelevant; lookup is by index built below. */
@@ -114,7 +141,10 @@ const CATALOG = [
   },
   {
     name: 'Carl-bot', ids: ['235148962103951360'], aliases: [/^carl-?bot/i],
-    features: ['reaction_roles', 'logging', 'moderation', 'custom_commands', 'welcome', 'starboard', 'suggestions'],
+    // `polls`: Carl-bot's "**<member>** asks: <question>" with number reactions is a poll, and it was
+    // read as a role panel with ten dead buttons until it had a feature to belong to.
+    features: ['reaction_roles', 'logging', 'moderation', 'custom_commands', 'welcome', 'starboard', 'suggestions',
+      'autorole', 'polls'],
     coverage: 'full',
   },
   {
@@ -206,20 +236,22 @@ const CATALOG = [
   { name: 'GiveawayBot', ids: ['294882584201461760'], aliases: [/^giveaway ?bot/i], features: ['giveaways'], coverage: 'full' },
   { name: 'Simple Poll', ids: ['324631108731928587'], aliases: [/^simple ?poll/i], features: ['polls'], coverage: 'full' },
   { name: 'QOTD Bot', aliases: [/^qotd/i], features: ['qotd'], coverage: 'full' },
-  { name: 'Statbot', ids: ['491769129318088714'], aliases: [/^statbot/i], features: [], coverage: 'partial',
-    why: '/moderation activity audits membership and voice activity, but Statbot\'s long-run graphs and public '
-      + 'dashboards have no equivalent here.' },
+  { name: 'Statbot', ids: ['491769129318088714'], aliases: [/^statbot/i], features: ['stats', 'stat_channels'], coverage: 'partial',
+    why: 'activity graphs, top members and channels, busiest hours and stat counter channels all come across. '
+      + 'Statbot\'s history from before we joined does not, and it has public stats pages we do not.' },
 
   // ── Moderation specialists ───────────────────────────────────────────────────
   {
     name: 'Wick', ids: ['536991182035746816'], aliases: [/^wick\b/i],
-    features: ['moderation'], coverage: 'partial',
-    why: 'our anti-nuke, anti-raid, phishing and automod cover the same ground. What Wick has that we '
-      + 'do not is its own verification/captcha gateway — /systems verify is a role gate, not a captcha.',
+    features: ['moderation', 'verification', 'logging'], coverage: 'full',
+    // Was 'partial' because verification used to be a role gate only. It has a CAPTCHA mode now
+    // (Verification page, mode "CAPTCHA"), which was the one thing Wick did that we did not.
+    why: 'anti-nuke, raid lockdown, join gate, phishing links, automod and a CAPTCHA verification gate '
+      + 'all come across. Wick\'s own punishment history stays with Wick.',
   },
-  { name: 'Beemo', aliases: [/^beemo/i], features: [], coverage: 'none',
-    why: 'a dedicated raid-detection service with its own network-wide signals. Our anti-raid is not the '
-      + 'same thing — keep Beemo.' },
+  { name: 'Beemo', aliases: [/^beemo/i], features: ['moderation'], coverage: 'partial',
+    why: 'raid lockdown, self-bot detection and the shared network blacklist do the same job. What does '
+      + 'not come across is Beemo\'s own list of raid accounts, which is bigger than ours.' },
 
   // ── Music ────────────────────────────────────────────────────────────────────
   {
@@ -251,8 +283,9 @@ const CATALOG = [
   },
   { name: 'Mudae', ids: ['432610292342587392'], aliases: [/^mudae/i], features: [], coverage: 'none',
     why: 'character-collection game with its own card database — no equivalent.' },
-  { name: 'Pokétwo', ids: ['716390085896962058'], aliases: [/^pok[eé]two/i], features: [], coverage: 'none',
-    why: 'catching game with per-user collections that cannot be moved — no equivalent.' },
+  { name: 'Pokétwo', ids: ['716390085896962058'], aliases: [/^pok[eé]two/i], features: ['pokemon'], coverage: 'partial',
+    why: '/pokemon spawns, catches, battles and trades. Nobody\'s Pokétwo collection can come across — '
+      + 'it belongs to that bot — so members start a new dex here.' },
   { name: 'Karuta', aliases: [/^karuta/i], features: [], coverage: 'none',
     why: 'card-collection game — no equivalent.' },
   { name: 'TacoShack', ids: ['490707751832649738'], aliases: [/^tacoshack/i], features: [], coverage: 'none',
@@ -263,14 +296,126 @@ const CATALOG = [
     why: 'server-listing bump service — nothing to replace.' },
   { name: 'BetterTTV', ids: ['351227880153546754'], aliases: [/^betterttv/i], features: [], coverage: 'none',
     why: 'Twitch emote service, not a Discord feature.' },
-  { name: 'Xenon', ids: ['416358583220043796'], aliases: [/^xenon/i], features: [], coverage: 'none',
-    why: 'server backup and templating. /admin backup covers config, not a full server clone — keep it.' },
+  { name: 'Xenon', ids: ['416358583220043796'], aliases: [/^xenon/i], features: ['backups'], coverage: 'full',
+    // Was 'none' while /admin backup only saved config. The restore engine rebuilds roles, channels,
+    // order, emoji, stickers, member roles and bans now (core/backup-restore.js).
+    why: 'take a backup here before removing it — Xenon\'s own backups stay with Xenon.' },
   {
     name: 'Blerp', ids: ['964278831085125722'], aliases: [/^blerp/i],
     features: ['soundboard'], coverage: 'partial',
     why: '/soundboard plays clips into voice from a button panel — but you upload the clips. '
       + "Blerp's hosted library and Twitch integration do not come across.",
   },
+
+  // ── Found by real scans and missing from the catalog until 2026-12-28 ─────────
+  //
+  // Every id below came off a guild_scan_bots row, not from memory. A bot we could not name was shown
+  // as "unrecognised", which owners read as "cannot be replaced" — for TTS Bot, EasyPoll and Lofi
+  // Radio that was simply wrong.
+
+  // Voice
+  {
+    name: 'TTS Bot', ids: ['513423712582762502'], aliases: [/^tts ?bot/i], features: ['tts'], coverage: 'full',
+    why: 'the voice chat reader reads a text channel aloud to whoever is in voice, with a voice and a '
+      + 'spoken name per member (/voice reader my-voice, my-name). Members pick their voice again here.',
+  },
+  {
+    name: 'Lofi Radio', ids: ['830530156048285716'], aliases: [/^lofi ?radio/i], features: ['music'], coverage: 'full',
+    why: '/music plays a lofi live stream and /music settings 247 keeps the bot in the voice channel.',
+  },
+  { name: 'Nero', ids: ['945683386100514827'], aliases: [/^nero\b/i], features: ['music'], coverage: 'full' },
+  { name: 'Green-Bot', ids: ['1470151477610938509'], aliases: [/^green-?bot/i], features: ['music'], coverage: 'full' },
+  { name: 'MusicMan', ids: ['1307641538502725643'], aliases: [/^music ?man\b/i], features: ['music'], coverage: 'full' },
+  {
+    name: 'Spoticord', ids: ['778719049143025664'], aliases: [/^spoticord/i], features: ['music'], coverage: 'full',
+    why: '/spotify link plays a member\'s own Spotify into voice, the same way Spoticord does. Each member '
+      + 'links their account again here.',
+  },
+
+  // Polls, reminders, small utilities
+  { name: 'EasyPoll', ids: ['437618149505105920'], aliases: [/^easy ?poll/i], features: ['polls'], coverage: 'full' },
+  { name: 'StickyBot', ids: ['628400349979344919'], aliases: [/^sticky ?bot/i], features: ['sticky'], coverage: 'full' },
+  { name: 'ServerStats', ids: ['458276816071950337'], aliases: [/^server ?stats\b/i], features: ['stat_channels'], coverage: 'full' },
+  { name: 'ChannelBot', ids: ['443545183997657120'], aliases: [/^channel ?bot\b/i], features: ['auto_purge'], coverage: 'full' },
+  { name: 'Pronoun Picker', ids: ['832258414603534380'], aliases: [/^pronoun ?picker/i], features: ['reaction_roles'], coverage: 'full' },
+  {
+    name: 'Chat Reviver', ids: ['887293151998529576'], aliases: [/^chat ?reviver/i], features: ['qotd'], coverage: 'partial',
+    why: 'Question of the Day posts a conversation starter on a schedule. Chat Reviver\'s "post only once '
+      + 'the chat has gone quiet" trigger has no equivalent.',
+  },
+
+  // Logging. Circle in one scanned server was 30,000 voice join/leave entries and nothing else.
+  { name: 'Circle', ids: ['497196352866877441'], aliases: [/^circle$/i], features: ['logging'], coverage: 'full' },
+  { name: 'Logger', aliases: [/^logger$/i], features: ['logging'], coverage: 'full' },
+
+  // Welcome
+  { name: 'Welcomer', ids: ['330416853971107840'], aliases: [/^welcomer/i], features: ['welcome', 'autorole'], coverage: 'full' },
+
+  // Streams and social feeds
+  { name: 'Kick Alerts', ids: ['1074725940325793902'], aliases: [/^kick ?alerts/i], features: ['streams'], coverage: 'full' },
+  { name: 'Live Bot', ids: ['334870738257444865'], aliases: [/^live ?bot\b/i], features: ['streams'], coverage: 'full' },
+  { name: 'NotifyMe', ids: ['1044050359586394192'], aliases: [/^notify ?me\b/i], features: ['streams'], coverage: 'full' },
+  { name: 'FreshTok', ids: ['890842672133201950'], aliases: [/^freshtok/i], features: ['tiktok'], coverage: 'full' },
+  { name: 'YouTube', ids: ['456633518882160642'], aliases: [/^youtube$/i], features: ['social_feeds'], coverage: 'full' },
+  { name: 'PatchBot', aliases: [/^patch ?bot/i], features: ['game_news'], coverage: 'full' },
+  { name: 'Lumia Stream', aliases: [/^stream clips - lumia/i, /^lumia/i], features: ['clips'], coverage: 'full' },
+  {
+    name: 'IFTTT', ids: ['832731781231804447'], aliases: [/^ifttt$/i], features: ['social_feeds'], coverage: 'partial',
+    why: 'YouTube, X, Bluesky, RSS, TikTok and Twitch clip feeds come across. An IFTTT applet can post from '
+      + 'any service at all — check what each applet watched before removing it.',
+  },
+  {
+    name: 'Restream', ids: ['489034866206310410'], aliases: [/^restream/i], features: ['multistream', 'chat_relay', 'streams'], coverage: 'full',
+    why: '/stream takes one stream from OBS and sends the video on to Twitch, YouTube, Kick, TikTok, X, '
+      + 'Instagram, Facebook or any RTMP server; the stream bot relays chat between Twitch, Kick, YouTube and '
+      + 'a Discord channel, and go-live alerts come across.',
+  },
+  {
+    name: 'Mix It Up', ids: ['422657136510631936'], aliases: [/^mix ?it ?up/i], features: ['reminders', 'streams'], coverage: 'partial',
+    why: 'its Discord posts (reminders, go-live) come across. Mix It Up\'s Twitch-side commands are replaced '
+      + 'by the stream bot, but they are not imported automatically — re-create them there.',
+  },
+
+  // All-rounders
+  {
+    name: 'Atlas', ids: ['338222603829510164'], aliases: [/^atlas$/i],
+    features: ['moderation', 'logging', 'welcome', 'autorole', 'reaction_roles', 'custom_commands'], coverage: 'full',
+  },
+  {
+    name: 'Mewdeko', ids: ['752236274261426212'], aliases: [/^mewdeko/i],
+    features: ['moderation', 'counting', 'giveaways', 'music', 'leveling', 'welcome'], coverage: 'full',
+  },
+  {
+    name: 'Lawliet', ids: ['368521195940741122'], aliases: [/^lawliet/i],
+    features: ['fun', 'moderation', 'welcome', 'autorole', 'reaction_roles', 'temp_voice', 'economy'], coverage: 'partial',
+    why: 'the fun, moderation, welcome, role and voice-room jobs come across. Its Fishery economy and '
+      + 'balances do not — members start again on /fish and /economy.',
+  },
+  { name: 'Eevee', ids: ['985878374553632778'], aliases: [/^eevee$/i], features: ['leveling', 'ai_chat'], coverage: 'full' },
+  {
+    name: 'Security', ids: ['651095740390834176'], aliases: [/^security$/i],
+    features: ['moderation', 'verification'], coverage: 'full',
+  },
+  {
+    name: 'AltDentifier', ids: ['372022813839851520'], aliases: [/^altdentifier/i], features: ['alt_detection'], coverage: 'full',
+    why: 'AltDentifier is no longer running (its listing now sends people to another bot). Alt detection '
+      + 'flags new accounts that look like ones you banned.',
+  },
+
+  // Keep. Not a gap in us; just not a thing we do.
+  { name: 'Tupperbox', ids: ['431544605209788416'], aliases: [/^tupperbox/i], features: ['proxy'], coverage: 'full',
+    why: 'proxying (members post as their characters or system members): CertiFried proxy members do the same, with fronting. Members re-add their members with /proxy member add or on /proxy.' },
+  { name: 'PluralKit', aliases: [/^pluralkit/i], features: ['proxy'], coverage: 'full',
+    why: 'plural system proxying and switch tracking: CertiFried proxy members and /proxy front do the same.' },
+  { name: 'Wormhole', ids: ['1271068917644660756'], aliases: [/^wormhole/i], features: [], coverage: 'none',
+    why: 'links channels across different servers into one shared chat — no equivalent, keep it.' },
+  { name: 'Charlemagne', ids: ['296023718839451649'], aliases: [/^charlemagne/i], features: [], coverage: 'none',
+    why: 'Destiny 2 companion (loadouts, raid reports, clan tools) — no equivalent, keep it.' },
+  { name: 'Keqing', ids: ['772642704257187840'], aliases: [/^keqing/i], features: [], coverage: 'none',
+    why: 'a helper for the Karuta card game — keep it for as long as Karuta stays.' },
+  { name: 'DRPG', ids: ['170915625722576896'], aliases: [/^drpg$/i], features: [], coverage: 'none',
+    why: 'its own RPG with characters and progress that live in that bot. /rpg is a different game, so '
+      + 'nobody\'s DRPG character comes across — keep it while people play it.' },
 ];
 
 /**
@@ -279,6 +424,9 @@ const CATALOG = [
  */
 export const WEBHOOK_ONLY = Object.freeze({
   TANGIA: 'Twitch-side TTS overlay, not a Discord feature',
+  // Repository webhooks a developer pointed at a channel. Integrations, not bots, and nothing we run.
+  GitHub: 'a GitHub repository webhook — commit and issue posts from a code project. Keep it.',
+  GitLab: 'a GitLab repository webhook — commit and pipeline posts from a code project. Keep it.',
 });
 
 /** Our own bots. They appear in a scan like anything else, but are never retirement targets. */
@@ -401,6 +549,18 @@ export function resolveBotMeta(botId, name, selfId = null) {
   return null;
 }
 
+/** Every feature key we offer. What an unrecognised bot's messages are read against. */
+export const ALL_FEATURE_KEYS = Object.freeze(Object.keys(FEATURES));
+
+/**
+ * The features a bot's messages should be classified against.
+ *
+ * A KNOWN bot is read against its own catalog features, so a stray `/play` cannot invent a music
+ * module for a logging bot. An UNKNOWN one (no meta) is read against all of them: what it posted is
+ * then the only evidence of what it does, and reading it against an empty list found nothing.
+ */
+export const candidatesFor = (meta) => (meta ? featuresOf(meta) : ALL_FEATURE_KEYS);
+
 /** Every feature a resolved bot covers, as a flat list. Safe on unknown/null metas. */
 export function featuresOf(meta) {
   if (!meta) return [];
@@ -449,5 +609,5 @@ export function needsEvidence(meta, presentNames = null) {
 
 export default {
   FEATURES, KNOWN_BOTS, BOT_CATALOG, WEBHOOK_ONLY, OURS, SYSTEM_PERSONAS,
-  resolveBotMeta, featuresOf, presentBotNames, needsEvidence, nameKey,
+  resolveBotMeta, featuresOf, presentBotNames, needsEvidence, nameKey, ALL_FEATURE_KEYS, candidatesFor,
 };

@@ -160,6 +160,7 @@ function summaryOf(o) {
         case 'heartrate': return andList(['the number', c.showHeart ? 'a beating heart' : '', c.showGraph ? `a ${c.graphSec}-second graph` : '', c.showStats ? "this stream's low, average and high" : ''].filter(Boolean)).replace(/^./, (x) => x.toUpperCase());
         case 'boss': return `${o.state?.boss?.name || c.startName}: ${Math.max(0, Math.round(Number(o.state?.boss?.hp ?? c.baseHp)))} of ${o.state?.boss?.maxHp || c.baseHp} health`;
         case 'sponsors': return `${(c.items || []).length} sponsor${(c.items || []).length === 1 ? '' : 's'}, ${c.intervalSec} s each`;
+        case 'front': return `Who is fronting, from your proxy members${c.showAvatars ? ', with pictures' : ''}${c.showPronouns ? ' and pronouns' : ''}`;
         case 'clock': return `${c.hour12 ? '12-hour' : '24-hour'} clock${c.timeZone ? `, ${c.timeZone}` : ''}${c.showDate ? ', with the date' : ''}`;
         case 'leaderboard': return `${andList((c.metrics || []).map((m) => (LB_METRIC_LABEL[m] || m).replace(/ \(.*\)$/, '').toLowerCase())).replace(/^./, (x) => x.toUpperCase())}, top ${c.count}${(c.metrics || []).some((m) => !LB_ALL_TIME_ONLY.includes(m)) ? `, ${String(LB_PERIOD_LABEL[c.period] || '').toLowerCase()}` : ''}`;
         case 'layout': return `${(c.items || []).length} overlay${(c.items || []).length === 1 ? '' : 's'} on one canvas`;

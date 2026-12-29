@@ -442,6 +442,54 @@ function agreementRole(guild, { title, body, optionCount }) {
   return null;
 }
 
+/**
+ * Is this message a POLL rather than a role panel?
+ *
+ * Both are a bot post with reactions under it, and that was the whole test — so every poll a server
+ * ever ran came back as a "panel" whose options matched no role: 33 dead buttons from one server's
+ * Carl-bot polls ("**member** asks: Bacon or Potatoes?" with 1⃣ 2⃣). A poll grants nothing; it is not
+ * a panel to rebuild, so it is left out and counted instead.
+ *
+ * Two tests:
+ *   • the text says it is one — Carl-bot's "<member> asks:", EasyPoll's **Question**, a Discord
+ *     native poll, or a title that is simply "Poll";
+ *   • every reaction is a vote mark (keycap digits, letters, thumbs, ticks), the post asks a question,
+ *     and NOT ONE option resolved to a role. A role panel that uses 1⃣ 2⃣ either names its roles or
+ *     has members wearing them, and then it resolves and is kept.
+ */
+const POLL_TEXT = /(^|\n)\*{0,2}[^\n*]{1,40}\*{0,2} asks: |^\*\*question\*\*/i;
+const POLL_TITLE = /^(📊\s*)?(poll|vote|straw ?poll)\b\s*:?$/i;
+const VOTE_MARK = /^(?:[0-9#*]\uFE0F?\u20E3|🔟|[\u{1F1E6}-\u{1F1FF}]|👍|👎|✅|❌|☑️|✔️|✖️|⬆️|⬇️)$/u;
+
+export function isPollText(m, title, body) {
+  if (m?.poll) return true;
+  return POLL_TEXT.test(String(body ?? '')) || POLL_TEXT.test(String(title ?? '')) || POLL_TITLE.test(String(title ?? '').trim());
+}
+
+export function isVoteOnly(reactions, options, title, body) {
+  if (reactions.length < 2) return false;
+  if (options.some(o => o.roleId)) return false;
+  if (!reactions.every(r => VOTE_MARK.test(r.emoji?.name ?? ''))) return false;
+  return /\?/.test(`${title ?? ''}\n${body ?? ''}`);
+}
+
+/**
+ * The same test on a STORED panel. Profiles derived before polls were recognised still hold them, and
+ * re-deriving would throw away a reviewer's approval — so they are filtered wherever a stored profile
+ * is read instead.
+ */
+export function storedPanelIsPoll(p) {
+  if (!p) return false;
+  if (isPollText(null, p.name, p.description)) return true;
+  const opts = p.options ?? [];
+  return p.kind !== 'buttons' && opts.length >= 2
+    && opts.every(o => !o.roleId && VOTE_MARK.test(o.emoji ?? ''))
+    && /\?/.test(`${p.name ?? ''}\n${p.description ?? ''}`);
+}
+
+/** Only the panels that grant roles. */
+export const rolePanels = (list) => (list ?? []).filter(p => !storedPanelIsPoll(p));
+
 /** Say, in one clause, HOW a label was matched to a role — so a reader can judge it. */
 function describeMatch(label, { role, how }) {
   if (how === 'exact') return `and a role called "${role.name}" exists`;
@@ -513,6 +561,7 @@ async function roleFromReactors(reaction, guild, { minReactors = 4, minShare = 0
 async function derivePanels(messages, guild) {
   const panels = [];
   const channels = new Map();
+  let pollsSkipped = 0;
 
   for (const m of messages) {
     if (!isBot(m, 'panel')) continue;
@@ -529,6 +578,8 @@ async function derivePanels(messages, guild) {
       m.content,
       ...(m.embeds ?? []).flatMap(e => [e.description, ...(e.fields ?? []).map(f => `${f.name} ${f.value}`)]),
     ].filter(Boolean).join('\n');
+    if (isPollText(m, title, body)) { pollsSkipped++; continue; }
+
     const labels = parseEmojiLabels(body);
 
     const options = [];
@@ -637,6 +688,8 @@ async function derivePanels(messages, guild) {
       });
     }
 
+    if (!buttons.length && isVoteOnly(reactions, options, title, body)) { pollsSkipped++; continue; }
+
     panels.push({
       name: title,
       channelId: m.channelId,
@@ -682,7 +735,8 @@ async function derivePanels(messages, guild) {
           + (all.length - resolved
             ? 'The unresolved ones are dropped before posting — a button with no role does nothing when clicked.'
             : 'Check the ones marked likely or guess before approving.')
-        : 'no role panels found'),
+          + (pollsSkipped ? ` ${pollsSkipped} poll(s) left out — a poll grants no role.` : '')
+        : `no role panels found${pollsSkipped ? ` (${pollsSkipped} poll(s) left out — a poll grants no role)` : ''}`),
     selfAssignChannel: field(top?.[0] ?? null, top ? 'certain' : 'none',
       top ? `${top[1]} panel(s) live here` : 'no panel channel found'),
   };
@@ -952,7 +1006,7 @@ export function needsReview(profile) {
   }
   // Panel options, by rung. Two genuinely different problems, and conflating them was hiding the
   // more dangerous one.
-  const opts = (profile?.panels?.value ?? []).flatMap(p => p.options.map(o => ({ ...o, panel: p.name })));
+  const opts = rolePanels(profile?.panels?.value).flatMap(p => p.options.map(o => ({ ...o, panel: p.name })));
 
   // A button with no role does NOTHING when clicked. Visible, but harmless.
   const unresolved = opts.filter(o => !o.roleId);
@@ -993,4 +1047,4 @@ export function needsReview(profile) {
   return out;
 }
 
-export default { deriveProfile, getProfile, approveProfile, needsReview };
+export default { deriveProfile, getProfile, approveProfile, needsReview, rolePanels };

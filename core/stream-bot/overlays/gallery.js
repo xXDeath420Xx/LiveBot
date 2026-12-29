@@ -20,7 +20,7 @@ const BASE = [
     { key: 'warm', label: 'Warm', description: 'Soft panel, amber accent, a serif font.', style: { ...SOFT, font: 'georgia', accentColor: '#f2c94c', barColor: '#e8833a' } },
     { key: 'mono', label: 'Terminal', description: 'Monospaced text and a green accent on a solid panel.', style: { ...PANEL_DARK, font: 'mono', accentColor: '#3ddc84', barColor: '#3ddc84' } },
 ];
-const TYPES = ['chat', 'events', 'goal', 'counter', 'train', 'tipjar', 'poll', 'labels', 'viewers', 'heartrate', 'boss', 'sponsors', 'clock', 'leaderboard'];
+const TYPES = ['chat', 'events', 'goal', 'counter', 'train', 'tipjar', 'poll', 'labels', 'viewers', 'heartrate', 'boss', 'sponsors', 'clock', 'front', 'leaderboard'];
 
 export const LOOKS = Object.freeze(Object.fromEntries([
     ...TYPES.map((t) => [t, BASE]),

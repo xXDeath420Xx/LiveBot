@@ -28,7 +28,7 @@ export const WEB_ACTIONS = Object.freeze([
 ]);
 export const OBS_READ = Object.freeze(['scene', 'preview_scene', 'streaming', 'recording', 'stream_time', 'record_time', 'source_visible', 'input_muted',
     'input_volume', 'text', 'filter_enabled', 'virtualcam', 'replay_buffer', 'studio_mode']);
-export const OVERLAY_PATH = /^\/stream\/bot\/overlay\/(alerts|chat|events|goal|counter|nowplaying|canvas|scene|train|tipjar|credits|emotewall|poll|labels|viewers|heartrate|boss|sponsors|clock|leaderboard|widget)\/sbo_[A-Za-z0-9_-]{32}$/;
+export const OVERLAY_PATH = /^\/stream\/bot\/overlay\/(alerts|chat|events|goal|counter|nowplaying|canvas|scene|train|tipjar|credits|emotewall|poll|labels|viewers|heartrate|boss|sponsors|clock|front|leaderboard|widget)\/sbo_[A-Za-z0-9_-]{32}$/;
 
 const MEDIA_ACTION = { play: 'OBS_WEBSOCKET_MEDIA_INPUT_ACTION_PLAY', pause: 'OBS_WEBSOCKET_MEDIA_INPUT_ACTION_PAUSE', stop: 'OBS_WEBSOCKET_MEDIA_INPUT_ACTION_STOP',
     restart: 'OBS_WEBSOCKET_MEDIA_INPUT_ACTION_RESTART', next: 'OBS_WEBSOCKET_MEDIA_INPUT_ACTION_NEXT', previous: 'OBS_WEBSOCKET_MEDIA_INPUT_ACTION_PREVIOUS' };

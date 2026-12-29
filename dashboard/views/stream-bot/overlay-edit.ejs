@@ -88,7 +88,7 @@
 </section>
 <% } %>
 
-<% const _widget = ['train', 'tipjar', 'credits', 'emotewall', 'poll', 'labels', 'viewers', 'heartrate', 'events', 'chat', 'leaderboard', 'widget',
+<% const _widget = ['train', 'tipjar', 'credits', 'emotewall', 'poll', 'labels', 'viewers', 'heartrate', 'front', 'events', 'chat', 'leaderboard', 'widget',
     'clips', 'vods', 'emoterain', 'gif', 'weather', 'steam', 'topwords', 'socials'].includes(t) || t === 'boss'; %>
 <% if (_widget) { %>
 <section class="cf-section" aria-labelledby="sbo-wtest-title">
@@ -355,6 +355,18 @@
         <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sbo-sp-logo">Image height (px)</label></div>
             <div class="cf-row-control"><input type="number" id="sbo-sp-logo" data-cfg="logoHeight" min="40" max="600" value="<%= c.logoHeight %>"></div></div>
         <% } %>
+        <% if (t === 'front') { %>
+        <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sbo-fr-label">Line above the names</label><p class="cf-row-desc">Such as "Fronting". Empty shows none. Who is fronting comes from your proxy members: <a href="/proxy">certifriedmultitool.com/proxy</a> or <code>/proxy front switch</code> in Discord.</p></div>
+            <div class="cf-row-control"><input type="text" id="sbo-fr-label" data-cfg="label" maxlength="40" value="<%= c.label %>"></div></div>
+        <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="sbo-fr-av">Pictures</label></div>
+            <div class="cf-row-control"><input type="checkbox" id="sbo-fr-av" data-cfg="showAvatars"<%= _on(c.showAvatars) %>></div></div>
+        <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="sbo-fr-pr">Pronouns</label></div>
+            <div class="cf-row-control"><input type="checkbox" id="sbo-fr-pr" data-cfg="showPronouns"<%= _on(c.showPronouns) %>></div></div>
+        <div class="cf-row cf-row--switch"><div class="cf-row-text"><label class="cf-row-label" for="sbo-fr-hide">Hide when nobody is set</label></div>
+            <div class="cf-row-control"><input type="checkbox" id="sbo-fr-hide" data-cfg="hideWhenNobody"<%= _on(c.hideWhenNobody) %>></div></div>
+        <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sbo-fr-none">Text when nobody is set</label></div>
+            <div class="cf-row-control"><input type="text" id="sbo-fr-none" data-cfg="nobodyText" maxlength="60" value="<%= c.nobodyText %>"></div></div>
+        <% } %>
         <% if (t === 'clock') { %>
         <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sbo-ck-tz">Time zone</label><p class="cf-row-desc">Such as Europe/London or America/Chicago. Empty uses the clock of the PC running OBS.</p></div>
             <div class="cf-row-control"><input type="text" id="sbo-ck-tz" data-cfg="timeZone" maxlength="64" spellcheck="false" value="<%= c.timeZone %>"></div></div>
@@ -400,7 +412,7 @@
         <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sbo-ttsvol">Read-aloud volume</label></div>
             <div class="cf-row-control"><input type="number" id="sbo-ttsvol" data-cfg="general.ttsVolume" min="0" max="100" value="<%= c.general.ttsVolume %>"></div></div>
         <% } %>
-        <% if (['chat', 'events', 'goal', 'counter', 'nowplaying', 'train', 'tipjar', 'poll', 'labels', 'viewers', 'heartrate', 'boss', 'sponsors', 'clock'].includes(t)) { %>
+        <% if (['chat', 'events', 'goal', 'counter', 'nowplaying', 'train', 'tipjar', 'poll', 'labels', 'viewers', 'heartrate', 'boss', 'sponsors', 'clock', 'front'].includes(t)) { %>
         <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sbo-pos">Where on screen</label></div>
             <div class="cf-row-control"><select id="sbo-pos" data-cfg="position"><%- _opts(form.positions, c.position) %></select></div></div>
         <div class="cf-row"><div class="cf-row-text"><label class="cf-row-label" for="sbo-margin">Distance from the edge (px)</label></div>

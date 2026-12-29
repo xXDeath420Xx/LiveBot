@@ -52,6 +52,7 @@ export const PAGES = Object.freeze([
     { page: 'initialize', section: 'setup', title: "Setup wizard", desc: "Step-by-step setup for a new server", icon: 'fas fa-wand-magic-sparkles', tags: "setup wizard initialize onboarding guide start getting started first time" },
     { page: 'catalog', section: 'setup', title: "Feature catalog", desc: "Every feature, and which ones are already on", icon: 'fas fa-compass', tags: "catalog features browse discover everything all what can this bot do" },
     { page: 'takeover', section: 'setup', title: "Replace other bots", desc: "Scan for bots this one can replace and retire them", icon: 'fas fa-crosshairs', tags: "takeover migrate replace scan audit bots retire remove mee6 carl dyno parity" },
+    { page: 'tune-up', section: 'setup', title: "Server tune-up", desc: "Suggested fixes with evidence, a layout from a few answers, and undo", icon: 'fas fa-screwdriver-wrench', tags: "tune-up tune up tidy clean up cleanup organise organize layout build template archive dead silent channels empty roles administrator admin permissions everyone mention verification automod welcome screen otto setup audit undo" },
     { page: 'core', section: 'setup', title: "General settings", desc: "Timezone, prefix and command clean-up", icon: 'fas fa-sliders-h', tags: "prefix timezone language settings configuration" },
     { page: 'appearance', section: 'setup', title: "Bot appearance", desc: "Nickname, server avatar, banner and bio, alert avatar, modlog layout and custom bot", icon: 'fas fa-paint-brush', tags: "nickname avatar banner bio profile color embed custom bot instance token branding" },
     { page: 'theme', section: 'setup', title: "Embed theme", desc: "Embed colours by meaning", icon: 'fas fa-palette', tags: "theme colour color branding embed palette white label custom" },
@@ -223,6 +224,7 @@ export const SPEC_OVERRIDES = Object.freeze({
     // games
     'cah': 'games',
     'emojihunt': 'games',
+    'boardgames': 'games',
     'fishing': 'games',
     'sprites': 'games',
     'fun': 'engagement',

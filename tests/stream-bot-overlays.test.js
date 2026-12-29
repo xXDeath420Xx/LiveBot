@@ -61,7 +61,7 @@ test.after(async () => {
 
 test('every overlay type has defaults that validate, an OBS source name, and the alert box covers every requested event', () => {
     assert.deepEqual(OVERLAY_TYPES.map((t) => t.type), ['alerts', 'chat', 'events', 'goal', 'counter', 'nowplaying', 'canvas', 'scene', 'train', 'tipjar', 'credits', 'emotewall', 'poll', 'labels', 'viewers', 'heartrate',
-        'boss', 'sponsors', 'clock', 'leaderboard', 'widget', 'layout',   // wave 3, wave 4b, Studio Web hub
+        'boss', 'sponsors', 'front', 'clock', 'leaderboard', 'widget', 'layout',   // wave 3, proxy members (front), wave 4b, Studio Web hub
         'clips', 'vods', 'emoterain', 'gif', 'weather', 'steam', 'topwords', 'socials',   // Wave D
         'watch']);   // 2026-12-13 Game watcher (core/stream-bot/watch)
     for (const t of OVERLAY_TYPES) {

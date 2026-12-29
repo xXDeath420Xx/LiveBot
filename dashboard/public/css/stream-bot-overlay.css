@@ -366,6 +366,14 @@ body.sbo.sbo-plate--none { --sbo-plate: transparent; }
 .sbo-sponsor-text { margin: 0; }
 .sbo-sponsor.is-in { animation: sbo-sponsor-in 500ms ease-out; }
 @keyframes sbo-sponsor-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+.sbo-front { display: inline-flex; flex-direction: column; gap: 6px; padding: 10px 16px; font-size: var(--sbo-size); line-height: 1.15; }
+.sbo-front[hidden] { display: none; }
+.sbo-front-label { font-size: 0.5em; opacity: 0.8; text-transform: uppercase; letter-spacing: 0.08em; }
+.sbo-front-list { display: flex; flex-wrap: wrap; gap: 4px 18px; }
+.sbo-front-member { display: inline-flex; align-items: center; gap: 0.35em; }
+.sbo-front-avatar { width: 1.5em; height: 1.5em; border-radius: 50%; object-fit: cover; }
+.sbo-front-name { font-weight: 700; }
+.sbo-front-pronouns, .sbo-front-none { font-size: 0.6em; opacity: 0.8; }
 .sbo-clock { display: inline-flex; flex-direction: column; align-items: flex-end; padding: 8px 16px; font-size: var(--sbo-size); line-height: 1.1; font-variant-numeric: tabular-nums; }
 .sbo-clock-label, .sbo-clock-date { font-size: 0.5em; opacity: 0.85; }
 @media (prefers-reduced-motion: reduce) { .sbo-boss.is-hit .sbo-boss-track, .sbo-sponsor.is-in { animation: none; } .sbo-boss-bar { transition: none; } }

@@ -165,9 +165,11 @@
     // OBS without CertiFried Studio: the streamer confirms the music source is off their Twitch VOD track.
     function manualVod(on) {
         var track = $('sbm-mv-track') ? Number($('sbm-mv-track').value) : 0;
+        var liveTrack = $('sbm-mv-live') ? Number($('sbm-mv-live').value) : 1;
         var confirmed = !!($('sbm-mv-confirm') && $('sbm-mv-confirm').checked);
-        if (on && !confirmed) return notice('Tick the box once the CertiFried Music source is off that track.', 'bad');
-        send('POST', '/stream/bot/api/music/manual-vod', { on: on, track: track, confirm: confirmed }).then(function (r) {
+        if (on && liveTrack === track) return notice('Your stream and your Twitch VOD cannot use the same track: viewers would hear nothing, or the music would end up in the VOD. Give Twitch VOD Track its own track in OBS (Settings, Output, Streaming).', 'bad');
+        if (on && !confirmed) return notice('Tick the box once the CertiFried Music source is on the stream track and off the VOD track.', 'bad');
+        send('POST', '/stream/bot/api/music/manual-vod', { on: on, track: track, liveTrack: liveTrack, confirm: confirmed }).then(function (r) {
             if (!r.ok) return notice(errorText(r, 'That was not saved.'), 'bad');
             notice(on ? 'Saved. Songs can play without CertiFried Studio now.' : 'Turned off. Songs wait for CertiFried Studio again.');
             window.setTimeout(function () { window.location.reload(); }, 1200);

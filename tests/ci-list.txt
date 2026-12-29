@@ -8,6 +8,7 @@ tests/announcement-edit-governor.test.js
 tests/anti-nuke-action.test.js
 tests/automod-patterns.test.js
 tests/auto-escalation.test.js
+tests/board-games.test.js
 tests/moderation-enhancements.test.js
 tests/automod-spam-action.test.js
 tests/backup-snapshot.test.js
@@ -122,6 +123,10 @@ tests/manage-nav.test.js
 tests/marketplace-filter.test.js
 tests/message-images.test.js
 tests/message-threats.test.js
+tests/phishing-feed-manifest.test.js
+tests/proxy.test.js
+tests/manage-path-links.test.js
+tests/tune-up.test.js
 tests/review-alert-ping.test.js
 tests/moderation-joining-accuracy.test.js
 tests/modmail-format.test.js
@@ -205,6 +210,7 @@ tests/streamer-sync.test.js
 tests/stream-sessions.test.js
 tests/subscription-guilds-gone.test.js
 tests/suggestion-tags.test.js
+tests/takeover-catalog.test.js
 tests/team-sync-exclusions.test.js
 tests/temp-access.test.js
 tests/temp-channels-switch.test.js

@@ -23,6 +23,7 @@ import { deriveProfile, getProfile, approveProfile, needsReview } from '../../..
 import { evaluate, retire, autoAttribute, acknowledgeExtraction, acknowledgeParity, DATA_HOLDERS, DEFAULT_SOAK_HOURS } from '../../../../core/bot-retirement.js';
 import { QUESTIONS, CATALOGUE } from '../../../../core/takeover-questions.js';
 import { classifyTemplate, summariseBot, asList } from '../../../../core/takeover-classifier.js';
+import { candidatesFor } from '../../../../core/takeover-bots.js';
 import { catalogueWork, applyCatalogue } from '../../../../core/takeover-catalogue.js';
 import { loadDecisions } from '../../../../core/takeover-decisions.js';
 import { getQuestionnaire } from '../../../../core/takeover-questionnaire.js';
@@ -116,6 +117,13 @@ router.get('/', async (req, res) => {
             bots: bots.map(b => {
                 // resolveBotMeta also matches webhook personas (`wh:<name>`) and flags our own bot.
                 const meta = resolveBotMeta(b.bot_id, b.name, selfId);
+                // An unknown bot is read against every feature (see candidatesFor), so what it DID
+                // here can be named even when the bot itself cannot.
+                const families = summariseBot(templatesByBot.get(b.bot_id) ?? [], candidatesFor(meta))
+                    .families.filter(f => f.kind === 'feature');
+                const inferred = meta ? [] : [...new Set(families.map(f => f.feature))]
+                    .filter(f => FEATURES[f])
+                    .map(f => ({ key: f, label: FEATURES[f].label, page: FEATURES[f].page ?? null, href: FEATURES[f].href ?? null }));
                 return {
                     ...b,
                     channels: safeJson(b.channels, []),
@@ -124,7 +132,12 @@ router.get('/', async (req, res) => {
                     // Every job this bot does, in the words a human uses for them. The big
                     // all-rounders do six at once and naming only the first one made removing them
                     // look far safer than it is.
-                    features: featuresOf(meta).map(f => ({ key: f, label: FEATURES[f]?.label ?? f })),
+                    features: featuresOf(meta).map(f => ({
+                        key: f, label: FEATURES[f]?.label ?? f,
+                        // Where it is set up here. The audit names the page, not only a command.
+                        page: FEATURES[f]?.page ?? null, href: FEATURES[f]?.href ?? null,
+                    })),
+                    inferred,
                     // 'self' | 'full' | 'partial' | 'none'. Defaults to full when a feature is set,
                     // so an entry that simply omits it is never mislabelled as unreplaceable.
                     coverage: meta ? (meta.coverage ?? (meta.feature ? 'full' : 'none')) : null,
@@ -135,8 +148,7 @@ router.get('/', async (req, res) => {
                     holdsData: DATA_HOLDERS[b.bot_id] ?? null,
                     retired: retired.find(r => r.bot_id === b.bot_id) ?? null,
                     // A one-line answer to "what is this thing doing in my server?".
-                    did: summariseBot(templatesByBot.get(b.bot_id) ?? [], featuresOf(meta))
-                        .families.filter(f => f.kind === 'feature')
+                    did: families
                         .slice(0, 4)
                         .map(f => ({ says: f.says, occurrences: f.occurrences })),
                 };
@@ -195,7 +207,7 @@ router.get('/bots/:botId/templates', async (req, res) => {
 
         const bot = (await getBots(scan.id)).find(b => b.bot_id === req.params.botId);
         const meta = resolveBotMeta(req.params.botId, bot?.name ?? null, req.botClient?.user?.id ?? null);
-        const candidates = featuresOf(meta);
+        const candidates = candidatesFor(meta);
 
         // Channel NAMES, not ids. "#server-logs" is a hint the classifier can use; a snowflake is
         // not. Resolved here because this is where a live guild is in scope.

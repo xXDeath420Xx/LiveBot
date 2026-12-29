@@ -4,6 +4,7 @@ import { processMessage } from '../core/automod.js';
 import { checkMessage as checkCommissionSpam } from '../core/commission-spam-filter.js';
 import { checkMessage as checkLinkPolicy } from '../core/link-filter.js';
 import { checkMessage as checkWordFilter } from '../core/word-filter.js';
+import { handleProxy } from '../core/proxy/proxy.js';
 import AdvancedAutomodManager from '../core/advanced-automod-manager.js';
 import { logMessageActivity } from '../core/activity-logger.js';
 import TagsManager from '../core/tags-manager.js';
@@ -832,6 +833,12 @@ export default {
         import('../core/ai-moderation.js').then(m => m.screenMessage(message)).catch(() => {});
       }
 
+      // Proxy members (core/proxy): a message in one of the sender's members' brackets (or autoproxy) is posted again under
+      // that member's name and the original deleted. After every filter above, so a blocked message is never reposted.
+      // XP, stats, stickies and spawns below still count for the real account; tags and auto-responses (which would
+      // answer the deleted original) are skipped for it.
+      const proxied = await handleProxy(message);
+
       // Award XP for messages (leveling system) - only if enabled for this guild
       if (message.client.levelingManager) {
         const levelingEnabled = await message.client.levelingManager.isEnabledForGuild(message.guild.id);
@@ -951,6 +958,8 @@ export default {
 
       // Digimon spawns: spawnDigimon reads the server's digimon settings (cached) and returns at once when off.
       await spawnDigimon(message);
+
+      if (proxied) return;
 
       // Check for tag triggers (messages starting with !)
       if (message.content.startsWith('!') && tagsManager) {

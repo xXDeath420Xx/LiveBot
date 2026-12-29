@@ -88,8 +88,9 @@ export function normalise(s) {
 // All of these run against normalised text, which is [a-z ] only — so \b behaves and there is no
 // need to escape anything. Keep them as source strings so the pieces stay readable and reusable.
 
-// How someone tells you to contact them.
-const CONTACT = '(?:hmu|dm|dms|pm|pms|inbox|message me|msg me|hit me up|slide (?:into|in) (?:my|the) dms)';
+// How someone tells you to contact them. "reach me out" / "reach out to me" and "contact me" joined after
+// a VTuber-model ad used them instead of "dm" and walked past every contact rule.
+const CONTACT = '(?:hmu|dm|dms|pm|pms|inbox|message me|msg me|hit me up|slide (?:into|in) (?:my|the) dms|reach (?:me |us )?out|contact (?:me|us))';
 
 // Asks that are commercial on their own — no corroboration needed.
 const ASK_STRONG = '(?:prices?|pricing|rates?|quotes?|commissions?|comms|orders?)';
@@ -129,7 +130,9 @@ export function hasCommerceSignal(raw) {
     /\b(?:commission|commissions|comms)\b/.test(s) ||
     /\bper (?:piece|slot|item|design|character)\b/.test(s) ||
     // "custom emotes", "custom banner" — the product half of a product+contact ad.
-    /\bcustom(?:ised|ized)?\s+(?:animated\s+)?(?:art|artwork|emotes?|emojis?|banners?|overlays?|rigs?|riggings?|models?|logos?|pfps?|avatars?|animations?|thumbnails?|badges?|panels?|alerts?|screens?|scenes?|transitions?|stingers?|widgets?|backgrounds?|intros?|outros?)\b/.test(s)
+    // Up to four style words may sit in between ("custom live 2d vtube model", "custom animated premium
+    // stream package"), but only from this closed list, so "custom role for the panels" stays clean.
+    /\bcustom(?:ised|ized)?\s+(?:(?:animated|premium|live|2d|3d|l2d|live2d|vtube|vtuber|stream|streaming|twitch|hd|4k|anime|chibi|full|static|png)\s+){0,4}(?:art|artwork|emotes?|packages?|bundles?|emojis?|banners?|overlays?|rigs?|riggings?|models?|logos?|pfps?|avatars?|animations?|thumbnails?|badges?|panels?|alerts?|screens?|scenes?|transitions?|stingers?|widgets?|backgrounds?|intros?|outros?)\b/.test(s)
   );
 }
 
@@ -239,6 +242,12 @@ export const PATTERN_RULES = Object.freeze([
     // "raid team, dm if interested" is not spam; "custom emotes, dm if interested" is. The commerce
     // signal is what separates them, which is why this is not a literal phrase any more.
     re: new RegExp(`\\b${CONTACT}\\b\\s+${PRE_GAP}(?:if|when)\\s+(?:you(?:\\s*re|\\s+are)?\\s+)?(?:interested|keen|want)\\b`) },
+
+  { key: 'contact-to-get', weak: true,
+    label: 'contact me and get your <thing> + commerce signal',
+    // "feel free to reach me out and get your Model ASAP" asks for nothing a rule above knows, it just
+    // tells the reader to come and get one. Weak, so "dm me and get your raid role" is left alone.
+    re: new RegExp(`\\b${CONTACT}\\b\\s+${PRE_GAP}(?:and|to)\\s+(?:get|grab|order|buy|claim|secure|book)\\s+(?:your|yours|one|it)\\b`) },
 
   { key: 'price-in-dms', weak: false,
     label: '<prices> in my DMs',

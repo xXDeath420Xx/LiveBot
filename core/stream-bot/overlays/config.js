@@ -106,6 +106,9 @@ export const OVERLAY_TYPES = Object.freeze([
         description: 'A boss with a health bar. Follows, subs, Bits, Kicks, raids and tips hit it; whoever lands the last hit becomes the next boss.' },
     { type: 'sponsors', label: 'Sponsors', sourceName: 'CertiFried Sponsors', capabilities: ['show'], audio: false,
         description: 'Your sponsors or partners in turn: a logo from your media and a line of text, each for a few seconds.' },
+    // Proxy members (core/proxy, 2026-12-28): who is at the front of the streamer's plural system.
+    { type: 'front', label: 'Who is fronting', sourceName: 'CertiFried Fronting', capabilities: ['show'], audio: false,
+        description: 'For plural systems: who is at the front now, from your CertiFried proxy members, with pictures and pronouns. It changes the moment you switch.' },
     { type: 'clock', label: 'Clock', sourceName: 'CertiFried Clock', capabilities: ['show'], audio: false,
         description: 'The time, and the date if you like, in your time zone or the PC\'s own.' },
     // Wave 4b (types-wave4b.js; core/stream-bot/wave4b).
@@ -419,6 +422,8 @@ const DEFAULTS = {
         title: 'Stream Boss', startName: 'The streamer', baseHp: 1000, hpStep: 250, followDamage: 25, subDamage: 300, bitDamage: 1, tipDamage: 100, raidDamage: 2, healSelf: true }),
     sponsors: () => ({ ...COMMON, position: 'bottom-right', font: 'system', fontSize: 24, textColor: '#ffffff', plate: 'soft', items: [], intervalSec: 12, logoHeight: 120 }),
     clock: () => ({ ...COMMON, position: 'top-right', font: 'system', fontSize: 36, textColor: '#ffffff', plate: 'none', timeZone: '', hour12: false, showSeconds: false, showDate: false, label: '' }),
+    front: () => ({ ...COMMON, position: 'top-left', font: 'system', fontSize: 28, textColor: '#ffffff', plate: 'soft', label: 'Fronting',
+        showAvatars: true, showPronouns: true, hideWhenNobody: false, nobodyText: 'Nobody set' }),
     leaderboard: LEADERBOARD_DEFAULTS,
     widget: WIDGET_DEFAULTS,
     ...WAVE_D_DEFAULTS,
@@ -789,6 +794,9 @@ export function withDefaults(type, raw, ids = {}, errors = null) {
             return { ...cleanBox(r, d), ...textStyle(r, d), items: items.slice(0, 12), intervalSec: clampInt(r.intervalSec, WIDGET_LIMITS.sponsorSec, d.intervalSec),
                 logoHeight: clampInt(r.logoHeight, WIDGET_LIMITS.sponsorLogo, d.logoHeight) };
         }
+        case 'front':
+            return { ...cleanBox(r, d), ...textStyle(r, d), label: text(r.label, 40, d.label).trim(), showAvatars: bool(r.showAvatars, d.showAvatars),
+                showPronouns: bool(r.showPronouns, d.showPronouns), hideWhenNobody: bool(r.hideWhenNobody, d.hideWhenNobody), nobodyText: text(r.nobodyText, 60, d.nobodyText).trim() };
         case 'clock': {
             let tz = text(r.timeZone, 64).trim();
             if (tz) { try { new Intl.DateTimeFormat('en-GB', { timeZone: tz }); } catch { errors?.push(`Clock: "${tz.slice(0, 40)}" is not a time zone, such as Europe/London or America/Chicago.`); tz = ''; } }

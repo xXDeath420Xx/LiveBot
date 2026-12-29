@@ -1,0 +1,214 @@
+<%#
+  GET /proxy (dashboard/routes/proxy-page.js). Locals: user, signedIn, message, error, system | null, members [], fronters [],
+  switches [], bracketsLabel(m), frontText(list), avatarUrl(file), modes [], csrfToken (global middleware).
+%>
+<!DOCTYPE html>
+<html lang="en" data-theme="<%= locals.uiTheme || 'dark' %>" data-density="<%= locals.uiDensity || 'comfortable' %>" data-style="<%= locals.uiStyle || 'cards' %>">
+<head>
+<%- include('partials/site-head', { title: 'Proxy members · CertiFried', description: 'For plural systems: post on Discord as each member of your system, with their own name and picture, and show who is fronting.', path: '/proxy' }) %>
+    <script src="/js/csrf.js"></script>
+    <style>
+        .px-box { margin: 0 0 var(--cf-6); padding: var(--cf-4) var(--cf-5); border: 1px solid var(--cf-border); border-radius: var(--cf-radius-lg); background: var(--cf-surface); }
+        .px-box h2 { margin-top: 0; }
+        .px-note { color: var(--cf-text-2); font-size: var(--cf-text-sm); }
+        .px-status { margin: 0 0 var(--cf-6); padding: var(--cf-3) var(--cf-4); border: 1px solid var(--cf-border); border-left: 3px solid var(--cf-accent-line); border-radius: var(--cf-radius); background: var(--cf-surface); }
+        .px-status.is-error { border-left-color: var(--cf-danger, var(--cf-accent-line)); }
+        .px-front { display: flex; flex-wrap: wrap; gap: var(--cf-2); margin: var(--cf-3) 0; padding: 0; border: 0; }
+        .px-chip { display: inline-flex; align-items: center; gap: var(--cf-2); padding: var(--cf-2) var(--cf-3); border: 1px solid var(--cf-border); border-radius: 999px; background: var(--cf-bg); cursor: pointer; }
+        .px-chip:has(input:checked) { border-color: var(--cf-accent-line); background: var(--cf-surface-2, var(--cf-surface)); }
+        .px-avatar { width: 40px; height: 40px; border-radius: 50%; object-fit: cover; background: var(--cf-bg); border: 1px solid var(--cf-border); flex: none; }
+        .px-avatar--sm { width: 24px; height: 24px; }
+        .px-initial { display: inline-grid; place-items: center; font-weight: 700; color: var(--cf-text-2); }
+        .px-members { display: grid; gap: var(--cf-3); margin: 0; padding: 0; list-style: none; }
+        .px-member { border: 1px solid var(--cf-border); border-left: 4px solid var(--px-colour, var(--cf-border)); border-radius: var(--cf-radius); background: var(--cf-bg); }
+        .px-member summary { display: flex; align-items: center; gap: var(--cf-3); padding: var(--cf-3) var(--cf-4); cursor: pointer; list-style: none; }
+        .px-member summary::-webkit-details-marker { display: none; }
+        .px-member summary .px-meta { color: var(--cf-text-2); font-size: var(--cf-text-sm); }
+        .px-member summary code { font-size: var(--cf-text-sm); }
+        .px-member .px-body { padding: 0 var(--cf-4) var(--cf-4); }
+        .px-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: var(--cf-3); }
+        .px-field label { display: block; font-size: var(--cf-text-sm); color: var(--cf-text-2); margin-bottom: var(--cf-1); }
+        .px-field input[type=text], .px-field select, .px-field textarea { width: 100%; min-height: 40px; padding: var(--cf-2) var(--cf-3); border: 1px solid var(--cf-border-strong, var(--cf-border)); border-radius: var(--cf-radius); background: var(--cf-bg); color: var(--cf-text); font: inherit; }
+        .px-field textarea { min-height: 80px; resize: vertical; }
+        .px-field--wide { grid-column: 1 / -1; }
+        .px-actions { display: flex; flex-wrap: wrap; gap: var(--cf-3); align-items: center; margin-top: var(--cf-3); }
+        .px-danger { margin-top: var(--cf-4); padding-top: var(--cf-3); border-top: 1px solid var(--cf-border); }
+        .px-history { margin: 0; padding-left: 1.2em; }
+        .px-history li { margin: var(--cf-1) 0; }
+        .px-history time { color: var(--cf-text-2); font-size: var(--cf-text-sm); margin-right: var(--cf-2); }
+    </style>
+</head>
+<body>
+<%- include('partials/site-header', { active: '', user: locals.user || null, returnTo: '/proxy' }) %>
+<%
+  const _members = locals.members || [];
+  const _frontIds = new Set((locals.fronters || []).map((m) => Number(m.id)));
+  const _sys = locals.system || {};
+  const _pic = (m, cls = '') => {
+      const url = locals.avatarUrl(m.avatar_file);
+      return url ? `<img class="px-avatar ${cls}" src="${url}" alt="" loading="lazy">` : null;
+  };
+  const _when = (d) => { try { return new Date(d).toISOString(); } catch { return ''; } };
+%>
+    <main id="main-content" tabindex="-1" class="cfs-main cfs-main--narrow">
+        <div class="cfs-pagehead">
+            <h1>Proxy members</h1>
+            <p class="cfs-lede">For plural systems. Each member of your system gets their own name, picture and brackets: type a message in their brackets on Discord and CertiFried posts it as them. You can also say who is fronting, and anyone can ask with <code>/proxy front show</code>. This page and <code>/proxy</code> in Discord change the same things.</p>
+        </div>
+
+        <% if (locals.error) { %><div class="px-status is-error" role="alert"><%= locals.error %></div><% } %>
+        <% if (locals.message) { %><div class="px-status" role="status"><%= locals.message %></div><% } %>
+
+        <% if (!locals.signedIn) { %>
+        <section class="px-box" aria-labelledby="px-sign-h">
+            <h2 id="px-sign-h">Sign in with Discord</h2>
+            <p>Sign in with the Discord account your system uses.</p>
+            <div class="px-actions"><a class="btn btn-primary" href="/auth/discord?returnTo=<%= encodeURIComponent('/proxy') %>">Sign in with Discord</a></div>
+        </section>
+        <section class="px-box">
+            <h2>How it works</h2>
+            <ol>
+                <li>Add a member, with brackets such as <code>[text]</code> or <code>A: text</code>.</li>
+                <li>Type <code>[hello]</code> in a server where proxying is on, and CertiFried posts <strong>hello</strong> under that member's name and picture, then removes your message.</li>
+                <li>Moderators can always see which account sent a proxied message.</li>
+            </ol>
+            <p class="px-note">Server admins turn proxying on in their dashboard, under Proxy members. It is off until they do.</p>
+        </section>
+        <% } else { %>
+
+        <section class="px-box" id="front" aria-labelledby="px-front-h">
+            <h2 id="px-front-h">Fronting now</h2>
+            <% if (!_members.length) { %>
+                <p class="px-note">Add a member below first.</p>
+            <% } else { %>
+            <form method="post" action="/proxy/front">
+                <input type="hidden" name="_csrf" value="<%= locals.csrfToken || '' %>">
+                <fieldset class="px-front">
+                    <legend class="px-note">Tick everyone at the front (several can co-front).</legend>
+                    <% _members.forEach((m) => { %>
+                    <label class="px-chip">
+                        <input type="checkbox" name="front" value="<%= m.id %>" <%= _frontIds.has(Number(m.id)) ? 'checked' : '' %>>
+                        <%- _pic(m, 'px-avatar--sm') || '' %>
+                        <span><%= m.display_name || m.name %></span>
+                    </label>
+                    <% }) %>
+                </fieldset>
+                <div class="px-actions">
+                    <button class="btn btn-primary" type="submit">Save the front</button>
+                    <span class="px-note"><% if ((locals.fronters || []).length) { %>Now: <strong><%= locals.frontText(locals.fronters) %></strong><% if (_sys.front_changed_at) { %> since <time datetime="<%= _when(_sys.front_changed_at) %>"><%= new Date(_sys.front_changed_at).toUTCString().replace(' GMT', ' UTC') %></time><% } %><% } else { %>Nobody is set at the front.<% } %></span>
+                </div>
+            </form>
+            <% } %>
+        </section>
+
+        <section class="px-box" id="members" aria-labelledby="px-mem-h">
+            <h2 id="px-mem-h">Members <span class="px-note">(<%= _members.length %>)</span></h2>
+            <% if (!_members.length) { %><p class="px-note">No members yet.</p><% } %>
+            <ul class="px-members">
+            <% _members.forEach((m) => { %>
+                <li id="m-<%= m.id %>">
+                <details class="px-member" style="<%= m.color ? `--px-colour:${m.color}` : '' %>">
+                    <summary>
+                        <%- _pic(m) || `<span class="px-avatar px-initial" aria-hidden="true">${String(m.name).slice(0, 1).toUpperCase().replace(/[<>&"']/g, '')}</span>` %>
+                        <span>
+                            <strong><%= m.display_name || m.name %></strong><% if (m.display_name && m.display_name !== m.name) { %> <span class="px-meta">(<%= m.name %>)</span><% } %>
+                            <% if (m.pronouns) { %><span class="px-meta"> · <%= m.pronouns %></span><% } %>
+                            <br><span class="px-meta"><% if (locals.bracketsLabel(m)) { %><code><%= locals.bracketsLabel(m) %></code> · <% } else { %>no brackets · <% } %><%= Number(m.message_count || 0).toLocaleString('en-US') %> messages</span>
+                        </span>
+                    </summary>
+                    <div class="px-body">
+                        <form method="post" action="/proxy/members/<%= m.id %>?_csrf=<%= encodeURIComponent(locals.csrfToken || '') %>" enctype="multipart/form-data">
+                            <input type="hidden" name="_csrf" value="<%= locals.csrfToken || '' %>">
+                            <div class="px-grid">
+                                <div class="px-field"><label for="n-<%= m.id %>">Name</label><input id="n-<%= m.id %>" type="text" name="name" value="<%= m.name %>" maxlength="80" required></div>
+                                <div class="px-field"><label for="d-<%= m.id %>">Name on messages (optional)</label><input id="d-<%= m.id %>" type="text" name="display_name" value="<%= m.display_name || '' %>" maxlength="80"></div>
+                                <div class="px-field"><label for="b-<%= m.id %>">Brackets</label><input id="b-<%= m.id %>" type="text" name="brackets" value="<%= locals.bracketsLabel(m) %>" maxlength="90" placeholder="[text]"></div>
+                                <div class="px-field"><label for="p-<%= m.id %>">Pronouns</label><input id="p-<%= m.id %>" type="text" name="pronouns" value="<%= m.pronouns || '' %>" maxlength="40"></div>
+                                <div class="px-field"><label for="c-<%= m.id %>">Colour</label><input id="c-<%= m.id %>" type="text" name="colour" value="<%= m.color || '' %>" maxlength="7" placeholder="#8b5cf6"></div>
+                                <div class="px-field"><label for="a-<%= m.id %>">New picture</label><input id="a-<%= m.id %>" type="file" name="avatar" accept="image/png,image/jpeg,image/gif,image/webp"></div>
+                                <div class="px-field px-field--wide"><label for="t-<%= m.id %>">About them</label><textarea id="t-<%= m.id %>" name="description" maxlength="1000"><%= m.description || '' %></textarea></div>
+                            </div>
+                            <div class="px-actions">
+                                <button class="btn btn-primary" type="submit">Save</button>
+                                <% if (m.avatar_file) { %><label class="px-note"><input type="checkbox" name="remove_avatar" value="yes"> Remove the picture</label><% } %>
+                            </div>
+                        </form>
+                        <form class="px-danger" method="post" action="/proxy/members/<%= m.id %>/delete">
+                            <input type="hidden" name="_csrf" value="<%= locals.csrfToken || '' %>">
+                            <div class="px-actions">
+                                <label class="px-note"><input type="checkbox" name="confirm" value="yes" required> Yes, remove <%= m.name %></label>
+                                <button class="btn btn-secondary" type="submit">Remove member</button>
+                            </div>
+                        </form>
+                    </div>
+                </details>
+                </li>
+            <% }) %>
+            </ul>
+        </section>
+
+        <section class="px-box" id="add" aria-labelledby="px-add-h">
+            <h2 id="px-add-h">Add a member</h2>
+            <form method="post" action="/proxy/members?_csrf=<%= encodeURIComponent(locals.csrfToken || '') %>" enctype="multipart/form-data">
+                <input type="hidden" name="_csrf" value="<%= locals.csrfToken || '' %>">
+                <div class="px-grid">
+                    <div class="px-field"><label for="add-n">Name</label><input id="add-n" type="text" name="name" maxlength="80" required></div>
+                    <div class="px-field"><label for="add-b">Brackets</label><input id="add-b" type="text" name="brackets" maxlength="90" placeholder="[text]"></div>
+                    <div class="px-field"><label for="add-p">Pronouns</label><input id="add-p" type="text" name="pronouns" maxlength="40"></div>
+                    <div class="px-field"><label for="add-c">Colour</label><input id="add-c" type="text" name="colour" maxlength="7" placeholder="#8b5cf6"></div>
+                    <div class="px-field"><label for="add-a">Picture</label><input id="add-a" type="file" name="avatar" accept="image/png,image/jpeg,image/gif,image/webp"></div>
+                    <div class="px-field px-field--wide"><label for="add-t">About them</label><textarea id="add-t" name="description" maxlength="1000"></textarea></div>
+                </div>
+                <p class="px-note">Brackets: write the word <code>text</code> where the message goes. <code>[text]</code> means <code>[hello]</code> posts "hello"; <code>A: text</code> means <code>A: hello</code> does.</p>
+                <div class="px-actions"><button class="btn btn-primary" type="submit">Add member</button></div>
+            </form>
+        </section>
+
+        <section class="px-box" id="settings" aria-labelledby="px-set-h">
+            <h2 id="px-set-h">System settings</h2>
+            <form method="post" action="/proxy/system">
+                <input type="hidden" name="_csrf" value="<%= locals.csrfToken || '' %>">
+                <div class="px-grid">
+                    <div class="px-field"><label for="s-n">System name</label><input id="s-n" type="text" name="name" value="<%= _sys.name || '' %>" maxlength="100"></div>
+                    <div class="px-field"><label for="s-t">Tag after every name</label><input id="s-t" type="text" name="tag" value="<%= _sys.tag || '' %>" maxlength="40" placeholder="| The Grove"></div>
+                    <div class="px-field"><label for="s-m">Autoproxy</label>
+                        <select id="s-m" name="autoproxy_mode">
+                            <% const _labels = { off: 'Off: only messages in brackets', front: 'Front: post as whoever is fronting first', latch: 'Latch: keep posting as whoever was proxied last', member: 'One member, every message' }; %>
+                            <% (locals.modes || []).forEach((k) => { %><option value="<%= k %>" <%= (_sys.autoproxy_mode || 'off') === k ? 'selected' : '' %>><%= _labels[k] || k %></option><% }) %>
+                        </select>
+                    </div>
+                    <div class="px-field"><label for="s-am">Member for "One member"</label>
+                        <select id="s-am" name="autoproxy_member_id">
+                            <option value="">(pick one)</option>
+                            <% _members.forEach((m) => { %><option value="<%= m.id %>" <%= Number(_sys.autoproxy_member_id) === Number(m.id) ? 'selected' : '' %>><%= m.name %></option><% }) %>
+                        </select>
+                    </div>
+                </div>
+                <p><label><input type="checkbox" name="front_public" value="yes" <%= (locals.system ? _sys.front_public : 1) ? 'checked' : '' %>> Others can see my members and who is fronting (<code>/proxy front show</code>, <code>/proxy member list</code>)</label></p>
+                <p class="px-note">With autoproxy on, start a message with <code>\</code> to send it as yourself; <code>\\</code> also ends a latch.</p>
+                <div class="px-actions"><button class="btn btn-primary" type="submit">Save settings</button></div>
+            </form>
+        </section>
+
+        <% if ((locals.switches || []).length) { %>
+        <section class="px-box" aria-labelledby="px-hist-h">
+            <h2 id="px-hist-h">Recent switches</h2>
+            <ul class="px-history">
+                <% locals.switches.forEach((s) => { %><li><time datetime="<%= _when(s.switched_at) %>"><%= new Date(s.switched_at).toUTCString().replace(' GMT', ' UTC') %></time><%= s.member_names || 'nobody' %></li><% }) %>
+            </ul>
+        </section>
+        <% } %>
+
+        <section class="px-box" aria-labelledby="px-chat-h">
+            <h2 id="px-chat-h">In chat</h2>
+            <ul>
+                <li>React ❌ to one of your proxied messages to delete it; <code>/proxy edit</code> changes your last one.</li>
+                <li>Anyone can react ❓ to a proxied message to get a DM saying which account sent it. Moderators always can.</li>
+                <li>On stream, the stream bot's <code>{front}</code> variable says who is fronting, so a chat command such as <code>!front</code> can answer with it.</li>
+            </ul>
+        </section>
+        <% } %>
+    </main>
+<%- include('partials/site-footer') %>
+</body>
+</html>

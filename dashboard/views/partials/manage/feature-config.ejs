@@ -518,8 +518,15 @@ const fcSample = JSON.stringify({
         }).reduce(function(a, b) { return a.concat(b); }, []);
     }
 
-    function cell(key, v, label) {
+    function cell(key, v, label, fmt) {
         var td = el('td', { 'data-label': label || '' });
+        if (fmt === 'number') { td.textContent = v == null ? '—' : Number(v).toLocaleString(); return td; }
+        if (fmt === 'date') {
+            var d = v ? new Date(v) : null;
+            td.textContent = d && !isNaN(d) ? d.toLocaleString(undefined, { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '—';
+            return td;
+        }
+        if (fmt && typeof fmt === 'object') { td.textContent = v == null ? '—' : (fmt[v] || String(v)); return td; }
         var entity = entityNodes(key, v);
         if (entity) entity.forEach(function(n) { td.appendChild(n); });
         else if (v === 1 || v === true) td.appendChild(el('span', { className: 'fc-yes', text: 'Yes' }));
@@ -665,7 +672,7 @@ const fcSample = JSON.stringify({
             var trs = [];
             rows.forEach(function(r) {
                 var tr = el('tr');
-                Object.keys(r).forEach(function(k, i) { tr.appendChild(cell(k, r[k], labels[i])); });
+                Object.keys(r).forEach(function(k, i) { tr.appendChild(cell(k, r[k], labels[i], (spec.listFormat || {})[k])); });
                 body.appendChild(tr);
                 trs.push(tr);
             });

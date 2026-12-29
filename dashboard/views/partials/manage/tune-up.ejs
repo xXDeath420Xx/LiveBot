@@ -1,0 +1,379 @@
+<%#
+  Server tune-up (2026-12-28). Three tabs:
+    Suggestions  a scan of this server (GET /api/guilds/:id/tune-up/scan, core/tune-up): each suggested change with
+                 the evidence behind it; tick, then Apply. A backup is taken first; History undoes a run.
+    Build        a few questions -> up to 3 layouts shown as trees, marked with what the server already has; untick
+                 what you do not want, then Build. Only missing channels, categories and roles are made.
+    History      every run, with Undo (exactly what that run changed).
+  The weekly re-scan switch (off by default) only posts new suggestions; it never changes anything.
+  Built on the settings kit (cf-settings.css); every list is built with createElement / textContent.
+%>
+<style>
+    .tu-root .tu-pane[hidden] { display: none; }
+    .tu-bar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--cf-3); padding: var(--cf-4) var(--cf-5); }
+    .tu-bar .tu-meta { font-size: var(--cf-text-xs); color: var(--cf-text-3); flex: 1 1 14rem; }
+    .tu-group { margin: var(--cf-5) 0 var(--cf-2); font-size: var(--cf-text-xs); font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--cf-text-3); }
+    .tu-item { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--cf-3); padding: var(--cf-4) var(--cf-5); align-items: start; }
+    .tu-item + .tu-item { border-top: 1px solid var(--cf-border); }
+    .tu-item input[type=checkbox] { margin-top: 3px; width: 16px; height: 16px; accent-color: var(--cf-accent, #5865f2); }
+    .tu-item.is-blocked { opacity: .72; }
+    .tu-title { font-weight: 600; color: var(--cf-text); overflow-wrap: anywhere; }
+    .tu-reason { margin: 4px 0 0; font-size: var(--cf-text-sm); color: var(--cf-text-2); }
+    .tu-ev { display: flex; flex-wrap: wrap; gap: 6px; margin-top: var(--cf-2); }
+    .tu-ev span { font-size: var(--cf-text-xs); padding: 2px 8px; border-radius: 999px; border: 1px solid var(--cf-border); background: var(--cf-surface-2); color: var(--cf-text-2); }
+    .tu-tags { display: inline-flex; flex-wrap: wrap; gap: 6px; margin-left: 8px; vertical-align: 1px; }
+    .tu-change { margin-top: var(--cf-2); font-size: var(--cf-text-xs); color: var(--cf-text-3); }
+    .tu-change b { color: var(--cf-text-2); font-weight: 600; }
+    .tu-foot { position: sticky; bottom: 0; z-index: 5; display: flex; flex-wrap: wrap; gap: var(--cf-3); align-items: center; justify-content: space-between;
+        padding: var(--cf-3) var(--cf-5); margin-top: var(--cf-4); background: var(--cf-surface-1, var(--cf-surface)); border: 1px solid var(--cf-border); border-radius: var(--cf-radius); box-shadow: var(--cf-shadow-pop); }
+    .tu-foot p { margin: 0; font-size: var(--cf-text-xs); color: var(--cf-text-3); }
+    .tu-res li { list-style: none; padding: 6px var(--cf-5); font-size: var(--cf-text-sm); }
+    .tu-res { margin: 0; padding: var(--cf-2) 0; }
+    .tu-res .ok { color: var(--cf-success, #3ba55d); } .tu-res .bad { color: var(--cf-danger, #ed4245); } .tu-res .muted { color: var(--cf-text-3); }
+    .tu-q { padding: var(--cf-4) var(--cf-5); }
+    .tu-q + .tu-q { border-top: 1px solid var(--cf-border); }
+    .tu-q legend { font-weight: 600; color: var(--cf-text); margin-bottom: var(--cf-2); padding: 0; }
+    .tu-q fieldset { border: 0; margin: 0; padding: 0; }
+    .tu-choices { display: flex; flex-wrap: wrap; gap: 8px; }
+    .tu-choices label { display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; border: 1px solid var(--cf-border); border-radius: 999px; font-size: var(--cf-text-sm); cursor: pointer; background: var(--cf-surface-2); color: var(--cf-text-2); }
+    .tu-choices input { accent-color: var(--cf-accent, #5865f2); }
+    .tu-choices label:has(input:checked) { border-color: var(--cf-accent, #5865f2); color: var(--cf-text); }
+    .tu-layouts { display: grid; grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr)); gap: var(--cf-3); padding: var(--cf-4) var(--cf-5); }
+    .tu-layout { text-align: left; padding: var(--cf-4); border: 1px solid var(--cf-border); border-radius: var(--cf-radius); background: var(--cf-surface-2); color: var(--cf-text); cursor: pointer; }
+    .tu-layout[aria-pressed="true"] { border-color: var(--cf-accent, #5865f2); box-shadow: 0 0 0 1px var(--cf-accent, #5865f2) inset; }
+    .tu-layout b { display: block; margin-bottom: 4px; }
+    .tu-layout span { font-size: var(--cf-text-xs); color: var(--cf-text-3); }
+    .tu-tree { padding: var(--cf-3) var(--cf-5) var(--cf-4); font-size: var(--cf-text-sm); }
+    .tu-tree ul { list-style: none; margin: 0; padding: 0 0 0 var(--cf-5); }
+    .tu-tree > ul { padding-left: 0; }
+    .tu-tree li { padding: 3px 0; }
+    .tu-tree label { display: inline-flex; gap: 8px; align-items: center; cursor: pointer; }
+    .tu-tree .cat { font-weight: 600; text-transform: uppercase; font-size: var(--cf-text-xs); letter-spacing: .04em; color: var(--cf-text-2); margin-top: var(--cf-2); }
+    .tu-tree .there { color: var(--cf-text-3); font-size: var(--cf-text-xs); }
+    .tu-tree i { width: 1rem; text-align: center; color: var(--cf-text-3); }
+    .tu-run-head { display: flex; flex-wrap: wrap; gap: var(--cf-3); align-items: center; justify-content: space-between; }
+    .tu-run details summary { cursor: pointer; color: var(--cf-text-2); font-size: var(--cf-text-sm); margin-top: var(--cf-2); }
+    @media (max-width: 640px) { .tu-item, .tu-bar, .tu-q, .tu-tree, .tu-layouts { padding-left: var(--cf-4); padding-right: var(--cf-4); } }
+</style>
+
+<div class="page-section tu-root" id="tu-root" data-guild="<%= guild.id %>">
+    <div class="page-section-header">
+        <div>
+            <div class="page-section-title"><i class="fas fa-screwdriver-wrench" aria-hidden="true"></i><span>Server tune-up</span></div>
+            <div class="page-section-subtitle">Changes worth making to this server, each with the evidence behind it. A backup is taken first and every run can be undone.</div>
+        </div>
+    </div>
+
+    <div class="cf-tabs" role="group" aria-label="Tune-up">
+        <button type="button" class="cf-tab tu-tab active" data-tab="suggest" aria-pressed="true">Suggestions</button>
+        <button type="button" class="cf-tab tu-tab" data-tab="build" aria-pressed="false">Build a layout</button>
+        <button type="button" class="cf-tab tu-tab" data-tab="history" aria-pressed="false">History</button>
+    </div>
+
+    <div class="tu-pane" data-pane="suggest">
+        <section class="cf-section" aria-labelledby="tu-s-title">
+            <header class="cf-section-head"><div>
+                <h2 class="cf-section-title" id="tu-s-title">Suggested changes</h2>
+                <p class="cf-section-desc">From this server's own data: message counts per channel, who holds each role, and what staff did in the audit log. Channels and roles the bot's settings use are never suggested for removal.</p>
+            </div></header>
+            <div class="cf-rows">
+                <div class="tu-bar">
+                    <button type="button" class="btn btn-secondary btn-sm" id="tu-rescan"><i class="fas fa-rotate" aria-hidden="true"></i> Scan again</button>
+                    <span class="tu-meta" id="tu-meta"></span>
+                </div>
+                <div id="tu-notes"></div>
+                <div id="tu-list"><%- include('../kit/_state', { kind: 'loading', title: 'Scanning the server', text: 'Reading channels, roles and the audit log. This takes a few seconds.' }) %></div>
+            </div>
+        </section>
+        <div class="tu-foot" id="tu-foot" hidden>
+            <p id="tu-foot-text">A backup is taken before anything changes. Undo any run from History.</p>
+            <button type="button" class="btn btn-primary" id="tu-apply" disabled>Apply</button>
+        </div>
+        <section class="cf-section" id="tu-result-wrap" hidden aria-labelledby="tu-r-title">
+            <header class="cf-section-head"><div><h2 class="cf-section-title" id="tu-r-title">What changed</h2><p class="cf-section-desc" id="tu-r-desc"></p></div></header>
+            <div class="cf-rows"><ul class="tu-res" id="tu-result"></ul></div>
+        </section>
+
+        <section class="cf-section" aria-labelledby="tu-w-title">
+            <header class="cf-section-head"><div>
+                <h2 class="cf-section-title" id="tu-w-title">Weekly re-scan</h2>
+                <p class="cf-section-desc">Once a week the bot scans again and posts only what is new since the last scan. It never changes anything by itself.</p>
+            </div></header>
+            <div class="cf-rows">
+                <div class="cf-row cf-row--switch">
+                    <div class="cf-row-text"><label class="cf-row-label" for="tu-weekly">Re-scan every week</label><p class="cf-row-desc">Off unless you switch it on.</p></div>
+                    <div class="cf-row-control"><input type="checkbox" class="cf-switch" role="switch" id="tu-weekly"></div>
+                </div>
+                <div class="cf-row">
+                    <div class="cf-row-text"><label class="cf-row-label" for="tu-channel">Post new suggestions in</label><p class="cf-row-desc">Leave it on the server log to use the log channel for system events.</p></div>
+                    <div class="cf-row-control"><select class="form-control" id="tu-channel"><option value="">The server log</option></select></div>
+                </div>
+            </div>
+        </section>
+    </div>
+
+    <div class="tu-pane" data-pane="build" hidden>
+        <section class="cf-section" aria-labelledby="tu-b-title">
+            <header class="cf-section-head"><div>
+                <h2 class="cf-section-title" id="tu-b-title">Build from answers</h2>
+                <p class="cf-section-desc">Answer a few questions and pick one of the layouts. Only what the server does not already have is made; a channel or role with the same name counts as there.</p>
+            </div></header>
+            <div class="cf-rows"><form id="tu-qs"><%- include('../kit/_state', { kind: 'loading', title: 'Loading', text: null }) %></form>
+                <div class="tu-bar"><button type="button" class="btn btn-secondary" id="tu-show">Show layouts</button></div>
+            </div>
+        </section>
+        <section class="cf-section" id="tu-lay-wrap" hidden aria-labelledby="tu-l-title">
+            <header class="cf-section-head"><div><h2 class="cf-section-title" id="tu-l-title">Layouts</h2><p class="cf-section-desc">Pick one, then untick anything you do not want.</p></div></header>
+            <div class="cf-rows"><div class="tu-layouts" id="tu-layouts"></div><div class="tu-tree" id="tu-tree"></div>
+                <div class="tu-bar"><button type="button" class="btn btn-primary" id="tu-build" disabled>Build</button><span class="tu-meta">A backup is taken first. Undo removes what was made while it is still unused.</span></div>
+            </div>
+        </section>
+    </div>
+
+    <div class="tu-pane" data-pane="history" hidden>
+        <section class="cf-section" aria-labelledby="tu-h-title">
+            <header class="cf-section-head"><div><h2 class="cf-section-title" id="tu-h-title">History</h2><p class="cf-section-desc">Every tune-up and build. Undo reverses exactly what that run changed and leaves later changes alone.</p></div></header>
+            <div class="cf-rows"><div id="tu-runs"><%- include('../kit/_state', { kind: 'loading', title: 'Loading', text: null }) %></div></div>
+        </section>
+    </div>
+</div>
+
+<script>
+(function () {
+    const root = document.getElementById('tu-root');
+    if (!root) return;
+    const guildId = root.dataset.guild;
+    const api = (p) => `/api/guilds/${guildId}/tune-up${p}`;
+    const $ = (id) => document.getElementById(id);
+    function h(tag, props, ...kids) {
+        const el = document.createElement(tag);
+        for (const [k, v] of Object.entries(props || {})) {
+            if (v == null || v === false) continue;
+            if (k === 'text') el.textContent = v;
+            else if (k === 'className') el.className = v;
+            else if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+            else if (k in el && typeof v !== 'string') el[k] = v;
+            else el.setAttribute(k, v === true ? '' : v);
+        }
+        for (const kid of kids.flat()) if (kid != null && kid !== false) el.append(kid.nodeType ? kid : document.createTextNode(String(kid)));
+        return el;
+    }
+    function state(kind, title, text) {
+        return h('div', { className: `cf-state cf-state--${kind}`, role: kind === 'error' ? 'alert' : null },
+            kind === 'loading' ? h('span', { className: 'cf-spinner', 'aria-hidden': 'true' }) : null,
+            h('p', { className: 'cf-state-title', text: title }), text ? h('p', { className: 'cf-state-text', text }) : null);
+    }
+    async function call(path, options = {}) {
+        const res = await fetch(api(path), { credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, ...options });
+        const body = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(body.error || `Request failed (${res.status})`);
+        return body;
+    }
+    const post = (path, body) => call(path, { method: 'POST', body: JSON.stringify(body || {}) });
+    const when = (iso) => { try { return new Date(iso).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }); } catch { return iso; } };
+
+    // tabs
+    let historyLoaded = false, buildLoaded = false;
+    root.querySelectorAll('.tu-tab').forEach(btn => btn.addEventListener('click', () => {
+        root.querySelectorAll('.tu-tab').forEach(b => { const on = b === btn; b.classList.toggle('active', on); b.setAttribute('aria-pressed', on ? 'true' : 'false'); });
+        root.querySelectorAll('.tu-pane').forEach(p => { p.hidden = p.dataset.pane !== btn.dataset.tab; });
+        if (btn.dataset.tab === 'history') loadRuns();
+        if (btn.dataset.tab === 'build' && !buildLoaded) loadQuestions();
+    }));
+
+    // ── suggestions ──────────────────────────────────────────────────────
+    let data = null;
+    const GROUPS = [['high', 'Security'], ['medium', 'Protection'], ['low', 'Tidying']];
+    const LEVELS = { verification_level: ['None', 'Verified email', 'Registered 5 minutes', 'Member 10 minutes', 'Verified phone'],
+        content_filter: ['Off', 'Members without roles', 'All members'], default_notifications: ['All messages', 'Mentions only'] };
+
+    function changeLine(f) {
+        if (LEVELS[f.kind]) return h('div', { className: 'tu-change' }, 'Now ', h('b', { text: LEVELS[f.kind][f.before.value] ?? f.before.value }), ' → ', h('b', { text: LEVELS[f.kind][f.after.value] ?? f.after.value }));
+        if (f.kind === 'archive_channel') return h('div', { className: 'tu-change' }, 'Now in ', h('b', { text: f.before.parentName || 'no category' }), ' → ', h('b', { text: `${f.after.parentName}, read-only` }));
+        if (f.kind === 'sort_channels') return h('div', { className: 'tu-change' }, h('b', { text: f.after.newCategory ? `New category ${f.after.categoryName}` : `Into ${f.after.categoryName}` }));
+        return null;
+    }
+
+    function renderFindings() {
+        const list = $('tu-list');
+        list.replaceChildren();
+        const findings = data.findings;
+        $('tu-notes').replaceChildren(...(data.notes || []).map(n => h('div', { className: 'cf-notice is-info' }, h('div', { className: 'cf-notice-body', text: n.text }))));
+        const s = data.summary || {};
+        $('tu-meta').textContent = [`Scanned ${when(s.scannedAt)}`, s.activityDays ? `message counts for ${s.activityDays} days` : null, s.auditDays ? `audit log for ${s.auditDays} days` : null, `${s.channels} channels, ${s.roles} roles`].filter(Boolean).join(' · ');
+        if (!findings.length) { list.append(state('empty', 'Nothing to change', 'This server already looks tidy and protected. Scan again any time.')); $('tu-foot').hidden = true; return; }
+        for (const [sev, label] of GROUPS) {
+            const group = findings.filter(f => f.severity === sev);
+            if (!group.length) continue;
+            list.append(h('div', { className: 'tu-group', style: 'padding: 0 var(--cf-5)', text: `${label} · ${group.length}` }));
+            for (const f of group) {
+                const lockedOwner = f.ownerOnly && !data.isOwner;
+                const disabled = !!f.blocked || lockedOwner;
+                const box = h('input', { type: 'checkbox', id: `tu-f-${CSS.escape(f.id)}`, checked: !disabled && f.recommended, disabled, onchange: count });
+                box.dataset.id = f.id; box.dataset.fp = f.fp;
+                const tags = [];
+                if (f.ownerOnly) tags.push(h('span', { className: 'cf-pill is-warn', text: 'Server owner only' }));
+                if (f.youHold) tags.push(h('span', { className: 'cf-pill is-bad', text: 'You hold this role' }));
+                if (f.blocked) tags.push(h('span', { className: 'cf-pill', text: f.blocked }));
+                list.append(h('div', { className: `tu-item${disabled ? ' is-blocked' : ''}` }, box,
+                    h('div', {},
+                        h('label', { className: 'tu-title', for: box.id, text: f.title }), tags.length ? h('span', { className: 'tu-tags' }, tags) : null,
+                        h('p', { className: 'tu-reason', text: f.reason }),
+                        changeLine(f),
+                        h('div', { className: 'tu-ev' }, (f.evidence || []).map(e => h('span', { text: e }))))));
+            }
+        }
+        $('tu-foot').hidden = false;
+        count();
+    }
+    function ticked() { return [...$('tu-list').querySelectorAll('input[type=checkbox]:checked')].map(b => ({ id: b.dataset.id, fp: b.dataset.fp })); }
+    function count() { const n = ticked().length; const b = $('tu-apply'); b.disabled = !n; b.textContent = n ? `Apply ${n} change${n === 1 ? '' : 's'}` : 'Apply'; }
+
+    async function runScan() {
+        $('tu-list').replaceChildren(state('loading', 'Scanning the server', 'Reading channels, roles and the audit log. This takes a few seconds.'));
+        $('tu-foot').hidden = true;
+        $('tu-rescan').disabled = true;
+        try {
+            data = await call('/scan');
+            renderFindings();
+            renderSettings();
+        } catch (err) { $('tu-list').replaceChildren(state('error', 'The scan failed', err.message)); }
+        finally { $('tu-rescan').disabled = false; }
+    }
+
+    function renderResults(items, desc) {
+        $('tu-result-wrap').hidden = false;
+        $('tu-r-desc').textContent = desc;
+        $('tu-result').replaceChildren(...items.filter(i => i.kind !== 'create_category' || i.status !== 'applied').map(i => {
+            const cls = i.status === 'applied' || i.status === 'undone' ? 'ok' : i.status === 'failed' ? 'bad' : 'muted';
+            const word = { applied: 'Done', undone: 'Undone', failed: 'Failed', skipped: 'Skipped', kept: 'Kept', gone: 'Already gone' }[i.status] || i.status;
+            return h('li', {}, h('span', { className: cls, text: `${word}: ` }), i.title || i.id, (i.error || i.note) ? h('span', { className: 'muted', text: ` (${i.error || i.note})` }) : null);
+        }));
+        $('tu-result-wrap').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+
+    $('tu-apply').addEventListener('click', async () => {
+        const items = ticked();
+        if (!items.length) return;
+        const b = $('tu-apply');
+        b.disabled = true; b.textContent = 'Taking a backup, then applying…';
+        try {
+            const r = await post('/apply', { items });
+            renderResults(r.items, r.runId ? `Run #${r.runId}. Backup #${r.backupId} was taken first. Undo it from History.` : 'Nothing was changed.');
+            historyLoaded = false;
+            await runScan();
+        } catch (err) { renderResults([{ id: 'error', title: err.message, status: 'failed' }], 'Nothing was changed.'); count(); }
+    });
+    $('tu-rescan').addEventListener('click', runScan);
+
+    // weekly setting
+    function renderSettings() {
+        const sel = $('tu-channel');
+        if (sel.options.length <= 1) for (const c of data.channels || []) sel.append(h('option', { value: c.id, text: `#${c.name}` }));
+        if (data.settings) { $('tu-weekly').checked = !!data.settings.weekly; sel.value = data.settings.channelId || ''; }
+    }
+    async function saveSettings() {
+        try { const s = await post('/settings', { weekly: $('tu-weekly').checked, channelId: $('tu-channel').value || null }); data.settings = s; window.showToast?.(s.weekly ? 'Weekly re-scan is on' : 'Weekly re-scan is off', 'success'); }
+        catch (err) { window.showToast?.(err.message, 'error'); }
+    }
+    $('tu-weekly').addEventListener('change', saveSettings);
+    $('tu-channel').addEventListener('change', saveSettings);
+
+    // ── build ────────────────────────────────────────────────────────────
+    let questions = [], layoutsData = null, chosen = null;
+    async function loadQuestions() {
+        try {
+            questions = (await call('/build/questions')).questions;
+            buildLoaded = true;
+            $('tu-qs').replaceChildren(...questions.map(q => h('div', { className: 'tu-q' }, h('fieldset', {}, h('legend', { text: q.label }),
+                h('div', { className: 'tu-choices' }, q.options.map((o, i) => h('label', {}, h('input', { type: q.type === 'many' ? 'checkbox' : 'radio', name: `tu-q-${q.key}`, value: o.value, checked: q.type === 'one' && i === 0 }), o.label)))))));
+        } catch (err) { $('tu-qs').replaceChildren(state('error', 'Could not load the questions', err.message)); }
+    }
+    function answers() {
+        const a = {};
+        for (const q of questions) {
+            const picked = [...$('tu-qs').querySelectorAll(`input[name="tu-q-${q.key}"]:checked`)].map(i => i.value);
+            a[q.key] = q.type === 'many' ? picked : picked[0];
+        }
+        return a;
+    }
+    const ICON = { text: 'fa-hashtag', voice: 'fa-volume-high', forum: 'fa-comments', announcement: 'fa-bullhorn', stage: 'fa-podcast' };
+    function renderTree() {
+        const l = layoutsData.layouts.find(x => x.key === chosen);
+        const tree = $('tu-tree');
+        const node = (key, label, there, icon, cls) => h('li', { className: cls || null }, there
+            ? h('span', {}, h('i', { className: `fas ${icon}`, 'aria-hidden': 'true' }), ` ${label} `, h('span', { className: 'there', text: 'already there' }))
+            : h('label', {}, h('input', { type: 'checkbox', checked: true, onchange: countBuild, 'data-key': key }), h('i', { className: `fas ${icon}`, 'aria-hidden': 'true' }), label));
+        tree.replaceChildren(
+            h('div', { className: 'tu-group', text: 'Channels' }),
+            h('ul', {}, l.categories.map(c => [node(c.key, c.name + (c.access?.mode === 'staff' ? ' (staff only)' : ''), !!c.existingId, 'fa-folder', 'cat'),
+                h('li', {}, h('ul', {}, c.channels.map(x => node(x.key, `${x.name}${x.access?.mode === 'readonly' ? ' (staff post, everyone reads)' : ''}${x.topic ? ` · ${x.topic}` : ''}`, !!x.existingId, ICON[x.channelType] || 'fa-hashtag'))))])),
+            h('div', { className: 'tu-group', text: 'Roles' }),
+            h('ul', {}, l.roles.map(r => node(r.key, `${r.name} · ${r.note}`, !!r.existingId, 'fa-user-tag'))));
+        countBuild();
+    }
+    function countBuild() {
+        const n = $('tu-tree').querySelectorAll('input[type=checkbox]:checked').length;
+        const b = $('tu-build'); b.disabled = !n; b.textContent = n ? `Build ${n} thing${n === 1 ? '' : 's'}` : 'Nothing to build';
+    }
+    $('tu-show').addEventListener('click', async () => {
+        try {
+            layoutsData = await post('/build/layouts', { answers: answers() });
+            chosen = layoutsData.layouts[Math.min(1, layoutsData.layouts.length - 1)].key;
+            $('tu-lay-wrap').hidden = false;
+            const draw = () => $('tu-layouts').replaceChildren(...layoutsData.layouts.map(l => h('button', { type: 'button', className: 'tu-layout', 'aria-pressed': l.key === chosen ? 'true' : 'false',
+                onclick: () => { chosen = l.key; draw(); renderTree(); } }, h('b', { text: l.name }), h('span', { text: l.blurb }))));
+            draw(); renderTree();
+        } catch (err) { window.showToast?.(err.message, 'error'); }
+    });
+    $('tu-build').addEventListener('click', async () => {
+        const exclude = [...$('tu-tree').querySelectorAll('input[type=checkbox]:not(:checked)')].map(i => i.dataset.key);
+        const b = $('tu-build'); b.disabled = true; b.textContent = 'Taking a backup, then building…';
+        try {
+            const r = await post('/build/apply', { answers: layoutsData.answers, layout: chosen, exclude });
+            historyLoaded = false;
+            layoutsData = await post('/build/layouts', { answers: layoutsData.answers });
+            renderTree();
+            window.showToast?.(`Built: run #${r.runId}. Undo it from History.`, 'success');
+        } catch (err) { window.showToast?.(err.message, 'error'); countBuild(); }
+    });
+
+    // ── history ──────────────────────────────────────────────────────────
+    async function loadRuns() {
+        if (historyLoaded) return;
+        const wrap = $('tu-runs');
+        wrap.replaceChildren(state('loading', 'Loading'));
+        try {
+            const { runs } = await call('/runs');
+            historyLoaded = true;
+            if (!runs.length) { wrap.replaceChildren(state('empty', 'No runs yet', 'Applied tune-ups and builds show up here, each with Undo.')); return; }
+            wrap.replaceChildren(...runs.map(run => {
+                const shown = run.items.filter(i => i.kind !== 'create_category');
+                const undo = h('button', { type: 'button', className: 'btn btn-sm btn-secondary', disabled: !!run.undoneAt || !run.applied, text: run.undoneAt ? `Undone ${when(run.undoneAt)}` : 'Undo' });
+                let armed = null;
+                undo.addEventListener('click', async () => {
+                    if (!armed) { undo.textContent = 'Click again to undo'; armed = setTimeout(() => { armed = null; undo.textContent = 'Undo'; }, 4000); return; }
+                    clearTimeout(armed); armed = null; undo.disabled = true; undo.textContent = 'Undoing…';
+                    try { const r = await post(`/runs/${run.id}/undo`); renderUndo(item, r.results); undo.textContent = 'Undone just now'; }
+                    catch (err) { undo.disabled = false; undo.textContent = 'Undo'; window.showToast?.(err.message, 'error'); }
+                });
+                const item = h('div', { className: 'tu-item tu-run', style: 'grid-template-columns: minmax(0,1fr)' },
+                    h('div', { className: 'tu-run-head' },
+                        h('div', {}, h('div', { className: 'tu-title', text: `#${run.id} · ${run.kind === 'build' ? `Build${run.summary?.layout ? `: ${run.summary.layout}` : ''}` : 'Tune-up'} · ${run.applied} change${run.applied === 1 ? '' : 's'}` }),
+                            h('div', { className: 'tu-change', text: `${when(run.createdAt)}${run.backupId ? ` · backup #${run.backupId} taken first` : ''}` })),
+                        undo),
+                    h('details', {}, h('summary', { text: 'What it did' }), h('ul', { className: 'tu-res' }, shown.map(i => h('li', {}, h('span', { className: i.status === 'applied' ? 'ok' : i.status === 'failed' ? 'bad' : 'muted', text: `${i.status}: ` }), i.title || i.id, i.error ? h('span', { className: 'muted', text: ` (${i.error})` }) : null)))),
+                    run.undoItems ? undoList(run.undoItems) : null);
+                return item;
+            }));
+        } catch (err) { wrap.replaceChildren(state('error', 'Could not load the history', err.message)); }
+    }
+    function undoList(results) {
+        return h('details', { open: true }, h('summary', { text: 'What undo did' }), h('ul', { className: 'tu-res' }, results.map(r => h('li', {},
+            h('span', { className: r.status === 'undone' ? 'ok' : r.status === 'failed' ? 'bad' : 'muted', text: `${r.status}: ` }), r.title || r.id, r.note ? h('span', { className: 'muted', text: ` (${r.note})` }) : null))));
+    }
+    function renderUndo(item, results) { item.append(undoList(results)); }
+
+    runScan();
+})();
+</script>

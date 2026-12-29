@@ -790,6 +790,19 @@
             },
             frame: function () {},
         },
+        // Who is fronting (core/proxy): the members at the front of the streamer's plural system, pushed on every switch.
+        front: {
+            build: function (state) {
+                var box = el('div', 'sbo-front sbo-panel');
+                if (cfg.label) box.appendChild(el('span', 'sbo-front-label', cfg.label));
+                var list = el('div', 'sbo-front-list');
+                box.appendChild(list);
+                widget.appendChild(placed(cfg.position, box));
+                W = { box: box, list: list };
+                drawFront(state.front);
+            },
+            frame: function (d) { drawFront(d.front); },
+        },
         clock: {
             build: function () {
                 var box = el('div', 'sbo-clock sbo-panel');
@@ -813,6 +826,22 @@
             frame: function () {},
         },
     };
+    function drawFront(f) {
+        if (!W.box) return;
+        var members = (f && f.members) || [];
+        while (W.list.firstChild) W.list.removeChild(W.list.firstChild);
+        W.box.hidden = !members.length && !!cfg.hideWhenNobody;
+        if (!members.length) { W.list.appendChild(el('span', 'sbo-front-none', cfg.nobodyText || '')); return; }
+        members.forEach(function (m) {
+            var row = el('span', 'sbo-front-member');
+            if (cfg.showAvatars !== false && m.avatar) { var img = document.createElement('img'); img.className = 'sbo-front-avatar'; img.alt = ''; img.src = m.avatar; row.appendChild(img); }
+            var name = el('span', 'sbo-front-name', m.name || '');
+            if (m.color) name.style.color = m.color;
+            row.appendChild(name);
+            if (cfg.showPronouns !== false && m.pronouns) row.appendChild(el('span', 'sbo-front-pronouns', m.pronouns));
+            W.list.appendChild(row);
+        });
+    }
     function drawBoss(b, hit, test) {
         if (!W.box || !b) return;
         W.name.textContent = b.name || '';
@@ -1389,6 +1418,7 @@
         labels: function (d) { if (type === 'labels') WIDGETS.labels.frame(d); },
         viewers: function (d) { if (type === 'viewers') WIDGETS.viewers.frame(d); },
         heart: function (d) { if (type === 'heartrate') WIDGETS.heartrate.frame(d); },
+        front: function (d) { if (type === 'front') WIDGETS.front.frame(d); },
         boss: function (d) { if (type === 'boss') WIDGETS.boss.frame(d); },
         ext: function (d) { if (window.__sboExt && window.__sboExt[type]) window.__sboExt[type].frame(d, extApi()); },
         // Wave F remote controls (core/stream-bot/tts/remote.js): hide or show the whole page, or reload it. A dashboard preview

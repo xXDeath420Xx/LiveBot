@@ -21,6 +21,8 @@ import { createSignals, flowActions } from './flow.js';
 import { validateHookOption, hookVars, createHookFinder } from './hooks.js';
 import { createChatPatterns } from './chat-patterns.js';
 import { createPronouns } from './pronouns.js';
+import { frontVars } from '../../proxy/stream-vars.js';
+import { loadSystem } from '../../proxy/store.js';
 import { createEmoteWatch } from './emote-watch.js';
 import { createDonorDrivePoller } from './tips.js';
 import { createExtraGames } from './games.js';
@@ -69,6 +71,11 @@ export async function attachExtras(box) {
     // Variables: {user.pronouns} …, {webhook.body} and {args.<field>} of a webhook.
     const pronouns = createPronouns();
     renderMod.registerTemplateVars(pronouns.vars);
+    // {front} / {front.names}: who is fronting in the streamer's plural system (core/proxy; the profile owner's Discord account).
+    renderMod.registerTemplateVars(frontVars({
+        ownerOf: async (profileId) => (profileId ? (await store.getProfile(profileId))?.owner_discord_id || null : null),
+        fronters: async (userId) => (await loadSystem(userId))?.fronters ?? null,
+    }));
     renderMod.registerTemplateVars(hookVars);
 
     // Chat: combos and pyramids (and the optional "5x Kappa combo!" line), bingo guesses, vote kick targets, currency earning.

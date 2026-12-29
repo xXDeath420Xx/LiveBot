@@ -435,6 +435,10 @@
     if (b.coverage === 'self') return '<span class="cf-chip is-ok">this is our bot</span>';
     if (b.coverage === 'system') return '<span class="cf-chip">Discord system — not a bot</span>';
     if (b.retired) return '<span class="cf-chip is-ok">retired</span>';
+    // Not in the catalog, but its own messages say what it did — and we have every one of those jobs.
+    if (!b.known && b.inferred?.length) {
+      return `<span class="cf-chip is-ok">not on our list — from what it posted, we cover: ${esc(b.inferred.map(f => f.label).join(', '))}</span>`;
+    }
     if (!b.known) return '<span class="cf-chip is-warn">unrecognised — needs a look</span>';
     if (b.coverage === 'none') return '<span class="cf-chip">keep — no equivalent</span>';
 
@@ -444,6 +448,17 @@
     if (b.coverage === 'partial') return `<span class="cf-chip is-warn">partial: ${esc(jobs)}</span>`;
     const via = b.kind === 'webhook' ? ' (webhook)' : !b.present ? ' (already gone)' : '';
     return `<span class="cf-chip is-ok">we replace this — ${esc(jobs)}${via}</span>`;
+  }
+
+  // Where each job is set up on this dashboard. Every replacement has a page, so the audit links it
+  // rather than leaving someone to find it from a command name.
+  const pageHref = (f) => f.page ? `/manage/${encodeURIComponent(guildId)}/${encodeURIComponent(f.page)}` : (f.href || null);
+  function setupLinks(b) {
+    if (b.coverage === 'none' || b.coverage === 'self' || b.coverage === 'system') return '';
+    const list = (b.known ? b.features : b.inferred) || [];
+    const links = list.filter(f => pageHref(f))
+      .map(f => `<a href="${esc(pageHref(f))}">${esc(f.label)}</a>`);
+    return links.length ? `<div class="to-muted">Set up here: ${links.join(' · ')}</div>` : '';
   }
 
   function renderBots(d) {
@@ -460,6 +475,7 @@
               ? `<div class="to-muted">Did here: ${b.did.map(d => `${esc(d.says.toLowerCase())} <b>×${d.occurrences}</b>`).join(', ')}</div>`
               : ''}
             ${b.why ? `<div class="to-muted">${esc(b.why)}</div>` : ''}
+            ${setupLinks(b)}
             ${b.holdsData ? `<div><span class="cf-chip is-warn to-tag-block">holds ${esc(b.holdsData.what)}</span></div>` : ''}
           </div>
           <i class="fas fa-chevron-down to-chev" aria-hidden="true"></i>
@@ -791,6 +807,7 @@
           ${s.replaces ? `<span class="to-muted"> — replaces ${esc(s.replaces)}</span>` : ''}
           ${s.note ? `<div class="to-muted">${esc(s.note)}</div>` : ''}
           ${reason ? `<div class="to-muted">${esc(reason)}</div>` : ''}
+          ${pageHref(s) ? `<div class="to-muted"><a href="${esc(pageHref(s))}">Open ${esc(s.label)} settings</a></div>` : ''}
           ${s.ownerNote ? `<div class="to-ownernote">“${esc(s.ownerNote)}” <span class="to-muted">— ${esc(owner())}</span></div>` : ''}
         </div>
       </div>`;

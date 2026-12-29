@@ -9,7 +9,9 @@ let clientRef = null;
 
 const SOURCES = {
     'discord-phishing-links': 'https://raw.githubusercontent.com/nikolaischunk/discord-phishing-links/main/domain-list.json',
-    'phishing-database': 'https://raw.githubusercontent.com/mitchellkrogza/Phishing.Database/master/phishing-domains-ACTIVE.txt',
+    // The project moved to the Phishing-Database organisation and split the list into parts (2026-12-21): the old
+    // single file 404s. The manifest names the part files, relative to its own folder (parseManifest).
+    'phishing-database': 'https://raw.githubusercontent.com/Phishing-Database/Phishing.Database/master/phishing-domains-ACTIVE/phishing-domains-ACTIVE.manifest.txt',
     // Discord-specific scam domains (~37k), curated by the Discord-AntiScam project. One domain per line (migration 478).
     'discord-antiscam': 'https://raw.githubusercontent.com/Discord-AntiScam/scam-links/main/list.txt'
 };
@@ -26,6 +28,28 @@ const FETCH_TIMEOUT = 30000;
 const MAX_DOMAIN_LENGTH = 255;
 
 /**
+ * The part files a manifest lists, as absolute URLs beside the manifest: one name per line, each once (the upstream
+ * manifest repeats a part), only plain `name.txt` names so a manifest cannot point anywhere else.
+ * @param {string} text - manifest body
+ * @param {string} manifestUrl - where it came from
+ * @returns {string[]}
+ */
+export function parseManifest(text, manifestUrl) {
+    const base = manifestUrl.slice(0, manifestUrl.lastIndexOf('/') + 1);
+    const names = [];
+    for (const line of String(text).split('\n').map((l) => l.trim())) {
+        if (/^[A-Za-z0-9._-]+\.txt$/.test(line) && !names.includes(line)) names.push(line);
+    }
+    return names.map((n) => base + n);
+}
+
+async function fetchText(url, signal) {
+    const response = await fetch(url, { signal });
+    if (!response.ok) throw new Error(`HTTP ${response.status} for ${url.slice(url.lastIndexOf('/') + 1)}`);
+    return response.text();
+}
+
+/**
  * Fetch a list of domains from a URL
  * @param {string} url - URL to fetch
  * @param {string} source - Source identifier
@@ -33,14 +57,19 @@ const MAX_DOMAIN_LENGTH = 255;
  */
 async function fetchDomainList(url, source) {
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), FETCH_TIMEOUT);
+    // A split list is several downloads (~11 MB): give it more time than one file.
+    const timeout = setTimeout(() => controller.abort(), url.endsWith('.manifest.txt') ? FETCH_TIMEOUT * 3 : FETCH_TIMEOUT);
 
     try {
-        const response = await fetch(url, { signal: controller.signal });
-        if (!response.ok) {
-            throw new Error(`HTTP ${response.status}`);
+        let text;
+        if (url.endsWith('.manifest.txt')) {
+            // A list split into parts: every part, joined. One missing part fails the source (no half lists).
+            const parts = parseManifest(await fetchText(url, controller.signal), url);
+            if (!parts.length) throw new Error('the manifest lists no part files');
+            text = (await Promise.all(parts.map((p) => fetchText(p, controller.signal)))).join('\n');
+        } else {
+            text = await fetchText(url, controller.signal);
         }
-        const text = await response.text();
 
         if (source === 'discord-phishing-links') {
             // This feed used to be a bare JSON array and is now an object shaped
@@ -117,7 +146,7 @@ async function batchUpsert(entries) {
 /**
  * Run the full update cycle: fetch lists → upsert → prune → reload
  */
-async function updateLists() {
+export async function updateLists() {
     logger.info('[PhishingUpdater] Starting domain list sync...');
     const startTime = Date.now();
 
@@ -126,6 +155,8 @@ async function updateLists() {
     const seen = new Set();
     let safeSkipped = 0;
     let tooLong = 0;
+    // Sources that answered this cycle. Only their rows may age out below.
+    const answered = [];
 
     for (const [source, url] of Object.entries(SOURCES)) {
         const domains = await fetchDomainList(url, source);
@@ -150,6 +181,7 @@ async function updateLists() {
             logger.error(`[PhishingUpdater] Source "${source}" returned 0 domains — the feed is down or its format changed`);
         } else {
             logger.info(`[PhishingUpdater] Fetched ${domains.length} domains from ${source}`);
+            answered.push(source);
         }
     }
 
@@ -177,10 +209,13 @@ async function updateLists() {
         logger.error('[PhishingUpdater] Safe-domain eviction error', { error: error.message });
     }
 
-    // Prune stale domains (not seen in 30 days, excluding manual entries)
+    // Prune stale domains (not seen in 30 days, excluding manual entries) — only from sources that answered this
+    // cycle. A feed that is down (phishing-database 404ed from 2026-12-21) refreshes none of its rows, so a plain
+    // 30-day prune would delete its whole list a month into the outage.
     try {
-        const [pruneResult] = await pool.execute(
-            `DELETE FROM phishing_domains WHERE last_seen_at < DATE_SUB(NOW(), INTERVAL 30 DAY) AND source != 'manual'`
+        const [pruneResult] = await pool.query(
+            `DELETE FROM phishing_domains WHERE last_seen_at < DATE_SUB(NOW(), INTERVAL 30 DAY) AND source != 'manual' AND source IN (?)`,
+            [answered]
         );
         if (pruneResult.affectedRows > 0) {
             logger.info(`[PhishingUpdater] Pruned ${pruneResult.affectedRows} stale domains`);

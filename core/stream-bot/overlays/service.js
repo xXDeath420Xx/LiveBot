@@ -53,6 +53,8 @@
  * (utils/piper-tts.js, offline on this server) and played by the page like an alert sound.
  */
 import crypto from 'node:crypto';
+import { getFronters as proxyFronters, onFrontChange as onProxyFrontChange } from '../../proxy/store.js';
+import { avatarUrl as proxyAvatarUrl } from '../../proxy/avatars.js';
 import { overlayType, typesFor, alertKeyFor, alertAmount, pickVariation, sampleFor, goalIncrement, withDefaults, ALERT_KINDS, LIMITS, FONTS, LABEL_KEYS, LABEL_TITLE } from './config.js';
 import { summarise, SESSION_TYPES } from '../session.js';
 import { visibleFor } from './chat.js';
@@ -163,6 +165,7 @@ export function createOverlayService({
                 case 'labels': return { values: await labelValues(o) };
                 case 'viewers': return { counts: await countsFor(o.profileId) };
                 case 'heartrate': return { heart: heartOf(o.profileId) };
+                case 'front': return { front: await frontFor(o.profileId) };
                 case 'boss': case 'sponsors': case 'clock': return await extra.initialState(o);
                 default: { const p = pluginFor(o.type); return p?.initialState ? await p.initialState(o) : {}; }
             }
@@ -375,6 +378,26 @@ export function createOverlayService({
         if (!heartView) return NO_HEART;
         try { return heartView(profileId) || NO_HEART; } catch { return NO_HEART; }
     }
+    // Who is fronting (core/proxy): the profile owner's proxy system. Pushed when the front changes in any process (cache bus).
+    async function frontFor(profileId) {
+        try {
+            const owner = (await store.getProfile?.(profileId))?.owner_discord_id;
+            if (!owner) return { members: [], hasSystem: false };
+            const list = await proxyFronters(owner);
+            return { hasSystem: true, members: list.map((m) => ({ name: String(m.display_name || m.name || '').slice(0, 80), pronouns: m.pronouns || '',
+                color: m.color || null, avatar: proxyAvatarUrl(m.avatar_file, '') })) };   // same-origin path: the overlay page's CSP
+        } catch (err) { log('warn', 'front read failed', { error: err?.message }); return { members: [], hasSystem: false }; }
+    }
+    onProxyFrontChange(async (userId) => {
+        try {
+            const p = await store.getProfileByOwner?.(userId);
+            if (!p?.id) return;
+            const open = forProfile(p.id).filter((e) => e.overlay.type === 'front');
+            if (!open.length) return;
+            const view = await frontFor(p.id);
+            for (const e of open) sendAll(e, 'front', { front: view });
+        } catch (err) { log('warn', 'front push failed', { error: err?.message }); }
+    });
     function onHeart(profileId, view) {
         let n = 0;
         for (const e of forProfile(profileId)) if (e.overlay.type === 'heartrate') n += sendAll(e, 'heart', { heart: view });

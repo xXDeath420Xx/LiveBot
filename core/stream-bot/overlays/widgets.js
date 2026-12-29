@@ -194,6 +194,7 @@ export function sampleFrames(type, cfg = {}, now = Date.now()) {
         case 'poll': return [['poll', { chat: { kind: 'chat', id: 'test', title: 'Which boss next?', options: [{ title: 'The Lantern Witch', votes: 12 }, { title: 'Old Maple', votes: 7 }, { title: 'Both at once', votes: 3 }], endsAt: iso(60_000), status: 'active', winner: null, voters: 22 }, test: true }]];
         case 'labels': return [['labels', { values: { latest_follower: { name: 'Wren', detail: '' }, latest_sub: { name: 'MapleFan_88', detail: '' }, latest_tip: { name: 'Hazel', detail: '$5.00' }, top_cheer: { name: 'MapleFan_88', detail: '1,000 Bits' } }, test: true }]];
         case 'viewers': return [['viewers', { counts: { live: true, total: 128, platforms: { twitch: { live: true, viewers: 96 }, kick: { live: true, viewers: 21 }, youtube: { live: true, viewers: 11 } } }, test: true }]];
+        case 'front': return [['front', { front: { hasSystem: true, members: [{ name: 'Ash', pronouns: 'they/them', color: '#8b5cf6', avatar: null }, { name: 'Rowan', pronouns: 'she/her', color: '#2bb673', avatar: null }] }, test: true }]];
         case 'heartrate': {
             // a climb from 96 to 132 over the last minute, so the graph, the zones and the beat all show
             const history = Array.from({ length: 60 }, (_, i) => Math.round(96 + i * 0.6 + 4 * Math.sin(i / 4)));

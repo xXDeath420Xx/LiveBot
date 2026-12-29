@@ -9,12 +9,13 @@ import * as hangmanHandler from './arcade-hangman-handler.js';
 import * as lfgHandler from './arcade-lfg-handler.js';
 import * as musicquizHandler from './arcade-musicquiz-handler.js';
 import * as triviaHandler from './arcade-trivia-handler.js';
+import * as boardGames from './arcade-boardgames-handler.js';
 
 export default {
     category: 'games',
     data: new SlashCommandBuilder()
         .setName('arcade')
-        .setDescription('Games and activities — Greenhouse, counting, emoji hunts, goals, hangman, LFG, music quiz, trivia')
+        .setDescription('Games: Greenhouse, counting, hangman, trivia, Four in a Row, tic-tac-toe, memory and more')
 
         // The cfx group (CertiFried Tycoon) was removed (H-650): `/arcade cfx …` answers with where the game
         // went, from core/retired-commands.js.
@@ -304,7 +305,13 @@ export default {
                         .addBooleanOption(opt => opt.setName('clear-ping-role').setDescription('Stop pinging a role'))
                         .addBooleanOption(opt => opt.setName('milestones').setDescription('Announce 25/50/75%'))
                 )
-        ),
+        )
+
+        // ─── board games: Four in a Row, Tic-tac-toe, Memory, Go Fish (core/board-games; 3 subcmds each) ───
+        .addSubcommandGroup(group => boardGames.boardGameGroup(group, 'fourinarow'))
+        .addSubcommandGroup(group => boardGames.boardGameGroup(group, 'tictactoe'))
+        .addSubcommandGroup(group => boardGames.boardGameGroup(group, 'memory'))
+        .addSubcommandGroup(group => boardGames.boardGameGroup(group, 'gofish')),
 
     async execute(interaction) {
         const group = interaction.options.getSubcommandGroup();
@@ -390,6 +397,13 @@ export default {
                     case 'config': return emojihuntHandler.handleConfig(interaction);
                 }
                 break;
+
+            // ─── board games ───
+            case 'fourinarow':
+            case 'tictactoe':
+            case 'memory':
+            case 'gofish':
+                return boardGames.handle(interaction, group, subcommand);
 
             // ─── goals ───
             case 'goals':

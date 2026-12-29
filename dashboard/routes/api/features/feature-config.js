@@ -465,6 +465,8 @@ function publicSpec(key) {
         hasList: !!s.list,
         listTitle: s.list?.title || null,
         listLabels: s.list?.labels || null,
+        // Per-column display: 'number', 'date' or a { value: label } map (otherwise a bare 1/0 shows as Yes/No).
+        listFormat: s.list?.format || null,
         // Rows that are edited in place (see LIST_EDITORS). Field keys double as the row's column names.
         listKey: s.list?.editor ? s.list.key : null,
         listEdit: s.list?.editor ? s.list.edit : null,

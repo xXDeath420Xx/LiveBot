@@ -170,14 +170,24 @@ test('OBS without Studio: the Music page shows the steps and the confirmation co
     assert.match(none, /turn on Twitch VOD Track/);
     assert.match(none, /Control audio via OBS/);
     assert.match(none, /<select id="sbm-mv-track">/);
-    assert.match(none, /<option value="2" selected>2<\/option>/, 'track 2 suggested');
+    assert.match(none, /<select id="sbm-mv-track"><option value="1">1<\/option><option value="2" selected>2<\/option>/, 'VOD track 2 suggested');
+    assert.match(none, /<select id="sbm-mv-live"><option value="1" selected>1<\/option>/, 'stream track 1 suggested');
+    assert.match(none, /different track \(usually 2\)/);
+    assert.match(none, /not "Monitor Only"/);
+    assert.doesNotMatch(none, /keep track 1 ticked/);
+    assert.doesNotMatch(none, /sbm-mv-clash/);
     assert.match(none, /id="sbm-mv-confirm">/);
     assert.match(none, /id="sbm-mv-save">Confirm</);
     assert.doesNotMatch(none, /id="sbm-mv-off"/);
     const own = render('stream-bot/music', locals({ manualVod: { track: 3, at: '2026-12-21T23:30:00.000Z' },
         state: { ...base, vod: { on: true, manual: true, line: 'VOD protection: on (you confirmed the music is kept off Twitch VOD track 3)', overlay: true, held: null, studio: false } } }));
     assert.ok(own.includes('VOD protection: on (you confirmed the music is kept off Twitch VOD track 3)'));
-    assert.match(own, /<option value="3" selected>3<\/option>/);
+    assert.match(own, /<select id="sbm-mv-track">(<option value="\d">\d<\/option>)*<option value="3" selected>3<\/option>/);
+    assert.match(own, /<select id="sbm-mv-live"><option value="1" selected>1<\/option>/, 'an older confirmation reads stream track 1');
+    assert.doesNotMatch(own, /sbm-mv-clash/);
+    const clash = render('stream-bot/music', locals({ manualVod: { track: 1, liveTrack: 1, clash: true, at: '2026-12-25T00:32:18.188Z' },
+        state: { ...base, vod: { on: true, manual: true, line: 'VOD protection: on (you confirmed the music is kept off Twitch VOD track 1)', overlay: true, held: null, studio: false } } }));
+    assert.match(clash, /id="sbm-mv-clash">Your stream and your Twitch VOD both use track 1, so viewers cannot hear the music/);
     assert.match(own, /id="sbm-mv-confirm" checked>/);
     assert.match(own, /id="sbm-mv-save">Update</);
     assert.match(own, /id="sbm-mv-off">Turn off</);
