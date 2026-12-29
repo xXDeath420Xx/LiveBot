@@ -127,6 +127,7 @@ tests/phishing-feed-manifest.test.js
 tests/proxy.test.js
 tests/manage-path-links.test.js
 tests/tune-up.test.js
+tests/voice-stay.test.js
 tests/review-alert-ping.test.js
 tests/moderation-joining-accuracy.test.js
 tests/modmail-format.test.js

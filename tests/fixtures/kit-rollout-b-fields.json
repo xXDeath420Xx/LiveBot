@@ -2322,7 +2322,6 @@
         "musicEnabled",
         "preview-status",
         "preview-voice-btn",
-        "twentyFourSeven",
         "voteSkipEnabled"
       ],
       "names": [
@@ -2336,7 +2335,6 @@
         "maxPlaylists",
         "maxSongsPerPlaylist",
         "requestChannelId",
-        "twentyFourSeven",
         "voteSkipEnabled",
         "voteSkipPercentage"
       ],
@@ -2375,7 +2373,6 @@
         "text:Enabled Audio Filters",
         "text:General Music Settings",
         "text:Playlists",
-        "twentyFourSeven",
         "voteSkipEnabled"
       ]
     },

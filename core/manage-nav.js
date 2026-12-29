@@ -149,6 +149,7 @@ export const PAGES = Object.freeze([
     { page: 'automemes', section: 'creators', title: "Auto memes", desc: "Paused: Reddit closed its API to bots", icon: 'fas fa-laugh-squint', tags: "memes auto-post humor reddit funny" },
     // media
     { page: 'music', section: 'media', title: "Music", desc: "Player, DJ role and voices", icon: 'fas fa-music', tags: "music play queue dj voice tts piper song" },
+    { page: 'voice-stay', section: 'media', title: "Stay in voice", desc: "Keep the bot in a voice channel for the reader, captions and translation", icon: 'fas fa-headset', tags: "stay in voice 24/7 247 camp always join vc voice channel permanent afk reader tts captions transcription translate" },
     { page: 'soundboard', section: 'media', title: "Soundboard", desc: "Upload clips and play them in voice", icon: 'fas fa-volume-high', tags: "soundboard sound sfx clip audio voice meme upload play sounds" },
     // replies
     { page: 'custom-commands', section: 'replies', title: "Custom commands", desc: "Commands with your own responses", icon: 'fas fa-terminal', tags: "custom commands create response trigger prefix" },
@@ -350,7 +351,8 @@ export const RELATED = Object.freeze({
     'commands': ['command-center', 'permissions'],
     'appearance': ['theme', 'language'],
     'economy': ['gambling', 'trading', 'loyalty'],
-    'music': ['ai-dj', 'soundboard', 'tts'],
+    'music': ['ai-dj', 'soundboard', 'voice-stay'],
+    'voice-stay': ['voice-reader', 'voice-transcription', 'translation'],
     'schedule': ['event-schedule', 'twitch-schedules', 'schedule-calendar', 'reminders'],
     'scheduled-messages': ['reminders', 'announce', 'custom-embeds'],
     'auto-purge': ['smart-purge', 'sticky'],

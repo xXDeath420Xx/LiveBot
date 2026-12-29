@@ -1,6 +1,7 @@
 /*
  * /voice join | leave | disconnect — pin the bot to a voice channel (core/voice-pin.js) and make it leave.
  * /voice reader | transcribe | privacy — chat-to-voice and live transcription.
+ * /voice stay — keep the bot in a voice channel (core/voice-stay.js; the dashboard's Stay in voice page).
  * The managers do the work (core/voice-reader-manager.js, core/voice-transcription-manager.js);
  * this file is argument handling and the replies people see.
  */
@@ -17,6 +18,7 @@ import {
 import { whisperAvailable } from '../../utils/whisper-stt.js';
 import { getPin, canPin, canUnpin, pinChannel, unpin, EMPTY_GRACE_MS, matchVoiceChannel, VOICE_CHANNEL_TYPES } from '../../core/voice-pin.js';
 import { handleAutocomplete as ttsVoiceAutocomplete } from '../tools/tools-tts-handler.js';
+import { getStay, setStay, describeStay, applyStayNow, getSettings as getStaySettings, saveSettings as saveStaySettings, suppressAutoCaption } from '../../core/voice-stay.js';
 
 const EPHEMERAL = 64;
 const truthy = v => v === 1 || v === true || v === '1';
@@ -222,11 +224,74 @@ async function disconnect(interaction) {
     // Unpin first, so the pin does not read our own leave as a dropped connection and rejoin.
     if (pin) await unpin(guild.id, `/voice leave by ${interaction.user.id}`);
     if (!botChannel) return interaction.editReply(`📌 Unpinned from <#${pin.channelId}>.`);
+    suppressAutoCaption(guild.id);
     const hadSession = await stopSession(guild.id, 'disconnected');
     skipReader(guild.id);
     try { queue?.delete(); } catch { guild.members.me?.voice?.disconnect().catch(() => {}); }
     if (!queue) await guild.members.me?.voice?.disconnect().catch(() => {});
-    return interaction.editReply(`👋 ${pin ? 'Unpinned and disconnected' : 'Disconnected'} from ${botChannel}.${hadSession ? ' Transcription stopped and the transcript was posted.' : ''}`);
+    const stayed = await getStay(guild.id).catch(() => null);
+    const back = stayed?.mode === 'channel'
+        ? ` I come back to <#${stayed.channelId}> within two minutes, because the bot is set to stay there — \`/voice stay off:true\` stops that.`
+        : '';
+    return interaction.editReply({ content: `👋 ${pin ? 'Unpinned and disconnected' : 'Disconnected'} from ${botChannel}.${hadSession ? ' Transcription stopped and the transcript was posted.' : ''}${back}`, allowedMentions: { parse: [] } });
+}
+
+/**
+ * /voice stay [channel] [anywhere] [off] [captions] — the dashboard's Stay in voice page as a command.
+ * No options: show the current choice.
+ */
+async function stay(interaction) {
+    const guild = interaction.guild;
+    const channel = interaction.options.getChannel('channel');
+    const off = interaction.options.getBoolean('off');
+    const anywhere = interaction.options.getBoolean('anywhere');
+    const captions = interaction.options.getBoolean('captions');
+    const changing = channel || off || anywhere || captions !== null;
+
+    if (!changing) {
+        const current = await getStay(guild.id);
+        const s = await getStaySettings(guild.id, { fresh: true });
+        const lines = [`**Stay in voice:** the bot ${describeStay(current)}.`];
+        if (current.mode === 'channel') lines.push(`**Live captions when someone joins:** ${s.autoCaptions ? 'on' : 'off'}`);
+        lines.push('-# Change it with `/voice stay channel:#room`, `anywhere:true` or `off:true`, or on the dashboard (Music & voice → Stay in voice).');
+        return interaction.reply({ content: lines.join('\n'), flags: EPHEMERAL, allowedMentions: { parse: [] } });
+    }
+    if (!isManager(interaction)) {
+        return interaction.reply({ content: 'You need **Manage Server** to change where the bot stays.', flags: EPHEMERAL });
+    }
+    if ([channel, off, anywhere].filter(Boolean).length > 1) {
+        return interaction.reply({ content: 'Pick one: a `channel`, `anywhere:true` or `off:true`.', flags: EPHEMERAL });
+    }
+    if (channel && !VOICE_CHANNEL_TYPES.includes(channel.type)) {
+        return interaction.reply({ content: 'Pick a voice channel.', flags: EPHEMERAL });
+    }
+    if (channel) {
+        const me = guild.members.me;
+        const perms = me ? channel.permissionsFor(me) : null;
+        if (!perms?.has(PermissionFlagsBits.ViewChannel) || !perms?.has(PermissionFlagsBits.Connect)) {
+            return interaction.reply({ content: `I can't join ${channel} — give me **View Channel** and **Connect** there first.`, flags: EPHEMERAL });
+        }
+    }
+
+    await interaction.deferReply({ flags: EPHEMERAL });
+    const lines = [];
+    let current = await getStay(guild.id);
+    if (channel || off || anywhere) {
+        const mode = channel ? 'channel' : (anywhere ? 'last' : 'off');
+        current = await setStay(guild.id, mode, channel?.id ?? null);
+        const now = await applyStayNow(guild.id, current, { client: interaction.client });
+        lines.push(`✅ The bot ${describeStay(current)}.${now}`);
+        logger.info(`[VoiceStay] ${guild.id} set to ${mode}${channel ? ` ${channel.id}` : ''} by ${interaction.user.id}`);
+    }
+    if (captions !== null) {
+        await saveStaySettings(guild.id, { autoCaptions: captions }, interaction.user.id);
+        lines.push(captions
+            ? (current.mode === 'channel'
+                ? '🔴 Live captions now start when someone joins that channel. Everyone there is told, and `/voice privacy opt-out` keeps anyone out.'
+                : '🔴 Live captions are set to start automatically, but only once the bot stays in a set channel: `/voice stay channel:#room`.')
+            : 'Live captions no longer start by themselves.');
+    }
+    return interaction.editReply({ content: lines.join('\n'), allowedMentions: { parse: [] } });
 }
 
 async function readerStatus(interaction) {
@@ -326,6 +391,7 @@ async function transcribeStop(interaction) {
         return interaction.reply({ content: 'Only staff or the person who started it can stop transcription.', flags: EPHEMERAL });
     }
     await interaction.deferReply({ flags: EPHEMERAL });
+    suppressAutoCaption(interaction.guild.id);
     await stopSession(interaction.guild.id, 'stopped');
     return interaction.editReply('⏹️ Transcription stopped. The transcript has been posted.');
 }
@@ -383,6 +449,10 @@ export async function handleVoiceTools(interaction) {
         await join(interaction);
         return true;
     }
+    if (!group && sub === 'stay') {
+        await stay(interaction);
+        return true;
+    }
     if (!['reader', 'transcribe', 'privacy'].includes(group)) return false;
 
     if (group === 'reader') {
@@ -410,6 +480,12 @@ export function addVoiceToolGroups(builder) {
         .addSubcommand(s => s
             .setName('join').setDescription('Pin the bot to a voice channel: it stays until /voice leave or everyone leaves.')
             .addChannelOption(o => o.setName('channel').setDescription('Voice channel (default: the one you\'re in).').addChannelTypes(...voiceTypes)))
+        .addSubcommand(s => s
+            .setName('stay').setDescription('Keep the bot in voice for the reader, captions and music. No options: show the setting.')
+            .addChannelOption(o => o.setName('channel').setDescription('Voice channel to always stay in.').addChannelTypes(...voiceTypes))
+            .addBooleanOption(o => o.setName('anywhere').setDescription('Stay wherever it was last used, with no set channel.'))
+            .addBooleanOption(o => o.setName('off').setDescription('Stop staying: leave when nothing needs voice.'))
+            .addBooleanOption(o => o.setName('captions').setDescription('Start live captions when someone joins the stay channel.')))
         .addSubcommand(s => s.setName('leave').setDescription('Unpin the bot and make it leave voice (same as /voice disconnect).'))
         .addSubcommand(s => s.setName('disconnect').setDescription('Make the bot leave voice (stops the reader and any transcription).'))
         .addSubcommandGroup(g => g

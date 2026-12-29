@@ -159,7 +159,11 @@ export async function handle247(interaction) {
     const enabled = toggle === 'on';
 
     try {
-        await updateMusicConfig(interaction.guildId, { twenty_four_seven: enabled ? 1 : 0 });
+        // One setting with the dashboard's Stay in voice page and /voice stay (core/voice-stay.js).
+        const { getStay, setStay } = await import('../../core/voice-stay.js');
+        const was = await getStay(interaction.guildId);
+        if (enabled && was.mode === 'off') await setStay(interaction.guildId, 'last');
+        if (!enabled) await setStay(interaction.guildId, 'off');
 
         // core/music-leave-policy.js reads 24/7 each time it decides, so enabling needs nothing more.
         // Disabling while idle leaves now — unless a transcription, the chat reader or camp still needs voice.
@@ -176,7 +180,7 @@ export async function handle247(interaction) {
             .setColor(enabled ? '#00ff00' : '#ff0000')
             .setTitle('24/7 Mode')
             .setDescription(enabled
-                ? '24/7 mode is now **enabled**. The bot will stay in the voice channel even when the queue is empty.'
+                ? '24/7 mode is now **enabled**. The bot will stay in the voice channel even when the queue is empty.\n-# To keep it in one set channel, use `/voice stay channel:#room`.'
                 : '24/7 mode is now **disabled**. The bot will leave the voice channel when the queue is empty.')
             .setTimestamp();
 
@@ -201,8 +205,11 @@ export async function handleCamp(interaction) {
     const channel = interaction.options.getChannel('channel'); // null => disable
 
     try {
+        const { getStay, setStay, applyStayNow } = await import('../../core/voice-stay.js');
         if (!channel) {
-            await updateMusicConfig(interaction.guildId, { default_voice_channel_id: null });
+            // No set channel any more; 24/7 itself stays as it was (stay wherever it was last used).
+            const was = await getStay(interaction.guildId);
+            await setStay(interaction.guildId, was.mode === 'off' ? 'off' : 'last');
             const embed = new EmbedBuilder()
                 .setColor('#ff0000')
                 .setTitle('Camp Channel')
@@ -216,8 +223,9 @@ export async function handleCamp(interaction) {
             return interaction.reply({ content: 'Please select a voice channel.', ephemeral: true });
         }
 
-        await updateMusicConfig(interaction.guildId, { default_voice_channel_id: channel.id });
-        await rejoinCamp(interaction.client, interaction.client.player, interaction.guildId);
+        // A camp channel only works with 24/7 on; saving both together means it always does.
+        const stay = await setStay(interaction.guildId, 'channel', channel.id);
+        await applyStayNow(interaction.guildId, stay, { client: interaction.client });
 
         const embed = new EmbedBuilder()
             .setColor('#00ff00')

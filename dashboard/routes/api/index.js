@@ -37,6 +37,7 @@ import minigamesRoutes from './features/minigames.js';
 import initializeRoutes from './features/initialize.js';
 import takeoverRoutes from './features/takeover.js';
 import tuneUpRoutes from './features/tune-up.js';
+import voiceStayRoutes from './features/voice-stay.js';
 import customBotRoutes from './features/custom-bot.js';
 import botProfileRoutes from './features/bot-profile.js';
 import emojiManagerRoutes from './features/emoji-manager.js';
@@ -151,6 +152,7 @@ router.use('/guilds/:guildId/initialize', initializeRoutes);
 router.use('/guilds/:guildId/takeover', takeoverRoutes);
 // Server tune-up: suggestions with evidence, build from answers, undo (core/tune-up).
 router.use('/guilds/:guildId/tune-up', tuneUpRoutes);
+router.use('/guilds/:guildId/voice-stay', voiceStayRoutes);
 router.use('/guilds/:guildId/custom-bot', customBotRoutes);
 // The bot's own avatar, banner and bio in this server (Modify Current Member); behind apiCheckGuildAdmin above.
 router.use('/guilds/:guildId/bot-profile', botProfileRoutes);

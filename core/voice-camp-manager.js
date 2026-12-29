@@ -38,6 +38,11 @@ function clientForGuild(fallbackClient, guildId) {
     return fallbackClient;
 }
 
+/** The client THIS process runs for the guild's bot (see clientForGuild), or null. core/voice-stay.js uses it. */
+export function localClientFor(guildId, fallbackClient = null) {
+    return clientForGuild(fallbackClient, String(guildId));
+}
+
 /**
  * Read the configured camp channel id for a guild, or null.
  *

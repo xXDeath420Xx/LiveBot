@@ -276,6 +276,7 @@ export const PAGE_HELP = Object.freeze({
 
     // ---------------------------------------------------------------- media
     music: { help: 'The music player: who controls it, the DJ role, and the voices used for spoken announcements.' },
+    'voice-stay': { help: 'Keeps the bot in a voice channel so the chat reader, live captions and translated captions are there whenever people are, with or without music.' },
     soundboard: { help: 'Upload short sound clips and play them in a voice channel.' },
     'ai-dj': { help: 'Plays music picked by AI to a mood, genre or prompt you set, with a voice DJ between songs.' },
     cinema: { help: 'Watch films together: shared playback in a voice channel, controlled by the role you choose.' },

@@ -6208,16 +6208,16 @@ function start(botClient) {
     app.post('/manage/:guildId/music/advanced', checkAuth, checkGuildAdmin, async (req, res) => {
         try {
             const guildId = req.params.guildId;
-            const { twentyFourSeven, autoplayEnabled, autoplaySource, requestChannelId, voteSkipEnabled, voteSkipPercentage } = req.body;
+            const { autoplayEnabled, autoplaySource, requestChannelId, voteSkipEnabled, voteSkipPercentage } = req.body;
 
-            logger.info(`[Music Advanced] Received: 24/7=${twentyFourSeven}, autoplay=${autoplayEnabled}, source=${autoplaySource}, requestChannel=${requestChannelId}, voteSkip=${voteSkipEnabled}, percentage=${voteSkipPercentage}`);
+            logger.info(`[Music Advanced] Received: autoplay=${autoplayEnabled}, source=${autoplaySource}, requestChannel=${requestChannelId}, voteSkip=${voteSkipEnabled}, percentage=${voteSkipPercentage}`);
 
-            // Upsert music_config with advanced features
+            // Upsert music_config with advanced features. Staying in voice (24/7 and the stay channel) is the
+            // Stay in voice page's (core/voice-stay.js) and is never written here.
             await pool.execute(`
-                INSERT INTO music_config (guild_id, twenty_four_seven, autoplay_enabled, autoplay_source, request_channel_id, vote_skip_enabled, vote_skip_percentage)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO music_config (guild_id, autoplay_enabled, autoplay_source, request_channel_id, vote_skip_enabled, vote_skip_percentage)
+                VALUES (?, ?, ?, ?, ?, ?)
                 ON DUPLICATE KEY UPDATE
-                    twenty_four_seven = VALUES(twenty_four_seven),
                     autoplay_enabled = VALUES(autoplay_enabled),
                     autoplay_source = VALUES(autoplay_source),
                     request_channel_id = VALUES(request_channel_id),
@@ -6225,7 +6225,6 @@ function start(botClient) {
                     vote_skip_percentage = VALUES(vote_skip_percentage)
             `, [
                 guildId,
-                twentyFourSeven === 'on' ? 1 : 0,
                 autoplayEnabled === 'on' ? 1 : 0,
                 autoplaySource || 'youtube',
                 requestChannelId || null,

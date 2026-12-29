@@ -1,0 +1,231 @@
+<%#
+  Stay in voice (2026-12-29): keep the bot in a voice channel for the chat reader, live captions and translated
+  captions, with or without music. core/voice-stay.js; GET/PUT /api/guilds/:id/voice-stay.
+  The stay choice is the one setting /voice stay and /music settings 247 / camp also change. The reader, caption
+  and translation switches here save through the generic feature-config API; their full settings keep their pages.
+  Built on the settings kit (cf-settings.css); everything is built with createElement / textContent.
+%>
+<style>
+    .vs-root .vs-modes { display: grid; gap: var(--cf-2); padding: var(--cf-4) var(--cf-5); }
+    .vs-mode { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--cf-3); align-items: start; padding: var(--cf-3) var(--cf-4);
+        border: 1px solid var(--cf-border); border-radius: var(--cf-radius); background: var(--cf-surface-2); cursor: pointer; }
+    .vs-mode:has(input:checked) { border-color: var(--cf-accent, #5865f2); background: var(--cf-surface-1, var(--cf-surface)); }
+    .vs-mode input[type=radio] { margin-top: 3px; width: 16px; height: 16px; accent-color: var(--cf-accent, #5865f2); }
+    .vs-mode-title { font-weight: 600; color: var(--cf-text); }
+    .vs-mode-desc { margin: 2px 0 0; font-size: var(--cf-text-sm); color: var(--cf-text-2); }
+    .vs-mode select { margin-top: var(--cf-2); max-width: 22rem; width: 100%; }
+    .vs-status { min-height: 1.25rem; margin: 0; padding: 0 var(--cf-5) var(--cf-4); font-size: var(--cf-text-sm); color: var(--cf-text-2); }
+    .vs-status.is-error { color: var(--cf-danger, #ed4245); }
+    .vs-status.is-ok { color: var(--cf-success, #3ba55d); }
+    .vs-root .cf-row.is-off { opacity: .6; }
+    .vs-root .cf-row-desc a { color: var(--cf-link, var(--cf-accent, #5865f2)); }
+    .vs-cmds { margin: 0; padding: var(--cf-4) var(--cf-5); display: grid; gap: var(--cf-2); font-size: var(--cf-text-sm); color: var(--cf-text-2); }
+    .vs-cmds code { font-size: var(--cf-text-xs); padding: 1px 6px; border-radius: 6px; background: var(--cf-surface-2); border: 1px solid var(--cf-border); color: var(--cf-text); }
+</style>
+
+<div class="vs-root" id="vs-root" data-guild="<%= guild.id %>">
+    <section class="cf-section" aria-labelledby="vs-where-title">
+        <header class="cf-section-head">
+            <div>
+                <h2 class="cf-section-title" id="vs-where-title">Where the bot stays</h2>
+                <p class="cf-section-desc">For servers that keep the bot in voice for the chat reader or captions. Music uses the same setting.</p>
+            </div>
+        </header>
+        <div id="vs-where"><div class="cf-state cf-state--loading"><span class="cf-spinner" aria-hidden="true"></span><p class="cf-state-title">Loading…</p></div></div>
+        <p class="vs-status" id="vs-where-status" role="status" aria-live="polite"></p>
+    </section>
+
+    <section class="cf-section" aria-labelledby="vs-do-title">
+        <header class="cf-section-head">
+            <div>
+                <h2 class="cf-section-title" id="vs-do-title">While it is there</h2>
+                <p class="cf-section-desc">What the bot does in the voice channel. Each switch saves straight away.</p>
+            </div>
+        </header>
+        <div class="cf-rows" id="vs-do"></div>
+        <p class="vs-status" id="vs-do-status" role="status" aria-live="polite"></p>
+    </section>
+
+    <section class="cf-section" aria-labelledby="vs-cmd-title">
+        <header class="cf-section-head">
+            <div>
+                <h2 class="cf-section-title" id="vs-cmd-title">From Discord</h2>
+            </div>
+        </header>
+        <div class="vs-cmds">
+            <div><code>/voice stay channel:#room</code> stays in one channel, <code>anywhere:true</code> wherever it was last used, <code>off:true</code> stops staying. With no options it shows the setting.</div>
+            <div><code>/voice stay captions:true</code> starts live captions when someone joins the stay channel.</div>
+            <div><code>/voice join</code> keeps the bot in a channel only until everyone has left. <code>/voice transcribe start</code> starts captions once, by hand.</div>
+        </div>
+    </section>
+</div>
+
+<script>
+(function () {
+    const root = document.getElementById('vs-root');
+    if (!root) return;
+    const guildId = root.dataset.guild;
+    const $ = (id) => document.getElementById(id);
+    function h(tag, props, ...kids) {
+        const el = document.createElement(tag);
+        for (const [k, v] of Object.entries(props || {})) {
+            if (v == null || v === false) continue;
+            if (k === 'text') el.textContent = v;
+            else if (k === 'className') el.className = v;
+            else if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+            else if (k in el && typeof v !== 'string') el[k] = v;
+            else el.setAttribute(k, v === true ? '' : v);
+        }
+        for (const kid of kids.flat()) if (kid != null && kid !== false) el.append(kid.nodeType ? kid : document.createTextNode(String(kid)));
+        return el;
+    }
+    async function call(url, options = {}) {
+        const res = await fetch(url, { credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, ...options });
+        const body = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(body.error || `Request failed (${res.status})`);
+        return body;
+    }
+    const put = (url, body) => call(url, { method: 'PUT', body: JSON.stringify(body) });
+    const stayApi = `/api/guilds/${guildId}/voice-stay`;
+    const featureApi = (key) => `/api/guilds/${guildId}/feature-config/${key}`;
+    const pageLink = (page, text) => h('a', { href: `/manage/${guildId}?page=${page}`, text });
+    function say(el, text, kind) { el.textContent = text || ''; el.className = 'vs-status' + (kind ? ` is-${kind}` : ''); }
+
+    let data = null;
+
+    function channelLabel(c) { return (c.parent ? `${c.parent} › ` : '') + c.name + (c.stage ? ' (stage)' : '') + (c.canJoin === false ? ' — cannot join' : ''); }
+
+    function renderWhere() {
+        const status = $('vs-where-status');
+        const select = h('select', { className: 'form-select', 'aria-label': 'Voice channel to stay in', id: 'vs-channel' },
+            h('option', { value: '', text: data.voiceChannels.length ? 'Pick a voice channel…' : 'This server has no voice channels' }),
+            data.voiceChannels.map(c => h('option', { value: c.id, text: channelLabel(c), selected: data.stay.mode === 'channel' && data.stay.channelId === c.id })));
+        const savedGone = data.stay.mode === 'channel' && !data.voiceChannels.some(c => c.id === data.stay.channelId);
+        if (savedGone) select.prepend(h('option', { value: data.stay.channelId, text: 'A channel that no longer exists', selected: true }));
+
+        function mode(value, title, desc, extra) {
+            const input = h('input', { type: 'radio', name: 'vs-mode', value, checked: data.stay.mode === value });
+            return h('label', { className: 'vs-mode' }, input,
+                h('div', null, h('div', { className: 'vs-mode-title', text: title }), h('p', { className: 'vs-mode-desc', text: desc }), extra || null));
+        }
+        const box = h('div', { className: 'vs-modes', role: 'radiogroup', 'aria-labelledby': 'vs-where-title' },
+            mode('off', 'Off', 'Leaves voice when nothing needs it: no music, no captions, no chat being read.'),
+            mode('last', 'Wherever it was last used', 'Stays after music or /voice join, in whichever channel that was. This is 24/7 on the Music page.'),
+            mode('channel', 'In one channel', 'Joins it when the bot starts, goes back after music elsewhere, and rejoins within two minutes if it drops.', select));
+        $('vs-where').replaceChildren(box);
+        if (savedGone) say(status, 'The channel the bot was set to stay in has been deleted. Pick another one.', 'error');
+
+        async function save(modeValue) {
+            const body = { mode: modeValue };
+            if (modeValue === 'channel') {
+                body.channelId = select.value;
+                if (!body.channelId) { say(status, 'Pick the voice channel to stay in.', null); select.focus(); return; }
+                const picked = data.voiceChannels.find(c => c.id === body.channelId);
+                if (picked && picked.canJoin === false) { say(status, `The bot cannot join ${picked.name}: give it View Channel and Connect there first.`, 'error'); return; }
+            }
+            say(status, 'Saving…');
+            try {
+                const r = await put(stayApi, body);
+                data.stay = r.stay;
+                say(status, r.message, 'ok');
+                renderDo();
+            } catch (err) { say(status, err.message, 'error'); }
+        }
+        box.addEventListener('change', (e) => {
+            if (e.target === select) { box.querySelector('input[value=channel]').checked = true; return save('channel'); }
+            if (e.target.name === 'vs-mode') {
+                if (e.target.value === 'channel' && !select.value) { say(status, 'Now pick the voice channel to stay in.'); select.focus(); return; }
+                save(e.target.value);
+            }
+        });
+    }
+
+    function switchRow({ id, label, desc, checked, disabled, onToggle }) {
+        const input = h('input', { type: 'checkbox', className: 'cf-switch', role: 'switch', id, checked: !!checked, disabled: !!disabled, 'aria-describedby': `${id}-desc` });
+        input.addEventListener('change', async () => {
+            input.disabled = true;
+            try { await onToggle(input.checked); } catch (err) { input.checked = !input.checked; say($('vs-do-status'), err.message, 'error'); }
+            input.disabled = !!disabled;
+        });
+        return h('div', { className: 'cf-row cf-row--switch' + (disabled ? ' is-off' : '') },
+            h('div', { className: 'cf-row-text' }, h('label', { className: 'cf-row-label', for: id, text: label }), h('p', { className: 'cf-row-desc', id: `${id}-desc` }, ...desc)),
+            h('div', { className: 'cf-row-control' }, input));
+    }
+
+    function renderDo() {
+        const status = $('vs-do-status');
+        const inChannel = data.stay.mode === 'channel';
+        const stayName = inChannel ? (data.voiceChannels.find(c => c.id === data.stay.channelId)?.name || 'the stay channel') : null;
+        const rows = [];
+
+        const r = data.reader;
+        rows.push(switchRow({
+            id: 'vs-reader', label: 'Read chat aloud', checked: r.enabled,
+            desc: [r.textChannels.length
+                ? `Reads ${r.textChannels.length} text channel${r.textChannels.length === 1 ? '' : 's'} into voice. `
+                : 'Reads what people type in the voice channel\'s own chat. ', pageLink('voice-reader', 'Voice and other reader settings')],
+            onToggle: async (on) => {
+                await put(featureApi('voice-reader'), { enabled: on });
+                data.reader.enabled = on;
+                say(status, on ? 'The chat reader is on. It can take a minute to start.' : 'The chat reader is off.', 'ok');
+            },
+        }));
+
+        const t = data.transcription;
+        const capDesc = [];
+        if (!t.enabled) capDesc.push('Transcription is turned off for this server. ', pageLink('voice-transcription', 'Turn it on'), '.');
+        else if (!inChannel) capDesc.push('Needs the bot to stay in one channel (above).');
+        else capDesc.push(`When the first person joins ${stayName}, captions start and everyone there is told. Members can opt out with /voice privacy opt-out. Captions stop a minute after the room empties, and the transcript is posted. `, pageLink('voice-transcription', 'Caption settings'));
+        rows.push(switchRow({
+            id: 'vs-captions', label: 'Start live captions when someone joins', checked: data.settings.autoCaptions,
+            disabled: !t.enabled || (!inChannel && !data.settings.autoCaptions), desc: capDesc,
+            onToggle: async (on) => {
+                const res = await put(stayApi, { autoCaptions: on });
+                data.settings = res.settings;
+                say(status, res.message, 'ok');
+            },
+        }));
+
+        const capSelect = h('select', { className: 'form-select', id: 'vs-capch', 'aria-describedby': 'vs-capch-desc' },
+            h('option', { value: '', text: 'The voice channel\'s own chat' }),
+            data.textChannels.filter(c => !c.voice).map(c => h('option', { value: c.id, text: (c.parent ? `${c.parent} › ` : '') + '#' + c.name, selected: t.captionChannelId === c.id })));
+        capSelect.addEventListener('change', async () => {
+            try {
+                await put(featureApi('voice-transcription'), { caption_channel_id: capSelect.value || null });
+                data.transcription.captionChannelId = capSelect.value || null;
+                say(status, 'Caption channel saved.', 'ok');
+            } catch (err) { say(status, err.message, 'error'); }
+        });
+        rows.push(h('div', { className: 'cf-row cf-row--sub' + (t.enabled ? '' : ' is-off') },
+            h('div', { className: 'cf-row-text' }, h('label', { className: 'cf-row-label', for: 'vs-capch', text: 'Captions go to' }),
+                h('p', { className: 'cf-row-desc', id: 'vs-capch-desc', text: 'Also where /voice transcribe start posts them. For a session started by hand, the voice channel\'s own chat means the channel the command was used in.' })),
+            h('div', { className: 'cf-row-control' }, capSelect)));
+
+        const tr = data.translation;
+        const trDesc = tr.enabled
+            ? [`Each caption is followed by translations into your members' languages (${tr.languages >= 2 ? `${tr.languages} picked` : 'English, German and Spanish until you pick some'}). `, pageLink('translation', 'Languages and reading translations aloud')]
+            : ['Translation is off for this server. ', pageLink('translation', 'Turn it on and pick languages'), ' first.'];
+        rows.push(switchRow({
+            id: 'vs-translate', label: 'Translate the captions', checked: tr.enabled && tr.voiceCaptions,
+            disabled: !tr.enabled, desc: trDesc,
+            onToggle: async (on) => {
+                await put(featureApi('translation'), { voice_captions: on });
+                data.translation.voiceCaptions = on;
+                say(status, on ? 'Captions are translated from the next session.' : 'Captions are no longer translated.', 'ok');
+            },
+        }));
+        $('vs-do').replaceChildren(...rows);
+    }
+
+    (async function load() {
+        try {
+            data = await call(stayApi);
+            renderWhere();
+            renderDo();
+        } catch (err) {
+            $('vs-where').replaceChildren(h('div', { className: 'cf-state cf-state--error', role: 'alert' },
+                h('p', { className: 'cf-state-title', text: 'Could not load these settings' }), h('p', { className: 'cf-state-text', text: err.message })));
+        }
+    })();
+})();
+</script>

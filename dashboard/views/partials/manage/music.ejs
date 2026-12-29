@@ -140,13 +140,16 @@
                 </div>
             </header>
             <div class="cf-rows">
-                <div class="cf-row cf-row--switch">
+                <% const muStayOn = musicConfig && Number(musicConfig.twenty_four_seven) === 1;
+                   const muStayCh = muStayOn && musicConfig.default_voice_channel_id ? (voiceChannels || []).find(c => c.id === String(musicConfig.default_voice_channel_id)) : null; %>
+                <div class="cf-row">
                     <div class="cf-row-text">
-                        <label class="cf-row-label" for="twentyFourSeven">Stay in voice (24/7)</label>
-                        <p class="cf-row-desc" id="twentyFourSeven-desc">The bot stays in the voice channel when the queue is empty.</p>
+                        <span class="cf-row-label">Stay in voice (24/7)</span>
+                        <p class="cf-row-desc"><%= !muStayOn ? 'Off: the bot leaves when the queue is empty and nothing else needs voice.'
+                            : (musicConfig.default_voice_channel_id ? `On: stays in ${muStayCh ? muStayCh.name : 'its set channel'}, and goes back there after music.` : 'On: stays wherever it was last used.') %></p>
                     </div>
                     <div class="cf-row-control">
-                        <input type="checkbox" class="cf-switch" role="switch" id="twentyFourSeven" name="twentyFourSeven" aria-describedby="twentyFourSeven-desc" <%= (musicConfig && musicConfig.twenty_four_seven) ? 'checked' : '' %>>
+                        <a class="btn btn-secondary btn-sm" href="/manage/<%= guild.id %>?page=voice-stay">Change</a>
                     </div>
                 </div>
                 <div class="cf-row cf-row--switch">

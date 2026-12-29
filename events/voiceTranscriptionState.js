@@ -14,6 +14,7 @@ import logger from '../utils/logger.js';
 import { getSession, handleVoiceStateUpdate } from '../core/voice-transcription-manager.js';
 import { handleReaderVoiceState } from '../core/voice-reader-manager.js';
 import { handlePinVoiceState } from '../core/voice-pin.js';
+import { maybeAutoCaption } from '../core/voice-stay.js';
 
 export default {
     name: Events.VoiceStateUpdate,
@@ -28,6 +29,11 @@ export default {
             handleReaderVoiceState(oldState, newState);
         } catch (err) {
             logger.warn(`[VoiceReader] voiceStateUpdate handler failed: ${err.message}`);
+        }
+
+        // Stay in voice with automatic captions (core/voice-stay.js): someone joined or left, or the bot arrived.
+        if (newState.guild && oldState.channelId !== newState.channelId) {
+            maybeAutoCaption(newState.client, newState.guild).catch(() => {});
         }
 
         const session = newState.guild && getSession(newState.guild.id);

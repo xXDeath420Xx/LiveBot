@@ -18,6 +18,7 @@ import cron from 'node-cron';
 import logger from '../utils/logger.js';
 import { reconcileCamps } from '../core/voice-camp-manager.js';
 import { reconcilePins } from '../core/voice-pin.js';
+import { sweepAutoCaptions } from '../core/voice-stay.js';
 
 let task = null;
 
@@ -32,6 +33,8 @@ export function startVoiceCampReconciler(player) {
       logger.error(`[VoiceCamp] reconcile threw: ${err.message}`));
     // Pinned channels (/voice join) get the same safety net: a silent drop is rejoined while people remain.
     reconcilePins().catch(err => logger.error(`[VoicePin] reconcile threw: ${err.message}`));
+    // Automatic captions in the stay channel: a room that filled while the bot was away or restarting.
+    sweepAutoCaptions().catch(err => logger.error(`[VoiceStay] caption sweep threw: ${err.message}`));
   });
   logger.info('[VoiceCamp] camp reconciler scheduled every 2 minutes');
   return task;
