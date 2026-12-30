@@ -14,7 +14,7 @@
  * panel says so. 'stream' is the current stream while live (Twitch's start time), otherwise the last 12 hours.
  *
  * Who is listed: Twitch and Kick records only (YouTube never earns points, and YouTube watch time is not listed either, so a
- * YouTube account never appears); the bots the Viewers page ignores are left out; a linked person counts once (their primary
+ * YouTube account never appears); the channel's bots (viewers/bots.js) are left out; a linked person counts once (their primary
  * record). The lists carry a display name, the platform and the number: no ids.
  *
  *   cleanBoard(input) → { ok, value, errors }        boardOf(profile) → settings with defaults
@@ -77,7 +77,7 @@ export function createBoardReader({ db, prefix = 'stream_bot_', now = () => Date
     const V = `\`${prefix}viewers\``;
     const E = `\`${prefix}events\``;
     const q = async (sql, params = []) => (await db.query(sql, params))[0];
-    const exList = (exclude) => (exclude || []).map((s) => String(s).toLowerCase()).filter(Boolean).slice(0, 200);
+    const exList = (exclude) => (exclude || []).map((s) => String(s).toLowerCase()).filter(Boolean).slice(0, 1000);
     const exSql = (ex, col = 'login') => (ex.length ? ` AND (${col} IS NULL OR ${col} NOT IN (${ex.map(() => '?').join(', ')}))` : '');
     const nameOf = (r) => String(r.display_name || r.login || 'Someone').slice(0, 40);
 

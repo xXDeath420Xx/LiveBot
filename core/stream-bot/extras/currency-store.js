@@ -48,9 +48,10 @@ export function createCurrencyStore({ db, prefix = 'stream_bot_' } = {}) {
                 conn.release();
             }
         },
-        async top(pid, key, n = 5) {
+        async top(pid, key, n = 5, exclude = []) {
             return (await q(`SELECT b.viewer_id, b.balance, v.display_name AS name, v.login, v.platform FROM ${T('currency_balances')} b JOIN ${T('viewers')} v ON v.id = b.viewer_id
-                WHERE b.profile_id = ? AND b.currency = ? AND b.balance > 0 ORDER BY b.balance DESC, b.viewer_id LIMIT ?`, [pid, key, Math.min(25, Math.max(1, n))]))
+                WHERE b.profile_id = ? AND b.currency = ? AND b.balance > 0${exclude.length ? ` AND (v.login IS NULL OR v.login NOT IN (${exclude.map(() => '?').join(', ')}))` : ''}
+                ORDER BY b.balance DESC, b.viewer_id LIMIT ?`, [pid, key, ...exclude, Math.min(25, Math.max(1, n))]))
                 .map((r) => ({ viewerId: Number(r.viewer_id), name: r.name || r.login, platform: r.platform, balance: Number(r.balance) }));
         },
         async forViewer(pid, viewerId) {

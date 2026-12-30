@@ -277,7 +277,8 @@ export function createOverlayService({
         const rows = await ostore.eventsSince(pid, since, ['follow', 'sub', 'resub', 'gift_sub', 'membership', 'raid', 'cheer', 'bits.used', 'tip', 'kicks.gifted', 'charity']).catch(() => []);
         const modNames = [...(mods.get(pid)?.values() || [])];
         try { for (const n of await ostore.moderatorsSince?.(pid, since) || []) if (!modNames.some((m) => m.toLowerCase() === n.toLowerCase())) modNames.push(n); } catch { /* chat may not be kept */ }
-        return creditsFrom(rows, modNames, o.config.sections);
+        const bots = await ostore.botsOf?.(pid);
+        return creditsFrom(rows, modNames.filter((n) => !bots?.has(n)), o.config.sections);
     }
 
     // polls and predictions (Twitch's own, and CertiFried chat polls from core/stream-bot/control/chat-polls.js)

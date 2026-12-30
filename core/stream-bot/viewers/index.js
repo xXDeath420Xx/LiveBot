@@ -3,6 +3,7 @@
  * Replaces StreamElements / Streamlabs loyalty points, Firebot currency and ranks and Streamer.bot user tracking.
  *
  *   settings.js  the Viewers settings (currency, earning, ranks, give, gamble, not counted) and the pure maths
+ *   bots.js      which accounts are bots: never shown, never rewarded
  *   store.js     stream_bot_viewers and stream_bot_viewer_history
  *   service.js   events → records, the 5-minute watch-time sample, points changes, rank-ups, the chat commands
  *   register.js  points actions, "Viewers: run a command", the rank-up trigger, {user.points} and friends, the conditions
@@ -14,6 +15,7 @@
  *     Called once from core/stream-bot/index.js build(). It wraps feed.publish (every published event also reaches the
  *     viewer service, like the overlays) and registers with the engine's hooks. startStreamBot() calls service.start().
  */
+import { createViewerBots } from './bots.js';
 import { createViewerStore } from './store.js';
 import { createViewerService } from './service.js';
 import { registerViewers } from './register.js';
@@ -21,10 +23,11 @@ import { registerViewers } from './register.js';
 export async function attachViewers(box) {
     const { store, feed, logger, pool } = box;
     const [actions, events, render, conditions] = await Promise.all([import('../actions.js'), import('../events.js'), import('../render.js'), import('../conditions.js')]);
-    const vstore = createViewerStore({ db: pool, prefix: store.prefix || 'stream_bot_' });
+    const prefix = store.prefix || 'stream_bot_';
+    const bots = createViewerBots({ db: pool, prefix, store });
+    const vstore = createViewerStore({ db: pool, prefix, bots });
     const service = createViewerService({
-        db: pool, store, vstore, helix: box.helix, streamInfo: box.streamInfo, io: box.io, ingest: box.ingest, logger,
-        ignoreLogins: [process.env.TWITCH_BOT_USERNAME, process.env.TWITCH_USERNAME].filter(Boolean),
+        db: pool, store, vstore, helix: box.helix, streamInfo: box.streamInfo, io: box.io, ingest: box.ingest, logger, bots,
     });
     const ref = { current: service };
     registerViewers({ ref, actions, events, render, conditions });

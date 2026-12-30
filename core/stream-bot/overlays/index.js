@@ -30,6 +30,7 @@
  */
 import fs from 'node:fs/promises';
 import { createOverlayStore } from './store.js';
+import { botSet } from '../viewers/bots.js';
 import { createOverlayService } from './service.js';
 import { createMediaLibrary } from './media.js';
 import { createImageProxy } from './images.js';
@@ -94,7 +95,7 @@ export async function attachOverlays(box, { onRequest = null } = {}) {
     const { store, hub, feed, ingest, logger, pool } = box;
     const encryption = (await import('../../../utils/encryption.js')).default;
     const actionsMod = await import('../actions.js');
-    const ostore = createOverlayStore({ db: pool, prefix: store.prefix || 'stream_bot_', encryption });
+    const ostore = createOverlayStore({ db: pool, prefix: store.prefix || 'stream_bot_', encryption, botsOf: async (pid) => (await box.viewers?.service?.botsFor(pid)) ?? botSet() });
     const media = createMediaLibrary({ ostore });
     const images = createImageProxy({ logger });
     const emotes = createThirdPartyEmotes({ logger });

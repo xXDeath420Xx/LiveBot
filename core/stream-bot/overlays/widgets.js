@@ -97,6 +97,7 @@ export function creditsFrom(rows, mods = [], sections = CREDIT_SECTIONS) {
         lists[k].set(key, cur);
     };
     for (const r of rows || []) {
+        if (r.bot) continue;
         const m = r.metadata || {};
         apart = r.platform === 'youtube' ? 'youtube:' : '';
         switch (r.type) {

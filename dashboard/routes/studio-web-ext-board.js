@@ -29,12 +29,11 @@ import { extPreflight, extToken, linkedProfile } from '../../core/stream-bot/ext
 import { extExample } from '../../core/stream-bot/ext-panel/example.js';
 import { extRelease, extPageUrl } from '../../core/stream-bot/ext-panel/release.js';
 import { BOARD_PERIODS, BOARD_KINDS, PERIOD_LABELS, KIND_LABELS, boardOf, cleanBoard, periodSince, createBoardReader } from '../../core/stream-bot/ext-board/index.js';
-import { DEFAULT_IGNORE } from '../../core/stream-bot/viewers/settings.js';
+import { botSet } from '../../core/stream-bot/viewers/bots.js';
 
 const LOG = '[StudioWebExtBoard]';
 const EXT_PATHS = ['/stream/bot/api/ext/board/config', '/stream/bot/api/ext/board/leaders', '/stream/bot/api/ext/board/me'];
 const signedIn = (req) => !!(req.isAuthenticated?.() && req.user?.id);
-const BOT_LOGINS = [process.env.TWITCH_BOT_USERNAME, process.env.TWITCH_USERNAME].filter(Boolean);
 
 function needPage(req, res, next) {
     if (signedIn(req)) return next();
@@ -59,9 +58,7 @@ export function createExtBoardRouter({ getSb = getStreamBot, db = realPool, limi
     const readerOf = (sb) => (reader ||= createBoardReader({ db, prefix: sb.store?.prefix || 'stream_bot_', now }));
 
     async function excludeFor(sb, profileId) {
-        let ignore = [...DEFAULT_IGNORE];
-        try { ignore = (await sb.viewers?.service?.settingsFor(profileId))?.ignore || ignore; } catch { /* defaults */ }
-        return [...BOT_LOGINS, ...ignore];
+        try { return (await sb.viewers.service.botsFor(profileId)).list; } catch { return botSet().list; }   // the bots everybody knows
     }
     async function currencyOf(sb, profileId) {
         try { return (await sb.viewers?.service?.settingsFor(profileId))?.currency || 'points'; } catch { return 'points'; }

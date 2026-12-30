@@ -1,7 +1,7 @@
 /*
  * Stream bot viewers: every read and write of stream_bot_viewers and stream_bot_viewer_history (migration 464).
  *
- *   createViewerStore({ db, prefix = 'stream_bot_' })
+ *   createViewerStore({ db, prefix = 'stream_bot_', bots })   bots: bots.js createViewerBots(); with it nobody can give a bot points
  *
  * One row per viewer per profile and platform. A person's Twitch and Kick rows can be linked by the streamer
  * (person_id on the second row points at the first, the primary); the primary holds the points, watch time and
@@ -16,6 +16,9 @@
 
 const NUM_MAX = 999_999_999_999;
 const CHUNK = 400;
+const EXCLUDE_MAX = 1000;
+/** Points somebody paid and gets back, because what they paid for did not happen: the only ones a bot may still get. */
+const REFUND = new Set(['media', 'store', 'effect', 'tts']);
 const LINKED_YT = "platform = 'youtube' AND person_id IS NOT NULL";
 const SORTS = Object.freeze({
     points: 'shown_points', watch: 'v.watch_minutes', messages: 'v.messages', last_seen: 'v.last_seen_at', first_seen: 'v.first_seen_at',
@@ -46,13 +49,15 @@ export function viewerRow(r) {
     };
 }
 
-export function createViewerStore({ db, prefix = 'stream_bot_', now = () => Date.now() } = {}) {
+export function createViewerStore({ db, prefix = 'stream_bot_', now = () => Date.now(), bots = null } = {}) {
     if (!db) throw new Error('createViewerStore needs a db pool');
     if (!/^[a-z0-9_]{1,30}$/.test(prefix)) throw new Error('bad table prefix');
     const V = `\`${prefix}viewers\``;
     const H = `\`${prefix}viewer_history\``;
     const q = async (sql, params = []) => (await db.query(sql, params))[0];
     let ready = null;   // { ok, at }
+    const nobody = { list: [], has: () => false };
+    const botsOf = async (profileId) => (bots ? bots.of(profileId) : nobody);
 
     async function inTransaction(fn) {
         const conn = await db.getConnection();
@@ -155,18 +160,21 @@ export function createViewerStore({ db, prefix = 'stream_bot_', now = () => Date
          * Change one person's points (the primary row of a linked person). mode 'add' (delta may be negative) or 'set'.
          * strict: refuse a change that would go below 0 ({ ok: false, error: 'not_enough' }); otherwise stop at 0.
          * A YouTube record, or a person whose primary record is YouTube, never gains points ({ ok: false, error: 'youtube' }):
-         * YouTube API policy III.F.3.c, no rewards for engaging with YouTube (youtube/policy.js). Taking points away still works.
+         * YouTube API policy III.F.3.c, no rewards for engaging with YouTube (youtube/policy.js). Taking points away still works. The same for bots (bots.js): error 'bot'.
+         * owed: winnings of a stake that was taken before; they arrive whoever the viewer is by then.
          */
-        async changePoints(profileId, viewerId, amount, { mode = 'add', strict = false, kind = 'points', note = null, actor = null, history = true } = {}) {
+        async changePoints(profileId, viewerId, amount, { mode = 'add', strict = false, kind = 'points', note = null, actor = null, history = true, owed = false } = {}) {
+            const bot = await botsOf(profileId);   // before the transaction: it may read
             return inTransaction(async (tq) => {
-                const row = (await tq(`SELECT id, person_id, platform FROM ${V} WHERE profile_id = ? AND id = ?`, [profileId, viewerId]))[0];
+                const row = (await tq(`SELECT id, person_id, platform, login FROM ${V} WHERE profile_id = ? AND id = ?`, [profileId, viewerId]))[0];
                 if (!row) return { ok: false, error: 'no_viewer' };
                 const target = Number(row.person_id || row.id);
-                const locked = (await tq(`SELECT points, platform FROM ${V} WHERE id = ? FOR UPDATE`, [target]))[0];
+                const locked = (await tq(`SELECT points, platform, login FROM ${V} WHERE id = ? FOR UPDATE`, [target]))[0];
                 const cur = Number(locked?.points) || 0;
                 let next = mode === 'set' ? Math.round(Number(amount)) : cur + Math.round(Number(amount));
                 if (!Number.isFinite(next)) return { ok: false, error: 'bad_amount' };
                 if (next > cur && (row.platform === 'youtube' || locked?.platform === 'youtube')) return { ok: false, error: 'youtube', balance: cur };
+                if (next > cur && !owed && !REFUND.has(kind) && (bot.has(row.login) || bot.has(locked?.login))) return { ok: false, error: 'bot', balance: cur };
                 if (next < 0) { if (strict) return { ok: false, error: 'not_enough', balance: cur }; next = 0; }
                 next = Math.min(NUM_MAX, next);
                 if (next !== cur) await tq(`UPDATE ${V} SET points = ? WHERE id = ?`, [next, target]);
@@ -178,14 +186,16 @@ export function createViewerStore({ db, prefix = 'stream_bot_', now = () => Date
             });
         },
         /** Move points between two people (strict: the giver must have them). */
-        async transfer(profileId, fromId, toId, amount, { note = null, actor = null } = {}) {
+        async transfer(profileId, fromId, toId, amount, { note = null, actor = null, owed = false } = {}) {
             const n = Math.round(Number(amount));
             if (!Number.isFinite(n) || n <= 0) return { ok: false, error: 'bad_amount' };
+            const bot = await botsOf(profileId);
             return inTransaction(async (tq) => {
-                const rows = await tq(`SELECT id, person_id, platform FROM ${V} WHERE profile_id = ? AND id IN (?, ?)`, [profileId, fromId, toId]);
+                const rows = await tq(`SELECT id, person_id, platform, login FROM ${V} WHERE profile_id = ? AND id IN (?, ?)`, [profileId, fromId, toId]);
                 const find = (id) => rows.find((r) => Number(r.id) === Number(id));
                 if (!find(fromId) || !find(toId)) return { ok: false, error: 'no_viewer' };
                 if (rows.some((r) => r.platform === 'youtube')) return { ok: false, error: 'youtube' };   // no points on YouTube (III.F.3.c)
+                if (!owed && rows.some((r) => bot.has(r.login))) return { ok: false, error: 'bot' };   // neither to a bot nor from what it has
                 const a = Number(find(fromId).person_id || fromId);
                 const b = Number(find(toId).person_id || toId);
                 if (a === b) return { ok: false, error: 'same' };
@@ -259,10 +269,10 @@ export function createViewerStore({ db, prefix = 'stream_bot_', now = () => Date
             };
         },
         /**
-         * The Viewers table. q: name or login contains; platform; seenDays: seen in the last N days; sort (VIEWER_SORTS), dir.
+         * The Viewers table. q: name or login contains; exclude: logins left out (the bots), not when a name is searched; platform; seenDays: seen in the last N days; sort (VIEWER_SORTS), dir.
          * Linked rows show their person's points.
          */
-        async list(profileId, { q: text = '', platform = '', seenDays = 0, sort = 'points', dir = 'desc', page = 1, perPage = 50 } = {}) {
+        async list(profileId, { q: text = '', exclude = [], platform = '', seenDays = 0, sort = 'points', dir = 'desc', page = 1, perPage = 50 } = {}) {
             const where = ['v.profile_id = ?'];
             const params = [profileId];
             if (platform === 'twitch' || platform === 'kick' || platform === 'youtube') { where.push('v.platform = ?'); params.push(platform); }
@@ -271,6 +281,10 @@ export function createViewerStore({ db, prefix = 'stream_bot_', now = () => Date
                 const like = `%${t.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
                 where.push('(v.login LIKE ? OR v.display_name LIKE ?)');
                 params.push(like, like);
+            } else if (exclude.length) {
+                const ex = exclude.slice(0, EXCLUDE_MAX);
+                where.push(`(v.login IS NULL OR v.login NOT IN (${ex.map(() => '?').join(', ')}))`);
+                params.push(...ex);
             }
             const days = Math.round(Number(seenDays) || 0);
             if (days > 0) { where.push('v.last_seen_at >= ?'); params.push(new Date(now() - Math.min(days, 3650) * 86_400_000)); }
@@ -286,7 +300,7 @@ export function createViewerStore({ db, prefix = 'stream_bot_', now = () => Date
         /** Leaderboard by person: by 'points' | 'watch' | 'messages'. exclude: logins never listed (the bots). */
         async top(profileId, { by = 'points', limit = 5, exclude = [] } = {}) {
             const n = Math.min(50, Math.max(1, Math.round(Number(limit) || 5)));
-            const ex = (exclude || []).map((s) => String(s).toLowerCase()).filter(Boolean).slice(0, 200);
+            const ex = (exclude || []).map((s) => String(s).toLowerCase()).filter(Boolean).slice(0, EXCLUDE_MAX);
             const exSql = ex.length ? ` AND (v.login IS NULL OR v.login NOT IN (${ex.map(() => '?').join(', ')}))` : '';
             const metric = by === 'watch' ? 'SUM(v.watch_minutes)' : by === 'messages' ? 'SUM(v.messages)' : 'SUM(CASE WHEN v.person_id IS NULL THEN v.points ELSE 0 END)';
             const rows = await q(`SELECT CASE WHEN v.platform = 'youtube' THEN v.id ELSE COALESCE(v.person_id, v.id) END AS pid, ${metric} AS value FROM ${V} v WHERE v.profile_id = ?${exSql}
@@ -325,7 +339,7 @@ export function createViewerStore({ db, prefix = 'stream_bot_', now = () => Date
         },
         /** A person's place by points (1 = most). */
         async placeOf(profileId, points, exclude = []) {
-            const ex = (exclude || []).map((s) => String(s).toLowerCase()).filter(Boolean).slice(0, 200);
+            const ex = (exclude || []).map((s) => String(s).toLowerCase()).filter(Boolean).slice(0, EXCLUDE_MAX);
             const exSql = ex.length ? ` AND (login IS NULL OR login NOT IN (${ex.map(() => '?').join(', ')}))` : '';
             return 1 + Number((await q(`SELECT COUNT(*) AS n FROM ${V} WHERE profile_id = ? AND person_id IS NULL AND points > ?${exSql}`, [profileId, Number(points) || 0, ...ex]))[0].n);
         },

@@ -54,6 +54,9 @@ const redemptionCounts = createRedemptionCounts({ db: pool });
 let vstoreRef = null;
 const vstore = () => (vstoreRef ||= createViewerStore({ db: pool }));
 
+/** The channel's bots: not in the table, unless a name is searched. */
+const botsOf = async (sb, profile) => (await sb.viewers?.service?.botsFor?.(profile.id))?.list || [];
+
 async function load(req) {
     const sb = await getStreamBot();
     const profile = await sb.store.ensureProfile(req.user.id, req.user.global_name || req.user.username || null);
@@ -89,7 +92,7 @@ router.get('/stream/bot/viewers', needPage, async (req, res) => {
     try {
         const { sb, profile, settings, ready } = await load(req);
         const f = V.listQuery(req.query);
-        const list = ready ? await vstore().list(profile.id, { q: f.q, platform: f.platform, seenDays: f.seen, sort: f.sort, dir: f.dir, page: f.page, perPage: V.PER_PAGE }) : { total: 0, rows: [], page: 1, perPage: V.PER_PAGE };
+        const list = ready ? await vstore().list(profile.id, { exclude: await botsOf(sb, profile), q: f.q, platform: f.platform, seenDays: f.seen, sort: f.sort, dir: f.dir, page: f.page, perPage: V.PER_PAGE }) : { total: 0, rows: [], page: 1, perPage: V.PER_PAGE };
         const pages = Math.max(1, Math.ceil(list.total / V.PER_PAGE));
         const twitchId = await twitchChannelId(sb, profile);
         const redemptionRewards = twitchId ? await redemptionCounts.rewards(twitchId, { days: 365 }).catch((err) => { logger.warn(`${LOG} redemption rewards failed`, { profileId: profile.id, error: err?.message }); return []; }) : [];
@@ -162,10 +165,10 @@ router.get('/stream/bot/viewers/:id', needPage, async (req, res) => {
 const notReady = (res) => res.status(503).json({ ok: false, error: 'Viewer records are not switched on yet. Try again after the next CertiFried update.' });
 
 router.get('/stream/bot/api/viewers', needApi, apiRoute(async (req, res) => {
-    const { profile, settings, ready } = await load(req);
+    const { sb, profile, settings, ready } = await load(req);
     if (!ready) return notReady(res);
     const f = V.listQuery(req.query);
-    const list = await vstore().list(profile.id, { q: f.q, platform: f.platform, seenDays: f.seen, sort: f.sort, dir: f.dir, page: f.page, perPage: V.PER_PAGE });
+    const list = await vstore().list(profile.id, { exclude: await botsOf(sb, profile), q: f.q, platform: f.platform, seenDays: f.seen, sort: f.sort, dir: f.dir, page: f.page, perPage: V.PER_PAGE });
     res.json({ ok: true, total: list.total, page: list.page, rows: list.rows.map((r) => V.rowView(r, settings)) });
 }));
 
@@ -221,6 +224,7 @@ router.post('/stream/bot/api/viewers/:id/points', needApi, apiRoute(async (req, 
     const delta = mode === 'remove' ? -amount : amount;
     const r = sb.viewers?.service ? await sb.viewers.service.changePoints(profile.id, row.id, delta, opts) : await vstore().changePoints(profile.id, row.id, delta, opts);
     if (!r.ok && r.error === 'youtube') return res.status(400).json({ ok: false, error: 'YouTube viewers cannot be given points: YouTube\'s API rules do not allow it.' });
+    if (!r.ok && r.error === 'bot') return res.status(400).json({ ok: false, error: 'This account is a known bot or on your "Not counted" list, so it gets no points. You can take it off that list in the settings.' });
     if (!r.ok) return res.status(400).json({ ok: false, error: 'The points could not be changed.' });
     res.json({ ok: true, balance: r.balance, change: r.change });
 }));

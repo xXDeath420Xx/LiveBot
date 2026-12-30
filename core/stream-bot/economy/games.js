@@ -80,9 +80,10 @@ export function createEconomyGames({ settingsOf, stateOf, saveState, viewersRef,
         if (t === 'all') return Math.max(0, Math.min(Math.floor(bal), max ?? Infinity));
         return /^\d{1,12}$/.test(t) ? Number(t) : null;
     };
-    async function pay(pid, viewerId, delta, kind, note, strict = false) {
+    /** owed: a stake that was taken before, with its winnings. */
+    async function pay(pid, viewerId, delta, kind, note, strict = false, owed = false) {
         if (!delta) return { ok: true };
-        return svc().changePoints(pid, viewerId, delta, { strict, kind, note: String(note).slice(0, 200), actor: 'stream bot' });
+        return svc().changePoints(pid, viewerId, delta, { strict, kind, owed, note: String(note).slice(0, 200), actor: 'stream bot' });
     }
     async function say(pid, platform, text) {
         if (!io) return;
@@ -116,6 +117,8 @@ export function createEconomyGames({ settingsOf, stateOf, saveState, viewersRef,
     async function roulette(pid, s, ev, args, cur) {
         const row = await me(pid, ev);
         if (!row) return { reply: null, detail: 'no viewer for this event' };
+        const out = await svc().notCounted?.(pid, row);
+        if (out) return { reply: out };
         const [a, b] = /^\d|^all$/i.test(String(args[0] || '')) ? [args[0], args[1]] : [args[1], args[0]];
         const pickBet = rouletteBet(b);
         const bal = await balance(pid, row);
@@ -134,6 +137,8 @@ export function createEconomyGames({ settingsOf, stateOf, saveState, viewersRef,
     async function fish(pid, s, ev, args, cur) {
         const row = await me(pid, ev);
         if (!row) return { reply: null, detail: 'no viewer for this event' };
+        const out = await svc().notCounted?.(pid, row);
+        if (out) return { reply: out };
         const bal = await balance(pid, row);
         if (bal < s.cost) return { reply: `${nameOf(row, ev)}, bait costs ${formatPoints(s.cost)} ${cur} and you have ${formatPoints(bal)}.` };
         const left = onCooldown(pid, 'fish', row, s);
@@ -148,6 +153,8 @@ export function createEconomyGames({ settingsOf, stateOf, saveState, viewersRef,
     async function bomb(pid, s, ev, args, cur) {
         const row = await me(pid, ev);
         if (!row) return { reply: null, detail: 'no viewer for this event' };
+        const out = await svc().notCounted?.(pid, row);
+        if (out) return { reply: out };
         const [a, w] = BOMB_WIRES.includes(String(args[0] || '').toLowerCase()) ? [args[1], args[0]] : [args[0], args[1]];
         const wire = String(w || '').toLowerCase();
         const bal = await balance(pid, row);
@@ -165,11 +172,14 @@ export function createEconomyGames({ settingsOf, stateOf, saveState, viewersRef,
     async function steal(pid, s, ev, args, cur) {
         const row = await me(pid, ev);
         if (!row) return { reply: null, detail: 'no viewer for this event' };
+        const out = await svc().notCounted?.(pid, row);
+        if (out) return { reply: out };
         const targetName = String(args[0] || '').replace(/^@/, '');
         if (!targetName) return { reply: 'Use it like this: !steal @name 100' };
         const target = await svc().findTarget(pid, ev, targetName);
         if (!target || noRewards(target.platform)) return { reply: `I have not seen ${targetName.slice(0, 25)} here yet.` };
         if (person(target) === person(row)) return { reply: 'You cannot steal from yourself.' };
+        if (await svc().notCounted?.(pid, target)) return { reply: `${target.name} is not counted on this channel and has nothing to take.` };
         if ((target.roles || []).includes('broadcaster')) return { reply: 'The streamer\'s points are locked away.' };
         const mine = await balance(pid, row);
         const want = amountOf(args[1], mine, s.max);
@@ -202,6 +212,8 @@ export function createEconomyGames({ settingsOf, stateOf, saveState, viewersRef,
         if (!guess) return { reply: `The lock box holds ${formatPoints(st.lockbox.jackpot)} ${cur}. Guess the ${s.digits}-digit code with !lockbox ${'1'.repeat(s.digits)} (${formatPoints(s.guessCost)} ${cur} a guess).` };
         const row = await me(pid, ev);
         if (!row) return { reply: null, detail: 'no viewer for this event' };
+        const out = await svc().notCounted?.(pid, row);
+        if (out) return { reply: out };
         const hits = lockboxHits(st.lockbox.code, guess);
         if (hits == null) return { reply: `The code has ${s.digits} digits, like this: !lockbox ${'0'.repeat(s.digits)}` };
         const left = onCooldown(pid, 'lockbox', row, s);
@@ -216,7 +228,7 @@ export function createEconomyGames({ settingsOf, stateOf, saveState, viewersRef,
             const won = fresh.lockbox.jackpot;
             fresh.lockbox = { code: lockboxCode(s.digits, rng), jackpot: s.seed, guesses: 0 };
             await saveState(pid, fresh);
-            const p = await pay(pid, row.id, won, 'lockbox', `Opened the lock box (${guess})`);
+            const p = await pay(pid, row.id, won, 'lockbox', `Opened the lock box (${guess})`, false, true);
             fire(pid, 'lockbox', ev, { amount: won, metadata: { code: guess } });
             return { reply: `CLICK. ${nameOf(row, ev)} opened the lock box with ${guess} and takes ${formatPoints(won)} ${cur}!${p.ok ? '' : ' (The points could not be paid; the streamer can add them.)'}` };
         }
@@ -228,6 +240,8 @@ export function createEconomyGames({ settingsOf, stateOf, saveState, viewersRef,
     async function joinRound(pid, game, s, ev, args, cur, { needSame = false, extra = null } = {}) {
         const row = await me(pid, ev);
         if (!row) return { reply: null, detail: 'no viewer for this event' };
+        const out = await svc().notCounted?.(pid, row);
+        if (out) return { reply: out };
         const key = `${pid}:${game}`;
         const r = rounds.get(key);
         const bal = await balance(pid, row);
@@ -295,7 +309,7 @@ export function createEconomyGames({ settingsOf, stateOf, saveState, viewersRef,
         for (const p of players) {
             await escrow.commit(pid, p.holdId);
             const back = payouts.get(p.key) || 0;
-            if (back) await pay(pid, p.row.id, back, game, `${label}: paid out ${back}`).catch(() => null);
+            if (back) await pay(pid, p.row.id, back, game, `${label}: paid out ${back}`, false, true).catch(() => null);
         }
         await announce(pid, round.platforms, text.slice(0, 480));
         fire(pid, game, null, { amount: Math.max(0, ...payouts.values()), metadata: { players: players.length } });
@@ -361,7 +375,7 @@ export function createEconomyGames({ settingsOf, stateOf, saveState, viewersRef,
         for (const b of bets) {
             await escrow.commit(pid, b.holdId);
             const back = result.get(b.key) || 0;
-            if (back) { await pay(pid, b.row.id, back, 'pool', `Bet pool: ${p.options[n - 1]} won (${back})`).catch(() => null); winners.push(`${b.name} (+${formatPoints(back - b.amount)})`); }
+            if (back) { await pay(pid, b.row.id, back, 'pool', `Bet pool: ${p.options[n - 1]} won (${back})`, false, true).catch(() => null); winners.push(`${b.name} (+${formatPoints(back - b.amount)})`); }
         }
         const text = `The answer was ${p.options[n - 1]}! ${winners.length} winner${winners.length === 1 ? '' : 's'}: ${winners.slice(0, 10).join(', ')}${winners.length > 10 ? ', …' : ''}.`;
         await announce(pid, p.platforms, text.slice(0, 480));
@@ -381,6 +395,8 @@ export function createEconomyGames({ settingsOf, stateOf, saveState, viewersRef,
         if (!p.open) return { reply: 'Betting is closed for this one.' };
         const row = await me(pid, ev);
         if (!row) return { reply: null, detail: 'no viewer for this event' };
+        const out = await svc().notCounted?.(pid, row);
+        if (out) return { reply: out };
         const opt = Number(args[0]);
         const bal = await balance(pid, row);
         const amount = amountOf(args[1], bal, s.max);

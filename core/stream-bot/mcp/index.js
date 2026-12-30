@@ -216,6 +216,7 @@ export function createMcpService({ box, commandEdit = null, record = null, now =
         const service = box.viewers?.service;
         if (!service) fail('not_loaded', 'Loyalty and viewers are not loaded on the server.');
         const r = await service.changePoints(pid, row.id, sign * n, { kind: 'points', note: str(args?.note, 100) || 'Studio AI tools', actor: ACTOR.name });
+        if (r?.error === 'bot') fail('bot', 'This account is a known bot or on the "Not counted" list, so it gets no points.');
         if (!r?.ok) fail(r?.error === 'youtube' ? 'youtube' : 'failed', r?.error === 'youtube' ? 'YouTube viewers never earn or spend points.' : 'The points did not change.');
         await log({ profileId: pid, area: 'points', action: sign > 0 ? 'give' : 'take', target: `${row.name} (${row.platform})`, before: { points: r.before }, after: { points: r.balance } });
         return { name: row.name, platform: row.platform, points: r.balance };

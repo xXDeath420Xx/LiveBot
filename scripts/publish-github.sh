@@ -21,10 +21,10 @@ DEST="${PUBLISH_CLONE:-/home/death/certifried-publish/LiveBot}"
 WORK="${PUBLISH_WORK:-$(dirname "$DEST")/work}"
 BRANCH=dev
 EXPECTED_REMOTE="git@github.com:xXDeath420Xx/LiveBot.git"
-ANCHOR=dddaf2f8addcfc44bb34380b76037340d769fb50   # dev tip right after the second 2026-11-19 history rewrite
+ANCHOR=952da5c30c30a72be0474a63c95ca79384ce4728   # dev tip right after the 2026-12-30 history rewrite
 # Commits that exist only in superseded histories: e99906c (.env.bak with live secrets, never pushed),
-# eba7161 (dev tip after the first purge, before the second).
-OLD_ONLY_COMMITS="e99906c eba716169ee6f51331eb9018b52d7363756593a9"
+# eba7161 (dev tip after the first purge, before the second), dddaf2f (after the second) and 4bc19bc (dev tip before the rewrite of 2026-12-30).
+OLD_ONLY_COMMITS="e99906c eba716169ee6f51331eb9018b52d7363756593a9 dddaf2f8addcfc44bb34380b76037340d769fb50 4bc19bcf29804282bdbc29f8086065edd24cdfab"
 GIT_NAME="xXDeath420Xx"
 GITLEAKS="${GITLEAKS_BIN:-$(command -v gitleaks || echo "$HOME/.local/bin/gitleaks")}"
 LOG="$SRC/logs/publish-github.log"

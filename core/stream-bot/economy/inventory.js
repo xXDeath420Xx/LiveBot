@@ -106,7 +106,7 @@ export function createInventory({ estore, cstore = null, viewersRef, shopRef = {
             }
             const took = await estore.takeItem(pid, person(o.fromRow), o.item, 1);
             if (!took) {
-                if (o.price) await vst().transfer(pid, o.fromRow.id, row.id, o.price, { note: `Trade undone: ${o.item} was gone`, actor: 'trade' }).catch(() => null);
+                if (o.price) await vst().transfer(pid, o.fromRow.id, row.id, o.price, { note: `Trade undone: ${o.item} was gone`, actor: 'trade', owed: true }).catch(() => null);
                 return { reply: `${o.fromName} no longer has ${o.item}, so nothing changed hands.` };
             }
             await estore.addItem(pid, person(row), { itemId: took.itemId, name: took.name, qty: 1, source: 'trade' });

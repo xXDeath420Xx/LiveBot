@@ -31,10 +31,11 @@
  *   vipLuck         1-10 tickets for a VIP; regularLuck 1-10 tickets for a regular: at least regularHours (1-1000) watched here
  *                   (the stream bot's viewer records). A viewer gets the largest luck that applies (subscriber, VIP, regular).
  *   The channel bot calls noteChat() for every line (who chatted, kept 2 h in memory) and onMessage() for claims and number
- *   guesses. Who chatted is never stored. recentChatters() also feeds the !winner fun default.
+ *   guesses. Who chatted is never stored. recentChatters() also feeds the !winner fun default. Bots are never drawn (viewers/bots.js).
  * Tested in tests/studio-web-gaps.test.js (pure), tests/wave-g-giveaways.test.js and tests/studio-web-giveaways-db.test.js (MariaDB).
  */
 import realPool from '../../utils/db.js';
+import { botSet } from '../../core/stream-bot/viewers/bots.js';
 
 const CACHE_TTL_MS = 10_000;
 export const GIVEAWAY_LIMITS = Object.freeze({ title: 200, keyword: 30, subLuck: [1, 10], skipWinnersDays: [0, 90], minFollowDays: [0, 365], history: 25, entrants: 100,
@@ -136,7 +137,7 @@ export function pickWeighted(entries = [], rand = Math.random) {
 }
 
 export function makeGiveaways({ pool, ttlMs = CACHE_TTL_MS, rand = Math.random, followCheck = null, now = () => Date.now(),
-    watchMinutesOf = null, say = null, timers = true }) {
+    watchMinutesOf = null, botsOf = null, say = null, timers = true }) {
     const cache = new Map(); // channelPk -> { giveaway|null, expiresAt }
     const told = new Map();  // `${giveawayId}:${userId}` -> true: a "not this time" reply goes out once per giveaway
     const follows = new Map(); // `${giveawayId}:${userId}` -> followedAt|null: one follow lookup per viewer per giveaway
@@ -171,7 +172,8 @@ export function makeGiveaways({ pool, ttlMs = CACHE_TTL_MS, rand = Math.random, 
         const m = chatters.get(Number(channelPk));
         if (!m) return [];
         const since = now() - Math.max(1, Number(minutes) || 15) * 60_000;
-        return [...m.values()].filter((v) => v.at >= since).reverse().map((v) => ({ id: v.id, name: v.name, roles: v.roles }));
+        const bots = botSet();
+        return [...m.values()].filter((v) => v.at >= since && !bots.has(v.name)).reverse().map((v) => ({ id: v.id, name: v.name, roles: v.roles }));
     }
     let claimColumn = null;   // migration 510 added tokes_giveaway_entries.claim_status
     async function hasClaimColumn() {
@@ -284,9 +286,10 @@ export function makeGiveaways({ pool, ttlMs = CACHE_TTL_MS, rand = Math.random, 
     /** Chatters mode: everyone eligible who chatted in the window becomes an entry at the draw (written so the page shows them). */
     async function fillFromChatters(channelPk, g) {
         const list = recentChatters(channelPk, g.rules.activeMinutes).slice(0, GIVEAWAY_LIMITS.chatterPool);
+        const bots = await Promise.resolve(botsOf?.(channelPk)).catch(() => null);
         for (const c of list) {
             const roles = c.roles || {};
-            if (roles.broadcaster) continue;
+            if (roles.broadcaster || bots?.has(c.name)) continue;
             if (entryDecision(g.rules, roles, { wonRecently: await wonSince(channelPk, c.id, g.rules.skipWinnersDays) }) !== 'ok') continue;
             const tickets = ticketsFor(g.rules, roles, { watchMinutes: g.rules.regularLuck > 1 ? await watchedMinutes(channelPk, c.id) : 0 });
             await pool.execute('INSERT IGNORE INTO tokes_giveaway_entries (giveaway_id, platform_user_id, username, tickets, is_sub) VALUES (?, ?, ?, ?, ?)',
@@ -469,6 +472,13 @@ export function makeWatchLookup({ pool, getSb = async () => (await import('../..
         return v ? (await vs.person(profileId, v.id))?.totals?.watchMinutes || 0 : 0;
     };
 }
+/** The channel's bots, for the chatters mode. */
+export function makeBotLookup({ pool, getSb = async () => (await import('../../core/stream-bot/index.js')).getStreamBot() }) {
+    return async function botsOf(channelPk) {
+        const { sb, profileId } = await channelProfile(pool, channelPk, getSb);
+        return profileId ? sb?.viewers?.service?.botsFor(profileId) ?? null : null;
+    };
+}
 /** A line in the channel's chat through the stream bot (the streamer's own bot account when linked, else CertiFried's). */
 export function makeChannelSay({ pool, getSb = async () => (await import('../../core/stream-bot/index.js')).getStreamBot() }) {
     return async function say(channelPk, text) {
@@ -478,7 +488,7 @@ export function makeChannelSay({ pool, getSb = async () => (await import('../../
     };
 }
 
-const live = makeGiveaways({ pool: realPool, followCheck: makeTwitchFollowCheck({ pool: realPool }), watchMinutesOf: makeWatchLookup({ pool: realPool }), say: makeChannelSay({ pool: realPool }) });
+const live = makeGiveaways({ pool: realPool, followCheck: makeTwitchFollowCheck({ pool: realPool }), watchMinutesOf: makeWatchLookup({ pool: realPool }), botsOf: makeBotLookup({ pool: realPool }), say: makeChannelSay({ pool: realPool }) });
 export const getActiveGiveaway = live.getActive;
 export const tryEnterGiveaway = live.tryEnter;
 export const shouldTellGiveaway = live.shouldTell;

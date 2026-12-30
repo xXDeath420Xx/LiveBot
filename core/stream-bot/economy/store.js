@@ -189,9 +189,10 @@ export function createEconomyStore({ db, prefix = 'stream_bot_', now = () => Dat
             const r = (await q(`SELECT xp, tier, badge FROM ${PASS} WHERE profile_id = ? AND viewer_id = ? AND season = ?`, [profileId, viewerId, season]))[0];
             return r ? { xp: Number(r.xp) || 0, tier: r.tier == null ? -1 : Number(r.tier), badge: r.badge || null } : { xp: 0, tier: -1, badge: null };
         },
-        async passTop(profileId, season, limit = 10) {
+        async passTop(profileId, season, limit = 10, exclude = []) {
             return (await q(`SELECT p.viewer_id, p.xp, p.tier, v.login, v.display_name FROM ${PASS} p LEFT JOIN ${V} v ON v.id = p.viewer_id
-                             WHERE p.profile_id = ? AND p.season = ? ORDER BY p.xp DESC LIMIT ${Math.min(50, Math.max(1, Number(limit) || 10))}`, [profileId, season]))
+                             WHERE p.profile_id = ? AND p.season = ?${exclude.length ? ` AND (v.login IS NULL OR v.login NOT IN (${exclude.map(() => '?').join(', ')}))` : ''}
+                             ORDER BY p.xp DESC LIMIT ${Math.min(50, Math.max(1, Number(limit) || 10))}`, [profileId, season, ...exclude]))
                 .map((r) => ({ viewerId: Number(r.viewer_id), xp: Number(r.xp), tier: Number(r.tier), name: r.display_name || r.login || '?' }));
         },
         /** Linked accounts: the secondary's XP joins the primary's (once; the secondary row goes). */

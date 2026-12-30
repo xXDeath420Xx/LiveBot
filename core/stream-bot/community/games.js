@@ -97,9 +97,9 @@ export function createGames({ store, viewersRef, io = null, logger = null, now =
         return svc().ensureViewer(pid, ev);
     }
     async function balance(pid, row) { return (await vst().person(pid, row.id))?.points || 0; }
-    async function change(pid, row, delta, kind, note, actor, strict = false) {
+    async function change(pid, row, delta, kind, note, actor, strict = false, owed = false) {   // owed: winnings of a stake taken before
         if (!delta) return { ok: true, balance: await balance(pid, row) };
-        return svc().changePoints(pid, row.id, delta, { strict, kind, note: String(note).slice(0, 200), actor: String(actor || 'stream bot').slice(0, 100) });
+        return svc().changePoints(pid, row.id, delta, { strict, kind, owed, note: String(note).slice(0, 200), actor: String(actor || 'stream bot').slice(0, 100) });
     }
     const nameOf = (row, ev) => ev?.user?.name || row?.name || row?.login || 'someone';
     const amountOf = (text, bal) => {
@@ -121,6 +121,8 @@ export function createGames({ store, viewersRef, io = null, logger = null, now =
         if (!s.slots.enabled) return { reply: 'Slots are turned off on this channel.' };
         const row = await me(pid, ev);
         if (!row) return { reply: null, detail: 'no viewer for this event' };
+        const out = await svc().notCounted?.(pid, row);
+        if (out) return { reply: out };
         const bal = await balance(pid, row);
         let bet = amountOf(args[0], bal);
         if (bet != null && String(args[0]).toLowerCase() === 'all') bet = Math.min(bet, s.slots.max);
@@ -157,11 +159,15 @@ export function createGames({ store, viewersRef, io = null, logger = null, now =
         sweepDuels();
         const row = await me(pid, ev);
         if (!row) return { reply: null, detail: 'no viewer for this event' };
+        const out = await svc().notCounted?.(pid, row);
+        if (out) return { reply: out };
         const targetName = String(args[0] || '').replace(/^@/, '');
         if (!targetName) return { reply: 'Use it like this: !duel @name 100' };
         const target = await svc().findTarget(pid, ev, targetName);
         if (!target || target.platform !== ev.platform) return { reply: `I have not seen ${targetName.slice(0, 25)} here yet.` };
         if (String(target.platformUserId) === String(ev.user.id) || (target.personId || target.id) === (row.personId || row.id)) return { reply: 'You cannot duel yourself.' };
+        const notThem = await svc().notCounted?.(pid, target);
+        if (notThem) return { reply: notThem };
         const bal = await balance(pid, row);
         const bet = amountOf(args[1], bal);
         if (!bet || bet < s.duel.min || bet > s.duel.max) return { reply: `Bet ${formatPoints(s.duel.min)} to ${formatPoints(s.duel.max)} ${cur}, like this: !duel @name 100` };
@@ -192,7 +198,7 @@ export function createGames({ store, viewersRef, io = null, logger = null, now =
             const [winner, wHold, lHold, wName, lName] = fromWins ? [d.from, d.holdId, h.holdId, d.fromName, who] : [d.to, h.holdId, d.holdId, who, d.fromName];
             await economyHooks.escrow.commit(pid, lHold);
             await economyHooks.escrow.release(pid, wHold, 'Duel won: stake back');
-            await change(pid, winner, d.bet, 'duel', `Won a duel against ${lName}`, 'duel');
+            await change(pid, winner, d.bet, 'duel', `Won a duel against ${lName}`, 'duel', false, true);
             return { reply: `${wName} won the duel against ${lName} and takes ${formatPoints(d.bet)} ${cur}.` };
         }
         const [a, b] = [await balance(pid, d.from), await balance(pid, d.to)];
@@ -202,7 +208,7 @@ export function createGames({ store, viewersRef, io = null, logger = null, now =
         const [winner, loser, wName, lName] = fromWins ? [d.from, d.to, d.fromName, who] : [d.to, d.from, who, d.fromName];
         const took = await change(pid, loser, -d.bet, 'duel', `Lost a duel to ${wName}`, 'duel', true);
         if (!took.ok) return { reply: `${lName} no longer has the ${cur}, so the duel is off.` };
-        await change(pid, winner, d.bet, 'duel', `Won a duel against ${lName}`, 'duel');
+        await change(pid, winner, d.bet, 'duel', `Won a duel against ${lName}`, 'duel', false, true);
         return { reply: `${wName} won the duel against ${lName} and takes ${formatPoints(d.bet)} ${cur}.` };
     }
 
@@ -225,8 +231,8 @@ export function createGames({ store, viewersRef, io = null, logger = null, now =
             if (e.holdId) {
                 // Held stake (Wave G): the stake stays taken; an escape pays the stake back plus the winnings.
                 await economyHooks.escrow?.commit(pid, e.holdId);
-                c = e.bet + r.net > 0 ? await change(pid, e.row, e.bet + r.net, 'heist', note, 'heist').catch(() => null) : { ok: true };
-            } else c = await change(pid, e.row, r.net, 'heist', note, 'heist').catch(() => null);
+                c = e.bet + r.net > 0 ? await change(pid, e.row, e.bet + r.net, 'heist', note, 'heist', false, true).catch(() => null) : { ok: true };
+            } else c = await change(pid, e.row, r.net, 'heist', note, 'heist', false, true).catch(() => null);
             if (!c?.ok) continue;
             (r.escaped ? got : caught).push(`${e.name} (${r.net >= 0 ? '+' : ''}${formatPoints(r.net)})`);
         }
@@ -240,6 +246,8 @@ export function createGames({ store, viewersRef, io = null, logger = null, now =
         if (!s.heist.enabled) return { reply: 'Heists are turned off on this channel.' };
         const row = await me(pid, ev);
         if (!row) return { reply: null, detail: 'no viewer for this event' };
+        const out = await svc().notCounted?.(pid, row);
+        if (out) return { reply: out };
         const bal = await balance(pid, row);
         let bet = amountOf(args[0], bal);
         if (bet != null && String(args[0]).toLowerCase() === 'all') bet = Math.min(bet, s.heist.max);

@@ -6,18 +6,19 @@
  *   periodStart(period, now, timeZone, streamStart)   when a board's period began: null (all time), the stream start, Monday
  *                                                      00:00 or the 1st 00:00 in the time zone (the weekly or monthly reset)
  *   formatValue(metric, value, { currency, points })  "1,250 points", "12 h 5 m", "5,000 Bits", "$45.00" …
- *   createLeaderboardData({ db, prefix, store, now, excludeLogins, streamStart })   streamStart(profileId) → when this stream began
+ *   createLeaderboardData({ db, prefix, store, now, excludeLogins, streamStart })   excludeLogins(profileId) → logins never listed; streamStart(profileId) → when this stream began
  *     board(profileId, metric, cfg) → { metric, label, period, rows: [{ place, name, platform, value, display }], note }
  *     boards(overlay) → [board]                         every ticked board of a Leaderboard overlay (cached 15 s)
  *   leaderboardPlugin({ data, now, setTimer })          the overlay service plugin (service.use): first state, a refresh at
  *                                                      most every 10 s after a relevant event and every 60 s while open, Test
  *
  * Owner rules: Twitch and Kick only (tips also from the tip services); YouTube rows and events never rank, and nothing earns
- * anything here: it only reads. The broadcaster's own bot accounts (TWITCH_BOT_USERNAME …) and the logins in "hide" are left out.
+ * anything here: it only reads. The channel's bots (viewers/bots.js) and the logins in "hide" are left out.
  * Messages over a period need "Keep chat" on (the event log holds chat only then); otherwise the board shows all-time messages
  * from the viewer records and says so.
  * Tested in tests/stream-bot-wave4b.test.js.
  */
+import { botSet } from '../viewers/bots.js';
 import { LB_METRICS, LB_METRIC_LABEL, LB_ALL_TIME_ONLY, LB_PERIOD_LABEL } from '../overlays/types-wave4b.js';
 
 const TIP_PLATFORMS = Object.freeze(['streamelements', 'streamlabs', 'kofi', 'bmac', 'throne', 'fourthwall', 'tipeee', 'patreon', 'shopify', 'donordrive']);
@@ -80,16 +81,16 @@ export function createLeaderboardData({ db, prefix = 'stream_bot_', store = null
     const T = (n) => `\`${prefix}${n}\``;
     const q = async (sql, params = []) => (await db.query(sql, params))[0];
     const cache = new Map();   // 'pid|metric|cfgsig' -> { at, board }
-    const bots = () => (excludeLogins ? excludeLogins() : [process.env.TWITCH_BOT_USERNAME, process.env.TWITCH_USERNAME]).filter(Boolean).map((s) => String(s).toLowerCase());
+    const bots = async (pid) => ((excludeLogins && await excludeLogins(pid)) || botSet().list).filter(Boolean).map((s) => String(s).toLowerCase());
 
-    function hidden(cfg) {
-        return [...new Set([...bots(), ...String(cfg.hide || '').split(/[\s,]+/).filter(Boolean)])].slice(0, 200);
+    async function hidden(pid, cfg) {
+        return [...new Set([...await bots(pid), ...String(cfg.hide || '').split(/[\s,]+/).filter(Boolean)])].slice(0, 1000);
     }
     const notIn = (col, list) => (list.length ? ` AND (${col} IS NULL OR LOWER(${col}) NOT IN (${list.map(() => '?').join(', ')}))` : '');
 
     /** Points, watch time and all-time messages: the viewer records, a person's linked accounts added up. */
     async function fromViewers(pid, metric, cfg, n) {
-        const hide = hidden(cfg);
+        const hide = await hidden(pid, cfg);
         const col = metric === 'watch' ? 'SUM(v.watch_minutes)' : metric === 'messages' ? 'SUM(v.messages)' : 'SUM(CASE WHEN v.person_id IS NULL THEN v.points ELSE 0 END)';
         const rows = await q(`SELECT COALESCE(v.person_id, v.id) AS pid, ${col} AS value FROM ${T('viewers')} v
             WHERE v.profile_id = ? AND v.platform IN ('twitch', 'kick')${notIn('v.login', hide)}
@@ -102,7 +103,7 @@ export function createLeaderboardData({ db, prefix = 'stream_bot_', store = null
 
     /** Bits, Kicks, tips, gifts and messages over a period: the event log (test events never count). */
     async function fromEvents(pid, metric, cfg, since, n) {
-        const hide = hidden(cfg);
+        const hide = await hidden(pid, cfg);
         const params = [pid];
         let where;
         let value = 'SUM(e.amount)';

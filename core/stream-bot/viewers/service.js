@@ -1,7 +1,7 @@
 /*
  * Stream bot viewers: the live side (H-747; design §11).
  *
- *   createViewerService({ db, store, vstore, helix?, streamInfo?, io?, ingest?, logger?, now?, rng?, ignoreLogins? })
+ *   createViewerService({ db, store, vstore, helix?, streamInfo?, io?, ingest?, logger?, now?, rng?, bots?, ignoreLogins? })
  *     onEvent(profileId, pub)        every event the live feed publishes: chat lines, follows, subs, gifts, Bits, Kicks, raids, tips
  *     tick()                         the watch-time sample (every 5 minutes): for each live linked channel, who is there
  *     start() / stop()               the sample timer (startStreamBot starts it; scripts and tests do not)
@@ -10,6 +10,8 @@
  *     commands.run(profile, command, { ev, input })     !points, !top, !give, !gamble, !addpoints, !removepoints
  *     templateValues({ ev, profileId, template })       {user.points} {user.watchtime} {user.messages} {user.rank} {points.name}
  *     conditionData({ ev, profileId })                  what the viewer conditions compare
+ *     botsFor(profileId) → { list, has(login), always(login) }   this channel's bots (bots.js), for every list and reward
+ *     notCounted(profileId, row) → what to tell somebody who may not play or be given points, or null: they count
  *     status(profileId)                                 the last sample, for the settings page
  *
  * Watch time. Twitch's only documented "who is here" list is the chatters list (GET /helix/chat/chatters, scope
@@ -17,8 +19,8 @@
  * while the channel is live and each person on it is credited 5 minutes. Kick's public API has no list of chatters or
  * viewers (checked 2026-11-19: docs.kick.com chat, livestreams, channels), so on Kick, and on Twitch while the grant lacks
  * the scope, only active chatters count: people who chatted in the last 10 minutes. No private API or GQL is used.
- * Live state comes from stream-info.js (the app token, cached 60 s). The broadcaster, the CertiFried bot account and the
- * logins on the settings' "Not counted" list never count.
+ * Live state comes from stream-info.js (the app token, cached 60 s). The broadcaster and bots (bots.js: known ones, our own,
+ * the channel's bot account and the settings' "Not counted" list) never count.
  * YouTube (H-741) counts like Kick: the YouTube API has no list of who is watching, so people who chatted in the last 10
  * minutes. Super Chats, Super Stickers and Jewels are tallied as tips (per currency); memberships count as subs.
  * YouTube viewers never earn points (YouTube API Services Developer Policies III.F.3.c, no rewards for engaging with
@@ -30,6 +32,7 @@
  */
 import { withDefaults, watchAward, rankFor, rankCrossed, currencyCommand, formatWatch, formatPoints, SAMPLE_MINUTES } from './settings.js';
 import { TIP_SOURCES } from '../events.js';
+import { botSet } from './bots.js';
 import { noRewards, YT_POINTS_REPLY } from '../youtube/policy.js';
 import { tracks as viewerTracked } from '../../viewer-optouts.js';
 
@@ -40,6 +43,8 @@ const SETTINGS_CACHE_MS = 30_000;
 export const CHATTERS_SCOPE = 'moderator:read:chatters';
 /** Platforms with viewer records (YouTube added with H-741). */
 export const VIEWER_PLATFORMS = Object.freeze(['twitch', 'kick', 'youtube']);
+/** What only a person does. A follow is not on it (follow bots), nor a sub somebody else gave. */
+const PERSON_DOES = new Set(['chat', 'sub', 'resub', 'gift_sub', 'cheer', 'bits.used', 'kicks.gifted', 'raid', 'redemption']);
 const isViewerPlatform = (p) => VIEWER_PLATFORMS.includes(p);
 
 const firstArg = (s) => String(s || '').trim().split(/\s+/).filter(Boolean);
@@ -58,13 +63,12 @@ export function parseAmount(text, balance) {
 
 export function createViewerService({
     db, store, vstore, helix = null, streamInfo = null, io = null, ingest = null, logger = null,
-    now = () => Date.now(), rng = Math.random, ignoreLogins = [], sampleMs = SAMPLE_MINUTES * 60_000,
+    now = () => Date.now(), rng = Math.random, bots = null, ignoreLogins = [], sampleMs = SAMPLE_MINUTES * 60_000,
 } = {}) {
     const log = (level, msg, meta) => { try { logger?.[level]?.(`[StreamBotViewers] ${msg}`, meta); } catch { /* ignore */ } };
     const settingsCache = new Map();   // profileId -> { at, value }
     const active = new Map();          // 'profileId:platform' -> Map(userId -> { at, id, login, name, roles })
     const lastSample = new Map();      // profileId -> status
-    const botLogins = new Set(ignoreLogins.filter(Boolean).map((s) => String(s).toLowerCase()));
     // Wave G (core/stream-bot/economy/loyalty.js): loyalty tier multipliers on watch-time points, and the season pass's XP.
     let earnMultiplier = null;   // async (profileId, Map(personId → { watch, points })) → Map(personId → multiplier)
     const watchHooks = [];       // (profileId, platform, rows, minutes) after each credited sample
@@ -83,8 +87,20 @@ export function createViewerService({
     async function saveSettings(profileId, value) {
         await store.setSettingsKey(profileId, 'viewers', value);
         settingsCache.delete(Number(profileId));
+        bots?.forget(profileId);
     }
-    const ignored = (s, login) => { const l = String(login || '').toLowerCase(); return !!l && (botLogins.has(l) || s.ignore.includes(l)); };
+    const botsFor = async (profileId) => (bots ? bots.of(profileId) : botSet([...ignoreLogins, ...(await settingsFor(profileId)).ignore]));
+
+    /** Games ask this before they take a bet: whoever cannot win must not be able to lose either. */
+    async function notCounted(profileId, row) {
+        if (!row || !(await botsFor(profileId)).has(row.login)) return null;
+        return `${nameOf(row)} is not counted on this channel and gets no ${(await settingsFor(profileId)).currency}.`;
+    }
+    /** An account on the public view bot list that does something is a person from here on (bots.js). */
+    async function noteDoing(profileId, ev) {
+        if (!bots?.heard || !PERSON_DOES.has(ev?.type) || (ev.type === 'sub' && ev.metadata?.isGift)) return;
+        await bots.heard(profileId, ev.user?.login);
+    }
 
     function noteActive(profileId, platform, u) {
         const k = `${profileId}:${platform}`;
@@ -155,7 +171,8 @@ export function createViewerService({
         const p = pub.platform;
         if (isViewerPlatform(p)) {
             const u = pub.user;
-            if (!u?.id || ignored(s, u.login)) return;
+            if (!u?.id || (await botsFor(profileId)).always(u.login)) return;
+            await noteDoing(profileId, pub);
             const isChannel = pub.channelId != null && String(u.id) === String(pub.channelId);
             const m = pub.metadata || {};
             const amt = Number(pub.amount) || 0;
@@ -304,6 +321,7 @@ export function createViewerService({
         const s = await settingsFor(profileId);
         const st = { at: new Date(now()).toISOString(), tracking: s.tracking, channels: [] };
         if (!s.tracking) { lastSample.set(profileId, st); return st; }
+        const bot = await botsFor(profileId);
         for (const ch of channels) {
             const row = { platform: ch.platform, login: ch.login, live: false, source: null, reason: null, counted: 0, points: 0 };
             st.channels.push(row);
@@ -320,8 +338,11 @@ export function createViewerService({
                 users = activeUsers(profileId, ch.platform);   // Kick and YouTube: who chatted in the last 10 minutes
                 row.source = 'active';
             }
-            users = users.filter((u) => u?.id && String(u.id) !== String(ch.platform_user_id) && !ignored(s, u.login) && viewerTracked(ch.platform, u.id));
-            const c = await credit(profileId, s, ch, users, SAMPLE_MINUTES);
+            users = users.filter((u) => u?.id && String(u.id) !== String(ch.platform_user_id) && !bot.always(u.login) && viewerTracked(ch.platform, u.id));
+            // Silent accounts of the view bot list: the minutes are kept in case it is a person, without points, ranks or anything shown.
+            const silent = users.filter((u) => bot.has(u.login));
+            if (silent.length) await vstore.seen(profileId, ch.platform, silent, { when: new Date(now()), minutes: SAMPLE_MINUTES });
+            const c = await credit(profileId, s, ch, users.filter((u) => !bot.has(u.login)), SAMPLE_MINUTES);
             row.counted = c.credited;
             row.points = c.points;
         }
@@ -356,6 +377,7 @@ export function createViewerService({
     async function ensureViewer(profileId, ev) {
         const u = ev?.user;
         if (!u?.id || !isViewerPlatform(ev.platform)) return null;
+        await noteDoing(profileId, ev);
         return (await vstore.byAccount(profileId, ev.platform, u.id)) || (await vstore.seen(profileId, ev.platform, [u], { when: new Date(now()) }))[0]?.row || null;
     }
     async function findTarget(profileId, ev, name) {
@@ -373,19 +395,21 @@ export function createViewerService({
         if (noRewards(ev?.platform)) return { reply: YT_POINTS_REPLY, detail: 'points are Twitch and Kick only' };
         const me = await ensureViewer(profileId, ev);
         const who = ev?.user?.name || ev?.user?.login || 'You';
+        const bot = await botsFor(profileId);
         switch (command) {
             case 'points': {
                 const target = args[0] ? await findTarget(profileId, ev, args[0]) : me;
                 if (!target) return { reply: args[0] ? `I have not seen ${args[0].replace(/^@/, '')} here yet.` : null, detail: 'no viewer' };
+                if (bot.has(target.login)) return { reply: await notCounted(profileId, target) };
                 const person = await vstore.person(profileId, target.id);
                 const rank = rankFor(s, { watchMinutes: person.totals.watchMinutes, points: person.points })?.name;
-                const place = await vstore.placeOf(profileId, person.points, [...botLogins, ...s.ignore]);
+                const place = await vstore.placeOf(profileId, person.points, bot.list);
                 return { reply: `${nameOf(person.primary)} has ${formatPoints(person.points)} ${cur} (#${place})${rank ? `, rank ${rank}` : ''}, and has watched ${formatWatch(person.totals.watchMinutes)}.` };
             }
             case 'top': {
                 const k = String(args[0] || '').toLowerCase();
                 const by = ['watch', 'watchtime', 'time', 'hours'].includes(k) ? 'watch' : ['messages', 'chat', 'msgs'].includes(k) ? 'messages' : 'points';
-                const list = await vstore.top(profileId, { by, limit: 5, exclude: [...botLogins, ...s.ignore] });
+                const list = await vstore.top(profileId, { by, limit: 5, exclude: bot.list });
                 if (!list.length) return { reply: `Nobody has any ${by === 'watch' ? 'watch time' : by === 'messages' ? 'messages' : cur} yet.` };
                 const val = (r) => (by === 'watch' ? formatWatch(r.value) : formatPoints(r.value));
                 return { reply: `Top ${by === 'watch' ? 'watch time' : by === 'messages' ? 'chatters' : cur}: ${list.map((r) => `${r.place}. ${r.name} (${val(r)})`).join(', ')}` };
@@ -393,8 +417,10 @@ export function createViewerService({
             case 'give': {
                 if (!s.give.enabled) return { reply: `Giving ${cur} is turned off.` };
                 if (!me) return { reply: null, detail: 'no viewer for this event' };
+                if (bot.has(me.login)) return { reply: await notCounted(profileId, me) };
                 const target = args[0] ? await findTarget(profileId, ev, args[0]) : null;
                 if (!target) return { reply: args[0] ? `I have not seen ${args[0].replace(/^@/, '')} here yet.` : `Use it like this: !give @name 100` };
+                if (bot.has(target.login)) return { reply: await notCounted(profileId, target) };
                 const mine = (await vstore.person(profileId, me.id)).points;
                 const n = parseAmount(args[1], mine);
                 if (!n || n < s.give.min) return { reply: `Give at least ${formatPoints(s.give.min)} ${cur}, like this: !give @name 100` };
@@ -408,6 +434,7 @@ export function createViewerService({
             case 'gamble': {
                 if (!s.gamble.enabled) return { reply: `Gambling is turned off on this channel.` };
                 if (!me) return { reply: null, detail: 'no viewer for this event' };
+                if (bot.has(me.login)) return { reply: await notCounted(profileId, me) };
                 const mine = (await vstore.person(profileId, me.id)).points;
                 let bet = parseAmount(args[0], mine);
                 if (bet != null && String(args[0]).toLowerCase() === 'all') bet = Math.min(bet, s.gamble.max);
@@ -427,7 +454,7 @@ export function createViewerService({
                 if (!n) return { reply: `Use it like this: !${command} @name 100` };
                 const add = command === 'addpoints';
                 const r = await changePoints(profileId, target.id, add ? n : -n, { kind: 'edit', note: `${add ? 'Added' : 'Removed'} by ${who} in chat`, actor: `chat:${ev?.user?.login || who}` });
-                if (!r.ok) return { reply: 'That did not work.' };
+                if (!r.ok) return { reply: r.error === 'bot' ? await notCounted(profileId, target) : 'That did not work.' };
                 return { reply: `${nameOf(target)} now has ${formatPoints(r.balance)} ${cur}.` };
             }
             default:
@@ -447,7 +474,7 @@ export function createViewerService({
         const row = await vstore.byAccount(profileId, ev.platform, ev.user.id);
         if (!row) return out;
         const person = await vstore.person(profileId, row.id);
-        out['user.points'] = formatPoints(noRewards(ev.platform) ? 0 : person.points);   // no points on YouTube
+        out['user.points'] = formatPoints(noRewards(ev.platform) || (await botsFor(profileId)).has(row.login) ? 0 : person.points);   // no points on YouTube or for bots
         out['user.watchtime'] = formatWatch(person.totals.watchMinutes);
         out['user.messages'] = formatPoints(person.totals.messages);
         out['user.rank'] = rankFor(s, { watchMinutes: person.totals.watchMinutes, points: person.points })?.name || '';
@@ -459,11 +486,11 @@ export function createViewerService({
         const row = await vstore.byAccount(profileId, ev.platform, ev.user.id);
         if (!row) return zero;
         const person = await vstore.person(profileId, row.id);
-        return { found: true, points: noRewards(ev.platform) ? 0 : person.points, watchMinutes: person.totals.watchMinutes, messages: person.totals.messages };
+        return { found: true, points: noRewards(ev.platform) || (await botsFor(profileId)).has(row.login) ? 0 : person.points, watchMinutes: person.totals.watchMinutes, messages: person.totals.messages };
     }
 
     return {
-        onEvent, tick, sampleProfile, settingsFor, saveSettings, changePoints, templateValues, conditionData, ensureViewer, findTarget,
+        onEvent, tick, sampleProfile, botsFor, notCounted, settingsFor, saveSettings, changePoints, templateValues, conditionData, ensureViewer, findTarget,
         status: (profileId) => lastSample.get(Number(profileId)) || null,
         currencyCommand: async (profileId) => currencyCommand(await settingsFor(profileId)),
         commands: { run },

@@ -109,7 +109,7 @@ export function createEconomyRouter({ getSb = getStreamBot, limits = {} } = {}) 
         const commands = madeList(ECONOMY_DRAFTS, await sb.store.listAutomations(profile.id).catch(() => []));
         const cur = await sb.viewers?.service?.settingsFor(profile.id).then((s) => s.currency).catch(() => 'points') || 'points';
         let passTop = [];
-        if (ready && settings.pass.enabled && status.season?.key) passTop = await eco.estore.passTop(profile.id, status.season.key, 10).catch(() => []);
+        if (ready && settings.pass.enabled && status.season?.key) passTop = await eco.estore.passTop(profile.id, status.season.key, 10, (await sb.viewers?.service?.botsFor?.(profile.id))?.list).catch(() => []);
         return res.json({
             ok: true, settings, status, currency: cur, specs: gameSpecsView(), limits: LIMITS, rewardKinds: PASS_REWARD_KINDS, tierBases: TIER_BASES,
             fish: { tiers: FISH_TIERS.map((t) => ({ tier: t.tier, chance: t.chance, min: t.min, max: t.max })), expectedReturn: Math.round(fishExpectedReturn() * 100) / 100 },

@@ -71,7 +71,7 @@ export function summarise(events = [], { since = null, alone = false } = {}) {
         if (!e || typeof e !== 'object') continue;
         const amt = num(e.amount);
         const m = e.metadata || {};
-        const who = person(e, nameOf(e));
+        const who = e.bot ? null : person(e, nameOf(e));   // a bot counts in the numbers, and is nobody's top supporter
         const apart = e.platform === 'youtube' && !alone;
         switch (e.type) {
             case 'follow': (apart ? beside : counts).followers++; break;

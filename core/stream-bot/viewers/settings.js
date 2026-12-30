@@ -24,7 +24,7 @@ export const LIMITS = Object.freeze({
     currencyName: 20, earnPoints: [0, 10000], bonus: [0, 100000], multiplier: [1, 10], ranks: 20, rankName: 40,
     rankMin: [0, 100_000_000], gambleBet: [1, 1_000_000_000], winChance: [1, 90], ignore: 100, giveMin: [1, 1_000_000],
 });
-/** Chat bots that sit in many channels; never counted as viewers unless the streamer removes them from the list. */
+/** What "Not counted" starts with. Known chat bots never count, also when they are taken off the list (bots.js). */
 export const DEFAULT_IGNORE = Object.freeze([
     'nightbot', 'streamelements', 'streamlabs', 'moobot', 'fossabot', 'wizebot', 'sery_bot', 'soundalerts', 'commanderroot',
     'kofistreambot', 'creatisbot', 'botrixoficial', 'kickbot', 'pokemoncommunitygame', 'streamstickers', 'blerp',

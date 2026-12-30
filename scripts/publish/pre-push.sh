@@ -3,7 +3,7 @@
 # Refuses a push that would add env files, cookie jars, resolver secrets, key material or DB dumps,
 # or any commit that is not built on the rewritten (purged) history.
 z40=0000000000000000000000000000000000000000
-anchor=dddaf2f8addcfc44bb34380b76037340d769fb50
+anchor=952da5c30c30a72be0474a63c95ca79384ce4728
 bad=0
 while read -r local_ref local_sha remote_ref remote_sha; do
     [ "$local_sha" = "$z40" ] && continue

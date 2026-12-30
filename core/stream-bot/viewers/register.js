@@ -81,6 +81,7 @@ function pointsAction(ref, type, label, verb) {
                 mode: type === 'points.set' ? 'set' : 'add', kind: 'automation', note: `${ctx.automation?.name ? `Automation: ${ctx.automation.name}` : 'Automation'}`.slice(0, 200), actor: 'automation',
             });
             if (!r.ok && r.error === 'youtube') return { status: 'skipped', detail: 'YouTube viewers cannot be given points (YouTube API policy)' };
+            if (!r.ok && r.error === 'bot') return { status: 'skipped', detail: `${who.row.name} is a known bot or on the "Not counted" list and gets no points` };
             if (!r.ok) return { status: 'failed', detail: r.error || 'could not change the points' };
             return { status: 'ok', detail: `${who.row.name}: ${formatPoints(r.before)} → ${formatPoints(r.balance)}` };
         },

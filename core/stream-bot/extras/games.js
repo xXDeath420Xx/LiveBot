@@ -253,8 +253,11 @@ export function createExtraGames({ store, viewersRef, cstore = null, io = null, 
     }
 
     // ── currencies ──
+    /** Bots get nothing here either (viewers/bots.js). */
+    const isBot = async (pid, row) => !!row && !!(await svc()?.botsFor?.(pid))?.has(row.login);
     async function changeCurrency(pid, viewerId, key, delta, opts = {}) {
         if (!cstore || !(await cstore.available())) return { ok: false, error: 'extra currencies start after the next CertiFried update' };
+        if (delta > 0 && await isBot(pid, await vst()?.get?.(pid, viewerId))) return { ok: false, error: 'this account is not counted on the channel, so it gets no currencies' };
         return cstore.change(pid, viewerId, key, delta, opts);
     }
     /** YouTube viewers hold no points or currencies (YouTube API rule), so their account has no line. */
@@ -285,7 +288,7 @@ export function createExtraGames({ store, viewersRef, cstore = null, io = null, 
         if (!row) return { reply: null, detail: 'no Twitch or Kick viewer for this event' };
         const sub = String(args[0] || '').toLowerCase();
         if (sub === 'top') {
-            const list = await cstore.top(pid, key, 5);
+            const list = await cstore.top(pid, key, 5, (await svc()?.botsFor?.(pid))?.list);
             return { reply: list.length ? `Most ${c.name}: ${list.map((x, i) => `${i + 1}. ${x.name} (${formatPoints(x.balance)})`).join(', ')}` : `Nobody has any ${c.name} yet.` };
         }
         if (['give', 'add', 'remove'].includes(sub)) {
@@ -293,6 +296,7 @@ export function createExtraGames({ store, viewersRef, cstore = null, io = null, 
             const n = whole(args[2]);
             if (!target || !n) return { reply: `Use it like this: !${key} ${sub} @name 10` };
             if (sub !== 'give' && !isMod(ev)) return { reply: null, detail: 'only moderators add or remove' };
+            if (sub !== 'remove' && await isBot(pid, target)) return { reply: `${target.name} is not counted on this channel and gets no ${c.name}.` };
             if (sub === 'give') {
                 if ((target.personId || target.id) === (row.personId || row.id)) return { reply: 'You cannot give to yourself.' };
                 const from = await cstore.change(pid, row.id, key, -n, { strict: true });
@@ -369,7 +373,7 @@ export function createExtraGames({ store, viewersRef, cstore = null, io = null, 
             if (earned.size > 50_000) earned.clear();
             earned.set(k, now());
             row ||= await me(pid, ev);
-            if (row) await cstore.change(pid, row.id, c.key, c.perMessage);
+            if (row && !(await isBot(pid, row))) await cstore.change(pid, row.id, c.key, c.perMessage);
         }
     }
 

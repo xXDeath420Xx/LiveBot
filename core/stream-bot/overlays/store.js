@@ -1,7 +1,7 @@
 /*
  * Stream bot overlays: every database read and write (tables from migrations/459_stream_bot_overlays.js).
  *
- *   createOverlayStore({ db, prefix = 'stream_bot_', encryption })
+ *   createOverlayStore({ db, prefix = 'stream_bot_', encryption, botsOf })   botsOf(profileId) → { list, has } (viewers/bots.js): never a top supporter or in the credits
  *     list(profileId) / get(profileId, id) / count(profileId)
  *     create(profileId, { type, name, config }) → { overlay, key }     the key is returned once here and kept encrypted
  *     update(profileId, id, { name, config })   setState(profileId, id, state)   remove(profileId, id)
@@ -33,7 +33,7 @@ const parse = (v, d) => {
 // is left out rather than shown as "Anonymous". Live anonymous events (no dedupe key or a live one) still count.
 const NAMED_OR_LIVE = "(actor_name IS NOT NULL OR COALESCE(dedupe_key, '') NOT LIKE 'bf:%')";
 
-export function createOverlayStore({ db, prefix = 'stream_bot_', encryption = null } = {}) {
+export function createOverlayStore({ db, prefix = 'stream_bot_', encryption = null, botsOf = async () => null } = {}) {
     if (!db) throw new Error('createOverlayStore needs a db pool');
     if (!/^[a-z0-9_]{1,30}$/.test(prefix)) throw new Error('bad table prefix');
     const T = (n) => `\`${prefix}${n}\``;
@@ -53,6 +53,7 @@ export function createOverlayStore({ db, prefix = 'stream_bot_', encryption = nu
 
     const store = {
         prefix,
+        botsOf,
         async list(profileId) {
             return (await q(`SELECT * FROM ${T('overlays')} WHERE profile_id = ? ORDER BY id`, [profileId])).map(row);
         },
@@ -125,13 +126,14 @@ export function createOverlayStore({ db, prefix = 'stream_bot_', encryption = nu
         async countSince(profileId, since, until, type) {
             return Number((await q(`SELECT COUNT(*) AS n FROM ${T('events')} WHERE profile_id = ? AND type = ? AND is_test = 0 AND occurred_at >= ? AND occurred_at <= ?`, [profileId, type, since, until]))[0]?.n) || 0;
         },
-        /** Events of these types since a time, oldest first: { type, platform, channelId, name, login, amount, currency, metadata, at }. */
+        /** Events of these types since a time, oldest first: { type, platform, channelId, name, login, amount, currency, metadata, at }, and bot: true when a bot did it. */
         async eventsSince(profileId, since, types, limit = 2000) {
             if (!types.length) return [];
             const n = Math.min(5000, Math.max(1, Number(limit) || 2000));
             const rows = await q(`SELECT type, platform, channel_id, actor_name, actor_login, amount, currency, metadata, occurred_at FROM ${T('events')}
                 WHERE profile_id = ? AND occurred_at >= ? AND is_test = 0 AND type IN (${types.map(() => '?').join(', ')}) ORDER BY occurred_at DESC, id DESC LIMIT ${n}`, [profileId, since, ...types]);
-            return rows.reverse().map((r) => ({ type: r.type, platform: r.platform, channelId: r.channel_id ?? null, name: r.actor_name || null, login: r.actor_login || null,
+            const bots = await botsOf(profileId);
+            return rows.reverse().map((r) => ({ type: r.type, platform: r.platform, ...(bots?.has(r.actor_login) ? { bot: true } : {}), channelId: r.channel_id ?? null, name: r.actor_name || null, login: r.actor_login || null,
                 amount: r.amount == null ? null : Number(r.amount), currency: r.currency || null, metadata: parse(r.metadata, {}) || {}, at: r.occurred_at }));
         },
         /** The newest event of one of these types (labels), or null. Backfilled rows with no viewer (counts only) are skipped. `where` filters on the row after reading. */
@@ -167,9 +169,10 @@ export function createOverlayStore({ db, prefix = 'stream_bot_', encryption = nu
          */
         async topActor(profileId, types, since = null) {
             if (!types.length) return null;
+            const bots = (await botsOf(profileId))?.list || [];
             const r = (await q(`SELECT actor_name, currency, SUM(amount) AS total FROM ${T('events')}
-                WHERE profile_id = ? AND is_test = 0 AND type IN (${types.map(() => '?').join(', ')}) AND actor_name IS NOT NULL AND amount > 0${since ? ' AND occurred_at >= ?' : ''}
-                GROUP BY actor_name, currency, platform = 'youtube' ORDER BY total DESC LIMIT 1`, [profileId, ...types, ...(since ? [since] : [])]))[0];
+                WHERE profile_id = ? AND is_test = 0 AND type IN (${types.map(() => '?').join(', ')}) AND actor_name IS NOT NULL AND amount > 0${bots.length ? ` AND (actor_login IS NULL OR LOWER(actor_login) NOT IN (${bots.map(() => '?').join(', ')}))` : ''}${since ? ' AND occurred_at >= ?' : ''}
+                GROUP BY actor_name, currency, platform = 'youtube' ORDER BY total DESC LIMIT 1`, [profileId, ...types, ...bots, ...(since ? [since] : [])]))[0];
             return r ? { name: String(r.actor_name).slice(0, 60), amount: Math.round(Number(r.total) * 100) / 100, currency: r.currency || null } : null;
         },
         /** The largest single event of a type (top cheer), since a time or ever. */

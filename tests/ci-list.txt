@@ -1053,3 +1053,4 @@ tests/short-addresses.test.js
 tests/setnick.test.js
 tests/voice-menu.test.js
 tests/media-share-obs.test.js
+tests/stream-bot-viewer-bots.test.js
